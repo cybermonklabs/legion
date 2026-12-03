@@ -6,18 +6,19 @@ import { defineWriteKind, signedInLogin, writesOf } from "../writes/write-store"
 
 /**
  * The place a board move gave up (`board-moves.ts`'s `givePlaceUp`): the reader closed the
- * parent-status question of a drop while its chosen change was out, the change landed after
- * that, and the board wrote no place for the drop, so the card stands where Dispatch holds it.
- * What the board says of it is one kind of write (`board-place`, `write-store.ts`), refused
- * before anything goes out, so that the shell's Pending changes says it once the board has gone,
- * there too after a reload. The drop's chosen change is a kind of its own
- * (`board-drop-change`): a landing of it that no press of this page waits for - a change a reload
- * took up, or a Retry from Pending changes - has no board move left to place the card, so the
- * kind gives the place up itself and says so there. A kind is registered as its module is
- * evaluated, and the project page that draws the board is loaded lazily (`app.tsx`), so a reload
- * would take its writes up before that chunk is there and let a kept one go for want of its kind:
- * this module is loaded with the app's shell instead (`features/writes/kinds.ts`), and holds
- * nothing of the board's drawing.
+ * parent-status question of a drop while its chosen change was out, so the board writes no place
+ * for the drop, and once the change lands the card stands where Dispatch holds it. The drop's
+ * chosen change is a plain write (`useParentStatusMove`), which every build of the page takes up
+ * again after a reload. What the board says of the place is a write of its own (`board-place`,
+ * `write-store.ts`), the place's mark, made as the question closes - the page's own unload
+ * included - and kept for a reload from then on: it waits behind the change on the card's line,
+ * says the place was not kept once the change has landed, and says nothing where the change did
+ * not land. A build of the page that does not know the kind drops the mark alone on a reload
+ * (`Writes.resume`): only its words, nothing of what the reader chose. A kind is registered as its
+ * module is evaluated, and the project page that draws the board is loaded lazily (`app.tsx`), so
+ * a reload would take its writes up before that chunk is there and let a kept one go for want of
+ * its kind: this module is loaded with the app's shell instead (`features/writes/kinds.ts`), and
+ * holds nothing of the board's drawing.
  */
 
 /** What the shell's Pending changes names a move of the card `key`, and the place that move
@@ -43,83 +44,97 @@ export class PlaceNotKept extends WriteRefusedHere {
   }
 }
 
-/** The card a board write names, as the write store keeps it: its key alone. A given-up place
- *  keeps it (`boardPlaceWrite`), and so does the drop's chosen change that gives it up
- *  (`boardDropChangeWrite`). */
+/** The place a board drop gave up, as the write store keeps its mark: the card (`key`), and the
+ *  key the drop's chosen change was pressed under (`change`, `Write.pressedKey`), which the mark
+ *  waits behind and reads at its turn. No build before the one that made this kind kept one, so
+ *  its record names both from the first. */
 export interface GivenUpPlace {
+  readonly change: string;
   readonly key: string;
 }
 
-const keptPlace = shape.record({ key: shape.string }) satisfies Shape<GivenUpPlace>;
+const keptPlace = shape.record({
+  change: shape.string,
+  key: shape.string,
+}) satisfies Shape<GivenUpPlace>;
 
-/** The one attempt of a given-up place, however often it is made: refused before anything goes
- *  out, in the board's words (`PlaceNotKept`). */
-export function refusePlace({ key }: GivenUpPlace): Promise<never> {
-  return Promise.reject(new PlaceNotKept(key));
+/** What the mark of `place` comes to at its turn, once it is known whether the drop's chosen
+ *  change landed (`landed`): refused in the board's words where it landed - the card stands where
+ *  Dispatch holds it, and no place of the drop went out - else ended with nothing said, since the
+ *  change did not land and the card stands where it stood, and nothing written. Nothing is said
+ *  either where another person than the one who pressed the mark (`login`) is signed in by then:
+ *  nothing of it shows under their login. */
+function sayPlace(
+  client: QueryClient,
+  place: GivenUpPlace,
+  login: string | undefined,
+  landed: boolean
+): Promise<null> {
+  if (!landed || signedInLogin(client) !== login) return Promise.resolve(null);
+  return Promise.reject(new PlaceNotKept(place.key));
 }
 
-/** The place a board move gave up, said as one write that is refused at once (`refusePlace`). A
- *  reload keeps it and takes it up again, refused, from the key it keeps. */
+/** Whether the store of `client` holds the chosen change `change` names as one that did not land:
+ *  refused by Dispatch, or stopped, under the key it was pressed under or the one it went under
+ *  since. A change a reload took up stays in the store once it is refused, since no surface of
+ *  the page that took it up shows it; one that landed has left the store. */
+function heldUnlanded(client: QueryClient, change: string): boolean {
+  return writesOf(client)
+    .rows()
+    .some(
+      (write) => write.status === "refused" && (write.key === change || write.pressedKey === change)
+    );
+}
+
+/** The mark of the place a board drop gave up (`markGivenUpPlace`): one attempt, at its turn on
+ *  the card's line, once the change ahead of it is no longer being tried (`Writes.#advance`),
+ *  that says the place was not kept where the change landed and nothing where it did not
+ *  (`sayPlace`). A reload keeps it, and takes it up again behind the change it took up again,
+ *  reading at its turn whether the store still holds that change as refused or stopped
+ *  (`heldUnlanded`). */
 export const boardPlaceWrite = defineWriteKind<GivenUpPlace>({
   kept: keptPlace,
+  // A mark that ends with nothing said wrote nothing, so nothing is read again.
+  landed: () => {},
   name: "board-place",
-  resume: (place) => () => refusePlace(place),
-  /** A given-up place is refused the same way on every attempt, so no Retry of it is offered:
-   *  Discard, and the board, where the reader moves the card again (`placeNotKeptMessage`). */
+  resume:
+    (place, _request, client) =>
+    ({ login }) =>
+      sayPlace(client, place, login, !heldUnlanded(client, place.change)),
+  /** A place the mark gave up is refused the same way on every attempt, so no Retry of it is
+   *  offered: Discard, and the board, where the reader moves the card again
+   *  (`placeNotKeptMessage`). */
   retries: () => false,
 });
 
-/** Says in the shell's Pending changes that `place` was not kept: one write of the given-up
- *  place (`boardPlaceWrite`), made as the board makes it (`board-moves.ts`'s `notKept`) and
- *  refused at once (`refusePlace`); its refusal is what says the place was not kept, so nothing
- *  else reads it. It runs in the landing's own microtask (`boardDropChangeWrite`), and makes
- *  nothing where another person than the one who pressed the change (`login`) is signed in by
- *  then, as the board's own move says nothing then (`givePlaceUp`): nothing of it shows under
- *  the other person's login. */
-function sayPlaceNotKept(
+/**
+ * Marks the place of the card `place.key` a board drop gave up as its question closed with the
+ * drop's chosen change out (`useParentStatusMove`'s `onGivenUp`), in the store of `client`, at
+ * once: the store keeps the mark in the tab's `sessionStorage` before this returns
+ * (`WriteStorage.keep`), so the page's own unload loses nothing of it. It goes on the card's line
+ * (`issue:<KEY>`), the line the change goes on, so its turn comes once the change is no longer
+ * being tried: landed, refused, or stopped. `landed` settles with whether the change landed, as
+ * the page that made the change reads it (`ChosenLanding`): a change refused while the board is
+ * drawn is the board's to say, so the store lets it go at once and keeps no word of it to read.
+ * `inline` is whether a surface shows the mark's refusal itself: the board, while it is drawn;
+ * once it has gone, the shell's Pending changes says it. Answers the mark's press: `null` where it
+ * ended with nothing said, else its refusal - `PlaceNotKept`, or the store's own where it let the
+ * mark go unmade.
+ */
+export function markGivenUpPlace(
   client: QueryClient,
   place: GivenUpPlace,
-  login: string | undefined
-): void {
-  if (signedInLogin(client) !== login) return;
-  void writesOf(client)
-    .run({
-      detail: place,
-      kind: boardPlaceWrite,
-      label: movedOnTheBoard(place.key),
-      method: "PATCH",
-      presentation: "indicator",
-      write: () => refusePlace(place),
-    })
-    .catch(() => {});
+  landed: Promise<boolean>,
+  inline: () => boolean
+): Promise<unknown> {
+  return writesOf(client).run({
+    detail: place,
+    inline,
+    kind: boardPlaceWrite,
+    label: movedOnTheBoard(place.key),
+    method: "PATCH",
+    presentation: "indicator",
+    target: `issue:${place.key}`,
+    write: ({ login }) => landed.then((did) => sayPlace(client, place, login, did)),
+  });
 }
-
-/**
- * A board drop's chosen status change (`useParentStatusMove`'s `change`, which `board-moves.ts`
- * names this kind): a plain write but for its record, the dropped card's key as every board write
- * names it (`GivenUpPlace`), so a reload makes it again from its request as it makes any plain
- * write (no `resume`). A kind that tells its landings is left to read the queries again itself
- * (`Writes.#landed`), so it reads every query again where a plain write's landing would: one no
- * press waits for, or one Dispatch had no answer to give for (`plainWrite`). A press of this page
- * that waits for the write is the board's own move, which places the card or gives its place up
- * and says so (`givePlaceUp`). A write no press waits for is one a reload took up, or a Retry from
- * Pending changes: nobody is left to place the card, so its place is given up, and said in
- * Pending changes (`sayPlaceNotKept`).
- */
-export const boardDropChangeWrite = defineWriteKind<GivenUpPlace>({
-  kept: keptPlace,
-  landed: (client, { detail, login }, answer, awaited) => {
-    if (awaited && answer !== null) return;
-    // The store tells a kind of a landing in the middle of its own bookkeeping of it, before it
-    // tells the landing's listeners (`Writes.#landed`), and one of those counts each read a
-    // landing starts as newer than the landing only where the read starts after it is told
-    // (`issue-field-writes.ts`'s `confirmLanding`). So the kind reads again, and says the place,
-    // in a microtask of its own, once the store is done with the landing: as the store reads
-    // again only after it told a plain write's landing.
-    queueMicrotask(() => {
-      void client.invalidateQueries();
-      if (!awaited) sayPlaceNotKept(client, detail, login);
-    });
-  },
-  name: "board-drop-change",
-});

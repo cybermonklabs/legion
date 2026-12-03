@@ -21,7 +21,7 @@ import type {
 import { newSendKey } from "../../../lib/send-key";
 import { statusText } from "../../project/board-model";
 import { SendStoppedError, stoppedWriteNote } from "../../writes/keyed-write";
-import { type KeyedWriteKind, useKeyedWrite } from "../../writes/useKeyedWrite";
+import { useKeyedWrite } from "../../writes/useKeyedWrite";
 import { signedInLogin, useWrites } from "../../writes/write-store";
 
 /** The code of Dispatch's refusal of a write that would put a parent's status out of line with
@@ -95,6 +95,8 @@ export interface StatusMove extends StatusPick {
    *  the surface's to show, and a `409 PARENT_STATUS_CONFLICT` of it the surface hands to `ask`
    *  (an issue header's through `useIssueStatusMove`'s `onError`). */
   readonly patch: () => unknown;
+  /** Told where the move's question closes while its chosen write is out (`OnGivenUp`). */
+  readonly onGivenUp?: OnGivenUp;
 }
 
 /** What a chosen status change comes to once it settles. It never rejects. */
@@ -106,6 +108,14 @@ export type ChosenLanding =
    *  them), or the reader stopped it (`SendStoppedError`). `reason` says why in the question's
    *  words (`writeRefusal`); the refusal itself is the hook's (`ParentStatusMove.refusal`). */
   | { readonly kind: "refused"; readonly reason: string };
+
+/** Told, once, that the question of a move closed while its chosen write was out, in the very
+ *  task that closed it: Close, Escape, the backdrop, a navigation, the surface going away, or the
+ *  page's own unload while the question is open (`pagehide`). `change` is the key that write was
+ *  pressed under (`Write.pressedKey`), and `landing` what it comes to. Told while the page can
+ *  still keep what the surface writes of it for a reload (`WriteStorage`): a board marks the
+ *  place of the drop it gives up (`board-place.ts`'s `markGivenUpPlace`). */
+export type OnGivenUp = (change: string, landing: Promise<ChosenLanding>) => void;
 
 /** How a move ended. */
 export type StatusMoveEnd =
@@ -119,12 +129,13 @@ export type StatusMoveEnd =
    *  away while the question was open with no chosen write out, or before it could open. */
   | { readonly kind: "kept" }
   /** The question closed while a chosen write was still out: Close, Escape, the backdrop, a
-   *  navigation, or the surface going away. The write goes on, and `landing` settles once it does
-   *  (`ChosenLanding`): where it landed, once `landStatusChange` has merged the answer and
-   *  started the issues' read again, so the surface can finish the move (a board gives up the
-   *  place the card was dropped at, writes none, and says so); where it did not, with why, which
-   *  a surface that holds a line of its own (the board) shows there until the next move. Once the
-   *  surface has gone, the shell's Pending changes shows it. */
+   *  navigation, the surface going away, or the page's own unload. The write goes on, and
+   *  `landing` settles once it does (`ChosenLanding`): where it landed, once `landStatusChange`
+   *  has merged the answer and started the issues' read again, so the surface can finish the move
+   *  (a board gives up the place the card was dropped at, and writes none); where it did not, with
+   *  why, which a surface that holds a line of its own (the board) shows there until the next
+   *  move. Once the surface has gone, the shell's Pending changes shows it. The move's surface was
+   *  told of the write as the question closed (`OnGivenUp`). */
   | { readonly kind: "writing"; readonly landing: Promise<ChosenLanding> }
   /** The dry run was refused for another reason than the rule, so nothing was written. */
   | { readonly kind: "refused"; readonly refusal: unknown }
@@ -169,8 +180,13 @@ export interface ParentStatusMove {
    *  so each move is made, in the order they came. */
   readonly move: (move: StatusMove) => Promise<StatusMoveEnd>;
   /** Asks the question for a write Dispatch refused `409 PARENT_STATUS_CONFLICT` (`conflict`),
-   *  as a refused dry run asks it: the page took the issue for one the rule could not refuse. */
-  readonly ask: (pick: StatusPick, conflict: ApiError) => Promise<StatusMoveEnd>;
+   *  as a refused dry run asks it: the page took the issue for one the rule could not refuse.
+   *  `onGivenUp` is told where it closes while its chosen write is out (`OnGivenUp`). */
+  readonly ask: (
+    pick: StatusPick,
+    conflict: ApiError,
+    onGivenUp?: OnGivenUp
+  ) => Promise<StatusMoveEnd>;
   /** The status a move is checking, asking about or writing: shown as the issue's pending one. */
   readonly pending: StatusPick | undefined;
   /** Why the last move's dry run was refused, or why a chosen write was refused or stopped once
@@ -213,6 +229,16 @@ interface Asking {
   readonly checks: Readonly<Partial<Record<ParentStatusOption, ParentStatusCheck>>>;
   readonly writing: ParentStatusOption | undefined;
   readonly refusal: string | undefined;
+  /** What the move it is for is told where it closes while its chosen write is out. */
+  readonly onGivenUp: OnGivenUp | undefined;
+}
+
+/** The chosen write an open question has out: what it comes to, the key it was pressed under
+ *  (`newestKey`), and what the question's move is told of it where the question closes on it. */
+interface ChosenOut {
+  readonly landing: Promise<ChosenLanding>;
+  readonly change: string | undefined;
+  readonly onGivenUp: OnGivenUp | undefined;
 }
 
 /** Reads again each issue `changed` names: what a status change wrote, or a refused one wrote
@@ -281,29 +307,26 @@ function closedWith(landing: Promise<ChosenLanding> | undefined): StatusMoveEnd 
  * written and the move ends as `kept` (and a question that would open after the surface has gone
  * ends so at once, since nobody is left to answer); while a chosen write is out, the move ends as
  * `writing` and the write goes on untouched so the reader can reach Stop trying in Pending
- * changes. Once that write settles after the question closed, a landing still reads the issues
- * again (`landStatusChange`) without ending anything twice, and the move's end hands on what the
- * write came to (`landing`, `ChosenLanding`): its answer, so the surface finishes the move, as a
- * board gives up the card's place and says so; or its refusal (Dispatch's, a
- * `PARENT_STATUS_CONFLICT` of a later step, or the stop (`SendStoppedError`) after Stop trying) in
- * `writeRefusal`'s words, which a surface with a line of its own shows there. The refusal is kept
- * in `refusal` too, until the next move, while the surface is drawn; once it has gone, the
- * shell's Pending changes shows it, with Retry and Discard.
+ * changes. The page's own unload - a reload, the tab closed - closes the question the same way
+ * while a chosen write is out, and leaves one with none out open, as a page the browser brings
+ * back shows it. As the question closes on a chosen write still out, its move is told of that
+ * write in the same task (`StatusMove.onGivenUp`, `ask`'s `onGivenUp`), so what the surface writes
+ * of it is kept before the page can go, as a board marks the place it gives up. Once that write
+ * settles after the question closed, a landing still reads the issues again (`landStatusChange`)
+ * without ending anything twice, and the move's end hands on what the write came to (`landing`,
+ * `ChosenLanding`): its answer, so the surface finishes the move, as a board gives up the card's
+ * place; or its refusal (Dispatch's, a `PARENT_STATUS_CONFLICT` of a later step, or the stop
+ * (`SendStoppedError`) after Stop trying) in `writeRefusal`'s words, which a surface with a line
+ * of its own shows there. The refusal is kept in `refusal` too, until the next move, while the
+ * surface is drawn; once it has gone, the shell's Pending changes shows it, with Retry and
+ * Discard. The chosen write is a plain write (`plainWrite`), which every build of the page makes
+ * again after a reload.
  * A move that needs no answer still makes its write once the surface has gone: its dry run runs,
  * and where the rule asks nothing the surface's `PATCH` goes. A `PATCH` the surface made for an
  * issue it knew no parent or open child of, refused by the rule all the same, opens the same
  * question (`ask`).
- *
- * `chosen` names the kind of the chosen write and its record, made from the press
- * (`KeyedWriteKind`): a surface whose chosen write must do more on a landing that no press of the
- * page waits for - one a reload took up, or a Retry from Pending changes - than read the queries
- * again names a kind of its own, as a board's drop names one that gives the card's place up
- * (`boardDropChangeWrite`). Left out, as on the issue page, the chosen write is a plain write
- * (`plainWrite`).
  */
-export function useParentStatusMove<D = null, K = D>(
-  chosen?: KeyedWriteKind<StatusChangePress, D, K>
-): ParentStatusMove {
+export function useParentStatusMove(): ParentStatusMove {
   const client = useQueryClient();
   const writes = useWrites();
   const [pending, setPending] = useState<StatusPick>();
@@ -323,15 +346,14 @@ export function useParentStatusMove<D = null, K = D>(
   /** Which round of the choices' dry runs is the question's now: an answer of an earlier round,
    *  or one that comes once the question has closed, is not read. */
   const round = useRef(0);
-  /** The landing of the chosen write the currently open question has in flight, or undefined
-   *  while none is: decides whether closing or unmounting ends the move as `writing`, which
-   *  carries it, or as `kept` (`closedWith`). */
-  const landing = useRef<Promise<ChosenLanding> | undefined>(undefined);
+  /** The chosen write the currently open question has in flight, or undefined while none is:
+   *  decides whether closing or unmounting ends the move as `writing`, which carries its landing,
+   *  or as `kept` (`closedWith`), and what the move is told as the question closes (`shut`). */
+  const chosen = useRef<ChosenOut | undefined>(undefined);
   /** Whether the surface is still drawn: once it has gone, no question opens, since nobody is
    *  left to answer it, and a chosen write's refusal is the shell's to show. */
   const live = useRef(true);
   const change = useKeyedWrite({
-    ...chosen,
     // While the surface is drawn it shows a chosen write's refusal itself: the question while it
     // is open, else the surface outside any dialog. Once the surface has gone nobody is left to
     // show it, so the write store keeps it in the shell's Pending changes, with Retry and Discard.
@@ -340,7 +362,7 @@ export function useParentStatusMove<D = null, K = D>(
     target: ({ key }) => `issue:${key}`,
     request: ({ input, key }) => statusChangeRequest(key, input),
   });
-  const { mutateAsync: writeChange } = change;
+  const { mutateAsync: writeChange, newestKey } = change;
 
   /** Sends the dry run of each choice `issues` allow, as a new round, and answers what each
    *  choice reads until its dry run answers. */
@@ -373,7 +395,11 @@ export function useParentStatusMove<D = null, K = D>(
   );
 
   const open = useCallback(
-    (pick: StatusPick, conflict: ApiError): Promise<StatusMoveEnd> => {
+    (
+      pick: StatusPick,
+      conflict: ApiError,
+      onGivenUp: OnGivenUp | undefined
+    ): Promise<StatusMoveEnd> => {
       // A question that would open once the surface has gone - its dry run, or a write the surface
       // made, answered after it - has nobody to ask: it ends at once as kept, and writes nothing.
       if (!live.current) {
@@ -387,6 +413,7 @@ export function useParentStatusMove<D = null, K = D>(
         changed: [],
         checks: checkChoices(pick, issues),
         issues,
+        onGivenUp,
         pick,
         refusal: undefined,
         writing: undefined,
@@ -400,7 +427,7 @@ export function useParentStatusMove<D = null, K = D>(
 
   const end = useCallback((result: StatusMoveEnd) => {
     round.current += 1;
-    landing.current = undefined;
+    chosen.current = undefined;
     busy.current = false;
     setPending(undefined);
     setAsking(undefined);
@@ -408,6 +435,16 @@ export function useParentStatusMove<D = null, K = D>(
     settle.current = undefined;
     resolve?.(result);
   }, []);
+  /** Closes the open question: `writing` while a chosen write is out, its move told of that write
+   *  in this same task (`OnGivenUp`), else `kept`. Once only: a question closed is no longer open.
+   *  What Close, Escape, the backdrop and a navigation do (`close`), and the surface going away
+   *  and the page's unload. */
+  const shut = useCallback(() => {
+    if (settle.current === undefined) return;
+    const out = chosen.current;
+    end(closedWith(out?.landing));
+    if (out?.change !== undefined) out.onGivenUp?.(out.change, out.landing);
+  }, [end]);
   // The surface going away - a navigation that unmounts it - ends an open question as `close`
   // ends it (`writing` while a chosen write is out, else `kept`), so its move ends, and with it
   // a board's turn that waits for it: the board's later moves and its list's reads do not wait
@@ -417,9 +454,25 @@ export function useParentStatusMove<D = null, K = D>(
     live.current = true;
     return () => {
       live.current = false;
-      if (settle.current !== undefined) end(closedWith(landing.current));
+      shut();
     };
-  }, [end]);
+  }, [shut]);
+  // The page's own unload - a reload, the tab closed, a load of another page - closes an open
+  // question whose chosen write is out as Close does, so its move is told of that write while
+  // the page can still keep what it writes of it: the store keeps every write in the tab's
+  // `sessionStorage` as the write is made (`WriteStorage.keep`), before this listener returns.
+  // `pagehide` rather than `beforeunload`: the page asks the reader to confirm leaving while that
+  // write is out (`WriteStorage`'s `beforeunload`), and a reader who stays would find the question
+  // closed under them; `pagehide` comes once the page is going, and WebKit on iOS may never fire
+  // `beforeunload` at all. A question with no chosen write out has nothing to tell, and stays
+  // open for a page the browser brings back.
+  useEffect(() => {
+    const unload = () => {
+      if (chosen.current !== undefined) shut();
+    };
+    window.addEventListener("pagehide", unload);
+    return () => window.removeEventListener("pagehide", unload);
+  }, [shut]);
 
   const move = useCallback(
     async (next: StatusMove): Promise<StatusMoveEnd> => {
@@ -453,7 +506,7 @@ export function useParentStatusMove<D = null, K = D>(
         await dryRunStatusChange(client, next.key, { status: next.status });
       } catch (error) {
         if (isParentStatusConflict(error)) {
-          const asked = open(pick, error);
+          const asked = open(pick, error, next.onGivenUp);
           release();
           return asked;
         }
@@ -477,7 +530,7 @@ export function useParentStatusMove<D = null, K = D>(
   );
 
   const ask = useCallback(
-    (pick: StatusPick, conflict: ApiError): Promise<StatusMoveEnd> => {
+    (pick: StatusPick, conflict: ApiError, onGivenUp?: OnGivenUp): Promise<StatusMoveEnd> => {
       if (busy.current) return Promise.resolve({ kind: "busy" });
       // Once the surface has gone, nobody is left to ask: the refused write stays the shell's
       // indicator's to show.
@@ -488,7 +541,7 @@ export function useParentStatusMove<D = null, K = D>(
         if (row.status === "refused" && row.refusal === conflict) writes.supersede(row.id);
       }
       setRefusal(undefined);
-      return open({ key: pick.key, status: pick.status }, conflict);
+      return open({ key: pick.key, status: pick.status }, conflict, onGivenUp);
     },
     [open, writes]
   );
@@ -500,7 +553,7 @@ export function useParentStatusMove<D = null, K = D>(
     const { pick } = asking;
     const asked = settle.current;
     setAsking({ ...asking, writing: option });
-    landing.current = writeChange({ input: optionInput(pick.status, option), key: pick.key }).then(
+    const landing = writeChange({ input: optionInput(pick.status, option), key: pick.key }).then(
       (answer): ChosenLanding => {
         landStatusChange(client, answer);
         if (settle.current === asked) end({ answer, kind: "changed" });
@@ -512,7 +565,7 @@ export function useParentStatusMove<D = null, K = D>(
         const reason = writeRefusal(client, error);
         const refused = { kind: "refused", reason } as const;
         if (settle.current === asked) {
-          landing.current = undefined;
+          chosen.current = undefined;
           if (isParentStatusConflict(error)) {
             // A step of the call was refused after the steps before it committed: the question
             // names what changed and the new conflict, and checks each choice again.
@@ -552,11 +605,8 @@ export function useParentStatusMove<D = null, K = D>(
         return refused;
       }
     );
-  };
-
-  const close = () => {
-    if (settle.current === undefined) return;
-    end(closedWith(landing.current));
+    // The key of that press, read in the task that made it (`newestKey`).
+    chosen.current = { change: newestKey(), landing, onGivenUp: asking.onGivenUp };
   };
 
   const question: ParentStatusQuestion | undefined =
@@ -569,7 +619,7 @@ export function useParentStatusMove<D = null, K = D>(
             option,
           })),
           choose,
-          close,
+          close: shut,
           issues: asking.issues,
           key: asking.pick.key,
           refusal: asking.refusal,

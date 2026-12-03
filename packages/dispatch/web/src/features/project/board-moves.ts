@@ -9,6 +9,7 @@ import {
   type ChosenLanding,
   cardHasParentOrOpenChild,
   isParentStatusConflict,
+  type OnGivenUp,
   type ParentStatusQuestion,
   useParentStatusMove,
 } from "../issue/parent-status/useParentStatusMove";
@@ -16,14 +17,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { signedInLogin } from "../writes/write-store";
 import { type IssueStatus, moveIssue, moveIssueToLane, type PriorityLane } from "./board-model";
-import {
-  boardDropChangeWrite,
-  boardPlaceWrite,
-  type GivenUpPlace,
-  movedOnTheBoard,
-  PlaceNotKept,
-  refusePlace,
-} from "./board-place";
+import { markGivenUpPlace, movedOnTheBoard, PlaceNotKept } from "./board-place";
 
 export const staleBoardMessage =
   "The board changed while you were moving this card - refreshed, try again.";
@@ -81,12 +75,8 @@ type OnPlaced = () => void;
 
 /** What the board says of the move of `key` that did not land. One the reader stopped may have
  *  been made: the card goes back to where the page last read it, and the read that follows shows
- *  where Dispatch holds it. A place the board gave up says so in its own words
- *  (`PlaceNotKept`). */
+ *  where Dispatch holds it. */
 function moveFailure(cause: unknown, key: string): string {
-  if (cause instanceof PlaceNotKept) {
-    return cause.message;
-  }
   if (cause instanceof SendStoppedError) {
     return stoppedWriteNote(`the move of ${key}`, "made", {
       anew: "The board is read again from Dispatch, and moving the card again sends a new move.",
@@ -146,18 +136,20 @@ function withStatusChange(
  * status as Dispatch changed it. Closing the question while a chosen write is out ends the move
  * (`writing`) before the card is placed, so later drops and list reads do not wait on it. The
  * write goes on, and the drop's place is given up (`givePlaceUp`): once the change lands, the
- * lists are read again, so the card is drawn where Dispatch holds it, no place is written, and
- * the board says the place was not kept, so the reader can move the card again - or the shell's
- * Pending changes says it once the board has gone, with Discard and no Retry. A change that lands
- * with no move of this page waiting for it - one a reload took up, or a Retry from Pending
- * changes - gives the place up the same way, and Pending changes says so (`boardDropChangeWrite`).
- * A change that did not land is said in `error`, read from the move's end (`landing`), or by the
- * shell's Pending changes once the board has gone. A move of a card the board knew no parent or
- * open child of that Dispatch refuses under the rule asks the same question, at once: the read of
- * the list its refusal starts goes on beside it (`commit`). A move tells its caller once its card
- * stands where the move puts it (`OnPlaced`): one whose question closed while its chosen change
- * was out, once the read that carries the landed change writes the card in its new cell
- * (`tellOnceDrawn`).
+ * lists are read again, so the card is drawn where Dispatch holds it, and no place is written.
+ * What says so is the place's mark, a write of its own made as the question closes - the page's
+ * own unload included - on the card's line behind the change (`markGivenUp`): once the change
+ * has landed it says the place was not kept, on the board while it is drawn, so the reader can
+ * move the card again, or in the shell's Pending changes once the board has gone, with Discard
+ * and no Retry, there too after a reload; where the change did not land it says nothing. The
+ * change is a plain write, which a reload makes again in any build of the page, and a build that
+ * does not know the mark lets the mark alone go. A change that did not land is said in `error`,
+ * read from the move's end (`landing`), or by the shell's Pending changes once the board has
+ * gone. A move of a card the board knew no parent or open child of that Dispatch refuses under
+ * the rule asks the same question, at once: the read of the list its refusal starts goes on
+ * beside it (`commit`). A move tells its caller once its card stands where the move puts it
+ * (`OnPlaced`): one whose question closed while its chosen change was out, once the read that
+ * carries the landed change writes the card in its new cell (`tellOnceDrawn`).
  *
  * With filters active, `labels` names the query the board actually renders (the same key the
  * List shares), so the optimistic write, rollback and refetch hit the list on screen; a
@@ -191,26 +183,19 @@ export function useBoardMoves(
 } {
   const queryClient = useQueryClient();
   const [error, setError] = useState<string>();
-  // A drop's chosen status change is a write of its own kind (`boardDropChangeWrite`), whose
-  // record is the dropped card: while a move of this board waits for it, the move places the card
-  // or gives its place up and says so (`givePlaceUp`); once nothing waits for it - a reload took it
-  // up, or a Retry from Pending changes made it again - its kind gives the place up and says so.
-  const parentStatus = useParentStatusMove({
-    detail: ({ key }) => ({ key }),
-    kind: boardDropChangeWrite,
-  });
+  const parentStatus = useParentStatusMove();
   const { ask, move } = parentStatus;
   /** Whether the board is still drawn, as a move's refusal reads it: the reader may leave the
    *  board while a move is out, and the move goes on past that. */
   const mounted = useMountedRef();
   // While the board is drawn it says why a move was refused, over the card it rolled back, so its
   // writes are inline then: the shell's indicator carries one only while it is out. One refused
-  // once the board has gone - a move still out as the reader left, or the place a drop gave up
-  // once its question closed (`givePlaceUp`) - is the shell's Pending changes' to show. A move is
-  // one write to its issue, so it goes in press order with every other write to that issue
-  // (`issue:<KEY>`) - the header's status, its fields, a components save. Its request is built
-  // only at its turn, and is refused, with nothing sent and nothing kept, where the person who
-  // pressed the move is no longer the one signed in, as every turn of the board's scope is
+  // once the board has gone - a move still out as the reader left, or the mark of a place a drop
+  // gave up once its question closed (`markGivenUp`) - is the shell's Pending changes' to show. A
+  // move is one write to its issue, so it goes in press order with every other write to that
+  // issue (`issue:<KEY>`) - the header's status, its fields, a components save. Its request is
+  // built only at its turn, and is refused, with nothing sent and nothing kept, where the person
+  // who pressed the move is no longer the one signed in, as every turn of the board's scope is
   // (`check`).
   const write = {
     inline: () => mounted.current,
@@ -228,18 +213,6 @@ export function useBoardMoves(
   // The same write, for a move made inside a check that holds the board's scope already: one of
   // its own in that scope would wait for the check that waits for it.
   const placed = useKeyedWrite(write);
-  // The place a drop gives up once its question closed with its chosen change out
-  // (`givePlaceUp`): a write of its own, refused before anything goes out, so that what the board
-  // says of it while it is drawn, the shell's Pending changes says once it has gone, there too
-  // after a reload (`boardPlaceWrite`).
-  const notKept = useKeyedWrite({
-    detail: (place: GivenUpPlace) => place,
-    inline: () => mounted.current,
-    kind: boardPlaceWrite,
-    label: ({ key }: GivenUpPlace) => movedOnTheBoard(key),
-    method: "PATCH",
-    write: refusePlace,
-  });
   // A move the rule could refuse, made as one turn of the board's scope: its dry run, its
   // question and the writes that follow. It carries the board's move key, so a read of the list
   // that starts meanwhile waits for it, as it waits for a PATCH. A turn runs only while the
@@ -258,7 +231,6 @@ export function useBoardMoves(
   });
   const { mutateAsync: patchMove } = patch;
   const { mutateAsync: placedMove } = placed;
-  const { mutateAsync: sayNotKept } = notKept;
   const { mutateAsync: inScope } = check;
   const queryKey = projectIssuesQueryKey(project, labels);
   /** Reads the lists again once a move is answered: the unfiltered list too after a labelled
@@ -381,19 +353,40 @@ export function useBoardMoves(
     },
     [queryClient, queryKey]
   );
+  /** What a move is told as its question closes while the drop's chosen change is out
+   *  (`OnGivenUp`), in that close's own task - Close, Escape, the backdrop, the board going away,
+   *  the page's own unload: the mark of the place the drop gives up (`markGivenUpPlace`), kept
+   *  before the page can go. It waits behind the change on the card's line, and says the place
+   *  was not kept once the change (`change`, the key it was pressed under) has landed, nothing
+   *  where it did not: on the board while it is drawn, on its line, else in the shell's Pending
+   *  changes, with Discard and no Retry. Nothing of it is made, and nothing said, where another
+   *  person than the one who pressed the move (`login`) is signed in. */
+  const markGivenUp = useCallback(
+    (key: string, login: string | undefined): OnGivenUp =>
+      (change, landing) => {
+        if (signedInLogin(queryClient) !== login) return;
+        const landed = landing.then((end) => end.kind === "landed");
+        void markGivenUpPlace(queryClient, { change, key }, landed, () => mounted.current).catch(
+          (cause: unknown) => {
+            if (cause instanceof PlaceNotKept && signedInLogin(queryClient) === login) {
+              setError(cause.message);
+            }
+          }
+        );
+      },
+    [mounted, queryClient]
+  );
   /** Where the question of a move closed while its chosen change was out (`writing`): the change
-   *  goes on, and the drop's place is given up. Once the change lands (`landing`), whose landing
-   *  starts the lists' read again (`landStatusChange`), the card is drawn where Dispatch holds it,
-   *  and no place is written: one write says the place was not kept (`notKept`), refused before
-   *  anything goes out, which the board says while it is drawn and the shell's Pending changes
-   *  once it has gone, with Discard and no Retry, so the reader can move the card again. The
-   *  landing only starts that read: the read that draws the card in its new column tells
-   *  `onPlaced` just before the board draws it (`tellOnceDrawn`), so the focus follows the card,
-   *  and a keyboard move says where it now stands, as after a landing with the question open. A
-   *  change that did not land is said in its own words. Nothing of the drop is drawn before that
-   *  landing: the card stands where Dispatch holds it. Nothing at all is said or written where
-   *  another person than the one who pressed the move (`login`) is signed in by then. Not awaited:
-   *  the move ended as its question closed. */
+   *  goes on, and the drop's place is given up, which its mark says (`markGivenUp`). Once the
+   *  change lands (`landing`), whose landing starts the lists' read again (`landStatusChange`),
+   *  the card is drawn where Dispatch holds it, and no place is written. The landing only starts
+   *  that read: the read that draws the card in its new column tells `onPlaced` just before the
+   *  board draws it (`tellOnceDrawn`), so the focus follows the card, and a keyboard move says
+   *  where it now stands, as after a landing with the question open. A change that did not land
+   *  is said in its own words. Nothing of the drop is drawn before that landing: the card stands
+   *  where Dispatch holds it. Nothing at all is said where another person than the one who
+   *  pressed the move (`login`) is signed in by then. Not awaited: the move ended as its question
+   *  closed. */
   const givePlaceUp = useCallback(
     (
       key: string,
@@ -401,25 +394,17 @@ export function useBoardMoves(
       login: string | undefined,
       onPlaced?: OnPlaced
     ) => {
-      void landing.then(async (landed) => {
+      void landing.then((landed) => {
         if (signedInLogin(queryClient) !== login) return;
-        if (landed.kind === "refused") {
-          setError(landed.reason);
-          return;
-        }
-        if (onPlaced !== undefined) tellOnceDrawn(key, login, onPlaced);
-        try {
-          await sayNotKept({ key });
-        } catch (cause) {
-          setError(moveFailure(cause, key));
-        }
+        if (landed.kind === "refused") setError(landed.reason);
+        else if (onPlaced !== undefined) tellOnceDrawn(key, login, onPlaced);
       });
     },
-    [queryClient, sayNotKept, tellOnceDrawn]
+    [queryClient, tellOnceDrawn]
   );
   /** The question for a move Dispatch refused under the rule, and the card's place once a
    *  choice landed, or the place given up where the question closed while that choice was out
-   *  (`givePlaceUp`). */
+   *  (`markGivenUp`, `givePlaceUp`). */
   const asked = useCallback(
     async (
       key: string,
@@ -429,11 +414,11 @@ export function useBoardMoves(
       conflict: ApiError,
       onPlaced?: OnPlaced
     ) => {
-      const end = await ask({ key, status }, conflict);
+      const end = await ask({ key, status }, conflict, markGivenUp(key, login));
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
       if (end.kind === "writing") givePlaceUp(key, end.landing, login, onPlaced);
     },
-    [ask, givePlaceUp, placeAfterChange]
+    [ask, givePlaceUp, markGivenUp, placeAfterChange]
   );
   /** A move of the status of a card with a parent or an open child, inside the board's scope. */
   const checked = useCallback(
@@ -446,6 +431,7 @@ export function useBoardMoves(
     ) => {
       const end = await move({
         key,
+        onGivenUp: markGivenUp(key, login),
         patch: async () => {
           // The dry run answered after another person signed in: nothing of the move is drawn
           // or written under their login, as its PATCH would refuse too (`PressedByAnother`).
@@ -463,7 +449,7 @@ export function useBoardMoves(
       if (end.kind === "changed") await placeAfterChange(key, plan, end.answer, login, onPlaced);
       if (end.kind === "writing") givePlaceUp(key, end.landing, login, onPlaced);
     },
-    [asked, givePlaceUp, move, place, placeAfterChange, placedBy, queryClient, refetch]
+    [asked, givePlaceUp, markGivenUp, move, place, placeAfterChange, placedBy, queryClient, refetch]
   );
   /** Commits a move `plan` makes of the list: through the question where the rule could refuse
    *  it, else optimistic write, PATCH, rollback-and-refetch on failure, refetch on success - the

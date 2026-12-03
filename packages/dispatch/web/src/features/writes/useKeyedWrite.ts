@@ -174,6 +174,10 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
    *  it a second time (`endedStopped`, `stoppedWriteNote`); `undefined` while the newest press did
    *  not end stopped. */
   readonly method: WriteMethod | undefined;
+  /** The key of the press the hook made last (`mutate`, `mutateAsync`, `again`), read in the
+   *  task that made it: what the write store knows that press by (`Write.pressedKey`), for a
+   *  surface that names it to a write of its own. `undefined` before the hook has made one. */
+  readonly newestKey: () => string | undefined;
 };
 
 /** Whether the newest press of `write` ended with the reader's stop: its `error` is then that
@@ -519,6 +523,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   const retry = useCallback(() => {
     if (newest !== undefined && !again(newest)) mutate(newest.variables);
   }, [again, mutate, newest]);
+  const newestKey = useCallback(() => newestMade.current?.key, []);
   // A held press the shell's Retry lands (the hook's doc says what follows): it is let go, and
   // where it is the press the hook made last, its error is cleared. That is read from the press as
   // it was made (`newestMade`) and not as React last drew it, so a press made just before the
@@ -545,6 +550,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     method: newestMethod,
     mutate,
     mutateAsync,
+    newestKey,
     retry,
     stopped,
     unanswered,

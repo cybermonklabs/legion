@@ -52,7 +52,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { issueStatuses } from "./board-model";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
-import { boardPlaceWrite, placeNotKeptMessage, refusePlace } from "./board-place";
+import { markGivenUpPlace, placeNotKeptMessage } from "./board-place";
 import { IssueBoard } from "./IssueBoard";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -3131,20 +3131,14 @@ test("board: writing - a place given up once the board has gone is said in the s
 // A place the board gave up is kept as a refusal of the page's own (`keptRefusal`), so the page a
 // reload brings up says the board's words for it in Pending changes, with Discard and no Retry -
 // not the words of a write that could not reach Dispatch, which nothing of this one tried to.
+// Here the place's mark is refused before the reload: its change had landed, and the board had
+// gone.
 test("board: writing - a place the board gave up, taken up after a reload, still says the board's words in Pending changes", async () => {
   const before = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   before.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   act(() => {
-    void writesOf(before)
-      .run({
-        detail: { key: "CORE-1" },
-        kind: boardPlaceWrite,
-        label: "CORE-1 moved on the board",
-        method: "PATCH",
-        presentation: "indicator",
-        write: () => refusePlace({ key: "CORE-1" }),
-      })
-      .catch(() => undefined);
+    const place = { change: "the-landed-change", key: "CORE-1" };
+    void markGivenUpPlace(before, place, Promise.resolve(true), () => false).catch(() => undefined);
   });
   await waitFor(() => expect(writesOf(before).rows()[0]?.status).toBe("refused"));
   // The reader reloads: the page's own store takes up what the tab kept.

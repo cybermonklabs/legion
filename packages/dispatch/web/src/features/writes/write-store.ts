@@ -153,10 +153,15 @@ export interface WriteKind<D, K = D> {
   readonly keep?: (detail: D) => K;
   /** The record a kept one names; left out, the kept one itself. */
   readonly restore?: (kept: K) => D;
-  /** One attempt of a write of this kind a reload took up, from its record and the request it
-   *  last went out as; left out, that request verbatim. `undefined` has nothing to make, and the
-   *  write is let go. */
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  /** One attempt of a write of this kind a reload took up, from its record, the request it last
+   *  went out as, and the client the store lives with, whose store (`writesOf`) a kind's attempt
+   *  can read at its turn; left out, that request verbatim. `undefined` has nothing to make, and
+   *  the write is let go. */
+  readonly resume?: (
+    detail: D,
+    request: WriteRequest | null,
+    client: QueryClient
+  ) => Attempt<unknown> | undefined;
   /** The write to make in place of one of this kind Dispatch refused `refusal`, from its record
    *  (`detail`): its record and the request it makes, the same change put the way a build of
    *  Dispatch that cannot read the refused request takes it. The store asks before it reads the
@@ -1125,7 +1130,7 @@ export class Writes {
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request, this.#client);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     const out = kept.state.status !== "refused";
     const onItsOwn = out && resumesOnItsOwn(kept.pressedAt, now);
