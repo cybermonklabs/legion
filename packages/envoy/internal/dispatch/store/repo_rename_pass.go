@@ -505,11 +505,23 @@ func collisions(r repoRename, table string, keys ...string) repoRenameStep {
 
 // collisionsIn is collisions for a table whose repository column is repository rather than repo.
 func collisionsIn(r repoRename, table, repository string, keys ...string) repoRenameStep {
+	return collisionsOn(r, table, repository, keys, nil)
+}
+
+// collisionsOn is collisionsIn that also compares nullable key columns, as a UNIQUE NULLS NOT
+// DISTINCT constraint does.
+func collisionsOn(r repoRename, table, repository string, keys, nullableKeys []string) repoRenameStep {
 	same := ""
 	key := `'` + repository + `', d.` + repository
-	for _, column := range keys {
-		same += ` and t.` + column + ` = d.` + column
+	addColumn := func(column, comparison string) {
+		same += ` and t.` + column + comparison + `d.` + column
 		key += `, '` + column + `', d.` + column
+	}
+	for _, column := range keys {
+		addColumn(column, ` = `)
+	}
+	for _, column := range nullableKeys {
+		addColumn(column, ` is not distinct from `)
 	}
 	return repoRenameStep{
 		table:   table,
@@ -668,6 +680,15 @@ var repoRenameLines = []repoRenameLine{
 				collisions(r, "pull_request_heads", "number"),
 				nameWrite(r, "pull_request_heads", "repo"),
 				urlWrite(r, "pull_request_heads", "url"),
+			}
+		},
+	},
+	{
+		fields: "pull_request_closes.repo",
+		steps: func(r repoRename) []repoRenameStep {
+			return []repoRenameStep{
+				collisionsOn(r, "pull_request_closes", "repo", []string{"number", "issue_key", "rule"}, []string{"entry_event", "idle_since"}),
+				nameWrite(r, "pull_request_closes", "repo"),
 			}
 		},
 	},

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // branchRefusalsVersion is the version of the migration this file tests, so the test can name the
@@ -21,21 +23,29 @@ const branchRefusalsRelease = "the release that ends a branch row GitHub refuses
 // it: one transaction, here on a connection of its own. The store holds, for two projects, a
 // refusal of each issue's branch row and a branch-refused notice in each of the outbox's two notice
 // kinds, and beside them rows the release before reads: a notice and a controller notice of other
-// kinds, and a branch row. The way back deletes the two branch-refused notices, which the release
-// before does not decode, keeps every other row of the outbox and every issue, drops the table and
-// deletes the migration's version row. The only migration above it, 20261203030000_merged_into_issue_base,
-// is rolled back first, so the store for the release before holds every migration except those two.
-// The rollback file says each statement runs again with no error, so the branch refusals' block
-// runs a second time and must leave the store as the first run left it. The roll forward then
-// applies both migrations again: the table comes back, empty, and the schema matches the original.
+// kinds, and a branch row. The store is migrated through the outbox kinds' 20261203030347 and no
+// migration above it, whose own way back would run before theirs. Two migrations stand above this
+// one, 20261203030000_merged_into_issue_base and the outbox kinds, so their ways back run first,
+// the outbox kinds' and then 20261203030000's, since the ways back of a rollback run newest first.
+// This way back then deletes the two branch-refused notices, which the release before does not
+// decode, keeps every other row of the outbox and every issue, drops the table and deletes the
+// migration's version row. The store is then the store the release before migrated, every
+// migration below this one, which is the store that release boots on, but for the order of the
+// outbox's kind check, which the outbox kinds' way back writes from the rows of outbox_kinds in
+// the order of their names (withoutTheKindCheck): that check must admit the kinds the release
+// before's check admits. The rollback file says each statement runs again with no error, so the
+// branch refusals' block runs a second time and must leave the store as the first run left it.
+// The roll forward then applies this migration, 20261203030000 and the outbox kinds' again, and no
+// migration above them, which the store never held: the table comes back, empty, and the schema
+// is the one this release migrated.
 //
 // The negative controls are the block without `if exists` on its drop, whose second run fails on
 // the table the first run dropped, and the block without its delete, after which the outbox still
 // holds the two branch-refused notices.
 func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, migrations.OutboxKinds)
 	queue := func(kind, issue, payload string) string {
 		return fmt.Sprintf(`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('%s', '%s', '%s', 0, now(), '')`, kind, issue, payload)
@@ -57,8 +67,10 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 	issuesBefore := rowsAsText(t, store, issues)
 	migrated := schemaShape(t, store)
 	released := emptyStore(t)
-	migrateAllBut(t, released, branchRefusalsVersion, mergedIntoIssueBaseVersion)
-	releasedShape := schemaShape(t, released)
+	migrateThrough(t, released, branchRefusalsVersion-1)
+	releasedShape := withoutTheKindCheck(schemaShape(t, released))
+	releasedKinds := admittedOutboxKinds(t, released)
+	slices.Sort(releasedKinds)
 
 	block := wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease)
 	lines := strings.Split(strings.TrimSpace(block), "\n")
@@ -66,6 +78,7 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 		t.Fatalf("the way back of %s is not one transaction:\n%s", branchRefusalsRelease, block)
 	}
 	conn := openWayBackConn(t, store)
+	runTheOutboxKindsWayBack(t, conn)
 	runTheMergedIntoIssueBaseWayBack(t, conn)
 	for run := 1; run <= 2; run++ {
 		if _, err := conn.run(t, block, ""); err != nil {
@@ -80,15 +93,18 @@ func TestTheWayBackOfBranchRefusals(t *testing.T) {
 		if got := rowsAsText(t, store, issues); !reflect.DeepEqual(got, issuesBefore) {
 			t.Fatalf("the issues after run %d of the way back = %v, want them as they were: %v", run, got, issuesBefore)
 		}
-		if got := schemaShape(t, store); !reflect.DeepEqual(got, releasedShape) {
+		if got := withoutTheKindCheck(schemaShape(t, store)); !reflect.DeepEqual(got, releasedShape) {
 			extra, missing := shapeDiff(got, releasedShape)
 			t.Fatalf("the store after run %d of the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", run, extra, missing)
 		}
+		admitted := admittedOutboxKinds(t, store)
+		slices.Sort(admitted)
+		if !slices.Equal(admitted, releasedKinds) {
+			t.Fatalf("the outbox's kind check after run %d of the way back admits %v, want the kinds of the release before's: %v", run, admitted, releasedKinds)
+		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	migrateThrough(t, store, migrations.OutboxKinds)
 	if got := rowsAsText(t, store, `select count(*)::text from branch_refusals`); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the refusals after the roll forward = %v, want none: the way back dropped every one", got)
 	}
