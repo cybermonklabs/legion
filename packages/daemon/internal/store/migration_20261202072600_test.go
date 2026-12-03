@@ -171,9 +171,10 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version below this one, so without the three above it,
-// 20261202072700_pull_requests_by_task, 20261202105859_task_numbers and
-// 20261202160500_branch_refusals, which the store here, migrated through this version, never
+// database migrated through every version below this one, so without the four above it,
+// 20261202072700_pull_requests_by_task, 20261202105859_task_numbers,
+// 20261202160500_branch_refusals and 20261203030000_merged_into_issue_base, which the store here,
+// migrated through this version, never
 // applied (schemaShape), so the kind check it writes again is the list of
 // 20261201223438_merged_new_work. On a database at this version that holds a queued
 // task_branch row and an issue_branch row, a task with its branch and the needs whose join
