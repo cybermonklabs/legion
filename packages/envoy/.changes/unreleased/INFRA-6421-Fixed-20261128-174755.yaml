@@ -9,7 +9,11 @@ body: |-
   Before, it refused the token (`401 ACCOUNT_TOKEN_INVALID`, `401 POD_TOKEN_INVALID`,
   `401 TOKEN_INVALID`, `403 POD_IDENTITY_MISMATCH`, `400 invalid_request`, `403 not_operator` or
   "Sign-in refused"), and its clients dropped a credential that may have been sound. A token login
-  answered so spends no address request. The sign-in's code flow, the broker's and Dispatch's,
+  answered so spends no address request. On the three routes that check the caller's own token
+  and have a bound (`GET /v1/pending`, `POST /v1/grants/{id}/revoke-by-approver` and
+  `POST /v1/oauth/revoke`), the check stops waiting for the key set about 2 seconds before the
+  bound, and never earlier than halfway to it, so a key set that does not answer is that `503`
+  within the bound, not a `401` at it. The sign-in's code flow, the broker's and Dispatch's,
   reads the ID token's keys through the same key-set cache as every other check, so Dispatch's
   `/auth/callback` answers such a failure `503 SIGNIN_UNAVAILABLE`, not `502`. That check of the
   sign-in's ID token now takes `RS256` and `ES256` alone, where it took the algorithms the
