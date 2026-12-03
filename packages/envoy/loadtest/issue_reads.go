@@ -510,11 +510,11 @@ func runIssueReads(args []string) error {
 		rec.Cohort = append(rec.Cohort, cr)
 	}
 	slices.SortFunc(rec.Statuses, func(a, b variantStatus) int { return strings.Compare(a.Name, b.Name) })
-	if err := writeJSONOut(filepath.Join(*out, "issue-reads-driver.json"), rec, 0o644); err != nil {
+	if err := writeJSONOut(filepath.Join(*out, "issue-reads-driver.json"), rec, false); err != nil {
 		return err
 	}
 	meta := map[string]string{"window_start": rec.WindowStart, "window_end": rec.WindowEnd}
-	if err := writeJSONOut(filepath.Join(*out, "meta.json"), meta, 0o644); err != nil {
+	if err := writeJSONOut(filepath.Join(*out, "meta.json"), meta, false); err != nil {
 		return err
 	}
 	if ctx.Err() != nil {

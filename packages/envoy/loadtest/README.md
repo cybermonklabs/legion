@@ -3157,7 +3157,7 @@ that holds the capture's commands.
 | `issue_reads.go` | `loadgen issue-reads`, the driver |
 | `issue-reads-workload.json` | The workload file the driver sends. Until the census and the day's rates are read it holds every variant at its rate from the capture's route totals over a small placeholder population, and its `baseline.source` says `pending` |
 | `testdata/issue-reads/rates-lines.log`, `access-production.log` | Production's lines of each document target kind, and of each route of R1 by status, redacted by `issue-reads-redact` |
-| `testdata/issue-reads/census-sample.json` | A synthetic census of the placeholders the reads of R1 in `rates-lines.log` name, and of the v2 issue read's issue in `access-production.log`, in the census's line form (one JSON object a line) |
+| `testdata/issue-reads/census-sample.jsonl` | A synthetic census of the placeholders the reads of R1 in `rates-lines.log` name, and of the v2 issue read's issue in `access-production.log`, in the census's line form (one JSON object a line) |
 | `testdata/issue-reads/.gitignore` | Keeps the `*.log` fixtures, which the repository's root `.gitignore` leaves out |
 | `testdata/issue-reads/census.sql`, `census.sh` | The census, which an operator with the database's read-only login runs; its keys, references and ids are its parameters, so it names none |
 
@@ -3185,16 +3185,16 @@ a variant of its own (`<variant>-miss`), sent at its line's weight and expected 
 
 ```bash
 # A committed fixture from production's lines; -map keeps one placeholder a name across fixtures.
-loadgen issue-reads-redact -in <lines> -out loadtest/testdata/issue-reads/<fixture>.log \
+packages/envoy/loadtest/stack.sh loadgen issue-reads-redact -in <lines> -out loadtest/testdata/issue-reads/<fixture>.log \
   -census <census.jsonl> -map <map.json> -header '<what the fixture is, and where its capture is>'
 # The rates, the placeholder map and the workload, from the capture's three reads of the day
 # (<timestamp>\t<window>\t<line>): a sampled line under 1 s and not 5xx weighs 180 (one 5 s window
 # in each 15 minutes), a line of the exact scans of lines of 1 s or more and of 5xx lines weighs 1.
-loadgen issue-reads-rates -sample sample.log.gz -slow slow.log.gz -5xx 5xx.log.gz \
+packages/envoy/loadtest/stack.sh loadgen issue-reads-rates -sample sample.log.gz -slow slow.log.gz -5xx 5xx.log.gz \
   -census census.jsonl -ranking ranking.json -named <issue,...> -source <rates document> \
   -map-out map.json -rates-out rates.json -workload-out loadtest/issue-reads-workload.json
 # The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json).
-loadgen issue-reads -workload loadtest/issue-reads-workload.json -targets targets.json \
+packages/envoy/loadtest/stack.sh loadgen issue-reads -workload loadtest/issue-reads-workload.json -targets targets.json \
   -forms forms.json -duration 30m -out <step dir> [-rng-seed N] [-max-in-flight N]
 ```
 
@@ -3216,7 +3216,7 @@ statuses) and `meta.json` (`window_start`, `window_end`) into the step directory
 `TestTheFixturesHoldNoProductionIdentity` holds the redaction and every committed file under
 `testdata/issue-reads/`: no `@`, no key that is no placeholder, no uuid but the placeholder uuids,
 and no field outside its placeholders. `TestTheRatesReachEachSeededTarget` builds the rates of
-`rates-lines.log` over `census-sample.json`. `TestTheDriverSpreadsEachVariantByItsWeights` holds
+`rates-lines.log` over `census-sample.jsonl`. `TestTheDriverSpreadsEachVariantByItsWeights` holds
 the driver's draw to the weights. In `internal/dispatch/api`, which holds the route table,
 `TestTheIssueReadsWorkloadNamesEveryRouteOfR1` holds the workload to the inventory of R1's routes,
 and `TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's forms to its

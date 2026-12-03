@@ -12,7 +12,7 @@ import (
 // one JSON object per line, each naming its part: an issue's counts (part issue), what a document
 // reference or an artifact id resolves to (part artifact), a page of a project's or a session's
 // members (parts project and session), the bytes to seed, and the largest issue of each of R1's
-// dimensions (part largest_total). testdata/issue-reads/census-sample.json is a census of
+// dimensions (part largest_total). testdata/issue-reads/census-sample.jsonl is a census of
 // placeholders in the same form. The run reads only what it needs of each line: whether each
 // target exists, and what each artifact is (its id, kind, slug, filename and owner).
 

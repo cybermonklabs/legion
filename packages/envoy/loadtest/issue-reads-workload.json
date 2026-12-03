@@ -5,10 +5,7 @@
     "source": "pending: written from the census by loadgen issue-reads-rates"
   },
   "factor": 10,
-  "cohort": [
-    "PRJA-1",
-    "PRJB-1"
-  ],
+  "cohort": ["PRJA-1", "PRJB-1"],
   "variants": [
     {
       "name": "v1-issue-read",
@@ -17,10 +14,7 @@
       "path": "/api/v1/issues/{key}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
+      "forms": ["", "as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-issue-read",
@@ -312,10 +306,7 @@
       "path": "/api/v1/issues/{key}/artifacts",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
+      "forms": ["", "as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-issue-artifacts",
@@ -346,13 +337,8 @@
       "path": "/api/v1/projects/{project}/artifacts",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
-      "narrowing_filters": [
-        "unlinked"
-      ],
+      "forms": ["", "as_of={cut}"],
+      "narrowing_filters": ["unlinked"],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-project-artifacts",
       "rate_per_second": 0.13055555555555556,
@@ -421,9 +407,7 @@
         "include=blocks\u0026limit=20",
         "include=text,blocks\u0026limit=20"
       ],
-      "narrowing_filters": [
-        "slug"
-      ],
+      "narrowing_filters": ["slug"],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v2-issue-artifacts",
       "rate_per_second": 0.10416666666666667,
@@ -461,10 +445,7 @@
         "include=blocks\u0026limit=20",
         "include=text,blocks\u0026limit=20"
       ],
-      "narrowing_filters": [
-        "issue",
-        "slug"
-      ],
+      "narrowing_filters": ["issue", "slug"],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v2-project-artifacts",
       "rate_per_second": 0.041666666666666664,
@@ -494,14 +475,8 @@
       "path": "/api/v2/agents/{session}/artifacts",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "limit=200",
-        "limit=200\u0026offset=200"
-      ],
-      "narrowing_filters": [
-        "slug"
-      ],
+      "forms": ["", "limit=200", "limit=200\u0026offset=200"],
+      "narrowing_filters": ["slug"],
       "credential": "person",
       "user_agent": "loadgen-issue-reads/v2-session-artifacts",
       "rate_per_second": 0,
@@ -531,10 +506,7 @@
       "path": "/api/v1/issues/{key}/artifacts/{doc}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
+      "forms": ["", "as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-issue-artifact",
@@ -587,10 +559,7 @@
       "path": "/api/v1/projects/{project}/artifacts/{doc}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
+      "forms": ["", "as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-project-artifact",
@@ -634,10 +603,7 @@
       "path": "/api/v1/agents/{session}/artifacts/{doc}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
+      "forms": ["", "as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-session-artifact",
@@ -698,10 +664,7 @@
       "path": "/api/v1/issues/{key}/artifacts/{doc}/text",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "blocks=true"
-      ],
+      "forms": ["", "blocks=true"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-issue-artifact-text",
@@ -745,10 +708,7 @@
       "path": "/api/v1/projects/{project}/artifacts/{doc}/text",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "blocks=true"
-      ],
+      "forms": ["", "blocks=true"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-project-artifact-text",
@@ -792,11 +752,7 @@
       "path": "/api/v1/issues/{key}/artifacts/{doc}/versions/{number}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "blocks=true",
-        "download=true"
-      ],
+      "forms": ["", "blocks=true", "download=true"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-issue-artifact-version",
@@ -853,11 +809,7 @@
       "path": "/api/v1/projects/{project}/artifacts/{doc}/versions/{number}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "blocks=true",
-        "download=true"
-      ],
+      "forms": ["", "blocks=true", "download=true"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-project-artifact-version",
@@ -904,11 +856,7 @@
       "path": "/api/v1/agents/{session}/artifacts/{doc}/versions/{number}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "blocks=true",
-        "download=true"
-      ],
+      "forms": ["", "blocks=true", "download=true"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-session-artifact-version",
@@ -955,10 +903,7 @@
       "path": "/api/v1/artifacts/{id}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "as_of={cut}"
-      ],
+      "forms": ["", "as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-artifact",
@@ -999,12 +944,7 @@
       "path": "/api/v1/artifacts/{id}/text",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "blocks=true",
-        "as_of={cut}",
-        "blocks=true\u0026as_of={cut}"
-      ],
+      "forms": ["", "blocks=true", "as_of={cut}", "blocks=true\u0026as_of={cut}"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v1-artifact-text",
@@ -1085,12 +1025,7 @@
       "path": "/api/v2/artifacts/{id}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "include=text",
-        "include=blocks",
-        "include=text,blocks"
-      ],
+      "forms": ["", "include=text", "include=blocks", "include=text,blocks"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v2-artifact",
@@ -1131,12 +1066,7 @@
       "path": "/api/v2/artifacts/{id}/versions",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "limit=200",
-        "limit=200\u0026offset=200",
-        "sort=number"
-      ],
+      "forms": ["", "limit=200", "limit=200\u0026offset=200", "sort=number"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v2-artifact-versions",
@@ -1165,11 +1095,7 @@
       "path": "/api/v2/artifacts/{id}/versions/{number}",
       "query": "",
       "hidden_query": true,
-      "forms": [
-        "",
-        "include=blocks",
-        "download=true"
-      ],
+      "forms": ["", "include=blocks", "download=true"],
       "narrowing_filters": [],
       "credential": "agent",
       "user_agent": "loadgen-issue-reads/v2-artifact-version",

@@ -821,13 +821,18 @@ func (b *ratesBuild) addCaptureFile(file, source string) (lines int, err error) 
 	return lines, sc.Err()
 }
 
-// writeJSONOut writes v to path as indented JSON.
-func writeJSONOut(path string, v any, mode os.FileMode) error {
+// writeJSONOut writes v to path as indented JSON, readable by its owner alone where private (the
+// placeholder map, which names production's keys) and by everyone otherwise.
+func writeJSONOut(path string, v any, private bool) error {
 	out, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(out, '\n'), mode)
+	out = append(out, '\n')
+	if private {
+		return os.WriteFile(path, out, 0o600)
+	}
+	return os.WriteFile(path, out, 0o644)
 }
 
 // runIssueReadsRates is loadgen issue-reads-rates: the rates of P3, the population of P4 and the
@@ -901,17 +906,17 @@ func runIssueReadsRates(args []string) error {
 		fmt.Printf("%s: %d lines (%s)\n", f.file, n, f.source)
 	}
 	w, rates, err := b.finish(*factor, dayFrom, dayTo, in)
-	if werr := writeJSONOut(*ratesOut, rates, 0o644); werr != nil {
+	if werr := writeJSONOut(*ratesOut, rates, false); werr != nil {
 		return werr
 	}
-	if werr := writeJSONOut(*mapOut, ph, 0o600); werr != nil {
+	if werr := writeJSONOut(*mapOut, ph, true); werr != nil {
 		return werr
 	}
 	if err != nil {
 		return err
 	}
 	w.Baseline.Source = *source
-	if err := writeJSONOut(*workloadOut, w, 0o644); err != nil {
+	if err := writeJSONOut(*workloadOut, w, false); err != nil {
 		return err
 	}
 	for _, v := range w.Variants {

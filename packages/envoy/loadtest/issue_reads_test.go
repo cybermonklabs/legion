@@ -387,7 +387,7 @@ func buildRates(t *testing.T, census *issueCensus, lines []accessLine) (*placeho
 // document it holds filename lines of, no filename line of an issue's document and no session
 // line of a filename, so those rows read a fixture line at another path of its route (withPath).
 func TestTheRatesReachEachSeededTarget(t *testing.T) {
-	census, err := readIssueCensus(filepath.Join(issueReadsFixtures, "census-sample.json"))
+	census, err := readIssueCensus(filepath.Join(issueReadsFixtures, "census-sample.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
