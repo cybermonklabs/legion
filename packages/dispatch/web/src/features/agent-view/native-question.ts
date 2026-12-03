@@ -1,6 +1,5 @@
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 
-const HIDDEN = "[hidden], [aria-hidden='true' i], [style]";
 const NON_ANSWER_INPUTS: Record<string, true> = {
   button: true,
   file: true,
@@ -78,7 +77,10 @@ const TAG_KIND: Readonly<Record<string, "block" | "inline">> = {
   var: "inline",
 };
 
-/** Read the visible words of the native form, not the form's values or its controls. */
+/**
+ * Read the native form's words, not its values or controls.
+ * The terminal parser does not use style, hidden or aria-hidden attributes to decide what to draw.
+ */
 export function readNativeQuestion(argsText: string): string | undefined {
   if (argsText.length > AGENT_STREAM_LIMITS.toolChars) return undefined;
   let args: unknown;
@@ -95,15 +97,7 @@ export function readNativeQuestion(argsText: string): string | undefined {
   const template = document.createElement("template");
   template.innerHTML = html;
   const form = template.content.querySelector("form");
-  if (form !== null) {
-    // A control's name can shadow a method on the form itself.
-    if (
-      !(form instanceof HTMLFormElement) ||
-      Element.prototype.closest.call(form, HIDDEN) !== null
-    ) {
-      return undefined;
-    }
-  }
+  if (form !== null && !(form instanceof HTMLFormElement)) return undefined;
 
   const root = form ?? template.content;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
@@ -140,13 +134,7 @@ export function readNativeQuestion(argsText: string): string | undefined {
         text += node.data;
         continue;
       }
-      if (
-        !(node instanceof HTMLElement) ||
-        node instanceof HTMLFormElement ||
-        node.matches(HIDDEN)
-      ) {
-        continue;
-      }
+      if (!(node instanceof HTMLElement) || node instanceof HTMLFormElement) continue;
       if (insideLabel && node instanceof HTMLImageElement) {
         text += node.alt;
         continue;

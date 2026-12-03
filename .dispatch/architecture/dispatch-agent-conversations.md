@@ -10,7 +10,9 @@ The reference joins that session's draft without replacing any text or sending t
 Closing the chooser without a selection leaves the draft unchanged.
 
 The live view waits for the assistant message to finish streaming before it reads an Oh My Pi `ask` form.
-If the call has no result, a readable form appears outside the tool disclosure as question text, context and choice labels.
+If the call has no result, the live view shows question text, context and choice labels outside the tool disclosure.
+Like the terminal, the preview does not use `style`, `hidden` or `aria-hidden` attributes to decide which words to show.
+It shows plain text only: it does not render the form, apply its styles, create links, load media or show control values.
 Reply in the message box with Delivery mode set to **Send**.
 Send delivers a chat message to the same session and cancels the terminal form.
 It does not submit the form or approve a tool.

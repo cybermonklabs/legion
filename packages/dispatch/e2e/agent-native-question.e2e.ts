@@ -7,7 +7,7 @@ import { expect, test } from "./test";
 
 function questionFields(question: string): string {
   return `
-    <p>Both plans can roll back. Compare cost &amp; time.</p>
+    <p style="color: gray">Both plans can roll back. Compare cost &amp; time.</p>
     <fieldset><legend>${question}</legend>
       <label><input type="radio" name="plan" value="plan_a" aria-label="Ignored wrapping fallback">Canary &amp; monitor</label>
       <label><input type="radio" name="plan" value="plan_b"><img src="/native-preview.png" alt="Staged &lt;rollout&gt;"></label>
@@ -46,7 +46,7 @@ test("native questions appear before disclosure and take a chat reply @pr", asyn
     { ...designer, capabilities: [...(designer.capabilities ?? []), "steer"] },
   ]);
   const question = "Which release plan should we use?";
-  const html = questionFields(question);
+  const html = `<form style="max-width: 40em">${questionFields(question)}</form>`;
   const argsText = JSON.stringify({ html }, null, 2);
   const clipped = capAgentStreamText(
     JSON.stringify({ html: html + "x".repeat(AGENT_STREAM_LIMITS.toolChars) }, null, 2),
