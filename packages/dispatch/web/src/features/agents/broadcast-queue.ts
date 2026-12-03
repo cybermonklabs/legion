@@ -88,8 +88,10 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
   keepsMade,
   kept,
   name,
-}: Pick<WriteKind<D>, "keepsMade" | "kept" | "name">): WriteKind<D> {
+  recoverInIndicator,
+}: Pick<WriteKind<D>, "keepsMade" | "kept" | "name" | "recoverInIndicator">): WriteKind<D> {
   return defineWriteKind<D>({
+    draft: (write) => write.detail.input.body,
     keepsMade,
     kept,
     landed: (client, write, answer) =>
@@ -100,6 +102,7 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
           : ((answer as BroadcastCreated).recipients ?? []).map((recipient) => recipient.session_id)
       ),
     name,
+    recoverInIndicator,
     resume:
       ({ input }, wire) =>
       (bounds) =>

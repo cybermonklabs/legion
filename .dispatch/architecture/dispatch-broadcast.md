@@ -8,6 +8,8 @@ People can send one message to several sessions from the Agents page or the Inbo
 The two surfaces share `features/agents/BroadcastComposer.tsx`, which the Inbox's compose dialog draws for two or more recipients.
 Without an issue, it sends `POST /api/v1/broadcasts`, which needs the `person` scope.
 With an issue picked in the Inbox, it posts one comment with mentions instead; that write makes no broadcast.
+Both modes allow references in the message box.
+In a broadcast, those references do not add recipients.
 `POST /api/v2/broadcasts` takes the same send, with the same scope, from the first `legion-envoy` release that carries pull request #4274.
 `POST /api/v1/broadcasts` is deprecated from that release and answers the same until a deployment ends `/api/v1`.
 A broadcast groups Dispatch's targeted messages: one `broadcasts` row and one issue-less message per recipient carrying its `broadcast_id`, written in one transaction.

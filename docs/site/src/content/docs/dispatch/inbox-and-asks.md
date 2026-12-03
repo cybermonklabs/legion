@@ -332,23 +332,24 @@ them as you type. Under the list, each recipient shows its state before you send
   read of the list failed.
 - **Not listed**: the live list does not hold the session. It may be stopped, and then the Envoy
   listener knows it and the message is stored for it. Or the listener may not know it at all,
-  and then a broadcast leaves it out. With an issue picked, the comment's delivery to that
-  session fails instead. Only the server can tell the two apart, so the dialog says what
-  happened once you send.
+  and then a broadcast leaves it out. A direct message or a comment can instead report a failed
+  delivery. The receipt tells you whether that recipient's message was stored, failed or was left
+  out.
 
 The **Issue** picker is above the message box whether you pick one recipient or several. With
 an issue picked, **Send** posts one comment that mentions each recipient. You can read it in
 the issue's **Conversation**. For two or more recipients, each mention uses the **Delivery mode**
-you pick. An issue comment can reach at most 10 recipients. The dialog refuses more without
-sending anything.
+you pick. An issue comment can reach at most 10 distinct agents or roles, including ones you
+mention in the text. References in code do not count. The dialog refuses more without sending
+anything.
 
 With no issue picked, a message to one recipient goes to the session directly. A message to two
 or more is a broadcast to at most 100 sessions. Each session gets a copy and replies in its own
-thread, which appears as an **Agent message** row. Your message stays as you add or remove
-recipients, or pick or clear the issue. If you close the dialog with **Cancel**, `Escape` or a click
-outside it while it holds a message, it asks **Discard draft?** first, and **Keep** leaves the
-message as it was.
-While a message is on its way, the recipients cannot change.
+thread, which appears as an **Agent message** row. References in a broadcast's text do not add
+recipients. Your message stays as you add or remove recipients, or pick or clear the issue.
+If you close the dialog with **Cancel**, `Escape` or a click outside it while it holds a message,
+it asks **Discard draft?** first, and **Keep** leaves the message as it was.
+While a message is on its way, you cannot close the dialog or change recipients.
 
 **Send** stays where you pressed it while the message is on its way, and takes no second press.
 If the server refuses the message, **Send** comes back with the error. Once the server answers,
@@ -356,6 +357,9 @@ the dialog shows where the message went, for each recipient: sent, stored for la
 its error, or left out with its reason. It updates as each delivery settles. **Done** closes the
 dialog and puts the focus back where you were: the **New message** control, or the row you were
 on.
+
+If you reload while a message to several recipients is on its way and it fails, **Pending changes**
+shows the error and lets you copy your text or retry the send.
 
 ## Answering an ask
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -9,6 +9,7 @@ import { STOPPED_NOTE } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
+import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -27,7 +28,9 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
+import { writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 
@@ -334,6 +337,112 @@ test("an issue comment refuses an eleventh recipient without a write", async () 
   }
 });
 
+test.each([1, 2])(
+  "the issue comment cap counts distinct deliverable parties with %i selected",
+  async (count) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog();
+    const listIssues = mockIssueList();
+    const createComment = spyOn(api, "createComment").mockRejectedValue(
+      new ApiError(400, { code: "COMMENT_REFUSED", error: "The comment was refused" })
+    );
+    const createBroadcast = spyOn(api, "createBroadcast");
+    const boxName = count === 1 ? "Comment" : "Broadcast message";
+    const sendName = count === 1 ? "Send" : "Send to 2";
+    const otherMentions = Array.from(
+      { length: 11 - count },
+      (_, index) => `[@Extra ${index}](dispatch://agent/extra-${index})`
+    );
+    const plannerMention = `[@Planner](dispatch://agent/${planner.session_id})`;
+    const code = "```md\n[@In code](dispatch://agent/in-code)\n```";
+    try {
+      await pickRecipients(user, ["Planner", "Reviewer"].slice(0, count));
+      await pickIssue(user);
+      const field = screen.getByRole("textbox", { name: boxName });
+      await user.clear(field);
+      await write(user, boxName, `${code}\n\n${plannerMention}\n\n${otherMentions.join(" ")}`);
+
+      const send = screen.getByRole("button", { name: sendName });
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      expect(
+        screen.getByText("At most 10 recipients per issue comment; this one would reach 11.")
+      ).toBeVisible();
+      await user.click(send);
+      await user.click(field);
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(createComment).not.toHaveBeenCalled();
+      expect(createBroadcast).not.toHaveBeenCalled();
+
+      await user.clear(field);
+      const accepted = `${code}\n\n${plannerMention} ${plannerMention} ${otherMentions.slice(1).join(" ")}`;
+      await write(user, boxName, accepted);
+      expect(send).not.toHaveAttribute("aria-disabled");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      await screen.findByText(/The comment was refused/);
+      expect(createComment).toHaveBeenCalledTimes(1);
+      const posted = createComment.mock.calls[0]?.[1].body ?? "";
+      expect(posted).toContain(accepted);
+      expect(draftParties(posted).targets).toHaveLength(10);
+      expect(field).toHaveValue(accepted);
+      expect(createBroadcast).not.toHaveBeenCalled();
+    } finally {
+      listIssues.mockRestore();
+      createComment.mockRestore();
+      createBroadcast.mockRestore();
+      dialog.restore();
+    }
+  }
+);
+
+test.each([
+  ["one recipient with the prefilled mention removed", 1, "~~~", "aside"],
+  ["one recipient with the prefilled mention intact", 1, "```", "steer"],
+  ["two recipients", 2, "```", "btw"],
+] as const)(
+  "an issue send for %s keeps the leading code fence intact",
+  async (_description, count, fence, delivery) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog();
+    const listIssues = mockIssueList();
+    const createComment = spyOn(api, "createComment").mockImplementation(async (_key, input) => {
+      if (input.body === undefined) throw new Error("the comment has no body");
+      return comment(planner.session_id, input.body, "sent");
+    });
+    const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
+    try {
+      const selected = [planner, reviewer].slice(0, count);
+      await pickRecipients(
+        user,
+        selected.map((agent) => agent.title)
+      );
+      await pickIssue(user);
+      const boxName = count === 1 ? "Comment" : "Broadcast message";
+      if (delivery !== "steer") {
+        await user.clear(screen.getByRole("textbox", { name: boxName }));
+      }
+      const prose = `${fence}md\n[@Planner](dispatch://agent/planner-session) [@Other](dispatch://agent/code-only)\n${fence}\n\n- Status, please.`;
+      await write(user, boxName, delivery === "aside" ? `/aside ${prose}` : prose);
+      await user.click(screen.getByRole("button", { name: count === 1 ? "Send" : "Send to 2" }));
+
+      await screen.findByRole("region", { name: "Where your message went" });
+      expect(outcomeOf(planner.session_id)).toContain("Sent");
+      expect(createComment).toHaveBeenCalledTimes(1);
+      const [key, input] = createComment.mock.calls[0] ?? [];
+      expect(key).toBe("CORE-1");
+      expect(input?.delivery).toBe(delivery);
+      expect(input?.body?.endsWith(`\n\n${prose}`)).toBe(true);
+      expect(draftParties(input?.body ?? "").targets).toEqual(
+        selected.map((agent) => `session:${agent.session_id}`)
+      );
+    } finally {
+      listIssues.mockRestore();
+      createComment.mockRestore();
+      getComment.mockRestore();
+      dialog.restore();
+    }
+  }
+);
+
 test("an unlisted recipient's warning distinguishes issue comments from broadcasts", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
@@ -386,6 +495,53 @@ test("the draft and issue stay as recipients change, and clearing the issue keep
     expect(issuePicker()).toHaveTextContent("Issue: CORE-1");
     await pickIssue(user, "No issue");
     expect(single).toHaveValue(body);
+  } finally {
+    listIssues.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("an authored mention of the selected session survives the issue pick and composer remount", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  const listIssues = mockIssueList();
+  const body = "Please ask [@Planner](dispatch://agent/planner-session) for status.";
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", body);
+    await pickIssue(user);
+    expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(body);
+
+    await pickRecipients(user, ["Reviewer"]);
+    expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(body);
+    await user.click(screen.getByTitle("Remove Reviewer from this comment"));
+    const single = screen.getByRole("textbox", { name: "Comment" });
+    expect(single).toHaveValue(body);
+    await pickIssue(user, "No issue");
+    expect(single).toHaveValue(body);
+  } finally {
+    listIssues.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("a mention the reader retypes at the front is no longer the automatic address", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  const listIssues = mockIssueList();
+  const mention = "[@Planner](dispatch://agent/planner-session)";
+  const body = `${mention} Status, please.`;
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    const single = screen.getByRole("textbox", { name: "Comment" });
+    expect(single).toHaveValue(`${mention} `);
+    await user.clear(single);
+    await write(user, "Comment", body);
+    await pickIssue(user, "No issue");
+    expect(single).toHaveValue(body);
+    await pickRecipients(user, ["Reviewer"]);
+    expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(body);
   } finally {
     listIssues.mockRestore();
     dialog.restore();
@@ -464,17 +620,19 @@ test("the focus goes to Done once a broadcast's answer lands", async () => {
   }
 });
 
-test("Cancel, Escape and the backdrop keep the dialog open while sending to two", async () => {
+test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", async (count) => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<BroadcastCreated>();
+  const answer = Promise.withResolvers<never>();
   const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(answer.promise);
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(answer.promise);
   const dialog = renderDialog();
   try {
-    await pickRecipients(user, ["Planner", "Reviewer"]);
-    await write(user, "Broadcast message", "Status, please.");
+    await pickRecipients(user, ["Planner", "Reviewer"].slice(0, count));
+    const boxName = count === 1 ? "Comment" : "Broadcast message";
+    await write(user, boxName, "Status, please.");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByText("Discard draft?")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Send to 2" }));
+    await user.click(screen.getByRole("button", { name: count === 1 ? "Send" : "Send to 2" }));
     await screen.findByRole("button", { name: "Sending…" });
 
     const pane = screen.getByRole("dialog", { name: "New message" });
@@ -482,7 +640,7 @@ test("Cancel, Escape and the backdrop keep the dialog open while sending to two"
     const backdrop = pane.parentElement?.previousElementSibling;
     if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
 
-    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() => expect(cancel).toHaveAttribute("aria-disabled", "true"));
     expect(cancel).not.toBeDisabled();
     const expectKeptOpen = () => {
       expect(pane).toBeVisible();
@@ -498,11 +656,9 @@ test("Cancel, Escape and the backdrop keep the dialog open while sending to two"
     await user.click(backdrop);
     expectKeptOpen();
 
-    answer.reject(
-      new ApiError(400, { code: "BROADCAST_EMPTY", error: "No session can receive it" })
-    );
-    await screen.findByText(/No session can receive it/);
-    expect(cancel).not.toHaveAttribute("aria-disabled", "true");
+    answer.reject(new ApiError(400, { code: "SEND_REFUSED", error: "The request was refused" }));
+    await screen.findByText(/The request was refused/);
+    await waitFor(() => expect(cancel).not.toHaveAttribute("aria-disabled", "true"));
     await user.click(cancel);
     expect(within(pane).getByText("Discard draft?")).toBeVisible();
     await user.click(within(pane).getByRole("button", { name: "Discard" }));
@@ -510,8 +666,86 @@ test("Cancel, Escape and the backdrop keep the dialog open while sending to two"
   } finally {
     dialog.restore();
     createBroadcast.mockRestore();
+    createAgentMessage.mockRestore();
   }
 });
+
+test.each(["broadcast", "issue comment"] as const)(
+  "a resumed %s refusal offers the original text and a keyed retry without the dialog",
+  async (kind) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog();
+    const listIssues = mockIssueList();
+    const word = "Keep this original draft.";
+    const out = Promise.withResolvers<never>();
+    const sent =
+      kind === "broadcast"
+        ? broadcast(word, [planner.session_id, reviewer.session_id], () => [])
+        : comment(planner.session_id, word, "sent");
+    const send = spyOn(api, "send")
+      .mockImplementationOnce((request, bounds) => {
+        bounds.sent?.(request);
+        return out.promise;
+      })
+      .mockRejectedValueOnce(new ApiError(400, { code: "SEND_REFUSED", error: "Send refused" }))
+      .mockResolvedValueOnce(sent);
+    let reload: RenderResult | undefined;
+    try {
+      dialog.queryClient.setQueryData(["whoami"], {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
+      await pickRecipients(user, ["Planner", "Reviewer"]);
+      if (kind === "issue comment") await pickIssue(user);
+      await write(user, "Broadcast message", word);
+      await user.click(screen.getByRole("button", { name: "Send to 2" }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      const held = screen.getByRole("button", { name: "Sending…" });
+      await user.click(held);
+      await user.click(screen.getByRole("textbox", { name: "Broadcast message" }));
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(send).toHaveBeenCalledTimes(1);
+      const [request, bounds] = send.mock.calls[0] ?? [];
+      expect(request?.path).toBe(
+        kind === "broadcast" ? "/api/v1/broadcasts" : "/api/v1/issues/CORE-1/comments"
+      );
+      const [name] = keptWrites();
+      const kept = name === undefined ? null : window.sessionStorage.getItem(name);
+      if (name === undefined || kept === null) throw new Error("the tab did not keep the send");
+      dialog.restore();
+      resetWriteStorage();
+      window.sessionStorage.setItem(name, kept);
+
+      const client = new QueryClient();
+      reload = render(
+        <QueryClientProvider client={client}>
+          <PendingWritesIndicator />
+        </QueryClientProvider>
+      );
+      act(() => writesOf(client).resume("alice"));
+      const indicator = await screen.findByRole("region", { name: "Pending changes" });
+      await within(indicator).findByText(/Not saved:.*Send refused/);
+      expect(within(indicator).getByText(word)).toBeVisible();
+      expect(within(indicator).getByRole("button", { name: "Copy your text" })).toBeVisible();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(send.mock.calls[1]?.[0]?.body)).toBe(JSON.stringify(request?.body));
+      expect(send.mock.calls[1]?.[1]?.key).toBe(bounds?.key);
+
+      await user.click(within(indicator).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(indicator).not.toBeInTheDocument());
+      expect(send).toHaveBeenCalledTimes(3);
+      expect(send.mock.calls[2]?.[0]).toEqual(send.mock.calls[1]?.[0]);
+      expect(send.mock.calls[2]?.[1]?.key).not.toBe(bounds?.key);
+    } finally {
+      reload?.unmount();
+      if (reload === undefined) dialog.restore();
+      listIssues.mockRestore();
+      send.mockRestore();
+    }
+  }
+);
 
 // The outcomes are drawn from the answer first, and redrawn from the send's own read
 // once it answers a state the answer did not: a broadcast's from GET /api/v1/broadcasts/{id},

@@ -418,6 +418,9 @@ export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentD
   return { body: written, replacement };
 }
 
+/** The Inbox dialog has no mounted composer to own a multi-recipient comment after reload. */
+export const INBOX_COMPOSE_COMMENT_KEY = ["inbox-compose-comment"] as const;
+
 /**
  * A composer's send, one write of the store per press (`Writes`), kept across a reload with its
  * name, its request and its draft, and the request a stopped send went out as while its draft is
@@ -429,6 +432,7 @@ export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentD
  * deadline.
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
+  draft: (write) => write.detail.draft.draft.body,
   keep: ({ draft, mutationKey, request, stoppedSend }) => ({
     draft,
     mutationKey,
@@ -438,6 +442,8 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   kept: keptComposerSend,
   landed: (client, write) => refreshAfter(client, write.detail.request),
   name: "composer",
+  recoverInIndicator: ({ mutationKey }) =>
+    mutationKey.length === 1 && mutationKey[0] === INBOX_COMPOSE_COMMENT_KEY[0],
   restore: ({ draft, mutationKey, request, stoppedSend }) => ({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
     mutationKey,
@@ -633,7 +639,7 @@ export class HeldSends {
    *  address, or at the one the reader carried it to (`carry`), so only a request to that address
    *  is its Retry (`sameAddress`): one from a composer its host has moved to another - another
    *  row's or thread's address, a Reply on a message - is refused too, and the refusal stands. */
-  send(mutationKey: MutationKey, request: SentRequest): boolean {
+  send(mutationKey: MutationKey, request: SentRequest, visibleDraft = request.draft): boolean {
     const held = this.get(mutationKey);
     if (held !== undefined && (held.status !== "refused" || !sameAddress(held.request, request))) {
       return false;
@@ -643,7 +649,7 @@ export class HeldSends {
     this.#writes
       .run({
         detail: {
-          draft: { ask: request.ask, draft: request.draft },
+          draft: { ask: request.ask, draft: visibleDraft },
           mutationKey: sendName(mutationKey),
           request,
         },

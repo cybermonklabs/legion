@@ -21,7 +21,6 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import { seededDraft } from "../conversation/composer-draft";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
@@ -63,7 +62,7 @@ export function AgentMessageComposer({
   agent,
   heldSend,
   hold,
-  hostDraft,
+  hostDraft: keptDraft,
   hostIssue,
   listed,
   onCancelReply,
@@ -82,10 +81,7 @@ export function AgentMessageComposer({
    *  addressed, so the picker holds until it lands, from Send's own task on. The send's request is
    *  frozen at Send either way. */
   hold: Sending;
-  /** A host that keeps the message itself (`MentionComposer`'s `hostDraft`): the box starts from
-   *  `starting`, and every message it holds is reported to `onChange` as the person wrote it,
-   *  without the mention of this session an issue's channel writes in front of it. The Inbox's
-   *  compose dialog passes it, so the message stays when the person adds or removes a recipient. */
+  /** The Inbox dialog keeps the reader's draft when the recipient selection changes. */
   hostDraft?: HostDraft;
   /** The Inbox dialog keeps the picked issue when its recipients change. */
   hostIssue?: { key: string; onPick: (key: string) => void };
@@ -194,19 +190,6 @@ export function AgentMessageComposer({
   const composerOwner = useDirectChannel
     ? { kind: "session" as const, sessionId: agent.session_id }
     : { issueKey: replyIssueKey ?? issueKey, kind: "issue" as const };
-
-  // The host keeps the message the person wrote; the mention of this session is the issue
-  // channel's, which the box writes in front of it again at its next mount.
-  const keptDraft =
-    hostDraft === undefined
-      ? undefined
-      : {
-          onChange: (body: string) =>
-            hostDraft.onChange(
-              seededDraft([], body, { kind: "session", sessionId: agent.session_id })
-            ),
-          starting: hostDraft.starting,
-        };
 
   return (
     <div className={`mt-3 border-t pt-3 ${borderDefault}`} ref={box}>

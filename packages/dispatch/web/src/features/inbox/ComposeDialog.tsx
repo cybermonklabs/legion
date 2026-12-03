@@ -39,15 +39,20 @@ import {
   defineBroadcastKind,
   keptBroadcastInput,
 } from "../agents/broadcast-queue";
-import { seededDraft } from "../conversation/composer-draft";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
 import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
-import { composerSend } from "../conversation/held-sends";
-import { DiscardDraftPrompt } from "../conversation/MentionComposer";
-import { requestFor, type SentRequest, sendAttempt } from "../conversation/send-request";
+import { composerSend, INBOX_COMPOSE_COMMENT_KEY } from "../conversation/held-sends";
+import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
+import {
+  deliveryPlan,
+  requestFor,
+  type SentRequest,
+  sendAttempt,
+} from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import { draftParties } from "../refs/party-references";
+import { partyMention } from "../refs/party-mention";
+import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { StopTrying } from "../writes/StopTrying";
@@ -71,16 +76,55 @@ interface ComposedSend {
  * The dialog's broadcast: the Agents page's broadcast write (`broadcastWrite`), on the same line,
  * under a kind of the dialog's own (`defineBroadcastKind`), so the Agents page's strip
  * (`broadcastRows`) never lists it and its Retry, Restore draft and move to the broadcast's page
- * stay that page's alone. The open dialog shows the write itself - Send held while it is out, its
- * refusal beside Send - so a refusal of a write it ran leaves the store at once (`inline`). A write
- * a reload takes up runs again under its key and Dispatch answers the repeat with what the first
- * made. It is no longer inline, so a refusal stays in the store, but neither the Agents strip nor
- * the pending-writes indicator shows it: it still has the dialog's kind and composer presentation.
+ * stay that page's alone. A refusal stays beside Send while the dialog is open. A write a reload
+ * takes up runs under its original key. The shell's pending-write indicator then owns its status,
+ * refusal and draft, because the dialog that pressed Send is gone.
  */
 const composeBroadcast = defineBroadcastKind<ComposedSend>({
   kept: shape.record({ input: keptBroadcastInput }) satisfies Shape<ComposedSend>,
   name: "inbox-compose-broadcast",
+  recoverInIndicator: () => true,
 });
+
+/** Address the exact Markdown written to the issue. A prefix goes in a separate paragraph so it
+ *  cannot turn a leading code fence, list or other block into ordinary prose. A picked mode (the
+ *  multi-recipient comment) treats commands as text; otherwise keep the existing command at the
+ *  front of the request and count mentions in the text that will remain after it is stripped. */
+function issueCommentDraft(
+  body: string,
+  recipients: readonly string[],
+  agents: ReadonlyMap<string, Agent>,
+  mode: "picked" | "typed"
+): { body: string; parties: DraftParties; refusal: string | null } {
+  const prose = mode === "typed" ? deliveryPlan(body, "steer").body : body;
+  const written = draftParties(prose);
+  const missing: string[] = [];
+  for (const sessionId of recipients) {
+    const target = `session:${sessionId}`;
+    if (written.targets.includes(target)) continue;
+    const mention = partyMention(target, agents.get(sessionId)?.title || sessionId);
+    if (mention === undefined) {
+      return {
+        body,
+        parties: written,
+        refusal: "A selected session cannot be mentioned on an issue.",
+      };
+    }
+    missing.push(mention);
+  }
+  const prefix = missing.join(" ");
+  const comment = prefix === "" ? prose : prose === "" ? prefix : `${prefix}\n\n${prose}`;
+  const parties = comment === prose ? written : draftParties(comment);
+  const count = parties.targets.length;
+  return {
+    body: comment === prose ? body : body.slice(0, body.length - prose.length) + comment,
+    parties,
+    refusal:
+      count > MAX_COMMENT_MENTIONS
+        ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
+        : null,
+  };
+}
 
 /** What became of the message to one recipient, as the dialog says it. */
 type Outcome =
@@ -266,15 +310,14 @@ type RecipientState =
  *  message is stored until it answers. A session the registry does not list may be stopped, and
  *  then the Envoy listener knows it and the message is stored for it, or the listener may not
  *  know it at all; only the server can tell the two apart. So its words name both outcomes, and
- *  the outcome after Send says which it was. A direct send to one leaves nobody out,
- *  so only the first applies to it. With an issue picked, the words say stored or failed
- *  because a comment mentions every recipient instead of leaving unknown sessions out. */
+ *  the receipt says which it was. A direct send or an issue comment does not leave the session
+ *  out as a broadcast can: its receipt says whether delivery was stored or failed. */
 const STATE_WORDS: Record<RecipientState, string> = {
   running: "Running",
   unknown: "Running state unknown",
   unlisted:
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out",
-  "unlisted alone": "Not listed: the message is stored for it",
+  "unlisted alone": "Not listed: the receipt will say whether delivery was stored or failed",
   "unlisted on issue":
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise its delivery fails",
   unresponsive: `It has not ended: ${UNRESPONSIVE_KEEPS_MESSAGES}`,
@@ -291,8 +334,7 @@ const STATE_WORDS: Record<RecipientState, string> = {
  * refused past `MAX_BROADCAST_RECIPIENTS`. The dialog keeps the issue and the message, so they
  * stay when a recipient is added or taken off, across one and two and back. Escape, Cancel or the
  * backdrop ask before they discard the message.
- * While a send to two or more is out, Cancel, Escape and the backdrop do not close it: the dialog
- * is the only place that shows these writes while they are out and if they are refused.
+ * While any send is out, Cancel, Escape and the backdrop do not close the dialog.
  *
  * Send is held by `aria-disabled` until the server answers; on an error it comes back with the
  * error. The answer draws each recipient's outcome in the place of the form, with Done first, and
@@ -324,6 +366,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const refusedComment = useRef<{ request: SentRequest; error: Error } | undefined>(undefined);
   // The key of the multi-recipient write out, and what refused the last one.
   const [out, setOut] = useState<string | null>(null);
+  const outNow = useRef(false);
   const [refusal, setRefusal] = useState<Error | null>(null);
   const [sent, setSent] = useState<Sent | null>(null);
   // Whether Escape, Cancel or the backdrop asked to discard the message, and the control in the
@@ -334,12 +377,20 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     composition.setDraft(next);
     setConfirmingDiscard(false);
   };
-  /** Escape, Cancel and a click on the backdrop do nothing while a multi-recipient send is out.
+  const one = recipients.length === 1 ? recipients[0] : undefined;
+  const oneSendKey = composeSendKey(one ?? "");
+  const oneHold = useSending(oneSendKey);
+  const sending = out !== null || oneHold.sending;
+  const sendingNow = () => outNow.current || oneHold.sendingNow();
+  const closeIfIdle = () => {
+    if (!sendingNow()) onClose();
+  };
+  /** Escape, Cancel and a click on the backdrop do nothing while a send is out.
    *  Over a message not yet sent they ask `Discard draft?`, as the one-recipient composer does
    *  over its own draft. Keep leaves the message as it was. An empty message, the outcomes in
    *  the form's place, or a second ask closes the dialog at once. */
   const closeOrAsk = () => {
-    if (out !== null) return;
+    if (sendingNow()) return;
     if (sent !== null || body.trim() === "" || confirmingDiscard) {
       onClose();
       return;
@@ -376,23 +427,15 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     doneRef.current?.focus({ preventScroll: true });
   }, [sent]);
 
-  const one = recipients.length === 1 ? recipients[0] : undefined;
-  const oneSendKey = composeSendKey(one ?? "");
-  const oneHold = useSending(oneSendKey);
   const selected = composition.selected;
   // The mode the dialog shows and sends, by the Agents page's rule (`compositionDelivery`).
   const delivery = compositionDelivery(composition, agents);
   const composed = composedBroadcast({ ...composition, delivery }, { agents, current, refilling });
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
-  const commentTargets = commentOwner === undefined ? [] : recipients.map((id) => `session:${id}`);
-  const commentCount =
-    commentOwner === undefined
-      ? 0
-      : new Set([...commentTargets, ...draftParties(body).targets]).size;
-  const commentLimit =
-    commentCount > MAX_COMMENT_MENTIONS
-      ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${commentCount}.`
-      : null;
+  const preparedComment =
+    commentOwner !== undefined && recipients.length > 1
+      ? issueCommentDraft(body, recipients, seen.current, "picked")
+      : undefined;
 
   // The Agents page's rule (`liveExclusion`): a session the registry does not list is never left
   // out before Send, since only the server can tell a stopped session from one the Envoy listener
@@ -411,15 +454,16 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     // If Send was pressed with a discard prompt open, take away its Discard control.
     setConfirmingDiscard(false);
     setRefusal(null);
+    outNow.current = true;
     setOut(key);
   };
 
   const sendBroadcast = (send: BroadcastSend) => {
-    if (out !== null) return;
+    if (sendingNow()) return;
     beginSend(send.key);
     composition.pressed();
     const planned = new Map(composed.plan.excluded.map((item) => [item.sessionID, item.reason]));
-    const order = [...recipients];
+    const order = recipients;
     writes
       .run({
         ...broadcastWrite(send),
@@ -429,11 +473,13 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       })
       .then(
         (answer) => {
+          outNow.current = false;
           setOut(null);
           setSent({ answer, kind: "broadcast", order, planned });
         },
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
+          outNow.current = false;
           setOut(null);
           setRefusal(refused);
           // The request comes back as it went. Sent again unchanged, it goes under its own key
@@ -445,23 +491,21 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   };
 
   const sendIssueComment = () => {
-    if (out !== null || commentOwner === undefined || commentLimit !== null || body.trim() === "") {
+    if (
+      sendingNow() ||
+      commentOwner === undefined ||
+      preparedComment === undefined ||
+      preparedComment.refusal !== null ||
+      body.trim() === ""
+    ) {
       return;
     }
-    const commentBody = seededDraft(
-      recipients.map((sessionId) => ({
-        target: `session:${sessionId}`,
-        title: seen.current.get(sessionId)?.title || sessionId,
-      })),
-      body.trim(),
-      commentOwner
-    );
     const prior = refusedComment.current;
     const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
     const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
-      draft: { body: commentBody, replacement: "" },
+      draft: { body: preparedComment.body, replacement: "" },
       edit: undefined,
       kind: "comment",
       owner: commentOwner,
@@ -473,8 +517,8 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     writes
       .run({
         detail: {
-          draft: { ask: request.ask, draft: request.draft },
-          mutationKey: ["inbox-compose-comment"],
+          draft: { ask: request.ask, draft: { body, replacement: "" } },
+          mutationKey: INBOX_COMPOSE_COMMENT_KEY,
           request,
         },
         inline: true,
@@ -488,11 +532,13 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       })
       .then(
         (answer) => {
+          outNow.current = false;
           setOut(null);
           setSent({ answer: answer as Comment | null, kind: "comment", order: recipients });
         },
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
+          outNow.current = false;
           refusedComment.current = { error: refused, request };
           setOut(null);
           setRefusal(refused);
@@ -514,17 +560,26 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       <p className={`text-sm ${textMutedOnSurface}`}>Pick one or more agents to write to.</p>
     );
   } else if (one !== undefined && oneAgent !== undefined) {
+    const hostDraft: HostDraft = {
+      onChange: setBody,
+      onSend: () => setConfirmingDiscard(false),
+      prepareComment:
+        commentOwner === undefined
+          ? undefined
+          : (draft) => issueCommentDraft(draft, recipients, seen.current, "typed"),
+      starting: body,
+    };
     composer = (
       <AgentMessageComposer
         agent={oneAgent}
         heldSend
         hold={oneHold}
-        hostDraft={{ onChange: setBody, starting: body }}
+        hostDraft={hostDraft}
         hostIssue={{ key: issueKey, onPick: pickIssue }}
         // A recipient changed is a composer of its own, which starts from the message kept here.
         key={one}
         onCancelReply={() => {}}
-        onClose={onClose}
+        onClose={closeIfIdle}
         onSent={(result) => {
           const answer = result as Message | Comment | null;
           setSent(
@@ -548,11 +603,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           delivery={delivery}
           held={out !== null}
           issueComment={
-            commentOwner === undefined
+            commentOwner === undefined || preparedComment === undefined
               ? undefined
               : {
                   issueKey: commentOwner.issueKey,
-                  limitRefusal: commentLimit,
+                  limitRefusal: preparedComment.refusal,
                   onSend: sendIssueComment,
                 }
           }
@@ -562,7 +617,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               issueKey={issueKey}
               onPick={pickIssue}
               sending={out !== null}
-              sendingNow={() => out !== null}
+              sendingNow={sendingNow}
             />
           }
           onBody={setBody}
@@ -622,7 +677,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               <AgentRecipientList
                 // Held while a send is out, a broadcast or a send to one: a change of recipients
                 // would take the composer whose Send is out off the page, and its outcome with it.
-                disabled={out !== null || oneHold.sending}
+                disabled={sending}
                 label="Recipients"
                 onChange={(next) => composition.setSelected(() => new Set(next))}
                 selected={recipients}
@@ -661,9 +716,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                 </ul>
               )}
               {composer}
-              {confirmingDiscard ? (
+              {confirmingDiscard && !sending ? (
                 <DiscardDraftPrompt
-                  onDiscard={onClose}
+                  onDiscard={closeIfIdle}
                   onKeep={() => {
                     setConfirmingDiscard(false);
                     focusedAtAsk.current?.focus();
@@ -672,7 +727,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               ) : null}
               <div className="flex justify-end">
                 <button
-                  aria-disabled={out !== null}
+                  aria-disabled={sending}
                   className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}
                   onClick={closeOrAsk}
                   type="button"

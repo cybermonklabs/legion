@@ -163,10 +163,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("ComposeDialog | AgentMessageComposer | address prop | agent={oneAgent}", {
     reason: REASONS[10],
   }),
-  ...answers(
-    "ComposeDialog | AgentMessageComposer | address prop | hostDraft={{ onChange: setBody, starting: body }}",
-    { reason: REASONS[10] }
-  ),
+  ...answers("ComposeDialog | AgentMessageComposer | address prop | hostDraft={hostDraft}", {
+    reason: REASONS[10],
+  }),
   ...answers(
     "ComposeDialog | AgentMessageComposer | address prop | hostIssue={{ key: issueKey, onPick: pickIssue }}",
     { reason: REASONS[13] }

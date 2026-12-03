@@ -237,10 +237,10 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
  * still going up, `Uploading… N%`, which is never "still trying" until an attempt of it has
  * failed; a late one with Stop trying; a refused one with why, Retry and Discard. A refusal only
  * the reader can settle (`isConflict`) says why in its own words and offers no Retry, since
- * Dispatch refuses its body the same way every time: the reader's own text the write carried is
- * drawn as written, to copy, beside Discard. A refusal a surface claims stays with that
- * surface and is shown here again when it hands the refusal back (`Writes.unclaim`). A write
- * still within its deadline is only counted, since there is nothing to do about it yet.
+ *  Dispatch refuses its body the same way every time. Conflicts and writes whose composer did
+ *  not survive a reload offer the reader's own text to copy (`writeDraft`). A refusal a surface
+ *  claims stays with that surface and is shown here again when it hands it back (`Writes.unclaim`).
+ * A write still within its deadline is only counted.
  */
 export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
@@ -282,7 +282,7 @@ export function PendingWritesIndicator(): ReactNode {
           {named.map((row) => {
             const uploaded = uploadedPercent(row);
             const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-            const draft = conflict === undefined ? undefined : writeDraft(row);
+            const draft = writeDraft(row);
             return (
               <li
                 className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"

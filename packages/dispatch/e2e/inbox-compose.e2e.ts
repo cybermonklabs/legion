@@ -660,7 +660,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     /** Picks the unknown session alone: listed again to be picked (a reseed, since the listener
      *  lists a session whose record came back only once its own route is read), then ended
      *  again, which the dialog reads as a session it does not list. A send to one leaves nobody
-     *  out, so its words say only that the message is stored for it. */
+     *  out; its receipt distinguishes stored delivery from failure. */
     const pickUnknownAlone = async () => {
       await setLiveSessions([running, stalled, unknown]);
       await newMessage(page).click();
@@ -668,7 +668,7 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       await setSessionRecord(unknown.session_id, "absent");
       await untilRegistryReads(page, async () => {
         await expect(stateOf(page, unknown.session_id)).toContainText(
-          "Not listed: the message is stored for it",
+          "Not listed: the receipt will say whether delivery was stored or failed",
           { timeout: 1_000 }
         );
       });

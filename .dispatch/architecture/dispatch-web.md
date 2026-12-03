@@ -26,9 +26,12 @@ The selection bar hands focus to the next surviving row, the previous one if the
 The landing in `components/focus-place.ts` shows the target by the smallest scroll that brings it into view and records that scroll through `features/doc/readers-place.ts`.
 
 `features/inbox/ComposeDialog.tsx` opens from `n` or New message, including in the drawer.
-`AgentRecipientList` shows each recipient's state before Send, and the dialog reuses the Agents page's `AgentMessageComposer` for one recipient and `BroadcastComposer` for two or more.
+`AgentRecipientList` supplies the picker, and `ComposeDialog` shows each recipient's state before Send.
+The dialog reuses `AgentMessageComposer` for one recipient and `BroadcastComposer` for two or more.
 With no issue picked, Send makes one `POST /api/v1/agents/{session_id}/messages` or one `POST /api/v1/broadcasts`, respectively.
-With an issue picked, Send makes one `POST /api/v1/issues/{key}/comments` that mentions each recipient and refuses more than `MAX_COMMENT_MENTIONS` before writing.
+With an issue picked, Send makes one `POST /api/v1/issues/{key}/comments` that mentions each recipient and refuses more than `MAX_COMMENT_MENTIONS` distinct deliverable parties before writing.
+The dialog stays open until the send settles.
+After a reload, the shell's pending-write indicator shows a resumed multi-recipient send and offers its draft and Retry if it fails.
 The send's answer shows each recipient's outcome, which the dialog updates from the stored message, broadcast or comment when the delivery changes.
 
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).

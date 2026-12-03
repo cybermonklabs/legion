@@ -2,7 +2,7 @@ import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
-import { agentRow, type FakeSession, issueOption, setLiveSessions } from "./agents";
+import { agentRow, type FakeSession, issueOption } from "./agents";
 import {
   answerAsk,
   createIssueArtifact,
@@ -93,6 +93,7 @@ async function expectRow(
 
 /** How one box is reached and driven. `seed` runs before the browser opens. */
 interface Driver {
+  readonly extraSessions?: readonly FakeSession[];
   readonly seed?: (world: BoxWorld) => Promise<void>;
   readonly drive: (page: Page, world: BoxWorld) => Promise<void>;
 }
@@ -372,7 +373,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
       );
     },
-    seed: () => setLiveSessions([SESSION, BROADCAST_RECIPIENT]),
+    extraSessions: [BROADCAST_RECIPIENT],
   },
   "conversation-composer": {
     drive: async (page, world) => {
@@ -770,7 +771,11 @@ export async function driveWritingBox(
   if (driver === undefined) throw new Error(`no driver for ${box}`);
   expect(rowsOfBox(box).length, `${box} has no covered row`).toBeGreaterThan(0);
 
-  const seeded = await seedWritingBoxes(options);
+  const seeded = await seedWritingBoxes(
+    driver.extraSessions === undefined
+      ? options
+      : { ...options, extraSessions: driver.extraSessions }
+  );
   await driver.seed?.(seeded);
   const alice = await asUser(browser, "alice");
   startHolding();

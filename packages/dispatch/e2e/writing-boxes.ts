@@ -117,8 +117,11 @@ export interface BoxWorld {
   readonly ask: string;
 }
 
-/** What a caller may set of the world `seedWritingBoxes` seeds: who asked its open ask. */
-export type BoxWorldOptions = { readonly askedBy?: string };
+/** What a caller adds to the shared world: another asker or more live sessions. */
+export type BoxWorldOptions = {
+  readonly askedBy?: string;
+  readonly extraSessions?: readonly FakeSession[];
+};
 
 /**
  * The world: the host every box writes on, the three nodes the one query finds (an issue, its
@@ -151,6 +154,7 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
       session_id: `release-coordinator-${index}`,
       title: `Release coordinator ${String(index).padStart(2, "0")}`,
     })),
+    ...(options.extraSessions ?? []),
   ]);
   // The session's own post on the host: it puts its Agents row in the open list, and it names
   // nothing the query finds.
