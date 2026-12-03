@@ -736,15 +736,18 @@ describe("Stop", () => {
     expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(reason);
   });
 
-  test("17: AGENT_NO_ANSWER is final and says the session did not answer", async () => {
+  test("17: AGENT_NO_ANSWER warns the turn may still stop and does not retry", async () => {
     const interrupt = mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
-    openStopView({ replay: [RUNNING_TURN] });
+    const view = openStopView({ replay: [RUNNING_TURN] });
     await onFakeClock(async () => {
       await userOnFakeClock().click(stopButton());
       await tick(2_000);
       expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent(
-        "The session did not answer."
+        "The session did not answer. The turn may still stop."
       );
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      view.frame(IDLE_TURN);
+      expect(screen.getByTestId("agent-stop-outcome")).toHaveTextContent("The turn has ended.");
       expect(interrupt).toHaveBeenCalledTimes(1);
     });
   });
@@ -758,22 +761,12 @@ describe("Stop", () => {
     expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
-  test("18: a later frame that ends the pressed turn replaces did not answer", async () => {
-    mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
-    const view = openStopView({ replay: [RUNNING_TURN] });
-    await userEvent.setup().click(stopButton());
-    const line = await screen.findByTestId("agent-stop-outcome");
-    expect(line).toHaveTextContent("The session did not answer.");
-    view.frame(IDLE_TURN);
-    expect(line).toHaveTextContent("The turn has ended.");
-  });
-
   test("18: an idle replay after a restart ends the pressed turn even at a lower sequence", async () => {
     mockInterrupt().mockRejectedValue(NO_STOP_ANSWER);
     openStopView({ replay: [{ ...RUNNING_TURN, seq: 90 }] });
     await userEvent.setup().click(stopButton());
     expect(await screen.findByTestId("agent-stop-outcome")).toHaveTextContent(
-      "The session did not answer."
+      "The session did not answer. The turn may still stop."
     );
     const first = sockets.latest();
     act(() => first.restart());

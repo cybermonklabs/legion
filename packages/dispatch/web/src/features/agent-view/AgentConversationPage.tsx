@@ -401,7 +401,7 @@ export function AgentConversationPage({
     stopPress?.result === null
       ? stopPress.ended
         ? "The turn has ended."
-        : "The session did not answer."
+        : "The session did not answer. The turn may still stop."
       : stopPress?.result;
   const stopping = useRef(false);
   const stopWrite = useKeyedWrite({

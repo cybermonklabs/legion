@@ -1,5 +1,5 @@
 kind: Added
-body: The Dispatch live view can stop a running agent turn. Dispatch records messages that the session withdrew.
+body: The Dispatch live view can stop a running agent turn. If Stop times out, the turn may still stop. Dispatch records withdrawals from valid replies for one minute after the timeout.
 time: 2026-12-03T07:29:12Z
 custom:
     Issue: pr6904

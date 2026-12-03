@@ -12,8 +12,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
-			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. A relay failure is 503 " +
-			"STREAM_UNAVAILABLE.",
+			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER. On timeout, the turn may " +
+			"still stop. Dispatch records withdrawals from a valid late answer within one minute of the timeout. " +
+			"A relay failure is 503 STREAM_UNAVAILABLE.",
 		Handler:  s.createAgentInterrupt,
 		Resource: "interrupts", Kind: kindCollection,
 		Body:        requestBody{Kind: bodyJSON, Type: agentInterruptInput{}},

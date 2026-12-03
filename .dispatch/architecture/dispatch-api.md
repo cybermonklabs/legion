@@ -17,10 +17,14 @@ Only `stopped` includes `withdrawn`, an array of recorded message IDs.
 Only `cannot_stop` includes `reason`.
 
 No responder, a reply past the five-second deadline, or an invalid reply returns `409 AGENT_NO_ANSWER`.
+The timeout reply warns that a publish already in progress may still stop the turn.
 A missing or failed relay returns `503 STREAM_UNAVAILABLE`.
 An unkeyed client disconnect does not cancel the wait or the withdrawal write.
-Dispatch commits the withdrawals from a `stopped` answer before replying.
-After the result and any withdrawal attempt, Dispatch starts separate work to read plugin details from the listener registry and log the stop.
+Dispatch commits the withdrawals from an in-time `stopped` answer before replying `200`.
+For one minute after the five-second wait, Dispatch accepts a valid late answer without changing the HTTP reply.
+The late withdrawal write has the same write limit, but runs outside the request and its access log.
+Dispatch logs the HTTP outcome once as `dispatch: agent stop` and a valid late answer separately as `dispatch: late agent stop answer`.
+Both lines include the caller, session, turn and withdrawal counts.
 The bounded registry lookup does not delay the HTTP response.
 
 Both OpenAPI documents describe `withdrawn_at` as an optional timestamp on `MessageDelivery` and on the acceptance response that embeds it.

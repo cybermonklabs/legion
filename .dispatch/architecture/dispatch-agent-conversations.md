@@ -21,12 +21,16 @@ The stop can affect only the named turn, not a new turn that starts before the r
 Dispatch returns `{turn_id, outcome, withdrawn?, reason?}` with the fields for that outcome.
 If an unkeyed client disconnects, Dispatch continues waiting within the same deadline.
 If no valid reply arrives within `AGENT_STREAM_INTERRUPT_ANSWER_MS` (5,000 ms), Dispatch returns `409 AGENT_NO_ANSWER`.
+The connection lock and reply subscription cleanup do not delay Stop or replay past their waits.
+Dispatch skips a send if it detects a timeout before publication. A publish already in progress may still reach the session.
+The timeout warns that the turn may still stop. The live view does not retry and reports when a later frame shows the turn ended.
 See [Contracts](contracts.md#agent-stream-stop-protocol) for the wire limits and fixture.
 
 The session's transcript stays on its host. Dispatch stores only the withdrawal on its own delivery record.
 For each reported withdrawal, it sets `message_deliveries.withdrawn_at` on the latest attempt to the stopped session, never on an attempt to another session.
 The database column is null on attempts a stop did not withdraw. An attempt already marked withdrawn produces no new write or event.
-Dispatch commits the marks before answering.
+Dispatch commits the marks before answering `200`. It also accepts a valid late answer for one minute after the initial wait.
+Dispatch records withdrawals and logs a late answer separately, without changing the HTTP reply.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 Dispatch keeps the event in the log and the browser feed. Envoy does not deliver it.
 HTTP delivery responses omit `withdrawn_at` on attempts a stop did not withdraw and include the withdrawal time on attempts it withdrew.

@@ -69,6 +69,8 @@ The live view takes its Stop control from the session's newest valid `turn` fram
 the registry, the session kind, or assistant-ui's running state. `AgentConversationPage` sends
 the clicked frame's `turnId` through the write store on `stop:<session_id>`. It does not share the
 send line (`session:<session_id>`). The page keeps the stop result outside the replayed transcript.
+A `409 AGENT_NO_ANSWER` does not trigger a retry. The page warns that the turn may still stop
+until a frame or replay shows the pressed turn has ended.
 The prior outcome can stay visible when the next turn offers Stop. The transcript projection
 depends on the streamed messages and tool results, stored reads, session ID and viewer. Turn,
 settings, commands and context frames do not rebuild it.

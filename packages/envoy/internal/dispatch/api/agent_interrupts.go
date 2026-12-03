@@ -30,6 +30,8 @@ type agentInterruptResponse struct {
 	Reason    string                  `json:"reason,omitempty"`
 }
 
+const lateStopAnswerWindow = time.Minute
+
 func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	clock := s.clock()
 	started := clock.Now()
@@ -57,10 +59,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := outlivingTheClient(r)
-	wait, cancel := clock.WithTimeout(ctx, time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond)
-	frame, err := s.deps.AgentStream.Interrupt(wait, sessionID, input.TurnID)
+	frame, err := s.waitForAgentStop(ctx, actor, sessionID, input.TurnID, started)
 	elapsed := clock.Now().Sub(started)
-	cancel()
 
 	outcome, cause := "no_answer", ""
 	var counts withdrawalCounts
@@ -68,7 +68,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		logCtx := detachedFrom(ctx)
 		s.detached.goDetached(func() {
-			s.logAgentStop(logCtx, actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
+			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
 	switch {
@@ -78,7 +78,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
-		writeError(w, r, apicode.AgentNoAnswer, "the session did not answer the stop request in time")
+		writeError(w, r, apicode.AgentNoAnswer, "the session did not answer the stop request in time. The turn may still stop.")
 		return
 	case err != nil:
 		cause = "transport"
@@ -108,9 +108,68 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
+func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started time.Time) (agentstream.Frame, error) {
+	clock := s.clock()
+	deadline := clock.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+	wait, cancelWait := clock.WithDeadline(ctx, deadline)
+	defer cancelWait()
+
+	late := detachedFrom(ctx)
+	cutoff := deadline.Add(lateStopAnswerWindow)
+	reply, cancelReply := clock.WithDeadline(late, cutoff)
+	type result struct {
+		frame agentstream.Frame
+		err   error
+	}
+	// The worker hands the answer to the HTTP handler only while it is waiting.
+	// After the deadline the worker owns the answer, including any withdrawal write.
+	answers := make(chan result)
+	s.detached.goDetached(func() {
+		defer cancelReply()
+		frame, err := s.deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		if wait.Err() == nil && clock.Now().Before(deadline) {
+			select {
+			case answers <- result{frame, err}:
+				return
+			case <-wait.Done():
+			}
+		}
+		if err == nil && reply.Err() == nil {
+			s.recordLateAgentStop(late, actor, sessionID, turnID, frame, started, cutoff)
+		}
+	})
+	select {
+	case answer := <-answers:
+		return answer.frame, answer.err
+	case <-wait.Done():
+		return nil, wait.Err()
+	}
+}
+
+func (s *server) recordLateAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, frame agentstream.Frame, started, cutoff time.Time) {
+	answer, valid := agentstream.ParseInterruptAnswer(frame)
+	clock := s.clock()
+	now := clock.Now()
+	// A ready answer must not win over the grace cutoff, including when the
+	// clock has reached the cutoff but the deadline context has not fired yet.
+	if !valid || !now.Before(cutoff) {
+		return
+	}
+	var counts withdrawalCounts
+	var err error
+	if answer.Outcome == agentstream.Stopped {
+		// This is not the keyed handler's commit. It must not share the
+		// handler's connection mark or try to change its already decided answer.
+		write, cancelWrite := clock.WithTimeout(store.ForConcurrentWorker(store.WithoutBeforeCommit(ctx)), s.keyedRunLimit())
+		_, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, answer.Withdrawn)
+		cancelWrite()
+	}
+	s.logAgentStop(ctx, "dispatch: late agent stop answer", actor, sessionID, turnID, string(answer.Outcome), "", now.Sub(started), counts, err != nil)
+}
+
 type withdrawalCounts struct{ recorded, skipped int }
 
-func (s *server) logAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID, outcome, cause string, elapsed time.Duration, counts withdrawalCounts, recordError bool) {
+func (s *server) logAgentStop(ctx context.Context, message string, actor model.Actor, sessionID, turnID, outcome, cause string, elapsed time.Duration, counts withdrawalCounts, recordError bool) {
 	callerKind, actingSession := "person", ""
 	if actor.Act != nil {
 		callerKind, actingSession = "agent", actor.Act.Session
@@ -146,7 +205,7 @@ func (s *server) logAgentStop(ctx context.Context, actor model.Actor, sessionID,
 	if recordError {
 		attrs = append(attrs, slog.Bool("record_error", true))
 	}
-	slog.LogAttrs(ctx, slog.LevelInfo, "dispatch: agent stop", attrs...)
+	slog.LogAttrs(ctx, slog.LevelInfo, message, attrs...)
 }
 
 // recordWithdrawals preserves the session's order for the response. The database takes locks

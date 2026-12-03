@@ -61,9 +61,12 @@ func (m *Memory) Replay(_ context.Context, sessionID string) (Frame, error) {
 	return m.replay[sessionID], nil
 }
 
-func (m *Memory) Interrupt(_ context.Context, sessionID, turnID string) (Frame, error) {
+func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := send.Err(); err != nil {
+		return nil, err
+	}
 	m.interruptSeen[sessionID] = append(m.interruptSeen[sessionID], turnID)
 	frame, ok := m.interrupt[sessionID]
 	if !ok {

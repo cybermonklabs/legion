@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -206,12 +208,248 @@ func TestTheStopRouteAnswersEachOutcomeTheSessionGives(t *testing.T) {
 }
 
 type interruptSource struct {
-	*agentstream.Memory
-	answer func(context.Context, string, string) (agentstream.Frame, error)
+	agentstream.Source
+	answer func(send, reply context.Context, session, turn string) (agentstream.Frame, error)
 }
 
-func (s interruptSource) Interrupt(ctx context.Context, session, turn string) (agentstream.Frame, error) {
-	return s.answer(ctx, session, turn)
+func (s interruptSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	return s.answer(send, reply, session, turn)
+}
+
+// observedControlCheck reports the expiration check immediately before the NATS
+// call the test is holding. That check must pass before the test moves the clock.
+type observedControlCheck struct {
+	context.Context
+	calls     atomic.Int32
+	checkedAt int32
+	checked   chan<- error
+}
+
+func (c *observedControlCheck) Err() error {
+	err := c.Context.Err()
+	if c.calls.Add(1) == c.checkedAt {
+		c.checked <- err
+	}
+	return err
+}
+
+func awaitStopWork(t *testing.T, s *server) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.detached.wait()
+	}()
+	testwait.Receive(t, "the Stop background work to finish", done)
+}
+
+func stopControlSubscription(t *testing.T, uri, seed string) *natsgo.Subscription {
+	t.Helper()
+	session, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
+	control, err := session.SubscribeSync(contracts.AgentStreamControlSubject(interruptTestSession))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return control
+}
+
+func TestStopAndReplayReturnAtTheirDeadlinesWhileNATSIsLocked(t *testing.T) {
+	t.Parallel()
+	uri, _, seeds := agentstreamtest.Hub(t, interruptTestSession)
+	control := stopControlSubscription(t, uri, seeds[interruptTestSession])
+	hold := testnats.StartHandshakeHold(t, uri)
+	conn, err := natsgo.Connect(hold.URL(), natsgo.UserInfo("dispatch", "dispatch"), natsgo.ReconnectBufSize(-1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	relay := agentstream.NewNATS(conn)
+	stopStarted := make(chan error, 1)
+	source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+		return relay.Interrupt(&observedControlCheck{Context: send, checkedAt: 1, checked: stopStarted}, reply, session, turn)
+	}}
+	fake := clocktest.New(time.Now())
+	start := fake.Now()
+	stopDeadline := start.Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake})
+	release := hold.HoldWriteLockUnfrozen(t, conn)
+	defer release()
+	defer fake.Set(stopDeadline.Add(lateStopAnswerWindow))
+
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "expired"}, "alice")
+	response := httptest.NewRecorder()
+	stopReturned := make(chan struct{})
+	go func() {
+		defer close(stopReturned)
+		handler.ServeHTTP(response, request)
+	}()
+	if err := testwait.Receive(t, "Stop's first expiration check", stopStarted); err != nil {
+		t.Fatalf("Stop's send context expired before the test moved the clock: %v", err)
+	}
+
+	replayCtx, cancelReplay := fake.WithTimeout(t.Context(), agentStreamReplayTimeout)
+	defer cancelReplay()
+	type replayResult struct {
+		frame agentstream.Frame
+		err   error
+	}
+	replayStarted := make(chan error, 1)
+	replayReturned := make(chan replayResult, 1)
+	go func() {
+		// Replay skips the status read. Its second check is just before ChanSubscribe.
+		view := &observedControlCheck{Context: replayCtx, checkedAt: 2, checked: replayStarted}
+		frame, err := relay.Replay(view, otherInterruptTestSession)
+		replayReturned <- replayResult{frame, err}
+	}()
+	if err := testwait.Receive(t, "Replay's expiration check before subscribing", replayStarted); err != nil {
+		t.Fatalf("Replay's context expired before the test moved the clock: %v", err)
+	}
+	fake.Set(start.Add(agentStreamReplayTimeout))
+	if got := testwait.Receive(t, "Replay to return without the NATS lock", replayReturned); got.frame != nil || got.err != nil {
+		t.Fatalf("Replay = %q, %v, want no history and no error", got.frame, got.err)
+	}
+	testnats.RequireLockHeld(t, conn)
+
+	fake.Set(stopDeadline)
+	testwait.Receive(t, "the Stop HTTP refusal while NATS is locked", stopReturned)
+	expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
+	testnats.RequireLockHeld(t, conn)
+	release()
+	awaitStopWork(t, served)
+
+	// The Stop worker has finished. Publish on the same connection and subject,
+	// so an expired interrupt would precede this fence on the session's subscription.
+	const fence = "after the expired Stop worker"
+	if err := conn.Publish(contracts.AgentStreamControlSubject(interruptTestSession), []byte(fence)); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := control.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the ordered control fence: %v", err)
+	}
+	if string(msg.Data) != fence {
+		t.Fatalf("first control message = %q, want the fence and no interrupt", msg.Data)
+	}
+}
+
+func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T) {
+	// The subtests capture the default logger.
+	for _, expired := range []bool{false, true} {
+		name := "before cutoff"
+		if expired {
+			name = "at cutoff"
+		}
+		t.Run(name, func(t *testing.T) {
+			const turn = "late-turn"
+			uri, conn, seeds := agentstreamtest.Hub(t, interruptTestSession)
+			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
+			relay := agentstream.NewNATS(conn)
+			gotAnswer, finishAnswer := make(chan struct{}), make(chan struct{})
+			release := sync.OnceFunc(func() { close(finishAnswer) })
+			defer release()
+			source := interruptSource{Source: relay, answer: func(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+				frame, err := relay.Interrupt(send, reply, session, turn)
+				if expired && err == nil {
+					// Hold a valid answer ready for the worker while the grace expires.
+					close(gotAnswer)
+					<-finishAnswer
+				}
+				return frame, err
+			}}
+			fake := clocktest.New(time.Now())
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: withdrawalListenerURL(t)})
+			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+			logs := &logtest.Buffer{}
+			logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
+			input := agentInterruptInput{TurnID: turn}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, input, "alice")
+			key := uuid.NewString()
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			response := httptest.NewRecorder()
+			returned := make(chan struct{})
+			deadline := fake.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+			cutoff := deadline.Add(time.Minute)
+			defer fake.Set(cutoff)
+			go func() {
+				defer close(returned)
+				handler.ServeHTTP(response, request)
+			}()
+			msg, err := control.NextMsgWithContext(testwait.Context(t))
+			if err != nil {
+				t.Fatalf("the session did not receive its Stop request: %v", err)
+			}
+			fake.Set(deadline)
+			testwait.Receive(t, "the keyed Stop's HTTP refusal before the session answers", returned)
+			expectStopRefusal(t, response, apicode.AgentNoAnswer, "The turn may still stop.")
+			if got := response.Header().Get(contracts.IdempotencyKeyHeader); got != key {
+				t.Fatalf("Stop answered with key %q, want %q", got, key)
+			}
+			if got := withdrawalEvents(t, database); len(got) != 0 {
+				t.Fatalf("Stop timed out before the session answered but wrote %+v", got)
+			}
+
+			fake.Set(cutoff.Add(-time.Second))
+			if err := msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `","not-a-uuid"]}`)); err != nil {
+				t.Fatal(err)
+			}
+			if expired {
+				testwait.Receive(t, "the valid NATS answer ready before the cutoff", gotAnswer)
+				fake.Set(cutoff)
+				release()
+			}
+			awaitStopWork(t, served)
+
+			withdrawn := readWithdrawnMessage(t, handler, message.ID).Deliveries[0].WithdrawnAt
+			recorded := withdrawalEvents(t, database)
+			initial := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
+			late := slices.Collect(strings.Lines(logs.Lines("dispatch: late agent stop answer")))
+			if len(initial) != 1 {
+				t.Fatalf("initial Stop log = %v, want one line", initial)
+			}
+			expectStopLog(t, initial[0], map[string]any{
+				"turn_id": turn, "session_id": interruptTestSession, "person": "alice", "cause": "timeout",
+				"outcome": "no_answer", "withdrawn_recorded": float64(0), "withdrawn_skipped": float64(0),
+			})
+			if expired {
+				if withdrawn != nil || len(recorded) != 0 || len(late) != 0 {
+					t.Fatalf("expired late answer marked %v, wrote %+v and logged %v", withdrawn, recorded, late)
+				}
+				return
+			}
+			want := model.MessageWithdrawnEventPayload{MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: turn}
+			if withdrawn == nil || len(recorded) != 1 || recorded[0].Payload != want ||
+				recorded[0].Actor.Kind != "user" || recorded[0].Actor.ID != "alice" || recorded[0].Notify {
+				t.Fatalf("late withdrawal = %v, events = %+v, want one committed quiet event %+v from alice", withdrawn, recorded, want)
+			}
+			if len(late) != 1 {
+				t.Fatalf("late Stop log = %v, want one line", late)
+			}
+			expectStopLog(t, late[0], map[string]any{
+				"turn_id": turn, "session_id": interruptTestSession, "person": "alice", "caller_kind": "person",
+				"outcome": "stopped", "withdrawn_recorded": float64(1), "withdrawn_skipped": float64(1), "record_error": nil,
+			})
+		})
+	}
+}
+
+func expectStopLog(t *testing.T, line string, fields map[string]any) {
+	t.Helper()
+	var record map[string]any
+	if err := json.Unmarshal([]byte(line), &record); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range fields {
+		if got := record[key]; got != want {
+			t.Errorf("stop log %s = %v, want %v in %s", key, got, want, line)
+		}
+	}
 }
 
 func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testing.T) {
@@ -219,13 +457,13 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	reached := make(chan struct{}, 1)
-	source := interruptSource{Memory: stream, answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
+	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		if turn == "silent" {
 			reached <- struct{}{}
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return stream.Interrupt(ctx, session, turn)
+		return stream.Interrupt(ctx, reply, session, turn)
 	}}
 	handler, database, _ := newTestServer(t, testServerOptions{agentStream: source, clock: fake})
 	expectStopRefusal(t, postInterrupt(t, handler, "absent"), apicode.AgentNoAnswer, "no session is listening")
@@ -259,7 +497,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 func TestTheStopRouteRefusesASessionIDThatIsNoUUIDBeforeAnySubject(t *testing.T) {
 	t.Parallel()
 	calls := 0
-	source := interruptSource{Memory: agentstream.NewMemory(), answer: func(context.Context, string, string) (agentstream.Frame, error) {
+	source := interruptSource{Source: agentstream.NewMemory(), answer: func(context.Context, context.Context, string, string) (agentstream.Frame, error) {
 		calls++
 		return nil, agentstream.ErrNoResponder
 	}}
@@ -298,7 +536,7 @@ func TestTheStopRouteWithNoRelayIsStreamUnavailable(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	expectStopRefusal(t, postInterrupt(t, handler, "turn"), apicode.StreamUnavailable, "no agent stream relay")
-	source := interruptSource{Memory: agentstream.NewMemory(), answer: func(context.Context, string, string) (agentstream.Frame, error) {
+	source := interruptSource{Source: agentstream.NewMemory(), answer: func(context.Context, context.Context, string, string) (agentstream.Frame, error) {
 		return nil, errors.New("test transport could not publish")
 	}}
 	handler, _, _ = newTestServer(t, testServerOptions{agentStream: source})
@@ -582,8 +820,8 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	client, disconnect := context.WithCancel(t.Context())
 	defer disconnect()
 	stream := agentstream.NewMemory()
-	source := interruptSource{Memory: stream, answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
-		frame, err := stream.Interrupt(ctx, session, turn)
+	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
+		frame, err := stream.Interrupt(ctx, reply, session, turn)
 		// The session has answered. Cut the unkeyed request before the handler can write.
 		disconnect()
 		return frame, err
@@ -623,7 +861,7 @@ func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *t
 	published := make(chan [2]string, 1)
 	replies := make(chan agentstream.Frame, 1)
 	defer close(replies)
-	source := interruptSource{Memory: agentstream.NewMemory(), answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
+	source := interruptSource{Source: agentstream.NewMemory(), answer: func(ctx, _ context.Context, session, turn string) (agentstream.Frame, error) {
 		published <- [2]string{session, turn}
 		frame := <-replies
 		// Do not let a ready reply win a race with a canceled wait.
@@ -663,9 +901,9 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
-	source := interruptSource{Memory: stream, answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
+	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
-		return stream.Interrupt(ctx, session, turn)
+		return stream.Interrupt(ctx, reply, session, turn)
 	}}
 	var holdRegistry, registryDown atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
@@ -751,10 +989,6 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		}},
 		{"person", "", "record-failure", "stopped", 0, 0, map[string]any{"record_error": true}},
 	} {
-		var record map[string]any
-		if err := json.Unmarshal([]byte(lines[i]), &record); err != nil {
-			t.Fatal(err)
-		}
 		fields := map[string]any{
 			"level": "INFO", "session_id": interruptTestSession, "caller_kind": row.kind, "person": "alice",
 			"acting_session": row.actingSession, "session_plugin": "@legion/stand-in", "session_plugin_version": "123.4.5",
@@ -765,10 +999,6 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		for key, want := range row.extra {
 			fields[key] = want
 		}
-		for key, want := range fields {
-			if record[key] != want {
-				t.Errorf("line %d: %s = %v, want %v", i+1, key, record[key], want)
-			}
-		}
+		expectStopLog(t, lines[i], fields)
 	}
 }

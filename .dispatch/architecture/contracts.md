@@ -78,9 +78,12 @@ The session ignores an interrupt with no reply subject. An interrupt arms no vie
 `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` take `{turn_id}`.
 The reply is `{turn_id, outcome, withdrawn?, reason?}`. Only `stopped` carries `withdrawn`, and only `cannot_stop` carries `reason`.
 If Dispatch gets no valid session reply within the timeout, it returns `409 AGENT_NO_ANSWER`.
+On timeout, a request already in flight may still stop the named turn.
 
 On `stopped`, Dispatch sets nullable `message_deliveries.withdrawn_at` on the latest attempt to this session for each withdrawn message, never on an attempt to another session.
-It commits the changes before returning. `withdrawn` lists the messages whose attempt to this session has a withdrawal after the commit.
+For an in-time answer, Dispatch commits the changes before returning `200`.
+`withdrawn` lists the messages whose attempt to this session has a withdrawal after the commit.
+After a timeout, Dispatch can record withdrawals from a valid answer for one more minute without changing the `409`.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 
 Both OpenAPI documents describe `MessageDelivery.withdrawn_at` as an optional timestamp.

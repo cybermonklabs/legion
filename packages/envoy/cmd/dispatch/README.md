@@ -5651,9 +5651,11 @@ Dispatch writes one `dispatch: agent stop` Info line for each call to the live s
 After the relay result and any withdrawal write attempt, Dispatch reads the listener registry and logs the result in separate work that the HTTP response does not wait for.
 The listener client's call window bounds the lookup.
 The line names the target session, caller kind, person, acting session, registered plugin and version, turn, outcome, and withdrawal counts (`withdrawn_recorded`, `withdrawn_skipped`).
-`elapsed_ms` ends when the relay returns, before database writes or the registry lookup.
+`elapsed_ms` ends when the relay answers or the HTTP wait ends, before database writes or the registry lookup.
 The line includes `cause` for a failed relay answer and reports registry and database failures with `session_plugin_error` and `record_error`.
 It carries no message body.
+Dispatch writes a separate `dispatch: late agent stop answer` Info line for a valid late reply received before the cutoff.
+It has the same correlation fields and withdrawal counts. Its `elapsed_ms` ends when Dispatch accepts the late answer.
 
 Each item below names a field of the line, then what it holds.
 
@@ -6125,19 +6127,23 @@ The route list further below (each path with its method, identity and purpose) i
 They require a session UUID and `{turn_id}` from the live view.
 Dispatch sends a request for that turn on the session's core NATS control subject.
 Dispatch waits up to 5 seconds for a reply on a subject scoped to that session, even if an unkeyed client disconnects.
+Stop and replay do not wait for the NATS connection lock or reply subscription cleanup past their own deadlines.
 
 `200` echoes `turn_id` and the session's outcome.
 `stopped` always includes `withdrawn`, even when empty.
 The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
 Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
 Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
-Dispatch commits these writes before replying.
+Dispatch commits these writes before replying `200`.
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.
 
 `nothing_to_stop` changes nothing.
 `cannot_stop` includes the session's reason.
 No responder, a reply timeout or an invalid reply returns `409 AGENT_NO_ANSWER`, which does not trigger a keyed retry.
+A timeout warns that the turn may still stop. Dispatch cannot recall a publish already in progress.
+Dispatch records withdrawals from a valid late reply for one minute after the five-second wait, without changing the HTTP reply.
+The late work outlives the request, has its own bounded write, and is logged separately from the HTTP result.
 An unconfigured or failed relay returns `503 STREAM_UNAVAILABLE`.
 
 Every `/api/v2` route but the INFRA-979 tree's and the test hooks' keeps one shape.
