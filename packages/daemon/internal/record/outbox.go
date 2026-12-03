@@ -1381,10 +1381,10 @@ type SuperviseRequest struct {
 	// Claim is the claim a start's row names, the claim the start acts on and runs: a start of an
 	// agent whose name no role has, such as a second agent of one role `…-implementer-2`, names that
 	// agent's own token, so it runs in that agent's slot and its own claim, beside the role's own. A
-	// row that names none keeps the claim of its role (claim.NewToken), the one every start reached
-	// before. The release before decodes strictly (DisallowUnknownFields), so a row this release
-	// writes with a claim it refuses; no start of this release writes one, so a rollback waits for
-	// none.
+	// row that names none keeps the claim of its role (claim.NewToken). validateOutboxPayload allows
+	// it only a start, of the row's own issue. An earlier release decodes a queued row strictly
+	// (DisallowUnknownFields) and refuses one that carries a claim, so a rollback past this field
+	// needs no such row queued.
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
@@ -3636,6 +3636,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.Op == "start" && value.Role == "" {
 			return fmt.Errorf("supervise start requires role")
+		}
+		if value.Claim != "" {
+			if value.Op != "start" {
+				return fmt.Errorf("a supervise %s names the claim %q; only a start names the claim it acts on", value.Op, value.Claim)
+			}
+			project, _ := value.Claim.Project()
+			_, agent, ok := value.Claim.Cut()
+			if want, err := claim.AgentToken(project, issue, agent); !ok || err != nil || want != value.Claim {
+				return fmt.Errorf("a supervise start keyed by %q names the claim %q, which is not of that issue", issue, value.Claim)
+			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")

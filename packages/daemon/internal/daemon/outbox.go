@@ -3434,22 +3434,23 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	// The row's claim is the one it acts on: the claim a start's row names
+	// (record.SuperviseRequest.Claim, which validateOutboxPayload allows only a start, of the row's
+	// own issue and the daemon's project), so a start of a role at a step whose agent has a name no
+	// role has, such as a second implementer `…-implementer-2`, runs in that agent's own slot and
+	// its own claim; else the claim of the role (claim.NewToken), the one every other row and every
+	// start the release before wrote reaches.
+	token := payload.Claim
+	if token == "" {
+		roleToken, err := claim.NewToken(r.project, row.Issue, payload.Role)
+		if err != nil {
+			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+		}
+		token = roleToken
 	}
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
 	case "start":
-		// The start is named by the claim its row names (record.SuperviseRequest.Claim): a phase
-		// worker's start of a role at a step whose agent has a name no role has, such as a second
-		// implementer `…-implementer-2`, runs in that agent's own slot and its own claim, beside the
-		// role's own. A row that names none keeps the claim of the role, the one every start of the
-		// release before reaches.
-		if payload.Claim != "" {
-			token = payload.Claim
-			machine, found = r.supervisor.Machine(token)
-		}
 		// A wake's start (WakeKind) brings a released role back, and one a park, a close or a
 		// moved phase took over while the row waited — the pause holds a wake's row for as long as
 		// it stands — is that path's to start again, not the wake's: the row finishes here, above
@@ -5831,58 +5832,58 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !ok {
 		return nil
 	}
-	pod, lacking := livePodLacking(podRoles, issue.Key, slot, role)
-	if lacking == "" {
+	pod, lack := livePodLacking(podRoles, issue.Key, slot, role)
+	if !lack.Any() {
 		return nil
 	}
+	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
 	if !told {
-		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod)
+		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
 		if err == nil && notice != nil {
 			err = r.enqueueNotice(ctx, issue.Key, *notice)
 			told = err == nil
 		}
 		if err != nil {
 			r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
-				"row", row.ID, "issue", issue.Key, "role", role, "pod", pod, "error", err)
+				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
 		}
 	}
 	prefix := pods.StartWaitsForPodPrefix
 	if told {
 		prefix = startWaitToldPrefix
 	}
-	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, podMade(slot, role, lacking), runtime.ErrAwaitsPodUpdate)
+	return wait.Errorf("%s%s of %s, in the pod %s built %s: %w", prefix, role, issue.Key, pod, made, runtime.ErrAwaitsPodUpdate)
 }
 
-// livePodLacking is what the issue's live pod lacks of a launch whose claim runs in slot on a step
-// of role (runtime.PodLacks over podRoles.PodLacksRole), and that pod's uid; "" and "" where it
-// lacks neither. It is the one read of PodLacks over the runtime the outbox's start makes
-// (roleWaitsForItsPod).
-func livePodLacking(podRoles runtime.IssuePodRoles, issue string, slot claim.Agent, role claim.Role) (pod, lacking string) {
-	lacking = runtime.PodLacks(func(name claim.Role) bool {
-		uid, lacks := podRoles.PodLacksRole(issue, name)
-		if lacks {
-			pod = uid
-		}
+// livePodLacking is what the issue's live pod was built without of a launch whose claim runs in
+// slot on a step of role (runtime.PodLacks over podRoles.PodLacksRole), and that pod's uid. It is
+// the one read of PodLacks over the runtime the outbox's start makes (roleWaitsForItsPod). The pod
+// is the issue's one live pod, so its uid is read from whichever name lacks.
+func livePodLacking(podRoles runtime.IssuePodRoles, issue string, slot claim.Agent, role claim.Role) (pod string, lack runtime.PodLack) {
+	lack = runtime.PodLacks(func(name claim.Role) bool {
+		_, lacks := podRoles.PodLacksRole(issue, name)
 		return lacks
 	}, slot, role)
-	return pod, lacking
+	switch {
+	case lack.Role:
+		pod, _ = podRoles.PodLacksRole(issue, role)
+	case lack.Slot:
+		pod, _ = podRoles.PodLacksRole(issue, claim.Role(slot))
+	}
+	return pod, lack
 }
 
-// podMade is how a wait on an issue's pod says the pod was made, where runtime.PodLacks found that
-// it lacks lacking of a launch whose claim runs in slot on a step of role: "before the deployment
-// defined" the role where it lacks the role alone (a claim named for its role, whose slot is that
-// role, among them), and "without" what it lacks where that names a slot that is not the role: a
-// key's agent's, or a second agent's of one role (`implementer-2`, claim.NumberedAgentName), which
-// the plan names and no deployment defines. "" is read as the role alone. The role alone is
-// PodLacks's own answer for a pod that lacks that role and nothing else, so these words keep to
-// PodLacks's.
-func podMade(slot claim.Agent, role claim.Role, lacking string) string {
-	roleAlone := runtime.PodLacks(func(name claim.Role) bool { return name == role }, slot, role)
-	if lacking == "" || lacking == roleAlone {
-		return "before the deployment defined " + roleAlone
+// podMade is how a wait on an issue's pod says the pod was made, from what runtime.PodLacks found
+// it was built without (lack): "without " its names where the pod lacks the slot of the claim's
+// agent, a name no role has that the plan gave a second agent of one role (`implementer-2`), which
+// the plan names and no deployment defines; and "before the deployment defined " the role of the
+// step where it lacks that role alone (a claim named for its role among them).
+func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
+	if lack.Slot {
+		return "without " + lack.Names(slot, role)
 	}
-	return "without " + lacking
+	return "before the deployment defined " + string(role)
 }
 
 // podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
@@ -5901,7 +5902,7 @@ func podMade(slot claim.Agent, role claim.Role, lacking string) string {
 // the decline found and what ends it (podWaitDeclinedWords); otherwise that release
 // (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
 // told.
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod string) (*record.ControllerNotice, error) {
+func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
 	claims, err := r.supervisor.Claims(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
@@ -5920,7 +5921,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 		return nil, nil
 	}
 	if !r.idleReleases {
-		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role)}, nil
+		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, nil
 	}
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
@@ -5969,13 +5970,14 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
 
 // podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
-// pod of issue under a deployment with no idle release: the pod, the waiting role, what
-// is true now, and that the pod's disk can hold work a role did not push. It tells nobody to take
-// the pod away.
-func podWaitWithNoReleaseWords(issue, pod string, role claim.Role) string {
-	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made before the deployment defined %s, and no role runs in that pod now. "+
+// pod of issue under a deployment with no idle release: the pod, the waiting role, what it was
+// built without (made, runtime.PodLacks' answer, naming the slot of the claim's agent where that
+// is what it lacks), what is true now, and that the pod's disk can hold work a role did not push.
+// It tells nobody to take the pod away.
+func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) string {
+	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
 		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. The start of %s waits until an operator acts. "+
-		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, role, role)
+		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, role)
 }
 
 // podWaitDeclinedWords is what the controller is told of roles of issue that wait on pod, the issue's

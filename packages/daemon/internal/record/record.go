@@ -4135,11 +4135,15 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a role whose start row waits because its issue's pod was built before the
-// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
-// rows that wait (Store.StartsWaitingForPodSince).
+// WaitingStart is a start row that waits because its issue's pod was built without the slot its
+// claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
+// the rows that wait with that role and slot (Store.StartsWaitingForPodSince). Role is the role of
+// the step; Slot is the slot of the claim the row names (claim.Token.Slot), a name no role need
+// have (`implementer-2`), and the role's own where the row names no claim, so a reader asks the pod
+// for the slot the launch would run in.
 type WaitingStart struct {
 	Role  claim.Role
+	Slot  claim.Agent
 	Since time.Time
 }
 

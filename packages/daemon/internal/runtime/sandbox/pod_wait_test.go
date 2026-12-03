@@ -109,6 +109,49 @@ func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) 
 	}
 }
 
+// A launch of a second agent of one role, `…-implementer-2`, into a live pod built without that
+// agent's slot — though the pod holds the role implementer the agent's step runs — writes nothing
+// and waits, as a launch of a role the pod lacks does: a launch that replaced the pod would delete
+// the issue's disk, and only the pod's update round or its release replaces it. The refusal names
+// what the pod was built without, the slot of the claim's agent (runtime.PodLacks), by the locator
+// the launch's process in it would have had (runtime.AwaitingPodRound), so the supervisor charges
+// nothing and keeps the pod on the claim; the plan's slot drift opens the daemon's round.
+func TestALaunchOfASecondImplementerIntoAPodWithoutItsSlotWaits(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(brokered))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	g.clearActions()
+
+	_, err := g.r.Spawn(refusalContext(t, g), testSpec(t, secondImplementer, claim.RoleImplementer, testTree))
+	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
+		t.Errorf("the launch of implementer-2 = %v, want an error that is runtime.ErrAwaitsPodUpdate", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "implementer-2, the slot of the claim's agent") {
+		t.Errorf("the refusal = %v, want it to name the slot implementer-2 the pod lacks", err)
+	}
+	var refusal *runtime.AwaitingPodRound
+	if !errors.As(err, &refusal) || !errors.Is(err, runtime.ErrAwaitingPodRound) || refusal.Pod.Claim != secondImplementer ||
+		refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID || refusal.Pod.Sandbox.Name != loc.Sandbox.Name {
+		t.Errorf("the launch of implementer-2 names the pod %+v, want implementer-2's locator in the live pod %s of %s", err, loc.Sandbox.PodUID, loc.Sandbox.Name)
+	}
+	if writes := g.writes(); len(writes) > 0 {
+		t.Errorf("the launch of implementer-2 wrote %v, want nothing written", writes)
+	}
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		t.Errorf("the issue's pod is %v, want the pod %s kept", pod, loc.Sandbox.PodUID)
+	}
+	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.mode() == modeSuspended {
+		t.Errorf("the issue's Sandbox is %v, want it kept running", s)
+	}
+	if uid, lacks := g.r.PodLacksRole(testTree, "implementer-2"); !lacks || uid != loc.Sandbox.PodUID {
+		t.Errorf("PodLacksRole(implementer-2) = %q, %v; want %q, true", uid, lacks, loc.Sandbox.PodUID)
+	}
+	if uid, lacks := g.r.PodLacksRole(testTree, claim.RoleImplementer); lacks {
+		t.Errorf("PodLacksRole(implementer) = %q, true; want false: the pod holds the role implementer", uid)
+	}
+}
+
 // wantRefusalNamesPod holds err, the refusal of the checker's what, to a wait for the pod's round
 // that names the live pod of loc (runtime.AwaitingPodRound) by the checker's own locator in it, and
 // answers that refusal, nil where err is none.

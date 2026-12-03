@@ -1445,19 +1445,19 @@ func TestPodDriftAndReplacePodRefuseALocatorTheRuntimeDidNotMint(t *testing.T) {
 // the one call that deletes an issue's disk and every caller states what makes it still due.
 func stillDue(context.Context) error { return nil }
 
-// slotsDriftOf is why loc's pod has drifted from the slots its issue's plan names (PodSlotsDrift),
-// each reason's phrase. A plan that cannot be read fails the test, and so does a reason of another
-// kind than runtime.DriftRoles, which breaks the pod: the agent of a slot the pod lacks cannot
-// start in it, so its update round opens at once.
-func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, loc runtime.Locator) []string {
+// slotsDriftOf is why the issue's live pod has drifted from the slots its plan names
+// (PodSlotsDrift), each reason's phrase. A plan that cannot be read fails the test, and so does a
+// reason of another kind than runtime.DriftRoles, which breaks the pod: the agent of a slot the pod
+// lacks cannot start in it, so its update round opens at once.
+func slotsDriftOf(t *testing.T, ctx context.Context, r *Runtime, issue string) []string {
 	t.Helper()
-	drifted, err := r.PodSlotsDrift(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc})
+	drifted, err := r.PodSlotsDrift(ctx, issue)
 	if err != nil {
-		t.Fatalf("PodSlotsDrift %s: %v", loc.Claim, err)
+		t.Fatalf("PodSlotsDrift %s: %v", issue, err)
 	}
 	for _, reason := range drifted {
 		if reason.Kind != runtime.DriftRoles {
-			t.Errorf("PodSlotsDrift %s gives %q of the kind %q, want %q", loc.Claim, reason.Text, reason.Kind, runtime.DriftRoles)
+			t.Errorf("PodSlotsDrift %s gives %q of the kind %q, want %q", issue, reason.Text, reason.Kind, runtime.DriftRoles)
 		}
 	}
 	return drifted.Texts()
@@ -1471,32 +1471,35 @@ func TestAPodThatLacksASlotOfItsPlanDrifts(t *testing.T) {
 	t.Parallel()
 	want := "slots architect, planner, implementer, tester, reviewer, merger, now architect, planner, implementer, tester, reviewer, merger, implementer-2"
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
-	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if drifted := slotsDriftOf(t, g.ctx, g.r, loc); len(drifted) > 0 {
+	g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree); len(drifted) > 0 {
 		t.Fatalf("PodSlotsDrift of a pod built with every slot of its plan = %q, want nothing", drifted)
 	}
 	g.store.plan(testTree, map[claim.Agent]claim.Role{
 		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
 	})
-	if drifted := slotsDriftOf(t, g.ctx, g.r, loc); !slices.Equal(drifted, []string{want}) {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree); !slices.Equal(drifted, []string{want}) {
 		t.Errorf("PodSlotsDrift once the plan names implementer-2 = %q, want %q", drifted, want)
 	}
 
-	held := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
-	kept := held.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	held.store.plan(testTree, nil)
-	if drifted := slotsDriftOf(t, held.ctx, held.r, kept); len(drifted) > 0 {
-		t.Errorf("PodSlotsDrift of a pod holding a slot its plan no longer names = %q, want nothing", drifted)
+	// A pod built with two agents no role has keeps both slots; a later plan that drops one but
+	// still names the other, which the pod holds, does not drift: the pod runs every agent the plan
+	// names. (A rule that compared the pod's slots with the plan's as equal sets would drift on the
+	// dropped one, so the later plan keeps a slot the pod holds for this case to catch it.)
+	held := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer, "implementer-3": claim.RoleImplementer}))
+	held.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	held.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-3": claim.RoleImplementer})
+	if drifted := slotsDriftOf(t, held.ctx, held.r, testTree); len(drifted) > 0 {
+		t.Errorf("PodSlotsDrift of a pod holding a slot its plan no longer names, its plan still naming another the pod holds = %q, want nothing", drifted)
 	}
 }
 
 // A pod under a suspended Sandbox drifts on no slot its issue's plan names, as it drifts on no other
-// reason (PodDrift): the suspension this round's own replacement writes (ReplacePod,
-// roundDisplacedAnnotation) is waiting the pod out, and the launch after it builds the pod again
-// from the plan in force, while any other suspension is a pod gone. So the plan is not read at all
-// while the Sandbox is suspended. The fault: the slot of a plan's agent that the ending pod lacks
-// came back as a reason, and a sweep with no round open could open a new round over a pod being
-// deleted.
+// reason (PodDrift): the drift reads the live pod (livePod), which a suspended Sandbox has none of —
+// the round's own replacement in flight, whose next launch builds the pod again from the plan in
+// force, or a pod gone — so the plan is not read at all. The fault: the slot of a plan's agent that
+// the ending pod lacks came back as a reason, and a sweep with no round open could open a new round
+// over a pod being deleted.
 func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer}))
@@ -1508,7 +1511,7 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 	g.store.plan(testTree, map[claim.Agent]claim.Role{
 		"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer,
 	})
-	if drifted := slotsDriftOf(t, g.ctx, g.r, loc); len(drifted) == 0 {
+	if drifted := slotsDriftOf(t, g.ctx, g.r, testTree); len(drifted) == 0 {
 		t.Fatal("PodSlotsDrift of the running pod, its plan naming implementer-2, is empty, so this case proves nothing: nothing below could be read as the drift that cleared")
 	}
 
@@ -1523,26 +1526,10 @@ func TestAPodUnderASuspendedSandboxDoesNotDriftOnItsSlots(t *testing.T) {
 		t.Fatalf("the pod of %s went while its sandbox was suspended, so this case reads a pod that is gone rather than one on its way out", name)
 	}
 	before := g.store.planReadCount()
-	if drifted, err := g.r.PodSlotsDrift(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil || len(drifted) > 0 {
+	if drifted, err := g.r.PodSlotsDrift(g.ctx, testTree); err != nil || len(drifted) > 0 {
 		t.Errorf("PodSlotsDrift of a pod under a suspended sandbox = %q, %v; want nothing", drifted, err)
 	}
 	if reads := g.store.planReadCount() - before; reads != 0 {
 		t.Errorf("PodSlotsDrift of a pod under a suspended sandbox read the issue's plan %d times, want none", reads)
-	}
-}
-
-// A pod built while its plan names an agent no role has, `implementer-2` beside the six roles, holds
-// that agent's slot, so with the plan unchanged it does not drift on its slots: the pod an update
-// round builds after the plan named the slot is the pod the round was for, and it is not replaced
-// again. The fault: every sweep replaces a pod that holds every slot its plan names.
-func TestAPodBuiltWithTheSlotsOfItsPlanDoesNotDrift(t *testing.T) {
-	t.Parallel()
-	agents := map[claim.Agent]claim.Role{"implementer": claim.RoleImplementer, "reviewer": claim.RoleReviewer, "implementer-2": claim.RoleImplementer}
-	g := newRig(t, nil, withPlanAgents(agents))
-	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	for sweep := 1; sweep <= 2; sweep++ {
-		if drifted := slotsDriftOf(t, g.ctx, g.r, loc); len(drifted) > 0 {
-			t.Fatalf("PodSlotsDrift at sweep %d of a pod built while its plan names implementer-2, the plan unchanged = %q, want nothing", sweep, drifted)
-		}
 	}
 }

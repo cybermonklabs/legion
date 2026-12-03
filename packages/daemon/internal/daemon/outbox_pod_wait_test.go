@@ -25,10 +25,21 @@ import (
 )
 
 // podRolesRuntime is the fake runtime with an issue pod built before some roles of the
-// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles).
+// deployment: lacks names each such role with the uid of the pod (runtime.IssuePodRoles). It also
+// answers runtime.PlanSlotsDrift: slotsDrift, where a test sets it, is the pod's drift from the
+// slots the issue's plan names; nil answers nothing, which every sweep test that sets no slots
+// reads.
 type podRolesRuntime struct {
 	*fake.Runtime
-	lacks map[claim.Role]string
+	lacks      map[claim.Role]string
+	slotsDrift func(issue string) (runtime.DriftReasons, error)
+}
+
+func (r podRolesRuntime) PodSlotsDrift(_ context.Context, issue string) (runtime.DriftReasons, error) {
+	if r.slotsDrift == nil {
+		return nil, nil
+	}
+	return r.slotsDrift(issue)
 }
 
 func (r podRolesRuntime) PodLacksRole(_ string, role claim.Role) (string, bool) {
