@@ -530,7 +530,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	// build starts) are published as the first build starts, so they sit below the stream's head
 	// and neither build's writes below made them. Every event is published before the head is
 	// read, so no event of the seed reaches the stream after it.
-	waitForEveryEventPublished(t, builds.database, 60*time.Second)
+	waitForEveryEventPublished(t, builds.database)
 	seeded := publishedEventIDs(t, builds)
 	head := streamHead(t, js)
 	baseline := readBusSettings(t, js)
@@ -543,7 +543,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 			key, _ := createDocument(t, writer, project, "Created on the "+builds.buildName(writer), "spec")
 			writer.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"A comment."}`, http.StatusCreated)
 		}
-		waitForEveryEventPublished(t, builds.database, 60*time.Second)
+		waitForEveryEventPublished(t, builds.database)
 		events := publishedEventIDs(t, builds)
 		for id := range seeded {
 			delete(events, id)
