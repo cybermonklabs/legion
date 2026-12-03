@@ -32,10 +32,11 @@ func (m *Machine) takeClaim() bool {
 	return takesTasks(m.claim.PluginContract, m.deps.TaskTakeContract)
 }
 
-// queuesTake reports whether a new task gets a number, including before the plugin registers.
+// queuesTake reports whether a new task gets a number: the claim can take tasks, or takes are
+// enabled and the claim has a zero plugin contract and no recorded registration session.
 func (m *Machine) queuesTake() bool {
 	return m.takeClaim() || (m.deps.TaskTakeContract != 0 && m.claim.PluginContract == 0 &&
-		(Unregistered(m.claim.State) || IsGone(m.claim.State)))
+		m.claim.Session == "")
 }
 
 // keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
