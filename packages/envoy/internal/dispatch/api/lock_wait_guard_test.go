@@ -162,7 +162,8 @@ var lockWaitExemptions = map[string]map[string]lockWaitReason{
 // (inLockWaitScope). Its sites are the statements the module scan finds there
 // (sqlStatementsByFunction, each fmt.Sprintf whose format resolves rendered too) that take a lock
 // that waits (takesALockThatWaits): an advisory lock but a try, the owner lock function at a level
-// that waits, a lock table, or a row lock with no skip locked or nowait. A site is named by its
+// that waits, a table lock with no nowait (lock table and its names, or lock and its names with a
+// mode, alone or inside SQL), or a row lock with no skip locked or nowait. A site is named by its
 // file and its location - its function, its package-level value, or value.field for a function
 // literal bound to a field of such a value (builderFields) - and stands in lockWaitHelperSites or
 // in lockWaitExemptions with its reason, or fails. An entry that names no site fails as stale, so a
@@ -308,5 +309,41 @@ func TestTheLockWaitGuardSeesAPlantedLock(t *testing.T) {
 			}
 			t.Logf("the inventory names it: %s", problems[named])
 		})
+	}
+}
+
+// TestTheLockWaitInventoryReadsEachSpellingOfATableLock holds takesALockThatWaits to each spelling
+// Postgres takes of a table lock that waits, with or without its table word and its only, and to
+// texts that take no such lock: the words `lock table` alone, English that starts with lock, and a
+// lock with nowait, which waits for nothing.
+func TestTheLockWaitInventoryReadsEachSpellingOfATableLock(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		statement string
+		waits     bool
+	}{
+		{`lock issues in share row exclusive mode`, true},
+		{`lock only public.issues in access exclusive mode`, true},
+		{`lock table a, b`, true},
+		{`lock table issue_facts_cursor in share row exclusive mode`, true},
+		{`lock "odd" in row exclusive mode`, true},
+		{`lock table issues in exclusive mode;`, true},
+		// internal/pgmigrate's first lock, whose list of tables the source builds at runtime.
+		{`lock table , in share update exclusive mode`, true},
+		{`select 1; lock table issues in share mode`, true},
+		{`perform 1; lock issues in share mode`, true},
+		{`lock table`, false},
+		{`select 1; lock table`, false},
+		{`lock owners`, false},
+		{`lock the room`, false},
+		{`lock document room: %w`, false},
+		{`lock issues in access share mode nowait`, false},
+		{`lock table issues nowait`, false},
+		{`select 1; lock table issues nowait`, false},
+		{`select 1; lock issues in share mode nowait`, false},
+	} {
+		if waits := takesALockThatWaits(row.statement); waits != row.waits {
+			t.Errorf("takesALockThatWaits(%q) = %t, want %t", row.statement, waits, row.waits)
+		}
 	}
 }

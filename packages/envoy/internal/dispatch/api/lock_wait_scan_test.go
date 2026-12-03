@@ -192,6 +192,23 @@ func inLockWaitScope(rel string) bool {
 	return true
 }
 
+const (
+	// tableLockName is a table's name in a table lock statement: schema-qualified or not, each part
+	// bare or double-quoted, with or without a * after it.
+	tableLockName = `(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")*")(?:\.(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")*"))*(?: ?\*)?`
+	// tableLockNames is the list of names a table lock statement takes, separated by commas. A name
+	// the source builds at runtime renders as a gap (literalText), so a name of the list may be
+	// missing, as in internal/pgmigrate's first lock (`lock table , in share update exclusive
+	// mode`), but the list is never empty.
+	tableLockNames = `(?:` + tableLockName + `(?: ?, ?(?:` + tableLockName + `)?)*|,(?: ?` + tableLockName + `)?(?: ?, ?(?:` + tableLockName + `)?)*)`
+	// tableLockMode is one of Postgres's eight table lock modes.
+	tableLockMode = `(?:access share|row share|row exclusive|share update exclusive|share row exclusive|share|exclusive|access exclusive)`
+	// tableLockBody is a table lock clause, as Postgres takes it (LOCK [ TABLE ] [ ONLY ] name [,
+	// ...] [ IN lockmode MODE ]): lock table and its names, with or without a mode, or lock and its
+	// names with a mode, which keeps a short English text such as `lock owners` out.
+	tableLockBody = `lock (?:table (?:only )?` + tableLockNames + `(?: in ` + tableLockMode + ` mode\b)?|(?:only )?` + tableLockNames + ` in ` + tableLockMode + ` mode\b)`
+)
+
 var (
 	// lockWaitSQLWord is a word that makes a text read as SQL beside a lock clause.
 	lockWaitSQLWord = regexp.MustCompile(`\b(?:select|perform)\b`)
@@ -199,7 +216,12 @@ var (
 	advisoryLockWait = regexp.MustCompile(`\bpg_advisory_(?:xact_)?lock(?:_shared)?\s*\(`)
 	// ownerLockFunctionWait is the owner lock function at a level that waits.
 	ownerLockFunctionWait = regexp.MustCompile(`owner_lock\(\s*'(?:exclusive|shared)'`)
-	tableLockWait         = regexp.MustCompile(`\block\s+table\b`)
+	// tableLockStatement is a whole statement that is a table lock with no nowait, since a lock
+	// with nowait waits for nothing. A semicolon may end it.
+	tableLockStatement = regexp.MustCompile(`^` + tableLockBody + `;?$`)
+	// waitingTableLockClause is a table lock clause inside a larger SQL statement, with the nowait
+	// that makes it wait for nothing in its group.
+	waitingTableLockClause = regexp.MustCompile(`\b` + tableLockBody + `( nowait\b)?`)
 	// waitingRowLockClause is a row-lock clause, with its `of` list and, in its group, the skip
 	// locked or nowait that makes it wait for nothing.
 	waitingRowLockClause = regexp.MustCompile(`\bfor\s+(?:update|no\s+key\s+update|share|key\s+share)\b(?:\s+of\s+[a-z_"][a-z0-9_."]*(?:\s*,\s*[a-z_"][a-z0-9_."]*)*)?(\s+(?:skip\s+locked|nowait)\b)?`)
@@ -209,17 +231,31 @@ var (
 	setsLockTimeout = regexp.MustCompile(`\bset(?:_config\(\s*'lock_timeout'| local lock_timeout\b| lock_timeout\b)`)
 )
 
-// takesALockThatWaits reports whether statement, normalised, reads as SQL and takes a lock that
-// waits for its holder. A text that is only the words `lock table`, as internal/pgmigrate's
-// tables of statement kinds hold them, names no table and takes no lock.
+// takesALockThatWaits reports whether statement, normalised, takes a lock that waits for its
+// holder: it is a table lock statement with no nowait (tableLockStatement), or it reads as SQL, by
+// a select or a perform, and takes an advisory lock but a try, the owner lock function at a level
+// that waits, a table lock with no nowait (tableLockWaits), or a row lock with no skip locked or
+// nowait. A text that is only the words `lock table`, as internal/pgmigrate's tables of statement
+// kinds hold them, names no table and takes no lock.
 func takesALockThatWaits(statement string) bool {
-	if !lockWaitSQLWord.MatchString(statement) && !strings.HasPrefix(statement, "lock table ") {
-		return false
-	}
-	if advisoryLockWait.MatchString(statement) || ownerLockFunctionWait.MatchString(statement) || tableLockWait.MatchString(statement) {
+	if tableLockStatement.MatchString(statement) {
 		return true
 	}
-	return rowLockWaits(statement)
+	if !lockWaitSQLWord.MatchString(statement) {
+		return false
+	}
+	return advisoryLockWait.MatchString(statement) || ownerLockFunctionWait.MatchString(statement) || tableLockWaits(statement) || rowLockWaits(statement)
+}
+
+// tableLockWaits reports whether statement holds a table lock clause that waits: one with no nowait
+// after it.
+func tableLockWaits(statement string) bool {
+	for _, match := range waitingTableLockClause.FindAllStringSubmatchIndex(statement, -1) {
+		if match[2] < 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // rowLockWaits reports whether statement takes a row lock that waits: one with no skip locked or

@@ -2309,7 +2309,10 @@ TEXT_CHECK_TESTS = {
         "TestNoForUpdateOnOwnerTables"},
     f"{ENVOY}/internal/dispatch/api/lock_wait_guard_test.go": {
         "TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers",
-        "TestTheLockWaitGuardSeesAPlantedLock"},
+        "TestTheLockWaitGuardSeesAPlantedLock",
+        "TestTheLockWaitInventoryReadsEachSpellingOfATableLock"},
+    f"{ENVOY}/internal/dispatch/api/lock_wait_spelling_test.go": {
+        "TestTheLockWaitGuardSeesATableLockSpelledWithoutTable"},
     f"{ENVOY}/internal/dispatch/api/one_expression_guard_test.go": {
         "TestOneExpressionDecidesWhoWaitsInOneSpelling"},
     f"{ENVOY}/internal/dispatch/api/review_order_guard_test.go": {
