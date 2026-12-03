@@ -74,8 +74,30 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 				"the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
 			err := testwait.ReceiveWithin(t, paneuser.Bound(paneuser.OpRun)+paneusertest.Past, "the run's answer",
 				"it waits on a helper of the pane user's past the op's bound", done)
+			// The answer names whether the end of the helper failed, and why, which a row whose
+			// processes outlive it needs in its log.
+			t.Logf("the run answered: %v", err)
 			paneusertest.NamesTheBound(t, err, paneuser.OpRun)
-			waitForTheGroupToGo(t, pidsIn(t, pids))
+			left := pidsIn(t, pids)
+			// A pid that outlives the end is named with its state, parent and user, so a zombie no
+			// process reaps reads apart from a process the end missed.
+			t.Cleanup(func() {
+				if !t.Failed() {
+					return
+				}
+				for _, pid := range left {
+					stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+					status, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+					var uid string
+					for _, line := range strings.Split(string(status), "\n") {
+						if strings.HasPrefix(line, "Uid:") {
+							uid = line
+						}
+					}
+					t.Logf("pid %d: stat %q; %s", pid, strings.TrimSpace(string(stat)), uid)
+				}
+			})
+			waitForTheGroupToGo(t, left)
 		})
 	}
 }
