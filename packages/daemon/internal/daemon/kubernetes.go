@@ -411,6 +411,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	for _, entry := range cfg.Projects[cfg.Project].WatchedWorkflows {
 		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))
 	}
+	earlierIssueGuard := k.MemoryGuard.IssuePods
+	earlierIssueGuard.ActPercent = k.MemoryGuard.IssuePodsEarlierActPercent
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
@@ -441,8 +443,11 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		// runtime.kubernetes.memory_guard.issue_pods, the controller pod's launcher
 		// runtime.kubernetes.memory_guard.controller_pod. Nil is what the launcher reads as "run no
 		// guard", so a deployment that turned a kind off and a daemon built before the guard write
-		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557).
+		// the same ack (shimwire.LauncherHelloAck.MemoryGuard, INFRA-3557). An issue pod launcher
+		// whose hello does not say that its guard acts again after a give-up gets issue_pods'
+		// settings at the act share the loader settled for it (EarlierMemoryGuard).
 		MemoryGuard:           launcherMemoryGuard(k.MemoryGuard.IssuePods),
+		EarlierMemoryGuard:    launcherMemoryGuard(earlierIssueGuard),
 		ControllerMemoryGuard: launcherMemoryGuard(k.MemoryGuard.ControllerPod),
 		LeakCheckSetting:      cfg.LeakCheck,
 		Contracts:             sandboxContracts(),

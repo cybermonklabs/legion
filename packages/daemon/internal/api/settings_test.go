@@ -268,6 +268,10 @@ var settingsExcluded = map[string]string{
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route that authenticates nobody (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
+
+	// The act share an issue pod launcher whose guard reads nothing after a give-up is sent, which
+	// the loader derives from issue_pods' block.
+	"MemoryGuardConfig.IssuePodsEarlierActPercent": "derived: the act share an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent, which the loader settles from whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set; no legion.yaml key names it, and the settings carry that key",
 }
 
 // Every exported field of every struct the walk reaches (settingsConfigTypes) is named in exactly

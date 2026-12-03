@@ -15,11 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// rigLauncherHello is the hello role's launcher on the pod of sandbox name sends, with the token
-// the rig's role Secret holds.
+// rigLauncherHello is the hello role's launcher of this release on the pod of sandbox name sends,
+// with the token the rig's role Secret holds: it says that its guard acts again after a give-up.
 func rigLauncherHello(g *rig, name, podUID string, role claim.Role) shimwire.LauncherHello {
 	return shimwire.LauncherHello{Token: string(g.secret(roleSecretName(name, role)).Data[LauncherTokenFile]),
-		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role)}
+		Sandbox: name, Role: string(role), PodUID: podUID, LauncherID: "l-" + string(role), ActsAfterGiveUp: true}
 }
 
 // issueGuardSettings and controllerGuardSettings are a deployment's two memory guard blocks, every
@@ -284,6 +284,80 @@ func TestAgentKillsTheDaemonTellsEveryGVisorIssuePodLauncherAndNoControllerPod(t
 				}
 			})
 		}
+	}
+}
+
+// An issue pod launcher whose hello says that its guard acts again after a give-up is answered the
+// issue pods' settings (Options.MemoryGuard), and one whose hello does not the settings for such
+// an earlier launcher (Options.EarlierMemoryGuard), in every role: at the settings the loader
+// settles where the file sets no act share, 75 against 85, and where the file sets one, its 70 to
+// both. Every other member of the two answers is the same. The controller's launcher is answered
+// controller_pod's settings with the member and without it.
+func TestMemoryGuardAnIssuePodLauncherIsSentTheActShareItsHelloSaysItActsAt(t *testing.T) {
+	t.Parallel()
+	settled := func(act int) *shimwire.LauncherMemoryGuard {
+		return &shimwire.LauncherMemoryGuard{ActPercent: act, FloorPercent: shimwire.MemoryGuardFloorDefault,
+			WaitSeconds: shimwire.MemoryGuardWaitDefault, IntervalMilliseconds: shimwire.MemoryGuardIntervalDefault}
+	}
+	controllerSettings := controllerGuardSettings
+	trim := shimwire.LauncherVolumeTrim{HighPercent: 85, LowPercent: 70, MinAgeMinutes: 120, IntervalSeconds: 60}
+	for _, tc := range []struct {
+		name                  string
+		acts, earlier         *shimwire.LauncherMemoryGuard
+		wantActs, wantEarlier int
+	}{
+		{"the file sets no act share", settled(shimwire.MemoryGuardIssueActDefault), settled(shimwire.MemoryGuardIssueEarlierActDefault), 75, 85},
+		{"the file sets 70", settled(70), settled(70), 70, 70},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(func(o *Options) {
+				o.MemoryGuard, o.EarlierMemoryGuard, o.ControllerMemoryGuard, o.VolumeTrim = tc.acts, tc.earlier, &controllerSettings, &trim
+			}))
+			controller := g.spawn(controllerSpec(t))
+			issue := g.spawn(workerSpec(t))
+			accept := g.r.LauncherResolver()
+			answer := func(hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
+				t.Helper()
+				handler, ack, reason := accept(hello)
+				if handler == nil {
+					t.Fatalf("the %s launcher whose hello says actsAfterGiveUp=%t was refused: %s", hello.Role, hello.ActsAfterGiveUp, reason)
+				}
+				return ack
+			}
+			for _, role := range claim.Roles {
+				acts := rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, role)
+				earlier := acts
+				earlier.ActsAfterGiveUp = false
+				toActs, toEarlier := answer(acts), answer(earlier)
+				for _, got := range []struct {
+					hello string
+					ack   shimwire.LauncherHelloAck
+					want  *shimwire.LauncherMemoryGuard
+					act   int
+				}{
+					{"says that it acts again after a give-up", toActs, tc.acts, tc.wantActs},
+					{"does not say that it acts again after a give-up", toEarlier, tc.earlier, tc.wantEarlier},
+				} {
+					if !sameGuard(got.ack.MemoryGuard, got.want) || got.ack.MemoryGuard.ActPercent != got.act {
+						t.Errorf("the issue pod's %s launcher whose hello %s was answered the memory guard %s, want %s at an act share of %d",
+							role, got.hello, guardText(got.ack.MemoryGuard), guardText(got.want), got.act)
+					}
+				}
+				toActs.MemoryGuard, toEarlier.MemoryGuard = nil, nil
+				if want := (shimwire.LauncherHelloAck{VolumeTrim: &trim, KernelKills: true, AgentKills: true}); !reflect.DeepEqual(toActs, want) || !reflect.DeepEqual(toEarlier, want) {
+					t.Errorf("the issue pod's %s launcher was answered, beside its guard, %+v with the member and %+v without it, want %+v for both",
+						role, toActs, toEarlier, want)
+				}
+			}
+			for _, says := range []bool{true, false} {
+				hello := rigLauncherHello(g, controller.Sandbox.Name, controller.Sandbox.PodUID, claim.RoleController)
+				hello.ActsAfterGiveUp = says
+				if ack := answer(hello); !reflect.DeepEqual(ack, shimwire.LauncherHelloAck{MemoryGuard: &controllerSettings, KernelKills: true}) {
+					t.Errorf("the controller's launcher whose hello says actsAfterGiveUp=%t was answered %+v with the memory guard %s, want controller_pod's %+v and kernelKills alone",
+						says, ack, guardText(ack.MemoryGuard), controllerSettings)
+				}
+			}
+		})
 	}
 }
 

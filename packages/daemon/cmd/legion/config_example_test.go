@@ -352,7 +352,10 @@ var memoryGuardExampleLines = []string{
 // the guard on for both pod kinds at the defaults the block states, which are the wire's own
 // (config.DefaultMemoryGuard): a default changed in the wire and not in the example would have the
 // example teach a number no daemon runs. Issue pods act at 75% and the controller's pod at 85%, and
-// the controller pod's wait_seconds is 1.
+// the controller pod's wait_seconds is 1. The block writes issue_pods' act share out, and a share
+// the file sets is sent to every issue pod launcher, so an issue pod launcher whose hello does not
+// say that its guard acts again after a give-up is sent 75 under the block where the defaults send
+// it 85; the block's own comment says so.
 func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (checkShippedExample).
 	config := checkShippedExample(t, func(example string) string {
@@ -363,8 +366,10 @@ func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	guard := cfg.Runtime.Kubernetes.MemoryGuard
-	if want := configpkg.DefaultMemoryGuard(); guard != want {
-		t.Errorf("the example's memory_guard block uncommented settles on %+v, want the defaults %+v", guard, want)
+	want := configpkg.DefaultMemoryGuard()
+	want.IssuePodsEarlierActPercent = want.IssuePods.ActPercent
+	if guard != want {
+		t.Errorf("the example's memory_guard block uncommented settles on %+v, want the defaults with issue_pods' act share sent to every issue pod launcher %+v", guard, want)
 	}
 	if issue, controller := guard.IssuePods.ActPercent, guard.ControllerPod.ActPercent; issue != 75 || controller != 85 {
 		t.Errorf("the example's issue_pods acts at %d%% and its controller_pod at %d%%, want 75 and 85", issue, controller)

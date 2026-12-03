@@ -257,27 +257,36 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 // different numbers in the two, Options.MemoryGuard carries issue_pods' settings, which an issue
 // pod's launchers are handed, and Options.ControllerMemoryGuard controller_pod's, which the
 // controller pod's launcher is handed, neither ever the other's; a kind turned off is none, and
-// leaves the other kind's settings as they were.
+// leaves the other kind's settings as they were. Options.EarlierMemoryGuard carries issue_pods'
+// settings at the act share an issue pod launcher whose hello does not say that it acts again
+// after a give-up is sent, and is none where issue_pods is off. At the defaults the two issue pod
+// settings act at 75 and 85, and the controller pod's at 85.
 func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}
 	issue := config.MemoryGuardPodConfig{Enabled: true, ActPercent: 80, FloorPercent: 15, WaitSeconds: 8, IntervalMilliseconds: 250}
 	controller := config.MemoryGuardPodConfig{Enabled: true, ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 400}
 	issueWire := &shimwire.LauncherMemoryGuard{ActPercent: 80, FloorPercent: 15, WaitSeconds: 8, IntervalMilliseconds: 250}
+	earlierWire := &shimwire.LauncherMemoryGuard{ActPercent: 60, FloorPercent: 15, WaitSeconds: 8, IntervalMilliseconds: 250}
 	controllerWire := &shimwire.LauncherMemoryGuard{ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 400}
 	off := func(g config.MemoryGuardPodConfig) config.MemoryGuardPodConfig {
 		g.Enabled = false
 		return g
 	}
+	const earlier = 60
+	defaults := func(act, wait int) *shimwire.LauncherMemoryGuard {
+		return &shimwire.LauncherMemoryGuard{ActPercent: act, FloorPercent: 10, WaitSeconds: wait, IntervalMilliseconds: 100}
+	}
 	for _, tc := range []struct {
-		name                      string
-		guard                     config.MemoryGuardConfig
-		wantIssue, wantController *shimwire.LauncherMemoryGuard
+		name                                   string
+		guard                                  config.MemoryGuardConfig
+		wantIssue, wantEarlier, wantController *shimwire.LauncherMemoryGuard
 	}{
-		{"both on", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}, issueWire, controllerWire},
-		{"the issue pods' guard off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: controller}, nil, controllerWire},
-		{"the controller pod's guard off", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: off(controller)}, issueWire, nil},
-		{"both off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: off(controller)}, nil, nil},
+		{"both on", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: controller, IssuePodsEarlierActPercent: earlier}, issueWire, earlierWire, controllerWire},
+		{"the issue pods' guard off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: controller, IssuePodsEarlierActPercent: earlier}, nil, nil, controllerWire},
+		{"the controller pod's guard off", config.MemoryGuardConfig{IssuePods: issue, ControllerPod: off(controller), IssuePodsEarlierActPercent: earlier}, issueWire, earlierWire, nil},
+		{"both off", config.MemoryGuardConfig{IssuePods: off(issue), ControllerPod: off(controller), IssuePodsEarlierActPercent: earlier}, nil, nil, nil},
+		{"the defaults", config.DefaultMemoryGuard(), defaults(75, 5), defaults(85, 5), defaults(85, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			k := config.Kubernetes{
@@ -294,6 +303,7 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 				got, want *shimwire.LauncherMemoryGuard
 			}{
 				{"MemoryGuard", opts.MemoryGuard, tc.wantIssue},
+				{"EarlierMemoryGuard", opts.EarlierMemoryGuard, tc.wantEarlier},
 				{"ControllerMemoryGuard", opts.ControllerMemoryGuard, tc.wantController},
 			} {
 				if (member.got == nil) != (member.want == nil) || (member.got != nil && *member.got != *member.want) {

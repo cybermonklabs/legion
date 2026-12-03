@@ -222,6 +222,11 @@ type LauncherHello struct {
 	// credential its start names (LauncherStart.GitHubCredential). A launcher of an image before
 	// that wait sends no member.
 	CredentialWait bool `json:"credentialWait,omitempty"`
+	// ActsAfterGiveUp says this launcher's guard, in an issue pod, acts again at each further rise
+	// of 1% of the limit after it gave a rise up. A launcher of an image before those steps sends
+	// no member, and the daemon sends it an issue pod's act share for a guard that reads nothing
+	// after a give-up (MemoryGuardIssueEarlierActDefault) where the deployment sets none.
+	ActsAfterGiveUp bool `json:"actsAfterGiveUp,omitempty"`
 }
 
 // LauncherHelloAck admits a launcher to receive child process commands, and hands it the
@@ -328,6 +333,13 @@ type LauncherMemoryGuard struct {
 // would be 97.5%, at or above that kill point. Both kinds run the guard's one core, so both take
 // the same bound. The wire keeps MemoryGuardActMax, and Validate with it, so a launcher of this
 // release still takes the settings a daemon of an earlier release sends, which may name 91 to 95.
+//
+// MemoryGuardIssueEarlierActDefault is the act share the daemon sends, where the deployment sets
+// no `issue_pods.act_percent`, to an issue pod launcher whose hello does not say that its guard
+// acts again after a give-up (LauncherHello.ActsAfterGiveUp): such a guard reads nothing from a
+// give-up until the reading falls below the mark, and few busy pods rest above 85% of the limit,
+// where many rest above 75%. It is no launcher's start and no key of its own: a deployment that
+// sets the share sends that value to every issue pod launcher.
 const (
 	MemoryGuardActMin      = 50
 	MemoryGuardActMax      = 95
@@ -346,6 +358,8 @@ const (
 	MemoryGuardControllerActDefault  = 85
 	MemoryGuardControllerWaitDefault = 1
 	MemoryGuardConfigActMax          = 90
+
+	MemoryGuardIssueEarlierActDefault = 85
 )
 
 // LauncherMemoryKill is one process of a role that was stopped because the pod was out of memory:

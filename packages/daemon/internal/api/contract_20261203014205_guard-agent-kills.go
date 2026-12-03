@@ -22,14 +22,31 @@ package api
 // its `report dropped` line on any other while the reports behind it still go (internal/launcher's
 // sendMemoryKills).
 //
+// The entry also moves the default act share of a gVisor issue pod's guard to 75, and has that
+// guard act again after it gave a rise up, at each further rise of 1% of the limit (INFRA-7466 R5
+// and R7). The launcher's hello (`shimwire.LauncherHello`, `launcher_hello`) gains
+// `actsAfterGiveUp` (`shimwire.LauncherHello.ActsAfterGiveUp`), the launcher's word that its guard
+// takes those steps, set in each of the launcher's forms and left out when false. Where the file
+// sets no `runtime.kubernetes.memory_guard.issue_pods.act_percent`, the daemon sends an issue pod's
+// launcher the issue pods' 75 only where its hello said `actsAfterGiveUp`, and any other issue pod
+// launcher 85 (`shimwire.MemoryGuardIssueEarlierActDefault`), with the block's other settings,
+// since a guard without the steps reads nothing after a give-up while the reading stays at or
+// above the mark (sandbox's launcherHelloAck); where the file sets the key, every issue pod
+// launcher gets its value. The controller pod's launcher gets `controller_pod`'s settings whatever
+// its hello says.
+//
 // The skew is safe in both directions. An older launcher ignores `agentKills`, since shimwire
 // decodes a frame without refusing a member it does not know, and never sends `guard-agent`: its
-// guard gives such a rise up as it did. A launcher of this entry that meets a daemon of the release
-// before it is answered without `agentKills`, the bytes that daemon writes, so its guard ends no
-// agent and gives the rise up as before, and its other kills and their reports go on unchanged.
-// The controller pod's acknowledgement is the bytes it was, and its guard ends no agent in either
-// of the launcher's forms. No shape of `GET /legion/v1/state` moves, and the entry adds no row to
-// a table the daemon serves from.
+// guard gives such a rise up as it did. It sends no `actsAfterGiveUp` either, so where the file
+// sets no act share it is sent 85, the act share it ran at under the release before, and a
+// daemon of that release decodes a hello that carries the member and ignores it. A launcher of
+// this entry that meets a daemon of the release before it is answered without `agentKills`, the
+// bytes that daemon writes, so its guard ends no agent and gives the rise up as before, and its
+// other kills and their reports go on unchanged; it is sent what that daemon sends, 85 where the
+// file sets no act share, and acts again after a give-up all the same, which needs nothing of the
+// daemon. The controller pod's acknowledgement is the bytes it was, and its guard ends no agent in
+// either of the launcher's forms. No shape of `GET /legion/v1/state` moves, and the entry adds no
+// row to a table the daemon serves from.
 const guardAgentKillsContract = 20261203014205
 
 func init() {

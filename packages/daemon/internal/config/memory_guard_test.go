@@ -41,7 +41,9 @@ func loadMemoryGuard(t *testing.T, block string) MemoryGuardConfig {
 // reaches it, so the two never differ. Issue pods act at 75% of the limit (INFRA-7466 R5) and the
 // controller's pod at 85%, each its own default (shimwire.MemoryGuardIssueActDefault,
 // shimwire.MemoryGuardControllerActDefault); the controller's pod waits 1 second after a kill, its
-// own default (shimwire.MemoryGuardControllerWaitDefault), and issue pods the wire's 5.
+// own default (shimwire.MemoryGuardControllerWaitDefault), and issue pods the wire's 5. An issue
+// pod launcher whose hello does not say that it acts again after a give-up is sent 85, the wire's
+// shimwire.MemoryGuardIssueEarlierActDefault.
 func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	issue := MemoryGuardPodConfig{
 		Enabled: true, ActPercent: shimwire.MemoryGuardIssueActDefault, FloorPercent: shimwire.MemoryGuardFloorDefault,
@@ -56,7 +58,10 @@ func TestMemoryGuardIsOnAtTheDefaultsWhenTheFileSetsNoBlock(t *testing.T) {
 	if controller != (MemoryGuardPodConfig{Enabled: true, ActPercent: 85, FloorPercent: 10, WaitSeconds: 1, IntervalMilliseconds: 100}) {
 		t.Fatalf("the wire's controller pod defaults are %+v, want on at 85/10/1/100", controller)
 	}
-	want := MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}
+	if earlier := shimwire.MemoryGuardIssueEarlierActDefault; earlier != 85 {
+		t.Fatalf("the wire's act share for an issue pod launcher that does not act again after a give-up is %d, want 85", earlier)
+	}
+	want := MemoryGuardConfig{IssuePods: issue, ControllerPod: controller, IssuePodsEarlierActPercent: shimwire.MemoryGuardIssueEarlierActDefault}
 	if got := loadMemoryGuard(t, ""); got != want {
 		t.Fatalf("memory_guard = %+v, want both kinds on at the wire's defaults %+v", got, want)
 	}
@@ -95,28 +100,35 @@ func TestMemoryGuardANullPodKindBlockIsTheDefaults(t *testing.T) {
 
 // Each key of either pod kind takes its value from the file and leaves the kind's other keys at
 // their defaults, a file that sets every key gets every one, and the other kind stays at its
-// defaults throughout.
+// defaults throughout. An act share issue_pods sets is sent to every issue pod launcher, one whose
+// hello does not say that it acts again after a give-up too (issueEarlier); controller_pod's moves
+// no issue pod launcher's.
 func TestMemoryGuardTakesEachKeyFromTheFile(t *testing.T) {
 	for _, kind := range memoryGuardKinds {
 		for _, tc := range []struct {
 			name, members string
 			edit          func(*MemoryGuardPodConfig)
+			issueEarlier  int
 		}{
-			{"enabled", "enabled: true", func(*MemoryGuardPodConfig) {}},
-			{"act_percent", "act_percent: 70", func(c *MemoryGuardPodConfig) { c.ActPercent = 70 }},
-			{"floor_percent", "floor_percent: 25", func(c *MemoryGuardPodConfig) { c.FloorPercent = 25 }},
-			{"wait_seconds", "wait_seconds: 12", func(c *MemoryGuardPodConfig) { c.WaitSeconds = 12 }},
-			{"interval_milliseconds", "interval_milliseconds: 400", func(c *MemoryGuardPodConfig) { c.IntervalMilliseconds = 400 }},
+			{"enabled", "enabled: true", func(*MemoryGuardPodConfig) {}, 85},
+			{"act_percent", "act_percent: 70", func(c *MemoryGuardPodConfig) { c.ActPercent = 70 }, 70},
+			{"floor_percent", "floor_percent: 25", func(c *MemoryGuardPodConfig) { c.FloorPercent = 25 }, 85},
+			{"wait_seconds", "wait_seconds: 12", func(c *MemoryGuardPodConfig) { c.WaitSeconds = 12 }, 85},
+			{"interval_milliseconds", "interval_milliseconds: 400", func(c *MemoryGuardPodConfig) { c.IntervalMilliseconds = 400 }, 85},
 			{
 				"every key", "enabled: true, act_percent: 90, floor_percent: 5, wait_seconds: 30, interval_milliseconds: 1000",
 				func(c *MemoryGuardPodConfig) {
 					*c = MemoryGuardPodConfig{Enabled: true, ActPercent: 90, FloorPercent: 5, WaitSeconds: 30, IntervalMilliseconds: 1000}
 				},
+				90,
 			},
 		} {
 			t.Run(kind.name+" "+tc.name, func(t *testing.T) {
 				want := DefaultMemoryGuard()
 				tc.edit(kind.block(&want))
+				if kind.name == "issue_pods" {
+					want.IssuePodsEarlierActPercent = tc.issueEarlier
+				}
 				if got := loadMemoryGuard(t, memoryGuardBlock(kind.name, tc.members)); got != want {
 					t.Fatalf("memory_guard = %+v, want %+v", got, want)
 				}
@@ -127,7 +139,8 @@ func TestMemoryGuardTakesEachKeyFromTheFile(t *testing.T) {
 
 // Whatever controller_pod holds, issue_pods settles on what its own block and its own defaults
 // say, written before controller_pod or after it, and controller_pod takes every value its block
-// sets: the two kinds share a reader and five key names but never a value.
+// sets: the two kinds share a reader and five key names but never a value. The act share an issue
+// pod launcher that does not act again after a give-up is sent follows issue_pods alone.
 func TestMemoryGuardIssuePodsIsUnchangedByAnyControllerPodValue(t *testing.T) {
 	issue := MemoryGuardPodConfig{Enabled: true, ActPercent: 70, FloorPercent: 20, WaitSeconds: 9, IntervalMilliseconds: 250}
 	const issueMembers = "enabled: true, act_percent: 70, floor_percent: 20, wait_seconds: 9, interval_milliseconds: 250"
@@ -147,14 +160,15 @@ func TestMemoryGuardIssuePodsIsUnchangedByAnyControllerPodValue(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, layout := range []struct {
-				block string
-				issue MemoryGuardPodConfig
+				block   string
+				issue   MemoryGuardPodConfig
+				earlier int
 			}{
-				{memoryGuardBlock("controller_pod", tc.members), DefaultMemoryGuard().IssuePods},
-				{"    memory_guard: {issue_pods: {" + issueMembers + "}, controller_pod: {" + tc.members + "}}\n", issue},
-				{"    memory_guard: {controller_pod: {" + tc.members + "}, issue_pods: {" + issueMembers + "}}\n", issue},
+				{memoryGuardBlock("controller_pod", tc.members), DefaultMemoryGuard().IssuePods, 85},
+				{"    memory_guard: {issue_pods: {" + issueMembers + "}, controller_pod: {" + tc.members + "}}\n", issue, 70},
+				{"    memory_guard: {controller_pod: {" + tc.members + "}, issue_pods: {" + issueMembers + "}}\n", issue, 70},
 			} {
-				want := MemoryGuardConfig{IssuePods: layout.issue, ControllerPod: tc.want}
+				want := MemoryGuardConfig{IssuePods: layout.issue, ControllerPod: tc.want, IssuePodsEarlierActPercent: layout.earlier}
 				if got := loadMemoryGuard(t, layout.block); got != want {
 					t.Fatalf("memory_guard of %q = %+v, want %+v", layout.block, got, want)
 				}
@@ -171,8 +185,48 @@ func TestMemoryGuardEnabledFalseTurnsTheGuardOff(t *testing.T) {
 			want := DefaultMemoryGuard()
 			off := kind.block(&want)
 			off.Enabled, off.ActPercent = false, 70
+			if kind.name == "issue_pods" {
+				want.IssuePodsEarlierActPercent = 70
+			}
 			if got := loadMemoryGuard(t, memoryGuardBlock(kind.name, "enabled: false, act_percent: 70")); got != want {
 				t.Fatalf("memory_guard = %+v, want %s off with the file's act share and the other kind on at the defaults: %+v", got, kind.name, want)
+			}
+		})
+	}
+}
+
+// Where the file sets no issue_pods act_percent, an issue pod launcher whose hello says that it
+// acts again after a give-up is sent the issue pods' 75 and one whose hello does not the earlier
+// default, 85, whatever else issue_pods or controller_pod sets: a guard that reads nothing after a
+// give-up would, at 75, leave a busy pod resting above its mark unwatched. A file that sets the
+// share sends that value to both, the default's 75 written out included. The controller's pod
+// settles on its own block alone throughout.
+func TestMemoryGuardAnIssuePodLauncherThatDoesNotActAfterAGiveUpGets85UnlessTheFileSetsTheShare(t *testing.T) {
+	for _, tc := range []struct {
+		name, block                 string
+		act, earlier, controllerAct int
+	}{
+		{"no block", "", 75, 85, 85},
+		{"an empty issue_pods", memoryGuardBlock("issue_pods", ""), 75, 85, 85},
+		{"a null issue_pods", "    memory_guard: {issue_pods: null}\n", 75, 85, 85},
+		{"every other member of issue_pods", memoryGuardBlock("issue_pods", "enabled: true, floor_percent: 25, wait_seconds: 12, interval_milliseconds: 400"), 75, 85, 85},
+		{"issue_pods turned off", memoryGuardBlock("issue_pods", "enabled: false"), 75, 85, 85},
+		{"a null act share", memoryGuardBlock("issue_pods", "act_percent: null"), 75, 85, 85},
+		{"an act share of 70", memoryGuardBlock("issue_pods", "act_percent: 70"), 70, 70, 85},
+		{"the default's 75 written out", memoryGuardBlock("issue_pods", "act_percent: 75"), 75, 75, 85},
+		{"an act share of 90", memoryGuardBlock("issue_pods", "act_percent: 90"), 90, 90, 85},
+		{"controller_pod's act share alone", memoryGuardBlock("controller_pod", "act_percent: 70"), 75, 85, 70},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := loadMemoryGuard(t, tc.block)
+			if got.IssuePods.ActPercent != tc.act || got.IssuePodsEarlierActPercent != tc.earlier {
+				t.Fatalf("memory_guard of %q sends an issue pod launcher that acts again after a give-up %d and one that does not %d, want %d and %d",
+					tc.block, got.IssuePods.ActPercent, got.IssuePodsEarlierActPercent, tc.act, tc.earlier)
+			}
+			controller := DefaultMemoryGuard().ControllerPod
+			controller.ActPercent = tc.controllerAct
+			if got.ControllerPod != controller {
+				t.Fatalf("memory_guard of %q settles controller_pod on %+v, want %+v", tc.block, got.ControllerPod, controller)
 			}
 		})
 	}

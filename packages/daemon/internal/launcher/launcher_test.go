@@ -876,6 +876,23 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
+// Every hello a launcher of this release writes says its guard acts again after it gave a rise up
+// (shimwire.LauncherHello.ActsAfterGiveUp): the daemon sends an issue pod's launcher the issue pods'
+// act share where the file sets none only where its hello said so. The controller pod's single
+// role says it, and so does each role of an issue pod's one container, on its own connection.
+func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
+	// Not parallel: it writes the package variable roleHome (newFleet), which parallel tests read.
+	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
+		t.Errorf("the single role's hello = %#v, want it to say its guard acts again after a give-up", hello)
+	}
+	f := newFleet(t, 2*time.Second, "tester", "reviewer")
+	for _, role := range []string{"tester", "reviewer"} {
+		if hello := f.role(role).hello; !hello.ActsAfterGiveUp {
+			t.Errorf("role %s's hello = %#v, want it to say its guard acts again after a give-up", role, hello)
+		}
+	}
+}
+
 // A stop reaches the role it names and nothing else: the stopped role's processes end, and every
 // other role's child keeps running in its own namespaces.
 //

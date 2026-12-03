@@ -202,7 +202,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		// Sandbox, where that Sandbox owns the issue's kept volume, which each role's start in the
 		// pod records with the pod (launchers.recordKeptPod). It comes from the informer's Sandbox,
 		// so it costs no request.
-		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind), ""
+		return r.launchers.accept(token, credential.issue, keptVolumeSince(view.sandbox), hello), r.launcherHelloAck(kind, hello), ""
 	}
 }
 
@@ -248,11 +248,22 @@ func keptVolumeSince(s *sandbox) time.Time {
 // up, and that role is told why; a microVM issue pod's launcher runs no guard and ignores it. The
 // controller's launcher is not told it, so the controller pod's guard, in either form, ends no
 // agent, as INFRA-7466 leaves the controller pod's rules where they were.
-func (r *Runtime) launcherHelloAck(kind podKind) shimwire.LauncherHelloAck {
+//
+// An issue pod's launcher whose hello does not say that its guard acts again after a give-up
+// (shimwire.LauncherHello.ActsAfterGiveUp) is handed the same block's settings at the act share
+// the loader settled for such a launcher instead (Options.EarlierMemoryGuard): 85 where the file
+// sets no act share, since its guard reads nothing after a give-up while the reading stays at or
+// above the mark, where at 75 a busy pod rests, and the file's value where it sets one. The hello
+// moves no other member of the answer, and the controller pod's launcher is handed controller_pod's
+// settings whatever its hello says.
+func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
 	ack := shimwire.LauncherHelloAck{KernelKills: true}
 	switch kind.(type) {
 	case issuePod:
-		ack.MemoryGuard = r.memoryGuard
+		ack.MemoryGuard = r.earlierMemoryGuard
+		if hello.ActsAfterGiveUp {
+			ack.MemoryGuard = r.memoryGuard
+		}
 		ack.VolumeTrim = r.volumeTrim
 		ack.AgentKills = true
 	case controllerPod:

@@ -1317,6 +1317,42 @@ func TestLauncherHelloAckCarriesAgentKillsAndAnAckWithoutItDecodes(t *testing.T)
 	}
 }
 
+// A launcher's hello carries actsAfterGiveUp, its word that its guard acts again after it gave a
+// rise up, after every member before it; one whose ActsAfterGiveUp is false carries no such member,
+// so it is byte for byte the hello a launcher built before the member writes, and such a hello
+// decodes with ActsAfterGiveUp false.
+func TestLauncherHelloCarriesActsAfterGiveUpAndAHelloWithoutItDecodes(t *testing.T) {
+	const opening = `{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"`
+	bare := LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"}
+	earlier := bare
+	earlier.ResumesBySession, earlier.ReadsWorkspace, earlier.CredentialWait = true, true, true
+	this := earlier
+	this.ActsAfterGiveUp = true
+	for _, tc := range []struct {
+		hello LauncherHello
+		line  string
+	}{
+		{this, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true,"actsAfterGiveUp":true}`},
+		{earlier, opening + `,"resumesBySession":true,"readsWorkspace":true,"credentialWait":true}`},
+		{bare, opening + `}`},
+	} {
+		line, err := json.Marshal(tc.hello)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(line) != tc.line {
+			t.Fatalf("%+v encodes as %s, want %s", tc.hello, line, tc.line)
+		}
+		decoded, err := Decode([]byte(tc.line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(decoded, tc.hello) {
+			t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.hello)
+		}
+	}
+}
+
 // olderLauncherHelloAck is the acknowledgement as a launcher built before INFRA-7466 R6 models it:
 // every member but agentKills.
 type olderLauncherHelloAck struct {

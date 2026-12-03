@@ -409,7 +409,9 @@ func (m *manager) logf(format string, args ...any) {
 // daemon pushes the check only to a launcher that still needs it. It also says that this launcher
 // looks a session named by its id alone up in the session table (resumesBySession, which start's
 // lookup serves), and that it reads the issue workspace (readsWorkspace, readWorkspace): the
-// daemon names a session that way, or asks for the read, only of a launcher whose hello said so. The
+// daemon names a session that way, or asks for the read, only of a launcher whose hello said so. It
+// says too that its guard acts again after it gave a rise up (actsAfterGiveUp), on which alone the
+// daemon sends an issue pod's launcher the issue pods' act share where the file sets none. The
 // acknowledgement is logged as one line, so a launcher the daemon accepted reads apart from one
 // still dialing. The memory guard settings it carries, or their absence, go to the pod's guard,
 // and what it carries decides whether the kill reports of this role's processes go on this
@@ -429,7 +431,7 @@ func (m *manager) serve(ctx context.Context, address string) error {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {

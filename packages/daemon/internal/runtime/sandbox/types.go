@@ -359,15 +359,23 @@ type Options struct {
 	TestPostgresDisk *resource.Quantity
 	// MemoryGuard is what the memory guard in an issue pod's launcher runs by
 	// (runtime.kubernetes.memory_guard.issue_pods), handed to it on the daemon's answer to each
-	// of its roles' hellos (LauncherResolver). Nil is a deployment that turned the guard off, and
-	// the launcher reads the absent member as "run none", as it reads a daemon that does not know
-	// the guard. The controller's pod never takes it, however it is set: that pod's settings are
-	// ControllerMemoryGuard's.
+	// of its roles' hellos (LauncherResolver) where that hello says its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp). Nil is a deployment that turned the guard
+	// off, and the launcher reads the absent member as "run none", as it reads a daemon that does
+	// not know the guard. The controller's pod never takes it, however it is set: that pod's
+	// settings are ControllerMemoryGuard's.
 	//
 	// It is no part of the pod shape a template records (podShapeRecord): nothing of a running
 	// pod is built from it, since a launcher is told it on every hello, a reconnect after a
 	// daemon restart included, so a changed setting reaches every pod without replacing one.
 	MemoryGuard *shimwire.LauncherMemoryGuard
+	// EarlierMemoryGuard is what an issue pod's launcher whose hello does not say that its guard
+	// acts again after a give-up is handed in MemoryGuard's place: the same block's settings at
+	// the act share the loader settled for such a launcher
+	// (config.MemoryGuardConfig.IssuePodsEarlierActPercent). Nil where MemoryGuard is, a
+	// deployment that turned the issue pods' guard off. No shape records it either, for
+	// MemoryGuard's reason.
+	EarlierMemoryGuard *shimwire.LauncherMemoryGuard
 	// ControllerMemoryGuard is what the memory guard in the launcher of the project controller's
 	// pod runs by (runtime.kubernetes.memory_guard.controller_pod), the launcher that is PID 1 of
 	// that pod's one container, handed to it on the daemon's answer to each of its hellos

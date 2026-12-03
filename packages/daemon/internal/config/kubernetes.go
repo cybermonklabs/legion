@@ -138,8 +138,9 @@ type Kubernetes struct {
 	// issue pod's launcher process, and in the launcher of the project controller's pod, runs by.
 	// Every default applies when the file sets no block, so the guard is on for every Kubernetes
 	// deployment, as idle release is; a kind's `enabled: false` turns it off for that kind's pods,
-	// whose launchers are then handed no settings at all (sandbox.Options.MemoryGuard nil for an
-	// issue pod, sandbox.Options.ControllerMemoryGuard nil for the controller's).
+	// whose launchers are then handed no settings at all (sandbox.Options.MemoryGuard and
+	// sandbox.Options.EarlierMemoryGuard nil for an issue pod, sandbox.Options.ControllerMemoryGuard
+	// nil for the controller's).
 	MemoryGuard MemoryGuardConfig
 	// VolumeTrim is `runtime.kubernetes.volume_trim`, settled: what the cache trimmer in each
 	// issue pod's launcher process runs by, deleting the oldest entries of the four cache roots
@@ -236,6 +237,15 @@ func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 type MemoryGuardConfig struct {
 	IssuePods     MemoryGuardPodConfig
 	ControllerPod MemoryGuardPodConfig
+	// IssuePodsEarlierActPercent is the act share an issue pod launcher whose hello does not say
+	// that its guard acts again after a give-up (shimwire.LauncherHello.ActsAfterGiveUp) is sent in
+	// place of IssuePods.ActPercent, beside IssuePods' other settings. It is IssuePods.ActPercent
+	// where `issue_pods.act_percent` is set, so a deployment's value reaches every issue pod
+	// launcher, and else shimwire.MemoryGuardIssueEarlierActDefault, 85: such a guard reads nothing
+	// after a give-up while the reading stays at or above the mark, where at 75 a busy pod rests.
+	// The loader settles it from issue_pods' block alone (readMemoryGuard), and no key names it.
+	// The controller pod's launcher is sent ControllerPod whatever its hello says.
+	IssuePodsEarlierActPercent int
 }
 
 // MemoryGuardPodConfig is one kind of pod's memory guard: whether it runs at all, and the four
@@ -282,7 +292,9 @@ type MemoryGuardPodConfig struct {
 // it (memoryguard.Defaults, memoryguard.ControllerDefaults and, for the controller's pod in the
 // launcher's roles-dir form, memoryguard.ControllerRolesDirStart, an issue pod's wait with the
 // controller's act share), so the one change a measurement may make to a default moves both the
-// launcher's start and every deployment's setting.
+// launcher's start and every deployment's setting. An issue pod launcher whose hello does not say
+// that its guard acts again after a give-up is sent shimwire.MemoryGuardIssueEarlierActDefault, 85
+// (IssuePodsEarlierActPercent), which is no launcher's start.
 func DefaultMemoryGuard() MemoryGuardConfig {
 	issue := MemoryGuardPodConfig{
 		Enabled:              true,
@@ -294,7 +306,7 @@ func DefaultMemoryGuard() MemoryGuardConfig {
 	controller := issue
 	controller.ActPercent = shimwire.MemoryGuardControllerActDefault
 	controller.WaitSeconds = shimwire.MemoryGuardControllerWaitDefault
-	return MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}
+	return MemoryGuardConfig{IssuePods: issue, ControllerPod: controller, IssuePodsEarlierActPercent: shimwire.MemoryGuardIssueEarlierActDefault}
 }
 
 // VolumeTrimConfig is `runtime.kubernetes.volume_trim`: what the cache trimmer in each issue
@@ -1469,7 +1481,10 @@ func checkWriterAudienceAgainstRoleTokens(block *Kubernetes) error {
 // group, and the default (DefaultMemoryGuard) for every member the file leaves out, so the guard
 // runs wherever the file says nothing. Each kind is settled from its own block and its own
 // defaults, so a value written under one never moves the other. Any other member is refused by
-// name.
+// name. An act share that `issue_pods` sets is also the one an issue pod launcher whose hello does
+// not say that its guard acts again after a give-up is sent (IssuePodsEarlierActPercent), so the
+// deployment's value reaches every issue pod launcher; where the block sets none, that launcher
+// keeps the default's.
 func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	const key = kubernetesKey + ".memory_guard"
 	settled := DefaultMemoryGuard()
@@ -1483,10 +1498,14 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	if err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	if settled.IssuePods, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
+	var setsAct bool
+	if settled.IssuePods, setsAct, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	if settled.ControllerPod, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
+	if setsAct {
+		settled.IssuePodsEarlierActPercent = settled.IssuePods.ActPercent
+	}
+	if settled.ControllerPod, _, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
 	}
 	return settled, nil
@@ -1498,7 +1517,8 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // the file reads a null. `enabled` is read from the settled default rather than from the key's
 // presence, because the default is on: an operator writing `enabled: true` back must get the
 // guard, and a value that is no YAML boolean — `off` and `yes` among them, which this loader's
-// reader tags as strings — is refused rather than read as a word nobody meant.
+// reader tags as strings — is refused rather than read as a word nobody meant. It also answers
+// whether the block sets `act_percent`, which readMemoryGuard reads for `issue_pods`.
 //
 // described is the kind's own key-table group, read by that kind's members reader below
 // (issuePodsGuardMembers, controllerPodGuardMembers), as readObjectSource takes its place's group:
@@ -1514,24 +1534,25 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 // (INFRA-3531 R4 of spec version 43); a range narrowed here alone loads nothing the launcher
 // refuses. A refusal names the whole key and both ends of its range, as the loader's other range
 // refusals do (agent_secrets' token_expiry_seconds).
-func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, error) {
+func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConfig, described func(*yaml.Node, string) (map[string]*yaml.Node, error)) (MemoryGuardPodConfig, bool, error) {
 	if value == nil || value.Tag == "!!null" {
-		return settled, nil
+		return settled, false, nil
 	}
 	if value.Kind != yaml.MappingNode {
-		return MemoryGuardPodConfig{}, fmt.Errorf("%s must be a mapping", key)
+		return MemoryGuardPodConfig{}, false, fmt.Errorf("%s must be a mapping", key)
 	}
 	fields, err := described(value, key)
 	if err != nil {
-		return MemoryGuardPodConfig{}, err
+		return MemoryGuardPodConfig{}, false, err
 	}
 	if enabled := fields["enabled"]; enabled != nil {
 		var on bool
 		if enabled.Tag != "!!bool" || enabled.Decode(&on) != nil {
-			return MemoryGuardPodConfig{}, fmt.Errorf("%s.enabled must be true or false", key)
+			return MemoryGuardPodConfig{}, false, fmt.Errorf("%s.enabled must be true or false", key)
 		}
 		settled.Enabled = on
 	}
+	setsAct := false
 	for _, number := range []struct {
 		field    string
 		min, max int
@@ -1544,17 +1565,18 @@ func readMemoryGuardPod(value *yaml.Node, key string, settled MemoryGuardPodConf
 	} {
 		read, err := readInt(fields[number.field], key+"."+number.field)
 		if err != nil {
-			return MemoryGuardPodConfig{}, err
+			return MemoryGuardPodConfig{}, false, err
 		}
 		if read == nil {
 			continue
 		}
 		if *read < number.min || *read > number.max {
-			return MemoryGuardPodConfig{}, fmt.Errorf("%s.%s must be between %d and %d", key, number.field, number.min, number.max)
+			return MemoryGuardPodConfig{}, false, fmt.Errorf("%s.%s must be between %d and %d", key, number.field, number.min, number.max)
 		}
 		*number.into = *read
+		setsAct = setsAct || number.field == "act_percent"
 	}
-	return settled, nil
+	return settled, setsAct, nil
 }
 
 // The two members readers a pod kind's block names (readMemoryGuardPod): `issue_pods`' and

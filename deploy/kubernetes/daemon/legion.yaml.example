@@ -518,7 +518,11 @@ runtime:
     #                                  # (controller: daemon), which acts at 85 and waits at most 1 second after
     #                                  # a kill. Issue pods act at 75, below every kill point read in gVisor
     #                                  # issue pods (85.24% to 89.65% of the limit or above); a project with
-    #                                  # larger pods can set its own.
+    #                                  # larger pods can set its own. Where the file sets no issue_pods
+    #                                  # act_percent, an issue pod launcher whose hello does not say that its
+    #                                  # guard acts again after a give-up, one of an earlier image, is sent 85;
+    #                                  # an act_percent the file sets, this block's 75 included, is sent to
+    #                                  # every issue pod launcher.
     #                                  # These are the defaults, for each kind. enabled: false sends that kind's
     #                                  # launchers no settings, so each of their guards, which runs at these
     #                                  # defaults from the launcher's start, turns off at its first acknowledgement

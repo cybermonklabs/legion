@@ -2610,7 +2610,9 @@ It still writes its `processes` lines and acts again after a give-up, which need
 
 **A pod of an earlier image ignores `agentKills` under this release's daemon.**
 An issue pod that an earlier release made runs on under this release's daemon until a launch replaces it.
-Its launcher decodes the answer without the member it does not know, so its guard ends no agent, writes no `processes` line and gives a rise up as it did, at the act share this daemon hands it: 75 where the file sets none.
+Its launcher decodes the answer without the member it does not know, so its guard ends no agent, writes no `processes` line and gives a rise up as it did, at the act share this daemon hands it.
+Its hello does not say that its guard acts again after a give-up (`actsAfterGiveUp`), so where the file sets no `issue_pods.act_percent` this daemon hands it 85 rather than 75: such a guard reads nothing after a give-up while the reading stays at or above the mark, and at 75 a busy pod rests there.
+Where the file sets the key, it gets the file's value, as every issue pod launcher does.
 
 **Nothing in the database needs a statement.**
 The note of an agent's end is a `role_message` outbox row (`record.RoleMessage`), a kind the release before it decodes, so a note still queued at the rollback is delivered as any other role message.
@@ -10090,6 +10092,9 @@ Those are the defaults, and the guard is on under `runtime: kubernetes` wherever
 An issue pod's default `act_percent` is 75, where the controller pod's is 85 ([The memory guard in the controller's pod](#the-memory-guard-in-the-controllers-pod)): in INFRA's busy gVisor issue pods the host ended the sandbox while the guard's last reading was 85.24% to 89.65% of the limit, charging about 0.8 GB to more than 1.2 GB that no reading in the sandbox shows, and two more pods lived with `AnonPages` at 75% or more until their kill, so 75% is the highest share below every kill point read (R1 of dispatch://INFRA-7466).
 At 75 the band starts at 65% of the limit and the urgent share is 87.5%.
 A project whose pods have a larger limit loses more room at 75% than it needs, and sets its own `act_percent`: a value the file sets is kept, whatever the default.
+Where the file sets no `act_percent`, the daemon sends 75 only to a launcher whose hello says that its guard acts again after a give-up (`actsAfterGiveUp` in `launcher_hello`), and 85 to every other issue pod launcher.
+A pod made with an earlier image keeps its launcher until a launch replaces it, and that launcher's guard has no steps after a give-up ("What it ends where it would give a rise up", above): it reads nothing after a give-up while the reading stays at or above the mark, so at 75 it would give a rise up and then leave a busy pod resting above the mark with nothing to end.
+A value the file sets is sent to every issue pod launcher, whatever its hello says.
 The pod's kind is told by its role, not by the launcher's form, so a controller's pod in the roles-dir form keeps the controller pod's 85 and its rules (`serveMemoryGuard`).
 The block configures the guard of gVisor issue pods alone, and does not turn off the guest watch of a microVM issue pod ([Memory in a microVM pod](#memory-in-a-microvm-pod)).
 The ranges are 50 to 90 for `act_percent`, 1 to 50 for `floor_percent`, 1 to 60 for `wait_seconds` and 50 to 5000 for `interval_milliseconds`, and the loader refuses a value outside its range by its whole key (`runtime.kubernetes.memory_guard.issue_pods.act_percent must be between 50 and 90`).
