@@ -35,17 +35,34 @@ const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
 // (startRoleForward).
 const roleForwardTimeout = 2 * time.Second
 
-// roleForwardBound is the wait a role lane's forward and a kept lane's forward give the stream's
-// acknowledgement (bus.Client.StartRequestStoredTo, through listenerDeliveryHandlerConfig's
-// forwardRole): roleForwardTimeout, or storeRequestWait in a test build that set
-// storeRequestWaitBuild (storeRequestWaitOr), the wait that build gives each answer of the server,
-// so a listener process a row starts does not end a forward the row needs answered at 2 s of a
-// loaded machine. The
+// roleForwardBound is the wait a kept lane's forward gives the stream's acknowledgement
+// (bus.Client.StartRequestStoredTo, through listenerDeliveryHandlerConfig's forwardRole), and a
+// role lane's unless a test build set laneForwardTimeoutBuild (listenerLaneForwardTimeout):
+// roleForwardTimeout, or storeRequestWait in a test build that set storeRequestWaitBuild
+// (storeRequestWaitOr), the wait that build gives each answer of the server, so a listener process
+// a row starts does not end a forward the row needs answered at 2 s of a loaded machine. The
 // publish route's forward waits the client's request wait instead (forwardWindow), which a test's
 // own client sets too.
 func roleForwardBound() time.Duration {
 	return storeRequestWaitOr(roleForwardTimeout)
 }
+
+// laneForwardTimeoutBuild is a test build's window of a role lane forward, as time.ParseDuration
+// reads it, which TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
+// "-X main.laneForwardTimeoutBuild=1000h" (heldWindowsListenerBinary), so the forward that test
+// holds across the signal, and the role lane drain's wait for it, end when the test releases it
+// and not 2 s into a step the test holds, however slowly a loaded machine runs the listener; no
+// verdict reads the value. It is empty in every other build, and a build that set it to no
+// positive duration stops at the start.
+var laneForwardTimeoutBuild string
+
+// listenerLaneForwardTimeout is the window of a role lane forward this binary runs with:
+// laneForwardTimeoutBuild in a test build that set it, and otherwise roleForwardBound, which is
+// roleForwardTimeout in every deployed build. It is the wait of the forward the role lane's
+// forwarder starts (roleForwarder.publish), the wait the late-forward judgement of that forward
+// names (lateForwardFailure) and the drain's wait for the forwards the lane handed over
+// (roleLane.drain); a kept lane's forward takes roleForwardBound.
+var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardBound())
 
 // exceptionPublishFailedLine is the line a delivery logs at ERROR when its delivery exception could
 // not be published. The deployed publish-failure metric filter, which the deployment repository's
@@ -226,12 +243,12 @@ type listenerDeliveryHandlerConfig struct {
 	// time is the stream's own and no caller chooses it.
 	now func() time.Time
 	// clock is what the delivery paths' own bounds and pauses are measured on: the role
-	// holder's read bound (roleHolderReadTimeout) of each claim and session read the role lane,
-	// the kept lane and the takeover passes make, the agent delivery's session read
-	// (deliverySessionReadTimeout), the one attempt (wakeReportAttemptBound) of the agent
-	// delivery's wake report (storeAgentWake, reportNoRecordWake) and of the sweep's repeated role
-	// wake report (publishSweptRoleWake, raiseKeptRoleWake), the pauses a kept-lane handover waits
-	// between its walks
+	// holder's read bounds (listenerClaimReadTimeout for a claim read, roleHolderReadTimeout for
+	// a session read) of each claim and session read the role lane, the kept lane and the
+	// takeover passes make, the agent delivery's session read (deliverySessionReadTimeout), the
+	// one attempt (wakeReportAttemptBound) of the agent delivery's wake report (storeAgentWake,
+	// reportNoRecordWake) and of the sweep's repeated role wake report (publishSweptRoleWake,
+	// raiseKeptRoleWake), the pauses a kept-lane handover waits between its walks
 	// (roleKeepDrainBackoff, bus.KeptRoleClaimWindow), the pause before a publish is made again
 	// under a message id the stream refused as still in process (inProcessPause,
 	// publishPastInProcess) for the keep's publish (storeKeptRoleCopy), a handover's copy to the
@@ -666,21 +683,22 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 }
 
 // roleLaneClaims is the claim side of the role lane's resolution (roles.ClaimStore): the claim
-// reads of claims, each bounded by roleHolderReadTimeout on its own, timed on clock. The lane
-// resolves under no deadline of its own (resolveCoreRoleHolder), so a bound on the claim read
-// alone leaves the holder's session read the whole of its own bound (roleHolderSessions.Holder),
-// where one bound around the resolution would leave the session read only what the claim read had
-// not spent: a claim read answering late would fail a session read that would have answered in
-// time, which the lane reports delivery_failed with the message neither forwarded nor kept.
+// reads of claims, direct gets of the role bucket, each bounded by listenerClaimReadTimeout on its
+// own, timed on clock. The lane resolves under no deadline of its own (resolveCoreRoleHolder), so
+// a bound on the claim read alone leaves the holder's session read the whole of its own bound
+// (roleHolderSessions.Holder), where one bound around the resolution would leave the session read
+// only what the claim read had not spent: a claim read answering late would fail a session read
+// that would have answered in time, which the lane reports delivery_failed with the message
+// neither forwarded nor kept.
 type roleLaneClaims struct {
 	claims roles.ClaimStore
 	clock  clock.Timeouts
 }
 
-// RoleClaim reads role's claim within ctx and roleHolderReadTimeout (roleHolderReadBound),
-// whichever ends first.
+// RoleClaim reads role's claim within ctx and listenerClaimReadTimeout (roleHolderReadTimeout in
+// every deployed build), whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, roleHolderReadBound())
+	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, listenerClaimReadTimeout)
 	defer cancel()
 	return c.claims.RoleClaim(readCtx, role)
 }
@@ -716,8 +734,9 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // failed claim read whose keep failed are delivery_failed, each under a log line that names which
 // it was. A holder that is not answering keeps its claim through all of them, kept copy or not:
 // the lane takes nothing from it. Role delivery answers no caller, so it resolves under
-// context.Background(), and each of its two reads is bounded on its own by roleHolderReadTimeout:
-// the claim read by roleLaneClaims and the holder's session read by roleHolderSessions.Holder.
+// context.Background(), and each of its two reads is bounded on its own: the claim read by
+// roleLaneClaims (listenerClaimReadTimeout) and the holder's session read by
+// roleHolderSessions.Holder (roleHolderReadTimeout).
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder

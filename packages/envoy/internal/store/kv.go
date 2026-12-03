@@ -81,6 +81,9 @@ type Registry struct {
 	// timers is the clock the registry's own timers run on (WithTimerClock); nil, as in a Registry
 	// this package's tests build as a literal, is clock.Real() (timerClock).
 	timers clock.Clock
+	// chunkBarrierWait bounds how long collectInterestChunks waits for the copy to catch up with
+	// the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
+	chunkBarrierWait time.Duration
 }
 
 // OpenOption configures the registry.

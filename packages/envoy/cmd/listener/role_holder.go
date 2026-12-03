@@ -496,11 +496,12 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 
 // roleHolderReadTimeout bounds each of the role paths' session-bucket reads, well inside the
 // listener's 10 s HTTP write timeout (main.go) and the 10 s JetStream MaxWait the read would
-// otherwise wait out, and each claim read the role lane and the kept lane make outside any
-// request (roleLaneClaims, readRoleClaimHolder). A resolution's read (roleHolderSessions.Holder,
+// otherwise wait out, and, as listenerClaimReadTimeout in every build that does not set
+// claimReadTimeoutBuild, each claim read the role lane and the kept lane make outside any request
+// (roleLaneClaims, readRoleClaimHolder). A resolution's read (roleHolderSessions.Holder,
 // roleLaneClaims) is bounded by its caller's context as well, and so ends at the earlier of the
 // two; the role lane's resolution holds no deadline of its own, so each of its two reads has the
-// whole of this bound.
+// whole of its bound.
 //
 // A role path's read times this bound on the clock of the code that makes it
 // (clock.WithShownTimeout, in liveSessionEntry, bucketSessionEntry and each read of its own), so a
@@ -527,11 +528,30 @@ const roleHolderReadTimeout = 2 * time.Second
 
 // roleHolderReadBound is the bound of a read under roleHolderReadTimeout that no route wraps, so
 // sendRequestBound does not scale it: a reaper's session read (sessionMayBeLive), a Legion
-// hand-off's (handOffToLegion), a takeover pass's (sessionLiveNow), and the claim reads of the role
-// lane (roleLaneClaims.RoleClaim) and of the kept lane (readRoleClaimHolder). It is
-// roleHolderReadTimeout, or storeRequestWait in a test build that set storeRequestWaitBuild
-// (storeRequestWaitOr), so a listener process a row starts does not end such a read at 2 s of a
-// loaded machine.
+// hand-off's (handOffToLegion), a takeover pass's (sessionLiveNow), and, unless a test build set
+// claimReadTimeoutBuild, the claim reads of the role lane (roleLaneClaims.RoleClaim) and of the
+// kept lane (readRoleClaimHolder), through listenerClaimReadTimeout. It is roleHolderReadTimeout,
+// or storeRequestWait in a test build that set storeRequestWaitBuild (storeRequestWaitOr), so a
+// listener process a row starts does not end such a read at 2 s of a loaded machine.
 func roleHolderReadBound() time.Duration {
 	return storeRequestWaitOr(roleHolderReadTimeout)
 }
+
+// claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
+// reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
+// session relay's and a kept-lane handover's among them, and the direct gets of the role bucket
+// through roleLaneClaims.RoleClaim, the role lane's and the task relay's. The SIGTERM test
+// (TestListenerSIGTERMIsAnOrderedShutdown) sets it with -ldflags
+// "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
+// read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a
+// step the test holds, and the role lane's claim reads of the messages the test sends do not end
+// 2 s into a step it waits on, however slowly a loaded machine runs the listener; no verdict reads
+// the value. It is empty in every other build, and a build that set it to no positive duration
+// stops at the start.
+var claimReadTimeoutBuild string
+
+// listenerClaimReadTimeout is the bound of a read of a role's claim this binary runs with, through
+// readRoleClaimHolder and through roleLaneClaims.RoleClaim: claimReadTimeoutBuild in a test build
+// that set it, and otherwise roleHolderReadBound, which is roleHolderReadTimeout in every deployed
+// build. No other read takes it.
+var listenerClaimReadTimeout = listenerBuildDuration("claimReadTimeoutBuild", claimReadTimeoutBuild, roleHolderReadBound())

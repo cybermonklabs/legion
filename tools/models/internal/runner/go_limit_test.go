@@ -69,7 +69,7 @@ func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 						t.Error(err)
 					}
 					if string(source) == "changed\n" {
-						return checker.Output{Text: goEvents(name, "fail"), Code: 1} // The fault's tree.
+						return checker.Output{Text: goEvents(name, "fail"), Code: 1}
 					}
 					mu.Lock()
 					started[name] = time.Since(start)
@@ -100,7 +100,7 @@ func TestEnforceLimitInTheGoTestStage(t *testing.T) {
 				"firstAgrees fault change go-tests PASS caught: Go tests failed: TestFirst",
 			}
 			wantStarted := map[string]time.Duration{"TestFirst": 0, "TestSecond": 0, "TestOther": 2 * time.Minute}
-			wantWall, wantExit := 4*time.Minute, 0 // TestFirst and TestSecond side by side, then TestOther.
+			wantWall, wantExit := 4*time.Minute, 0
 			if enforce {
 				want = []string{
 					"firstAgrees go-tests NORESULT reached the ci limit of 1m",
