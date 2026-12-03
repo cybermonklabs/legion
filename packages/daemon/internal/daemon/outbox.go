@@ -3453,9 +3453,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// the session of the agent that holds it and waits for the start of its own agent. A
 			// resume naming none — a cancelled idle release's, a retro wake's — would run the other
 			// agent's session, so the row finishes here, above StartedBy, and the suspension stands
-			// until that start comes. The claim's state is read beside the mark, as the sibling below
-			// reads it, so a mark a retirement or another suspension left over acts on nothing.
-			if payload.Agent == "" && held.StepSuspended && held.State == supervise.StateSuspended {
+			// until that start comes. The state test reads the mark only of a claim still suspended,
+			// so one a retirement left over acts on nothing; while the claim is still in its turn the
+			// suspension is only held and the mark lands with it, so the held mark is read too
+			// (supervise.Machine.StepSuspendHeld), lest StartedBy drop it for this start.
+			if payload.Agent == "" && (held.StepSuspended && held.State == supervise.StateSuspended || machine.StepSuspendHeld()) {
 				r.log.Info("outbox start names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
 					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
 				return nil

@@ -1939,7 +1939,25 @@ func acked(m *Machine, ctx context.Context, ev Event) error {
 	m.markRead(p)
 	m.copyTurnNews(p)
 	m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
+	if recorded, err := m.recordSessionAgent(ctx, p); recorded || err != nil {
+		return err
+	}
 	return m.putPending(ctx)
+}
+
+// recordSessionAgent records the agent the pending task names (Delivery.Agent) on a running claim
+// that records no agent of its session (Claim.SessionAgent, the rule Delivery.Agent owns), taken as
+// that session's once the agent has acknowledged the task's prompt, and writes the claim with the
+// delivery; it reports whether it recorded the agent. acked and ackedInTurn both call it, since the
+// acknowledgement is the agent's whether it reaches the machine before the task's turn starts or
+// after it. A task of no agent, and a claim that records one already, leave it alone and write
+// nothing here.
+func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
+	if m.claim.SessionAgent != "" || p.Agent == "" {
+		return false, nil
+	}
+	m.claim.SessionAgent = p.Agent
+	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
@@ -1958,7 +1976,10 @@ func (m *Machine) takeAck(_ Event) *Delivery {
 // and it has started — but the prompt itself is still outstanding, and which of the turns that
 // follow is its own is still a question only its result answers, so it is recorded here too, with
 // the news it carried (takeAck). The copy the confirmation credits stays as that confirmation
-// fixed it (turnAnswers). Nothing else moves, and nothing is written.
+// fixed it (turnAnswers). The one thing that moves is the session's agent: a running claim that
+// records none takes the task's agent here too, as acked records it, since this acknowledgement is
+// the agent's whether it reached the machine before the task's turn or after (recordSessionAgent); a
+// task of no agent writes nothing.
 //
 // A claim working because its session is being compacted, and holding a task no turn has
 // confirmed, is working for no turn of that task: the compaction took the claim with the send in
@@ -1970,8 +1991,9 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 	if m.compacting != nil && m.claim.Pending.ConfirmedAt.IsZero() {
 		return acked(m, ctx, ev)
 	}
-	m.takeAck(ev)
-	return nil
+	p := m.takeAck(ev)
+	_, err := m.recordSessionAgent(ctx, p)
+	return err
 }
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt

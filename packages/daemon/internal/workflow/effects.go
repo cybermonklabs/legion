@@ -1553,7 +1553,7 @@ func resumeText(issue record.Issue, at Standing) string {
 
 // ResumeTask is the resume task of the worker of issue's phase, standing where the record holds
 // its work (standingPart): the working copy the runtime gives it (Config.WorkspaceDir) and, for an
-// its task and its step. It composes what every resume the engine sends carries: the promotion's
+// issue with plan rows, its task and its step. It composes what every resume the engine sends carries: the promotion's
 // start of a mid-phase worker (StartPromotedWorker, through resumeTaskOn), an owed entry sent with
 // no task (sendOwedEntry), the boot's resume by rule, the cutover's repair of a merger, the
 // catch-up's resume and the silence repair, each of which reads the walk and hands it over

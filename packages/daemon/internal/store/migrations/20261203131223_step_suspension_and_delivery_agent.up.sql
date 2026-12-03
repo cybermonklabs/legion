@@ -12,10 +12,11 @@
 -- resumes those as before.
 --
 -- pending_task_deliveries.agent is supervise.Delivery.Agent: the agent of the step the start that
--- queued the task is a run of (record.SuperviseRequest.Agent), carried onto the delivery so the send
--- can record it (supervise's sendPending): a running claim that records no agent of its session
--- (claims.session_agent) takes this agent as that session's when the task reaches it, judged by the
--- send's own drops so the agent is never recorded for a task the issue has left. A task of no step's
+-- queued the task is a run of (record.SuperviseRequest.Agent), carried onto the delivery so the
+-- agent's acknowledgement of its prompt can record it (supervise's acked): a running claim that
+-- records no agent of its session (claims.session_agent) takes this agent as that session's once the
+-- agent acknowledges the prompt, so a send refused before then records nothing, and a task the issue
+-- has left is dropped before it. A task of no step's
 -- agent, an operator's own and a resume among them, records the empty string.
 --
 -- The release before this one names each column it reads and writes (the claim store's claimSelect,

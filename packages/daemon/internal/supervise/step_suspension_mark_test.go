@@ -2,10 +2,10 @@ package supervise
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 // The step preparation's suspension marks the claim (Claim.StepSuspended), and the decision that
@@ -138,44 +138,157 @@ func TestAHeldStepSuspensionCarriesItsMarkAndATakeoverClearsIt(t *testing.T) {
 			t.Fatalf("after the turn the claim is %+v, want it the operator's with StepSuspended cleared", got)
 		}
 	})
+
+	t.Run("a daemon linger meeting a held step suspension clears the mark", func(t *testing.T) {
+		c := queuedClaim()
+		c.SessionAgent = stepAgentA
+		h := newHarnessOf(t, c)
+		h.reach(StateWorking)
+		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the step suspension mid-turn = %v, want it held", err)
+		}
+		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the linger mid-turn = %v, want it held", err)
+		}
+		h.must(StreamTurnEnd{Claim: h.token})
+		h.wantState(StateSuspended)
+		if got := h.claim(); got.StepSuspended {
+			t.Fatalf("after the turn the claim is %+v, want the linger to have cleared the step mark; the mark must not depend on timing", got)
+		}
+	})
 }
 
-// A running claim that records no agent takes the start's agent as that session's at the send's
-// confirmation, not before it: a send whose working copy line will not compose records nothing, so
-// the agent is never recorded for a task that reaches no session. The control, the answer moving and
-// the send going out, records the agent. The fault: the agent was recorded before the send, so a
-// refused working copy left it recorded for a task the session never saw.
-func TestTheAgentIsRecordedOnlyWhenTheSendIsConfirmed(t *testing.T) {
+// A running claim that records no agent takes the start's agent as that session's once the agent has
+// acknowledged the prompt of its task (acked), not before the adoption and the prompt run: a prompt
+// the agent refuses records nothing, so the agent is never recorded for a task that reached no
+// session. The control, an acknowledged prompt, records it. The fault: the agent was recorded before
+// the prompt went out, so a refused send left it recorded for a task the session never saw.
+func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 	t.Parallel()
-	answer := &workingCopyAnswer{err: errors.New("the news the task held does not decode")}
-	h := newBareHarness(t)
-	h.deps.WorkingCopy = answer.answer
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
-		t.Fatal(err)
-	}
-	h.start(queuedClaim())
-	h.reach(StateReady)
-	task := RequestDeliver{Claim: testToken, ID: "outbox:30", Task: workingCopyTask(leftDirectory),
-		Phase: phase.Implementing, Generation: 1, Agent: keyAgentB}
+	task := RequestDeliver{Claim: testToken, ID: "outbox:30", Task: "carry the work on", Phase: phase.Implementing,
+		Generation: 1, Agent: keyAgentB}
 
-	if err := h.handle(task); err == nil {
-		t.Fatalf("the send whose working copy answer failed answered nil, want the answer's error")
-	}
-	h.wantPrompts(0)
-	if got := h.claim(); got.SessionAgent != "" {
-		t.Fatalf("the claim records agent %q after a send that reached no session, want none", got.SessionAgent)
-	}
-	if stored := h.store.load(h.token); stored.SessionAgent != "" {
-		t.Fatalf("the store holds agent %q after a failed send, want none", stored.SessionAgent)
-	}
+	t.Run("a refused prompt records no agent", func(t *testing.T) {
+		h := newBareHarness(t)
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		h.conn.FailPrompt(errors.New("the agent refused the prompt"))
+		_ = h.handle(task)
+		h.wantPrompts(1)
+		if got := h.claim(); got.SessionAgent != "" {
+			t.Fatalf("after a refused prompt the claim records agent %q, want none", got.SessionAgent)
+		}
+		if stored := h.store.load(h.token); stored.SessionAgent != "" {
+			t.Fatalf("the store holds agent %q after a refused prompt, want none", stored.SessionAgent)
+		}
+	})
 
-	answer.moves(movedDirectory, nil)
-	h.observe(runtime.Alive)
-	h.wantPrompts(1)
-	if got := h.claim(); got.SessionAgent != keyAgentB {
-		t.Fatalf("after the send went out the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+	t.Run("control: an acknowledged prompt records the agent", func(t *testing.T) {
+		h := newBareHarness(t)
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		h.must(task)
+		h.wantPrompts(1)
+		if got := h.claim(); got.SessionAgent != keyAgentB {
+			t.Fatalf("after the acknowledged prompt the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+		}
+		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
+			t.Fatalf("the store holds agent %q after the acknowledged prompt, want %q", stored.SessionAgent, keyAgentB)
+		}
+	})
+
+	t.Run("an acknowledgement after its turn started records the agent", func(t *testing.T) {
+		h := newBareHarness(t)
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		gated := newGatedConn()
+		h.conns.Register(testToken, gated)
+		if err := h.m.Handle(h.ctx, task); err != nil {
+			t.Fatalf("deliver the task: %v", err)
+		}
+		waitFor(t, "the send", gated.entered)
+		// The task's turn starts while the send is still in flight, so it confirms the task before
+		// the acknowledgement reaches the machine (ackedInTurn, the turn-first order).
+		if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+			t.Fatalf("start the task's turn: %v", err)
+		}
+		if p := h.pending(); p.ConfirmedAt.IsZero() {
+			t.Fatalf("the task after the turn started with the send in flight = %+v, want it confirmed", p)
+		}
+		gated.release <- struct{}{}
+		h.m.Wait()
+		if got := h.claim(); got.SessionAgent != keyAgentB {
+			t.Fatalf("after the turn-first acknowledgement the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+		}
+		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
+			t.Fatalf("the store holds agent %q after the turn-first acknowledgement, want %q", stored.SessionAgent, keyAgentB)
+		}
+	})
+}
+
+// A suspension weaker than a step-suspended claim's own leaves both the suspender and the step mark:
+// an idle release's stop or a project pause's stop reaches a claim the step preparation suspended as
+// the daemon, and neither takes it over, so the mark it exists for stands (Claim.StepSuspended). The
+// fault: the mark was cleared although the suspender stayed the daemon's, and a retro wake then
+// resumed the claim into the other agent's session.
+func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		request RequestSuspend
+	}{
+		{name: "an idle release's stop", request: RequestSuspend{By: SuspendedByReleased, Reason: "its idle pod was released"}},
+		{name: "a project pause's stop", request: RequestSuspend{By: SuspendedByReleased, Reason: "the project paused", Pause: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := queuedClaim()
+			c.SessionAgent = stepAgentA
+			h := newHarnessOf(t, c)
+			h.reach(StateIdle)
+			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
+			req := tc.request
+			req.Claim = h.token
+			_ = h.handle(req)
+			if got := h.claim(); !got.StepSuspended || got.SuspendedBy != SuspendedByDaemon {
+				t.Fatalf("after %s the claim is %+v, want it still daemon-suspended with the step mark", tc.name, got)
+			}
+		})
 	}
-	if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
-		t.Fatalf("the store holds agent %q after the send, want %q", stored.SessionAgent, keyAgentB)
+}
+
+// A step preparation's suspension names the daemon; the machine refuses one from any other source
+// (suspendRequest), since only the daemon's keeps the step's session for its own agent. The control:
+// the daemon's is accepted and marks the claim. The fault: an operator's or the controller's
+// suspension could set the mark, which the fence reads before their hold is answered.
+func TestAStepSuspensionIsRefusedFromANonDaemonSource(t *testing.T) {
+	t.Parallel()
+	for _, by := range []SuspendSource{SuspendedByOperator, SuspendedByController, SuspendedByReleased} {
+		t.Run(string(by), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateIdle)
+			err := h.handle(RequestSuspend{Claim: h.token, By: by, Reason: "a step suspension from the wrong source", StepSuspend: true})
+			if err == nil || !strings.Contains(err.Error(), "a step preparation's suspension names source") {
+				t.Fatalf("a step suspension from %s = %v, want it refused", by, err)
+			}
+		})
 	}
+	t.Run("control: the daemon's is accepted", func(t *testing.T) {
+		c := queuedClaim()
+		c.SessionAgent = stepAgentA
+		h := newHarnessOf(t, c)
+		h.reach(StateIdle)
+		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
+		if got := h.claim(); !got.StepSuspended {
+			t.Fatalf("the daemon's step suspension did not mark the claim: %+v", got)
+		}
+	})
 }

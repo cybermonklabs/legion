@@ -73,7 +73,7 @@ func newAgentStartRigOf(t *testing.T, suspended bool, agent stepplan.AgentID) *a
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	// The delivery judges the phase, run and entry its task was queued for, as the daemon wires it
 	// from the record (workflowRuntime.phaseHolds): a task of a run the issue has left, or of an
-	// entry its role has left, is dropped rather than sent and records no agent (supervise's sendPending).
+	// entry its role has left, is dropped rather than sent and records no agent (supervise's acked).
 	// The rig wires the production answer, so the rule it exercises is the one the daemon runs.
 	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
@@ -524,6 +524,48 @@ func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 				t.Fatalf("after the no-agent resume the claim is %s, want it still suspended", c.State)
 			}
 		})
+	}
+}
+
+// A start that names no agent does not drop a step suspension held for the claim's turn: while the
+// claim is in the other agent's turn the suspension is only held, so the claim reads StepSuspended
+// false, and the outbox fence reads the held mark instead (supervise.Machine.StepSuspendHeld) and
+// finishes the start without acting. The held suspension stands, and when the turn ends it lands,
+// suspending the claim for its step's own agent rather than handing the resume to the running
+// session. The fault: the no-agent start reached StartedBy, which dropped the held suspension, and
+// its task was queued onto the other agent's running session.
+func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
+	t.Parallel()
+	r := newAgentStartRig(t, false)
+	if err := r.machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: r.token}); err != nil {
+		t.Fatalf("start a turn: %v", err)
+	}
+	if err := r.machine.Handle(r.ctx, supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByDaemon,
+		Reason: "its claim's next work is another agent's", StepSuspend: true}); !errors.Is(err, supervise.ErrSuspendHeld) {
+		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
+	}
+	if !r.machine.StepSuspendHeld() {
+		t.Fatalf("the step suspension is not held after it was asked mid-turn")
+	}
+	spawns, resumes := r.launches()
+	start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
+		Phase: phase.Implementing, Entry: 0, ResumeTask: true, RuleResume: true, Task: "Continue. Reason: the idle release was cancelled.",
+		Generation: 1, Agent: ""}, time.Now())
+	start.ID = 81
+	if err := r.runner.execute(r.ctx, start); err != nil {
+		t.Fatalf("the no-agent resume = %v, want it finished without acting", err)
+	}
+	if !r.machine.StepSuspendHeld() {
+		t.Fatalf("the no-agent resume dropped the held step suspension")
+	}
+	if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes {
+		t.Fatalf("the no-agent resume made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
+	}
+	if err := r.machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: r.token}); err != nil {
+		t.Fatalf("end the turn: %v", err)
+	}
+	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
+		t.Fatalf("after the turn the claim is %+v, want it suspended for its step's own agent with the mark", c)
 	}
 }
 

@@ -295,10 +295,10 @@ type Delivery struct {
 	RoundNamed bool
 	// Agent is the agent of the step the start that queued this task is a run of
 	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
-	// step's worker by (plan.Agent.ID). The send records it on a running claim that records no agent
-	// of its session (Claim.SessionAgent), taking this agent as that session's when the task reaches
-	// it, judged by the send's own drops so the agent is never recorded for a task the issue has left
-	// (sendPending). A task of no step's agent — an operator's own, a resume — carries "".
+	// step's worker by (plan.Agent.ID). A running claim that records no agent of its session takes
+	// this agent as that session's once the agent has acknowledged the prompt of its task
+	// (Claim.SessionAgent, acked), so a send refused before then records nothing, and a task the issue
+	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
 }
 
@@ -717,8 +717,6 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
 		RoundNamed: request.RoundNamed, Agent: request.Agent}
-	// The agent the start names is carried on the delivery (Delivery.Agent) and recorded at the send
-	// of its task, not at the queue (startSend).
 	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -1191,9 +1189,6 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
-	// The agent the start named (Delivery.Agent) is recorded on a running claim that records none at
-	// the send's confirmation, not here, so a send that reaches no session records nothing
-	// (startSend).
 	return m.startSend(ctx, conn)
 }
 
@@ -2072,19 +2067,8 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
-	// A running claim that records no agent of its session (Claim.SessionAgent) takes the agent the
-	// start that queued this task named (Delivery.Agent) as that session's, recorded here, where the
-	// working copy line is written and the prompt is about to go out: a send that fails before this
-	// — a working copy line that will not compose — records nothing, so the agent is never recorded
-	// for a task that reaches no session. Every drop in sendPending has passed, so a task the issue
-	// has left never reaches this record. A task of no agent — an operator's own, a resume — leaves
-	// it alone, as does a claim that records an agent already. The rule is owned at Delivery.Agent.
-	if m.claim.SessionAgent == "" && m.claim.Pending.Agent != "" {
-		m.claim.SessionAgent = m.claim.Pending.Agent
-		if err := m.persist(ctx); err != nil {
-			return err
-		}
-	}
+	// The agent the start named (Delivery.Agent) is recorded on a running claim that records none
+	// once the agent acknowledges the prompt, not here before it goes out (acked).
 	d := *m.claim.Pending
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting := m.adopts(d)

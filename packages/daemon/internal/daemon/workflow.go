@@ -1710,11 +1710,11 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 		return false, nil
 	}
 	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
-	// fence judges a start of that entry by (entryHolds). The phases rows read above name the role's
-	// entry now, and a task of no entry or no phase read none of them and holds. It closes the window
-	// between that fence's read and the delivery: a move that raises the entry between them leaves the
-	// task dropped.
-	if !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
+	// fence judges a start of that entry by (entryHolds), under the same guard the fence reads it at
+	// (the outbox's start): only a task that carries an entry and names a phase is held to it, where
+	// the phases rows read above name the role's entry now. It closes the window between that fence's
+	// read and the delivery: a move that raises the entry between them leaves the task dropped.
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
 		return false, nil
 	}
 	return true, nil

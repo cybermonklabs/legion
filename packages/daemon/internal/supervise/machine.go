@@ -3368,6 +3368,17 @@ func (m *Machine) Claim() Claim {
 	return m.current()
 }
 
+// StepSuspendHeld is whether a step preparation's suspension is held for the claim's turn to end
+// (holdSuspension, RequestSuspend.StepSuspend): the claim reads StepSuspended false while it is in
+// that turn, since the mark lands with the suspension, so a start that names no agent reads this to
+// leave the held suspension rather than drop it (the daemon's outbox). It never waits on the
+// decision in flight past the lock, as the mark it reads is the machine's own.
+func (m *Machine) StepSuspendHeld() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.held != nil && m.held.StepSuspend
+}
+
 // View is a copy of the claim as the machine last published it: as its latest decision left it, or
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
