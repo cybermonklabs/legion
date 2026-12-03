@@ -202,7 +202,7 @@ collect:
 
 func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
 	// Not parallel: this control starts a three-server NATS cluster.
-	rig, cluster := newRecoveryCrashRig(t)
+	rig, _ := newRecoveryCrashRig(t)
 	stream, err := rig.harness.client.JS().StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the recovery stream: %v", err)
