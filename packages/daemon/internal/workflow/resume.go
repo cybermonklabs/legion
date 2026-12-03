@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -196,16 +197,25 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps).
-		project, err := claim.ProjectToken(issue.Project)
+		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
+		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
+		// of the issue's phases rows), so a suspended agent on a step of another role is found
+		// under its own claim, and one claim that works the steps of two roles is answered once,
+		// for the first.
+		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
+		var answered []claim.Token
 		for _, step := range steps {
-			token, err := claim.NewToken(project, issue.Key, step.Role)
+			token, err := workers.of(step.Role)
 			if err != nil {
 				return phaseOwners{}, err
 			}
+			if slices.Contains(answered, token) {
+				continue
+			}
+			answered = append(answered, token)
 			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
 			if err != nil {
 				return phaseOwners{}, err
@@ -242,7 +252,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 // the resume task's start sets it here.
 func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (behind bool, err error) {
 	if OwedEntry(owner.run, owner.root, row.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, startMarks{ruleResume: true})
+		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, nil, startMarks{ruleResume: true})
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.issue)
 	if err != nil {

@@ -831,9 +831,16 @@ func TestAMergersAskIsNotAskedAgainWhileItsParentIsHeldForItsChildren(t *testing
 	}
 	var again bool
 	applyInTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
+		stored, err := r.engine.store.Issue(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		reached, err := r.engine.workerClaim(ctx, tx, *stored, claim.RoleMerger)
+		if err != nil {
+			return err
+		}
 		again, err = MergeForwardAskEnded(ctx, r.engine.store, tx, key, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk,
-			Head: asked.Head, Base: asked.Base, Phase: asked.Phase, PullRequest: 42, Why: asked.Why}, false, 0, 3, r.engine.now())
+			Head: asked.Head, Base: asked.Base, Phase: asked.Phase, PullRequest: 42, Why: asked.Why}, reached, false, 0, 3, r.engine.now())
 		return err
 	})
 	if queued := mergeForwardMessages(t, r.pool)[before:]; again || len(queued) != 0 {

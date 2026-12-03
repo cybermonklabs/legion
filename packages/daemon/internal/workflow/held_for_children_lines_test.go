@@ -759,12 +759,20 @@ func heldParentReaders() []heldParentReader {
 					}
 					mark := lastOutboxID(t, tx)
 					role := ask.Asked()
-					again, err := askAgain(ctx, h.r.engine.store, tx, issue, role, 7, h.r.engine.now())
+					workers, err := h.r.engine.workersOf(ctx, tx, issue)
+					if err != nil {
+						return nil, err
+					}
+					token, err := workers.of(role)
+					if err != nil {
+						return nil, err
+					}
+					again, err := askAgain(ctx, h.r.engine.store, tx, issue, role, token, 7, h.r.engine.now(), &workers)
 					if err != nil {
 						return nil, err
 					}
 					ended, err := MergeForwardAskEnded(ctx, h.r.engine.store, tx, key, record.MergeForwardMessage{Role: role, Step: record.MergeForwardAsk,
-						Head: ask.Head, Base: ask.Base, Phase: ask.Phase, PullRequest: 42, Why: ask.Why}, false, 0, 8, h.r.engine.now())
+						Head: ask.Head, Base: ask.Base, Phase: ask.Phase, PullRequest: 42, Why: ask.Why}, token, false, 0, 8, h.r.engine.now())
 					if err != nil {
 						return nil, err
 					}
@@ -776,7 +784,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					if err := h.r.engine.holdSentWorker(ctx, tx, issue, claim.RoleMerger); err != nil {
+					if err := h.r.engine.holdSentWorker(ctx, tx, issue, claim.RoleMerger, &workers); err != nil {
 						return nil, err
 					}
 					rows, err := mergeForwardRowsSince(ctx, tx, mark)
