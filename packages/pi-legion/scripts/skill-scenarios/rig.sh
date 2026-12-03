@@ -2538,10 +2538,10 @@ forward_ready() {
   fail "the label daemon took no claims/ready of the real pane within ${rpc_ready_bound}s: no ready.json; see $R/logs/entry.log"
 }
 
-# forward_results HEAD prints, one a line, each before_merge check of the issue that has no pass at
-# HEAD in the run's Dispatch (seed.ts results-hold), and fails when there is one.
+# forward_results HEAD checks that the passes recorded in the case stand at HEAD in the run's
+# Dispatch (seed.ts results-hold). An unpassed case check that was not seeded is allowed.
 forward_results() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$@") 2>&1
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1" --rebuilt) 2>&1
 }
 
 # forward_script writes $R/standin-script.json, which the model stand-in plays in its mode
@@ -2716,7 +2716,7 @@ fetch_case_repository() {
 # The pane gets the run's HOME, gh and pod stand-ins, and the model stand-in if the label names it.
 # There is no daemon stand-in, and the rig starts no Oh My Pi: `label-texts.sh daemon` runs the
 # label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json and checks
-# that each non-CI before_merge check has a pass at the head. The seeder replays the case's input.
+# that the case's captured passes stand at the head. The seeder replays the case's input.
 # Then the rig reads status.json every rpc_poll seconds until the run ends or its bound
 # (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end). out.txt's last line is `exit=0`, or
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
@@ -2777,7 +2777,7 @@ run_forward() {
   forward_ready
   head=$(jq -r .head "$R/ready.json")
   why=$(forward_results "$head") ||
-    fail "the run's Dispatch shows a before_merge check with no pass at the head $head, so the run stops: $why"
+    fail "the run's Dispatch is missing a captured pass at the head $head, so the run stops: $why"
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] || forward_script
   : >"$R/out.txt"
   if forward_wait "$bound"; then

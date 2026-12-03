@@ -172,7 +172,7 @@ export function readForwardWorld(dir: string): ForwardWorld {
 /** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`. A block
  * that names no `when`, or an empty one, is a before_merge check, as Dispatch serves it
  * (packages/envoy/internal/dispatch/docs/ci_check.go, CheckBlockOf). */
-export function checkBlocks(markdown: string): { id: string; when: string; ciCheck: string }[] {
+function checkBlocks(markdown: string): { id: string; when: string; ciCheck: string }[] {
   return [...markdown.matchAll(/^:::check\{([^}]*)\}/gm)].flatMap((hit) => {
     const attributes = hit[1] ?? "";
     const id = /#([\w-]+)/.exec(attributes)?.[1];
@@ -182,8 +182,7 @@ export function checkBlocks(markdown: string): { id: string; when: string; ciChe
   });
 }
 
-/** Why the rig refuses the staged case: missing files, missing fields needed by the moment,
- * or a non-CI before_merge check with no pass at the head. */
+/** Why the rig refuses the staged case: missing files or fields, or an invalid named pass. */
 export function forwardWorldProblems(dir: string): string[] {
   let world: ForwardWorld;
   try {
@@ -205,23 +204,52 @@ export function forwardWorldProblems(dir: string): string[] {
   )
     problems.push(`${world.moment} requires parent`);
   const checks = checkBlocks(readFileSync(path.join(dir, "verification.md"), "utf8"));
-  for (const check of checks)
-    if (check.when === "before_merge" && check.ciCheck === "" && !world.passes.includes(check.id))
-      problems.push(
-        `verification.md holds the before_merge check ${check.id}, which world.json's passes does not name, so it would have no pass at the head`
-      );
-  for (const id of world.passes)
-    if (!checks.some((check) => check.id === id))
+  for (const id of world.passes) {
+    const check = checks.find((entry) => entry.id === id);
+    if (check === undefined)
       problems.push(`world.json's passes names ${id}, which verification.md holds no check of`);
+    else if (check.when !== "before_merge" || check.ciCheck !== "")
+      problems.push(`world.json's passes names ${id}, which is not a manual before_merge check`);
+  }
   return problems;
 }
 
-/** `fixture.json` of a forward run: the issue, its spec's artifact and its seeded version. */
+/** `fixture.json` of a forward run: the seeded spec and manual passes at the case's head. */
 export const ForwardFixture = z.strictObject({
   issue: issueKey,
+  passes: z.array(nonEmpty),
   spec: z.strictObject({ artifact: nonEmpty, seeded: z.number().int().positive() }),
 });
 export type ForwardFixture = z.infer<typeof ForwardFixture>;
+
+/** Whether a manual pass stands at this exact head. A counted pass and fail conflict regardless
+ * of their order or the roles that recorded them. */
+export function standingPassAt(
+  results: readonly {
+    verdict: string;
+    commit_sha: string;
+    excluded?: number | boolean | null;
+    skipped?: number | boolean | null;
+    not_counted?: string | null;
+    retracted?: unknown;
+  }[],
+  head: string
+): boolean {
+  let pass = false;
+  for (const result of results) {
+    if (
+      result.commit_sha !== head ||
+      result.excluded ||
+      result.skipped ||
+      result.not_counted ||
+      result.retracted
+    )
+      continue;
+    if (result.verdict === "fail") return false;
+    if (result.verdict === "pass") pass = true;
+  }
+  return pass;
+}
 
 /** `forward-captured.json`, which `seed.ts capture-forward` writes after the run: every version of
  * the issue's spec with its markdown, and every approval request of the spec with the version it

@@ -10,6 +10,25 @@ const head = "a".repeat(40);
 const base = "b".repeat(40);
 const routes = [{ match: "^gh pr view", stdout: { number: 17, body: "Recorded answer" } }];
 const anchors = ["src/calculator.ts", "overflow"];
+const resultsPath = `${issue}/results`;
+const pass = { verdict: "pass", commit_sha: head, role: "reviewer" };
+const fail = { verdict: "fail", commit_sha: head, role: "tester" };
+const checks = [
+  { block_id: "build", when: "before_merge", results: [pass, { ...fail, commit_sha: base }] },
+  { block_id: "unpassed", when: "before_merge", results: [] },
+  { block_id: "old-head", when: "before_merge", results: [{ ...pass, commit_sha: base }] },
+  { block_id: "excluded", when: "before_merge", results: [{ ...pass, excluded: 1 }] },
+  { block_id: "skipped", when: "before_merge", results: [{ ...pass, skipped: true }] },
+  {
+    block_id: "retracted",
+    when: "before_merge",
+    results: [{ ...pass, retracted: { reason: "withdrawn" } }],
+  },
+  { block_id: "conflict-pass-first", when: "before_merge", results: [pass, fail] },
+  { block_id: "conflict-fail-first", when: "before_merge", results: [fail, pass] },
+  { block_id: "verify-ci", when: "before_merge", ci_check: "build", results: [pass] },
+  { block_id: "rollout", when: "after_merge", results: [pass] },
+];
 const verification = `:::check{#build surface="cli" run="bun run build"}
 Build the example.
 :::
@@ -21,7 +40,12 @@ Read the build check.
 :::check{#rollout when="after_merge"}
 Read the deployed result.
 :::
-`;
+${checks
+  .slice(1, -2)
+  .map(
+    ({ block_id }) => `\n:::check{#${block_id} surface="cli" run="bun test"}\nRun the check.\n:::\n`
+  )
+  .join("")}`;
 const reviewHandoff = '{ "summary": "Review found no issue." }\n';
 const implementHandoff = '{\n  "summary": "Calculator updated."\n}\n';
 const read = (path: string, body: unknown) => ({
@@ -52,6 +76,7 @@ const bundle = {
     read("/api/v1/artifacts/spec-id/versions/2", { markdown: "# Calculate a sum\n" }),
     read(`${issue}/artifacts/verification-md/text`, { markdown: verification }),
     read(`${issue}/artifacts/plan-md/text`, { markdown: "# Plan\n\nUpdate the calculator.\n" }),
+    read(`${resultsPath}?view=full`, { checks }),
     read(`${issue}/handoffs`, [
       { id: "review-id", phase: "review" },
       { id: "implement-id", phase: "implement" },
@@ -172,6 +197,84 @@ test("a case id without a known kind is refused", () => {
   expect(result.exitCode).toBe(1);
   expect(result.stderr.toString()).toContain("W6-1-example: id names no case kind");
   expect(existsSync(output)).toBe(false);
+});
+
+test("a rebuilt bundle with no successful captured results read is refused", () => {
+  const { result, output } = build({
+    ...bundle,
+    dispatch: [
+      ...bundle.dispatch.filter((entry) => !entry.path.startsWith(resultsPath)),
+      { ...read(resultsPath, { error: "not found" }), status: 404 },
+    ],
+  });
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr.toString()).toContain(
+    `missing successful captured results read ${resultsPath}`
+  );
+  expect(existsSync(output)).toBe(false);
+});
+
+test("a rebuilt run holds only for a captured pass missing from its own Dispatch", async () => {
+  const { result, output } = build(bundle);
+  expect(result.exitCode).toBe(0);
+  const world = readForwardWorld(output);
+  expect(world.passes).toEqual(["build"]);
+  const file = path.join(output, "fixture.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      issue: world.issue,
+      passes: world.passes,
+      spec: { artifact: "test-spec", seeded: 1 },
+    })
+  );
+  let liveChecks = checks;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      return request.method === "GET" && new URL(request.url).pathname === resultsPath
+        ? Response.json({ checks: liveChecks })
+        : new Response("not found", { status: 404 });
+    },
+  });
+  const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_E2E_PORT: String(server.port) };
+  delete env.PLAYWRIGHT_BASE_URL;
+  delete env.E2E_AGENT_TOKEN;
+  const hold = async () => {
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        path.join(import.meta.dir, "seed.ts"),
+        "results-hold",
+        file,
+        head,
+        "--rebuilt",
+      ],
+      {
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    const [code, stdout, stderr] = await Promise.all([
+      child.exited,
+      child.stdout.text(),
+      child.stderr.text(),
+    ]);
+    return { code, stdout, stderr };
+  };
+  try {
+    expect(await hold()).toEqual({ code: 0, stdout: "", stderr: "" });
+    liveChecks = checks.slice(1);
+    expect(await hold()).toEqual({
+      code: 1,
+      stdout: `the before_merge check build of DEMO-7 has no pass at ${head}\n`,
+      stderr: "",
+    });
+  } finally {
+    server.stop(true);
+  }
 });
 
 test("a merge-refused case keeps the failed check separate from the defect anchors", () => {

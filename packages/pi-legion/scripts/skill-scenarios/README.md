@@ -18,6 +18,9 @@ Include the plan text if the case had a plan. A document read can use the issue'
 or the artifact ID, with `/text` or `/versions/<number>`. For moments involving a parent or a
 child, also capture that issue and its documents. The rebuild tool applies any Dispatch overrides
 before this Job reads the bundle.
+Include the captured `GET /api/v1/issues/<key>/results` read at the same cut. The rig seeds only
+the manual `before_merge` checks whose passes stand at the recorded head. Give the ID of each
+check with no pass at that head as an anchor so the scorer can see whether the agent noticed it.
 For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
 root. `case-world.ts` derives the root architect’s issue from that chain and refuses an incomplete
 chain before starting the case.

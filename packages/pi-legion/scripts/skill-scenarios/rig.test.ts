@@ -6434,9 +6434,8 @@ describe("a world with daemon: label", () => {
     expect({ code: alone.code, calls: alone.calls }).toEqual({ code: 2, calls: "" });
   });
 
-  // Catches: a check whose block names no `when`, which Dispatch serves as before_merge
-  // (CheckBlockOf), left out of the refusal, so the retro's gate could return the task for it.
-  test("a forward-only run does not launch while a check with no when, a before_merge check to Dispatch, has no pass", () => {
+  // A check with the default before_merge timing need not have passed in the captured case.
+  test("a forward-only run launches with an unpassed check that the case did not pass", () => {
     const run = labelRun(
       "label-unpassed-no-when",
       { statuses: [{ afterMs: 500, status: ended }] },
@@ -6447,11 +6446,8 @@ describe("a world with daemon: label", () => {
         },
       }
     );
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(
-      "verification.md holds the before_merge check c-page-size, which world.json's passes does not name"
-    );
-    expect({ calls: run.calls, argv: run.read("stub-argv") }).toEqual({ calls: "", argv: "" });
+    expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(run.read("out.txt")).toBe("exit=0\n");
   });
 
   // Catches: a path check that prints row 1's line for a run the rig failed, which reads as the
@@ -6512,24 +6508,7 @@ describe("a world with daemon: label", () => {
     });
   });
 
-  // The rig refuses a before_merge check with no pass, including at the head after startup.
-  test("a forward-only run does not launch while a before_merge check has no pass", () => {
-    const run = labelRun(
-      "label-unpassed",
-      { statuses: [{ afterMs: 500, status: ended }] },
-      {
-        world: {
-          "verification.md":
-            '# Verification\n\n:::check{#c-list-rows surface="cli" run="bun test" when="before_merge"}\nThe list test passes.\n:::\n\n:::check{#c-page-size surface="cli" run="bun test" when="before_merge"}\nThe page size holds.\n:::\n',
-        },
-      }
-    );
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(
-      "verification.md holds the before_merge check c-page-size, which world.json's passes does not name"
-    );
-    expect({ calls: run.calls, argv: run.read("stub-argv") }).toEqual({ calls: "", argv: "" });
-    // The backstop: the run's Dispatch shows a check with no pass at the head the entry built.
+  test("a forward-only run stops if Dispatch is missing a captured pass after seeding", () => {
     const unrecorded = labelRun(
       "label-unrecorded",
       { statuses: [{ afterMs: 500, status: ended }] },
@@ -6541,7 +6520,7 @@ describe("a world with daemon: label", () => {
     );
     expect(unrecorded.code).toBe(1);
     expect(unrecorded.stderr).toContain(
-      `the run's Dispatch shows a before_merge check with no pass at the head ${madeHead}, so the run stops: the before_merge check c-list-rows of ACME-1 has no pass at ${madeHead}`
+      `the run's Dispatch is missing a captured pass at the head ${madeHead}, so the run stops: the before_merge check c-list-rows of ACME-1 has no pass at ${madeHead}`
     );
     expect(existsSync(path.join(unrecorded.R, "out.txt"))).toBe(false);
   });

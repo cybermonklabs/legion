@@ -15,8 +15,8 @@ import {
   CaseInput,
   caseIdentity,
   caseIssueKey,
-  checkBlocks,
   requireCaseEvidence,
+  standingPassAt,
 } from "./forward-world";
 import { commitId, GhRoute, nonEmpty, RigDaemonRequest } from "./scored-runs-contracts";
 
@@ -93,6 +93,30 @@ const HandoffList = z.array(z.object({ id: nonEmpty, phase: nonEmpty })).nullabl
 const HandoffRead = z.object({ issue_key: caseIssueKey, phase: nonEmpty, body: z.string() });
 const Artifacts = z.array(z.object({ id: nonEmpty, slug: nonEmpty }));
 const Markdown = z.object({ markdown: z.string() });
+const ResultCount = z.union([z.number().int().nonnegative(), z.boolean()]).nullish();
+const ReadResults = z.object({
+  checks: z
+    .array(
+      z.object({
+        block_id: nonEmpty,
+        when: nonEmpty,
+        ci_check: z.string().nullish(),
+        results: z
+          .array(
+            z.object({
+              verdict: nonEmpty,
+              commit_sha: z.string(),
+              excluded: ResultCount,
+              skipped: ResultCount,
+              not_counted: z.string().nullish(),
+              retracted: z.unknown().optional(),
+            })
+          )
+          .nullish(),
+      })
+    )
+    .nullable(),
+});
 
 function parse<T>(schema: z.ZodType<T>, contents: string, field: string): T {
   let value: unknown;
@@ -296,13 +320,21 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
       !dispatch.issues.some((candidate) => candidate.key === input.issue)
     )
       throw new Error(`world.input.issue: missing captured issue ${input.issue}`);
-    const passes = [
-      ...new Set(
-        checkBlocks(verification)
-          .filter((check) => check.when === "before_merge" && check.ciCheck === "")
-          .map((check) => check.id)
-      ),
-    ];
+    const resultsPath = `/api/v1/issues/${key}/results`;
+    const captured = bundle.dispatch.find(
+      ({ path, status }) =>
+        status === 200 && (path === resultsPath || path.startsWith(`${resultsPath}?`))
+    );
+    if (captured === undefined)
+      throw new Error(`dispatch: missing successful captured results read ${resultsPath}`);
+    const { checks } = parse(ReadResults, captured.body, captured.path);
+    const passes = (checks ?? []).flatMap((check) =>
+      check.when === "before_merge" &&
+      !check.ci_check?.trim() &&
+      standingPassAt(check.results ?? [], bundle.commit)
+        ? [check.block_id]
+        : []
+    );
     mkdirSync(dir, { mode: 0o700 });
     const write = (name: string, text: string) =>
       writeFileSync(path.join(dir, name), text, { mode: 0o600 });
@@ -379,6 +411,7 @@ function writePathCheckWorld(head: string, dir: string): void {
           markdown: "# Exercise the defect reporting path\n",
         }),
         read(`${issuePath}/artifacts/verification-md/text`, { markdown: "# Verification\n" }),
+        read(`${issuePath}/results`, { checks: [] }),
       ],
       world: {
         role: "implementer",

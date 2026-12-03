@@ -6,9 +6,9 @@
 //     The world's project and repository, its tree, its approved spec and Verification document.
 //     The issue the pane works starts in_progress with the legion label. Writes the fixture
 //     (ForwardFixture) to <file>. The label's TestRigDaemonLive records passes at the built head.
-//   seed.ts results-hold <file> <head>             (resultsHold)
-//     Each before_merge check of the issue that holds no pass at <head> in the run's Dispatch,
-//     one a line, and exit 1 when there is one: the run then stops (rig.sh run_forward).
+//   seed.ts results-hold <file> <head> --rebuilt   (resultsHold)
+//     Prints each captured pass that does not stand in the run's Dispatch. Checks that did not
+//     pass in the captured case are not a rig error.
 //   seed.ts capture-forward <file> <run dir>       (captureForward)
 //     Every version of the issue's spec with its markdown, and every approval request of it, as
 //     forward-captured.json in <run dir> (ForwardCaptured).
@@ -28,7 +28,13 @@ import {
   patchIssue,
   putProjectDefaultRepository,
 } from "../../../dispatch/e2e/api";
-import { CaseDispatch, ForwardCaptured, ForwardFixture, readForwardWorld } from "./forward-world";
+import {
+  CaseDispatch,
+  ForwardCaptured,
+  ForwardFixture,
+  readForwardWorld,
+  standingPassAt,
+} from "./forward-world";
 import { approveSpec, PERSON } from "./seed-dispatch";
 
 /** `forward <file> <world dir> [scratch database]`: the world's project, tree and documents. */
@@ -153,29 +159,30 @@ export async function forwardIssues(
       throw new Error(`the run's Envoy refused the case input: HTTP ${response.status}`);
     await response.body?.cancel();
   }
-  const fixture = ForwardFixture.parse({ issue: world.issue, spec });
+  const fixture = ForwardFixture.parse({ issue: world.issue, passes: world.passes, spec });
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
   console.log(`seeded ${world.scenario}/${world.world}: ${world.issue} (${world.case.id})`);
 }
 
-/** `results-hold <file> <head>`: each before_merge check of the issue with no pass at `head`. */
+/** Whether all of the case's captured passes stand in the run's own Dispatch. */
 export async function resultsHold(file: string, head: string): Promise<boolean> {
-  const { issue } = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
+  const { issue, passes } = ForwardFixture.parse(JSON.parse(readFileSync(file, "utf8")));
+  if (passes.length === 0) return true;
   const read = await getIssueResults(issue, { as: "agent" });
-  const missing = (read.checks ?? [])
-    .filter((check) => check.when === "before_merge" && !check.ci_check?.trim())
-    .filter(
-      (check) =>
-        !(check.results ?? []).some(
-          (result) =>
-            result.verdict === "pass" &&
-            result.commit_sha === head &&
-            !("retracted" in result && result.retracted)
-        )
-    );
-  for (const check of missing)
-    console.log(`the before_merge check ${check.block_id} of ${issue} has no pass at ${head}`);
-  return missing.length === 0;
+  const byId = new Map((read.checks ?? []).map((check) => [check.block_id, check]));
+  let held = false;
+  for (const id of passes) {
+    const check = byId.get(id);
+    if (
+      check?.when === "before_merge" &&
+      !check.ci_check?.trim() &&
+      standingPassAt(check.results ?? [], head)
+    )
+      continue;
+    held = true;
+    console.log(`the before_merge check ${id} of ${issue} has no pass at ${head}`);
+  }
+  return !held;
 }
 
 /** `capture-forward <file> <run dir>`: forward-captured.json, the issue's spec after the run. */

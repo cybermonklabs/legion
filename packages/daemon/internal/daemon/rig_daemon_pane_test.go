@@ -620,12 +620,13 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 }
 
 // passAtHead records a pass at head of each check the world names in passes, as the session
-// rigChecksSession in the role tester, then reads the issue's results again. A check of the world's
-// passes the issue's Verification document lacks is an error. So is a read of the results that
-// names no check, which enumerated nothing, and so is each before_merge check with no pass at
-// head, named: the retro's gate would send the task back for it, a cause that stays, so the run
-// must launch no pane.
+// rigChecksSession in the role tester, then reads the issue's results again. A rebuilt world
+// checks only those passes: a check with no pass in the case must not stop the run. The synthetic
+// daemon tests can instead require a pass of every before_merge check.
 func passAtHead(d rigDispatch, issue, head string, passes []string, rebuilt bool) error {
+	if rebuilt && len(passes) == 0 {
+		return nil
+	}
 	checks, err := d.checks(issue)
 	if err != nil {
 		return fmt.Errorf("read the results of %s: %w", issue, err)
@@ -636,6 +637,9 @@ func passAtHead(d rigDispatch, issue, head string, passes []string, rebuilt bool
 			return fmt.Errorf("the world names a pass of %s, and the Verification document of %s holds no check %s", id, issue, id)
 		}
 		check := checks[at]
+		if rebuilt && (check.When != "before_merge" || strings.TrimSpace(check.CICheck) != "") {
+			return fmt.Errorf("the world names a pass of %s, which is not a manual before_merge check", id)
+		}
 		if err := d.call(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
 			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": id, "role": "tester",
 			"verdict": "pass", "commit": head, "surface": check.Surface, "run": check.Run, "observed": "the world's pass at its head",
@@ -646,18 +650,27 @@ func passAtHead(d rigDispatch, issue, head string, passes []string, rebuilt bool
 	if checks, err = d.checks(issue); err != nil {
 		return fmt.Errorf("read the results of %s again: %w", issue, err)
 	}
-	// A rebuilt case may have no checks. Its CI results belong to GitHub, not manual passes.
+	// The synthetic daemon tests require evidence of the checks they staged.
 	if len(checks) == 0 && !rebuilt {
 		return fmt.Errorf("the results of %s name no check, so no before_merge check can be read as passed at %s", issue, head)
 	}
 	var unpassed []string
-	for _, check := range checks {
-		if check.When == "before_merge" && (!rebuilt || strings.TrimSpace(check.CICheck) == "") && !check.passedAt(head) {
-			unpassed = append(unpassed, check.BlockID)
+	if rebuilt {
+		for _, id := range passes {
+			at := slices.IndexFunc(checks, func(check worldCheck) bool { return check.BlockID == id })
+			if at < 0 || !checks[at].passedAt(head) {
+				unpassed = append(unpassed, id)
+			}
+		}
+	} else {
+		for _, check := range checks {
+			if check.When == "before_merge" && !check.passedAt(head) {
+				unpassed = append(unpassed, check.BlockID)
+			}
 		}
 	}
 	if len(unpassed) > 0 {
-		return fmt.Errorf("the before_merge checks %s of %s have no pass at the head %s: the retro's gate would send the task back for them, so the run launches no pane",
+		return fmt.Errorf("the before_merge checks %s of %s have no required pass at the head %s",
 			strings.Join(unpassed, ", "), issue, head)
 	}
 	return nil
@@ -983,6 +996,33 @@ func TestRigDaemonLiveRefusesAHeadWithoutItsPasses(t *testing.T) {
 	}
 	if err := passAtHead(d, "ACME-1", head, []string{"c-missing"}, false); err == nil || !strings.Contains(err.Error(), "c-missing") {
 		t.Errorf("a pass of a check the document lacks is answered %v, want a refusal naming c-missing", err)
+	}
+}
+
+func TestRigDaemonLiveKeepsRebuiltCheckState(t *testing.T) {
+	t.Parallel()
+	head := stepRecordsHead
+	standIn := &rigResultsStandIn{checks: []map[string]any{
+		{"block_id": "c-kept", "when": "before_merge", "surface": "cli", "run": "bun test fast", "results": []any{}},
+		{"block_id": "c-waiting", "when": "before_merge", "surface": "cli", "run": "bun test slow", "results": []any{
+			map[string]any{"verdict": "pass", "commit_sha": strings.Repeat("0", 40)},
+		}},
+	}}
+	server := httptest.NewServer(standIn)
+	t.Cleanup(server.Close)
+	d := rigDispatch{base: server.URL, token: "rig-agent-token"}
+	if err := passAtHead(d, "ACME-1", head, []string{"c-kept"}, true); err != nil {
+		t.Fatalf("the captured pass alone must allow the rebuilt run: %v", err)
+	}
+	if len(standIn.posted) != 1 || standIn.posted[0]["check"] != "c-kept" || standIn.posted[0]["commit"] != head {
+		t.Fatalf("Dispatch was sent %v, want only a pass of c-kept at %s", standIn.posted, head)
+	}
+	checks, err := d.checks("ACME-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !checks[0].passedAt(head) || checks[1].passedAt(head) {
+		t.Fatalf("at %s, want a pass for c-kept and none for c-waiting; got %+v", head, checks)
 	}
 }
 
