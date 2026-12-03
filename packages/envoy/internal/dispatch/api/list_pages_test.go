@@ -1,0 +1,1327 @@
+package api
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// list_pages_test.go holds the agents, marks and comment lists of /api/v2 to reading at most one
+// page of rows in SQL (dispatch://INFRA-7293, R1 and the Design, plan task 1, check c-pages). Each
+// test reads through the HTTP handler and SQL alone, and names the kept tables and indexes later
+// tasks build (agent_roster, agent_activity, agent_roster_state, user_agent_unread,
+// comments_artifact_created, comments_issue_anchor_artifact_created) only in SQL text and in the
+// names it compares a plan's with, so the same file runs on the base tree, where five of its tests
+// fail naming the rows each page read or the table it lacks, and at the head, where all pass.
+// What a page read is counted by rows_read_test.go's measure, on the custom and the generic plan,
+// and each test logs it for every page it measures, so a `-v` run gives the figures of the pull
+// request's measurement table.
+//
+// The corpus is listseed's, at its TestSizes, written once per test binary into a template that
+// every test clones (storetest.OpenFrom) and vacuumed there, so its visibility map and statistics
+// are every clone's.
+
+// seededTemplate is a corpus listseed writes once per test binary into a template every test
+// clones (storetest.OpenFrom): its key and sizes, and, once built, what it holds and how long its
+// seed and its vacuum took. OpenFrom builds it inside its once, which every caller passes before
+// it reads these.
+type seededTemplate struct {
+	key              string
+	sizes            func() listseed.Sizes
+	corpus           listseed.Corpus
+	seeded, vacuumed time.Duration
+}
+
+var (
+	// listPagesTemplate is the corpus of every test here but the agents rows'.
+	listPagesTemplate = &seededTemplate{key: "the list pages' corpus (listseed.TestSizes)", sizes: listseed.TestSizes}
+	// rosterTemplate is TestTheV2AgentsPageAnswersTheRosterTheRequestAccepted's: a roster small
+	// enough that each row's stand-in listener answers it whole.
+	rosterTemplate = &seededTemplate{key: "the agents rows' roster corpus (rosterSizes)", sizes: rosterSizes}
+)
+
+// rosterSizes is a roster of 300 sessions with a little of everything else.
+func rosterSizes() listseed.Sizes {
+	few := listseed.Person{Threads: 4, ThreadSessions: 2, IssueMarks: 2, DocumentMarks: 2, ThreadMarks: 2, MessageMarks: 1, AskMarks: 2}
+	return listseed.Sizes{
+		Sessions: 300, SessionEvents: 100, Asks: 20, IssueComments: 50, IssueEvents: 50, DocumentComments: 50,
+		People: []listseed.Person{few, few, few},
+	}
+}
+
+// open is a store on a clone of the template, which it builds first where no test has, and the
+// corpus the template holds.
+func (s *seededTemplate) open(t *testing.T) (*store.Store, listseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFrom(t, s.key, s.build)
+	t.Logf("%s: listseed.Seed took %v and its vacuum (analyze) %v in the template this database is a clone of",
+		s.key, s.seeded.Round(time.Millisecond), s.vacuumed.Round(time.Millisecond))
+	return database, s.corpus
+}
+
+// build migrates the template databaseURL names with this tree's runner, seeds it and vacuums it,
+// so an index-only scan of a clone fetches from the heap only the rows its test wrote. It closes its
+// pool before it returns, as storetest.OpenFrom requires of a template.
+func (s *seededTemplate) build(databaseURL string) error {
+	ctx := context.Background()
+	database, err := store.Open(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("open the template: %w", err)
+	}
+	defer database.Pool.Close()
+	if err := database.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate the template: %w", err)
+	}
+	began := time.Now()
+	corpus, err := listseed.Seed(ctx, database.Pool, s.sizes())
+	if err != nil {
+		return err
+	}
+	s.seeded = time.Since(began)
+	began = time.Now()
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
+		return fmt.Errorf("vacuum the template: %w", err)
+	}
+	s.vacuumed = time.Since(began)
+	s.corpus = corpus
+	return nil
+}
+
+// newRecordedRig is a server over database whose every statement is recorded, built from options
+// with its store set; a non-nil roster is what its stand-in listener answers.
+func newRecordedRig(t *testing.T, database *store.Store, options testServerOptions, roster []envoy.Session) recordedRig {
+	t.Helper()
+	sent := &storetest.SentStatements{}
+	options.store = storetest.SentStore(t, database, sent)
+	if roster != nil {
+		options.envoyURL, _ = sessionsListener(t, listenerAnswer(t, roster))
+	}
+	handler, _, _ := newTestServer(t, options)
+	return recordedRig{handler: handler, database: database, sent: sent}
+}
+
+// listenerAnswer is roster as the listener answers GET /v1/sessions.
+func listenerAnswer(t *testing.T, roster []envoy.Session) string {
+	t.Helper()
+	encoded, err := json.Marshal(roster)
+	if err != nil {
+		t.Fatalf("encode the listener's answer: %v", err)
+	}
+	return string(encoded)
+}
+
+// rosterOrder is roster's session ids in the agents list's order: the newest heartbeat first, then
+// by session id in byte order.
+func rosterOrder(roster []envoy.Session) []string {
+	sorted := slices.Clone(roster)
+	slices.SortStableFunc(sorted, func(left, right envoy.Session) int {
+		return cmp.Or(cmp.Compare(right.LastSeen, left.LastSeen), strings.Compare(left.SessionID, right.SessionID))
+	})
+	ids := make([]string, len(sorted))
+	for index, session := range sorted {
+		ids[index] = session.SessionID
+	}
+	return ids
+}
+
+// agentsPage is a page of GET /api/v2/agents, its items as the route wrote them.
+type agentsPage struct {
+	Items  []json.RawMessage `json:"items"`
+	Total  int               `json:"total"`
+	Limit  int               `json:"limit"`
+	Offset int               `json:"offset"`
+}
+
+// agentRow is what the tests read of one agents row.
+type agentRow struct {
+	SessionID    string  `json:"session_id"`
+	OpenAsks     int     `json:"open_asks"`
+	LastActivity *string `json:"last_activity"`
+}
+
+// agentRowsOf reads items as agents rows.
+func agentRowsOf(t *testing.T, items []json.RawMessage) []agentRow {
+	t.Helper()
+	rows := make([]agentRow, len(items))
+	for index, item := range items {
+		if err := json.Unmarshal(item, &rows[index]); err != nil {
+			t.Fatalf("decode agents row %d: %v", index, err)
+		}
+	}
+	return rows
+}
+
+// sessionIDsOf is the session ids of rows, in order.
+func sessionIDsOf(rows []agentRow) []string {
+	ids := make([]string, len(rows))
+	for index, row := range rows {
+		ids[index] = row.SessionID
+	}
+	return ids
+}
+
+// tableExists is whether the database holds the table name.
+func tableExists(t testing.TB, database *store.Store, name string) bool {
+	t.Helper()
+	var exists bool
+	if err := database.Pool.QueryRow(context.Background(), `select to_regclass($1) is not null`, "public."+name).Scan(&exists); err != nil {
+		t.Fatalf("ask whether %s exists: %v", name, err)
+	}
+	return exists
+}
+
+// indexDefinition is pg_get_indexdef of the index name and whether it is its table's primary key,
+// "" and false where no index has the name.
+func indexDefinition(t testing.TB, database *store.Store, name string) (string, bool) {
+	t.Helper()
+	var definition string
+	var primary bool
+	err := database.Pool.QueryRow(context.Background(), `
+		select pg_get_indexdef(c.oid), i.indisprimary
+		from pg_class c join pg_index i on i.indexrelid = c.oid
+		where c.relname = $1 and c.relnamespace = 'public'::regnamespace
+	`, name).Scan(&definition, &primary)
+	if err != nil {
+		return "", false
+	}
+	return definition, primary
+}
+
+// indexKey is the key list of an index definition, normalized as normalizedKey writes one.
+func indexKey(definition string) string {
+	using := strings.Index(definition, " USING ")
+	if using < 0 {
+		return ""
+	}
+	open := strings.IndexByte(definition[using:], '(')
+	if open < 0 {
+		return ""
+	}
+	open += using
+	depth := 0
+	for at := open; at < len(definition); at++ {
+		switch definition[at] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return normalizedKey(definition[open+1 : at])
+			}
+		}
+	}
+	return ""
+}
+
+// normalizedKey is a key list in lower case with no space, no parenthesis and no ::text cast, so
+// the catalog's deparsed key and the key a test writes compare equal.
+func normalizedKey(key string) string {
+	key = strings.ToLower(strings.Join(strings.Fields(key), ""))
+	key = strings.ReplaceAll(key, "::text", "")
+	return strings.NewReplacer("(", "", ")", "").Replace(key)
+}
+
+// readsThroughIndex is whether one of indexes is name or has the key key.
+func readsThroughIndex(t testing.TB, database *store.Store, indexes map[string]bool, name, key string) bool {
+	t.Helper()
+	for index := range indexes {
+		if index == name {
+			return true
+		}
+		if definition, _ := indexDefinition(t, database, index); definition != "" && indexKey(definition) == normalizedKey(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// The kept tables and indexes of the head (plan tasks 4 to 6), by the names a plan gives them.
+const (
+	agentRosterTable      = "agent_roster"
+	agentActivityTable    = "agent_activity"
+	agentUnreadTable      = "user_agent_unread"
+	agentRosterIndex      = "agent_roster_last_seen_session"
+	agentRosterIndexKey   = `last_seen desc, session_id collate "C"`
+	issueCommentsIndex    = "comments_issue_created"
+	issueCommentsKey      = "issue_key, created_at, id"
+	documentCommentsIndex = "comments_artifact_created"
+	documentCommentsKey   = "artifact_id, created_at, id"
+	anchorCommentsIndex   = "comments_issue_anchor_artifact_created"
+	anchorCommentsKey     = "issue_key, (anchor ->> 'artifact_id'::text), created_at, id"
+)
+
+// requireAgentsPageRead holds what one page of GET /api/v2/agents read, named what, to its page of
+// limit sessions on both plans: agent_roster's rows through the index (last_seen desc, session_id
+// collate "C"), agent_activity's through its primary key, and nothing of asks or events. A
+// statement that reads agent_roster answers no more than the page, so no Go code cuts the page
+// from a longer list; the handler's read of the roster row, which says only whether the listener
+// answered, reads route_roster and is no such statement.
+func requireAgentsPageRead(t *testing.T, database *store.Store, reads requestReads, what string, limit int) {
+	t.Helper()
+	if !tableExists(t, database, agentRosterTable) {
+		t.Errorf("%s read no page of agent_roster: the database has no table agent_roster, so the page was cut from the whole roster after reading every session's asks and events (%s)",
+			what, heapFigures(reads, "asks", "events"))
+		return
+	}
+	for _, plan := range reads.plans() {
+		roster := plan.reads[agentRosterTable]
+		switch {
+		case roster == nil:
+			t.Errorf("%s read no row of agent_roster on its %s", what, plan.name)
+		case roster.seqScan:
+			t.Errorf("%s read agent_roster whole on its %s", what, plan.name)
+		case !readsThroughIndex(t, database, roster.indexes, agentRosterIndex, agentRosterIndexKey):
+			t.Errorf("%s read agent_roster through no index (%s) on its %s, only %v", what, agentRosterIndexKey, plan.name, slices.Sorted(maps.Keys(roster.indexes)))
+		}
+		activity := plan.reads[agentActivityTable]
+		if activity == nil {
+			t.Errorf("%s read no row of agent_activity on its %s", what, plan.name)
+		} else {
+			for index := range activity.indexes {
+				if _, primary := indexDefinition(t, database, index); !primary {
+					t.Errorf("%s read agent_activity through %s, not its primary key, on its %s", what, index, plan.name)
+				}
+			}
+			if activity.seqScan {
+				t.Errorf("%s read agent_activity whole on its %s", what, plan.name)
+			}
+		}
+		for _, relation := range []string{"asks", "events"} {
+			if read := plan.reads[relation]; read != nil {
+				t.Errorf("%s read %d heap rows of %s on its %s, which the page reads none of", what, plan.reads.heap(relation), relation, plan.name)
+			}
+		}
+	}
+	requireHeapAtMost(t, reads, what, agentRosterTable, limit)
+	requireHeapAtMost(t, reads, what, agentActivityTable, limit)
+	for _, statement := range reads.statements {
+		if statement.custom[agentRosterTable] != nil && statement.answered > float64(limit) {
+			t.Errorf("%s: a statement that read agent_roster answered %v rows, more than its page of %d, for Go to cut: %s", what, statement.answered, limit, oneLine(statement.sql))
+		}
+	}
+}
+
+// TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex: each page of GET
+// /api/v2/agents over 22,890 sessions is one SQL statement's: at most its page of agent_roster rows
+// through the index in the list's order and of agent_activity rows by its primary key, no row of
+// asks or events, and no page cut in Go from a longer list (R1).
+func TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	rig := newRecordedRig(t, database, testServerOptions{}, corpus.Sessions)
+	order := rosterOrder(corpus.Sessions)
+	for _, row := range []struct {
+		query         string
+		limit, offset int
+	}{
+		{"limit=200", 200, 0},
+		{"limit=200&offset=22800", 200, 22800},
+		{"limit=50", 50, 0},
+	} {
+		what := "GET /api/v2/agents?" + row.query
+		response, reads := rig.read(t, "/api/v2/agents?"+row.query, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", what, response.Code, response.Body.String())
+		}
+		page := decodeBody[agentsPage](t, response)
+		want := order[row.offset:min(row.offset+row.limit, len(order))]
+		if got := sessionIDsOf(agentRowsOf(t, page.Items)); page.Total != len(order) || !slices.Equal(got, want) {
+			t.Fatalf("%s answered %d sessions of a total %d, want the %d from %d of %d in the list's order", what, len(got), page.Total, len(want), row.offset, len(order))
+		}
+		reads.log(t, what)
+		requireAgentsPageRead(t, database, reads, what, row.limit)
+	}
+}
+
+// TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost: every page of 200 of GET
+// /api/v2/agents over 22,890 sessions, 115 of them, concatenated, is GET /api/v1/agents's list row
+// for row in its order (the newest heartbeat first, then by session id), each page says the total
+// is the whole roster, and a limit of 201 is refused as the decoder refuses it.
+func TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	listener, _ := sessionsListener(t, listenerAnswer(t, corpus.Sessions))
+	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener})
+	whole := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+	if whole.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/agents: status %d: %s", whole.Code, whole.Body.String())
+	}
+	list := decodeBody[[]json.RawMessage](t, whole)
+	if got, want := sessionIDsOf(agentRowsOf(t, list)), rosterOrder(corpus.Sessions); !slices.Equal(got, want) {
+		t.Fatalf("GET /api/v1/agents answered %d sessions, want the roster's %d newest heartbeat first, then by id", len(got), len(want))
+	}
+	var walked []json.RawMessage
+	pages := 0
+	for offset := 0; offset < len(list); offset += maxListLimit {
+		target := fmt.Sprintf("/api/v2/agents?limit=%d&offset=%d", maxListLimit, offset)
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d: %s", target, response.Code, response.Body.String())
+		}
+		page := decodeBody[agentsPage](t, response)
+		if page.Total != len(list) {
+			t.Fatalf("GET %s says the total is %d, want the roster's %d", target, page.Total, len(list))
+		}
+		walked = append(walked, page.Items...)
+		pages++
+	}
+	t.Logf("%d pages of %d walked %d sessions", pages, maxListLimit, len(walked))
+	if pages != 115 || len(walked) != len(list) {
+		t.Fatalf("%d pages answered %d sessions, want 115 pages answering the %d of GET /api/v1/agents", pages, len(walked), len(list))
+	}
+	for index := range list {
+		if string(walked[index]) != string(list[index]) {
+			t.Fatalf("the walk's row %d is %s, want GET /api/v1/agents's %s", index, walked[index], list[index])
+		}
+	}
+	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=201", nil, "alice")
+	if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidLimit.Name() {
+		t.Fatalf("GET /api/v2/agents?limit=201 answered %d %s, want 400 %s as the decoder refuses it", refused.Code, refused.Body.String(), apicode.InvalidLimit.Name())
+	}
+}
+
+// frozenStoreRoster is the base's storeRouteRosterQuery (internal/dispatch/api/
+// issue_route_status.go at 5273c550), word for word: how a test stores a roster as each build does.
+const frozenStoreRoster = `
+	insert into route_roster (answered, sessions, sent_at, expires_at, reason, retry_after, reason_sent_at)
+	values ($1::boolean, $2::jsonb, $3::timestamptz,
+	        case when $1::boolean then $3::timestamptz + make_interval(secs => $4::float8)
+	             else now() + make_interval(secs => $5::float8) end,
+	        $6::text, $7::text, $3::timestamptz)
+	on conflict (id) do update
+	set answered = excluded.answered, sessions = excluded.sessions,
+	    sent_at = excluded.sent_at, expires_at = excluded.expires_at,
+	    reason = excluded.reason, retry_after = excluded.retry_after,
+	    reason_sent_at = excluded.reason_sent_at
+	where route_roster.sent_at < excluded.sent_at
+	returning true`
+
+// changedRoster is roster as a later listener answer has it: the last seven sessions gone, three
+// new ones named after label, and every fifth session's heartbeat an hour newer, which moves it in
+// the list's order.
+func changedRoster(roster []envoy.Session, label string) []envoy.Session {
+	changed := slices.Clone(roster[:len(roster)-7])
+	newest := int64(0)
+	for index := range changed {
+		if index%5 == 0 {
+			changed[index].LastSeen += int64(time.Hour / time.Millisecond)
+		}
+		newest = max(newest, changed[index].LastSeen)
+	}
+	for k := range 3 {
+		changed = append(changed, envoy.Session{
+			SessionID: fmt.Sprintf("ses-%s-%d", label, k), Title: "New " + label, Dir: "/work/new", MachineID: "machine-new",
+			Host: "host-new", Roles: []string{}, Capabilities: []string{}, LastSeen: newest - int64(k)*1000, State: envoy.StateLive,
+		})
+	}
+	return changed
+}
+
+// requireRosterPage holds response to the 200 page of limit of roster that GET /api/v2/agents
+// answers from its first row.
+func requireRosterPage(t *testing.T, response *httptest.ResponseRecorder, roster []envoy.Session, limit int, which string) {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/agents?limit=%d: status %d %s, want 200 and the page of %s", limit, response.Code, response.Body.String(), which)
+	}
+	page := decodeBody[agentsPage](t, response)
+	order := rosterOrder(roster)
+	want := order[:min(limit, len(order))]
+	if got := sessionIDsOf(agentRowsOf(t, page.Items)); page.Total != len(order) || !slices.Equal(got, want) {
+		t.Fatalf("GET /api/v2/agents?limit=%d answered %d sessions of a total %d, want %s's first page of %d of %d: %s",
+			limit, len(got), page.Total, which, len(want), len(order), firstItemDifference(got, want))
+	}
+}
+
+// requireRosterStored holds the stored roster row to roster's sessions.
+func requireRosterStored(t *testing.T, database *store.Store, roster []envoy.Session, which string) {
+	t.Helper()
+	var encoded []byte
+	if err := database.Pool.QueryRow(context.Background(), `select sessions from route_roster`).Scan(&encoded); err != nil {
+		t.Fatalf("read the stored roster: %v", err)
+	}
+	var stored []envoy.Session
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		t.Fatalf("decode the stored roster: %v", err)
+	}
+	got, want := rosterOrder(stored), rosterOrder(roster)
+	if !slices.Equal(got, want) {
+		t.Errorf("the stored roster holds %d sessions, want %s's %d: the roster the page was read from was not stored first", len(got), which, len(want))
+	}
+}
+
+// requirePageReadFromAgentRoster holds the request's statements to reading agent_roster, the one
+// statement every page of GET /api/v2/agents is.
+func requirePageReadFromAgentRoster(t *testing.T, database *store.Store, reads requestReads, what string) {
+	t.Helper()
+	switch {
+	case !tableExists(t, database, agentRosterTable):
+		t.Errorf("%s was not read from agent_roster: the database has no table agent_roster (%s)", what, heapFigures(reads, "asks", "events"))
+	case reads.custom[agentRosterTable] == nil:
+		t.Errorf("%s read no row of agent_roster", what)
+	}
+}
+
+// TestTheV2AgentsPageAnswersTheRosterTheRequestAccepted (D5 of dispatch://INFRA-7293): every page
+// of GET /api/v2/agents is the one SQL statement over agent_roster, and none answers a roster
+// older than the one the request accepted: a stored roster; the uncached mode of an end-to-end
+// process and the shutdown drain's own fetch, which each store what they fetched before the page;
+// a newer roster stored between the request's read of the roster and its page, whose page it
+// answers; and a listener answer whose store the database refuses, for which /api/v2 answers 503
+// DATABASE_UNAVAILABLE with a Retry-After while /api/v1 answers that roster, as at the base.
+func TestTheV2AgentsPageAnswersTheRosterTheRequestAccepted(t *testing.T) {
+	t.Parallel()
+	const page = "/api/v2/agents?limit=200"
+	ctx := context.Background()
+
+	t.Run("a stored roster", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		rig := newRecordedRig(t, database, testServerOptions{}, corpus.Sessions)
+		response, reads := rig.read(t, page, "alice")
+		requireRosterPage(t, response, corpus.Sessions, 200, "the stored roster")
+		reads.log(t, "GET "+page+" of a stored roster")
+		requirePageReadFromAgentRoster(t, database, reads, "the page of a stored roster")
+	})
+
+	t.Run("the uncached mode of an end-to-end process", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		listened := changedRoster(corpus.Sessions, "uncached")
+		rig := newRecordedRig(t, database, testServerOptions{listenerRosterUncached: true}, listened)
+		response, reads := rig.read(t, page, "alice")
+		requireRosterPage(t, response, listened, 200, "the listener's answer")
+		reads.log(t, "GET "+page+" in the uncached mode")
+		requireRosterStored(t, database, listened, "the listener's answer")
+		requirePageReadFromAgentRoster(t, database, reads, "the page of the uncached mode")
+	})
+
+	t.Run("the shutdown drain's own fetch", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		if _, err := database.Pool.Exec(ctx, `update route_roster set expires_at = now() - interval '1 second'`); err != nil {
+			t.Fatalf("let the stored roster go stale: %v", err)
+		}
+		listened := changedRoster(corpus.Sessions, "drain")
+		lifetime, shutdown := context.WithCancel(t.Context())
+		shutdown()
+		rig := newRecordedRig(t, database, testServerOptions{lifetime: lifetime}, listened)
+		response, reads := rig.read(t, page, "alice")
+		requireRosterPage(t, response, listened, 200, "the listener's answer to the drain")
+		reads.log(t, "GET "+page+" during a shutdown drain")
+		requireRosterStored(t, database, listened, "the listener's answer to the drain")
+		requirePageReadFromAgentRoster(t, database, reads, "the page of the drain")
+	})
+
+	t.Run("a newer roster stored between the request's read and its page", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		rig := newRecordedRig(t, database, testServerOptions{}, corpus.Sessions)
+		newer := changedRoster(corpus.Sessions, "newer")
+		// The page waits on a lock the test holds on the first table it reads after the
+		// roster row: agent_roster where the database has it, and asks, which the base's
+		// aggregates read next, where it does not. The newer roster is stored under that lock,
+		// in the same transaction, and committed before the page reads on.
+		held := "asks"
+		if tableExists(t, database, agentRosterTable) {
+			held = agentRosterTable
+		}
+		holder, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the holder: %v", err)
+		}
+		defer func() { _ = holder.Rollback(ctx) }()
+		if _, err := holder.Exec(ctx, "lock table "+held+" in access exclusive mode"); err != nil {
+			t.Fatalf("lock %s: %v", held, err)
+		}
+		served := make(chan *httptest.ResponseRecorder, 1)
+		request := newDispatchRequest(t, http.MethodGet, page, nil, "alice")
+		before := len(rig.sent.Statements())
+		go func() {
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request)
+			served <- response
+		}()
+		waitForDatabaseLocks(t, holder, 1)
+		encoded, err := json.Marshal(newer)
+		if err != nil {
+			t.Fatalf("encode the newer roster: %v", err)
+		}
+		var stored bool
+		if err := holder.QueryRow(ctx, frozenStoreRoster, true, encoded, time.Now(), (10 * 365 * 24 * time.Hour).Seconds(),
+			routeRosterSilenceTTL.Seconds(), "", "").Scan(&stored); err != nil || !stored {
+			t.Fatalf("store the newer roster under the lock: stored %v, %v", stored, err)
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatalf("commit the newer roster: %v", err)
+		}
+		response := testwait.Receive(t, "the page that waited on the lock", served)
+		requireRosterPage(t, response, newer, 200, "the newer roster")
+		if blind := rig.sent.Blind(); len(blind) > 0 {
+			t.Fatalf("the statement recorder could not read what the server sent: %s", strings.Join(blind, "; "))
+		}
+		reads := measureRequest(t, database, rig.sent.Statements()[before:])
+		reads.log(t, "GET "+page+" past a newer roster")
+		requirePageReadFromAgentRoster(t, database, reads, "the page past a newer roster")
+	})
+
+	t.Run("a listener answer whose store fails", func(t *testing.T) {
+		t.Parallel()
+		database, corpus := rosterTemplate.open(t)
+		for _, statement := range []string{
+			`update route_roster set expires_at = now() - interval '1 second'`,
+			`create function list_pages_refuse_roster() returns trigger language plpgsql as $$
+			 begin raise exception 'the test refuses every write of the roster'; end $$`,
+			`create trigger list_pages_refuse_roster before insert or update on route_roster
+			 for each row execute function list_pages_refuse_roster()`,
+		} {
+			if _, err := database.Pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("make the roster's store fail: %v", err)
+			}
+		}
+		listened := changedRoster(corpus.Sessions, "unstored")
+		rig := newRecordedRig(t, database, testServerOptions{}, listened)
+		response, reads := rig.read(t, page, "alice")
+		reads.log(t, "GET "+page+" of a roster whose store failed")
+		refusal := decodeBody[refusalAnswer](t, response)
+		if response.Code != http.StatusServiceUnavailable || refusal.Code != apicode.DatabaseUnavailable.Name() || response.Header().Get("Retry-After") == "" {
+			t.Errorf("GET %s, whose roster the database refused to store, answered %d %s (Retry-After %q), want 503 %s with a Retry-After, never a page of an older roster nor one cut in Go",
+				page, response.Code, oneLine(response.Body.String()), response.Header().Get("Retry-After"), apicode.DatabaseUnavailable.Name())
+		}
+		whole := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+		if whole.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/agents of a roster whose store failed: status %d %s, want 200 and that roster", whole.Code, whole.Body.String())
+		}
+		if got, want := sessionIDsOf(agentRowsOf(t, decodeBody[[]json.RawMessage](t, whole))), rosterOrder(listened); !slices.Equal(got, want) {
+			t.Errorf("GET /api/v1/agents of a roster whose store failed answered %d sessions, want the listener's %d", len(got), len(want))
+		}
+	})
+}
+
+// frozenAgentOpenAskCounts and frozenAgentLastActivity are the base's agentOpenAskCounts statement
+// and agentLastActivityQuery (internal/dispatch/api/agents.go at 5273c550), word for word: the live
+// reads the kept counts must answer each reader as.
+const (
+	frozenAgentOpenAskCounts = `
+		select a.author->>'id', count(*)::int
+		from asks a
+		left join issues i on i.key = a.issue_key
+		where a.state = 'open'
+			and a.author->>'kind' = 'session'
+			and a.author->>'id' = any($1::text[])
+			and (i.key is null or i.closed_at is null)
+		group by a.author->>'id'
+	`
+	frozenAgentLastActivity = `
+		select s.id, e.created_at
+		from unnest($1::text[]) s(id)
+		cross join lateral (
+			select created_at
+			from events
+			where actor->>'kind' = 'session' and actor->>'id' = s.id
+			order by created_at desc
+			limit 1
+		) e
+	`
+)
+
+// TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount: a page of GET /api/v2/agents read with a
+// token the broker scoped to one project and with a person's personal token answers each session's
+// open_asks and last_activity as the base's live reads, frozen above, answer them for that reader
+// (D4: the live read counts each session for every reader alike).
+func TestTheV2AgentsPageAnswersEachReaderTheLiveOpenAskCount(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	listener, _ := sessionsListener(t, listenerAnswer(t, corpus.Sessions))
+	rig := newBrokerTokenRigOn(t, testServerOptions{store: database, envoyURL: listener})
+	ctx := context.Background()
+
+	caller := newBrokerCaller(t)
+	const projectToken = "a-token-of-one-project"
+	named := liveNamedToken(caller.jkt)
+	named.Projects = []string{listseed.SecondProject}
+	rig.broker.Says(projectToken, named)
+	minted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "list pages"}, listseed.Login(3))
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint %s's personal token: status %d %s", listseed.Login(3), minted.Code, minted.Body.String())
+	}
+	personal := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, minted).Token
+	const target = "/api/v2/agents?limit=200"
+	personalRequest := newDispatchRequest(t, http.MethodGet, target, nil, "")
+	personalRequest.Header.Set("Authorization", "Bearer "+personal)
+
+	for _, reader := range []struct {
+		name    string
+		request *http.Request
+	}{
+		{"a token the broker scoped to " + listseed.SecondProject, caller.presenting(t, http.MethodGet, target, projectToken, nil)},
+		{"a person's personal token", personalRequest},
+	} {
+		response := rig.serve(reader.request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s with %s: status %d %s", target, reader.name, response.Code, response.Body.String())
+		}
+		rows := agentRowsOf(t, decodeBody[agentsPage](t, response).Items)
+		ids := sessionIDsOf(rows)
+		counts := map[string]int{}
+		countRows, err := database.Pool.Query(ctx, frozenAgentOpenAskCounts, ids)
+		if err != nil {
+			t.Fatalf("run the frozen open-ask count: %v", err)
+		}
+		for countRows.Next() {
+			var session string
+			var count int
+			if err := countRows.Scan(&session, &count); err != nil {
+				t.Fatalf("read the frozen open-ask count: %v", err)
+			}
+			counts[session] = count
+		}
+		if countRows.Close(); countRows.Err() != nil {
+			t.Fatalf("read the frozen open-ask count: %v", countRows.Err())
+		}
+		activity := map[string]time.Time{}
+		activityRows, err := database.Pool.Query(ctx, frozenAgentLastActivity, ids)
+		if err != nil {
+			t.Fatalf("run the frozen last activity: %v", err)
+		}
+		for activityRows.Next() {
+			var session string
+			var at time.Time
+			if err := activityRows.Scan(&session, &at); err != nil {
+				t.Fatalf("read the frozen last activity: %v", err)
+			}
+			activity[session] = at
+		}
+		if activityRows.Close(); activityRows.Err() != nil {
+			t.Fatalf("read the frozen last activity: %v", activityRows.Err())
+		}
+		asking, active := 0, 0
+		for _, row := range rows {
+			if row.OpenAsks != counts[row.SessionID] {
+				t.Errorf("with %s, %s answers open_asks %d, want the live count's %d", reader.name, row.SessionID, row.OpenAsks, counts[row.SessionID])
+			}
+			want, has := activity[row.SessionID]
+			switch {
+			case !has && row.LastActivity != nil:
+				t.Errorf("with %s, %s answers last_activity %s, want null: the session wrote no event", reader.name, row.SessionID, *row.LastActivity)
+			case has && row.LastActivity == nil:
+				t.Errorf("with %s, %s answers no last_activity, want the live read's %s", reader.name, row.SessionID, want.UTC().Format(time.RFC3339Nano))
+			case has:
+				if got, err := time.Parse(time.RFC3339Nano, *row.LastActivity); err != nil || !got.Equal(want) {
+					t.Errorf("with %s, %s answers last_activity %s, want the live read's %s", reader.name, row.SessionID, *row.LastActivity, want.UTC().Format(time.RFC3339Nano))
+				}
+			}
+			if counts[row.SessionID] > 0 {
+				asking++
+			}
+			if has {
+				active++
+			}
+		}
+		t.Logf("with %s, the page of %d sessions holds %d with open asks and %d with activity", reader.name, len(rows), asking, active)
+		if len(rows) != 200 || asking == 0 || active == 0 || active == len(rows) {
+			t.Fatalf("with %s, the page holds %d sessions, %d with open asks and %d with activity: a page that tells counts apart holds 200, some with open asks, and some with activity and some without",
+				reader.name, len(rows), asking, active)
+		}
+	}
+}
+
+// The base's statements of each stored kind's marks (internal/dispatch/api/v2_me.go at
+// 5273c550: issueMarksQuery, documentMarksQuery, threadMarksQuery, messageMarksQuery and
+// askMarksQuery) and of the agent kind's (state.go's userAgentStatesQuery over
+// unread_replies.go's unreadDirectRepliesCTE), word for word: the whole list a walk of the marks
+// pages answers, which is what the base answers.
+const (
+	frozenIssueMarks = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
+		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
+	frozenDocumentMarks = `select artifact_id::text, version, read_at from user_document_reads
+		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
+	frozenThreadMarks = `select thread_id::text, read_through, dismissed_at, version from user_threads
+		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
+	frozenMessageMarks = `select message_id::text, dismissed_at from user_agent_thread_dismissed
+		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
+	frozenAskMarks = `select ask_id::text, snoozed_until from user_ask_snooze
+		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
+	frozenUnreadDirectRepliesCTE = `
+	direct_roots as (
+		select id as root_id, substr(target, length('session:') + 1) as session_id
+		from messages
+		where issue_key is null and in_reply_to is null and target like 'session:%'
+		  and author->>'kind' = 'user' and lower(author->>'id') = $1
+		  and ($3::text is null or target = 'session:' || $3::text)
+	),
+	direct_thread as (
+		select m.id, m.author, m.created_at, direct_roots.root_id, direct_roots.session_id
+		from messages m join direct_roots on m.in_reply_to = direct_roots.root_id
+		union all
+		select m.id, m.author, m.created_at, direct_thread.root_id, direct_thread.session_id
+		from messages m join direct_thread on m.in_reply_to = direct_thread.id
+	),
+	direct_marks as (
+		select coalesce(marked.session_id, cleared.session_id) as session_id,
+		       marked.read_through, cleared.cleared_before,
+		       greatest(marked.read_through, cleared.cleared_before) as at
+		from (
+			select session_id, read_through from user_agent_read
+			where login = $1 and ($3::text is null or session_id = $3::text)
+		) marked
+		full join (
+			select session_id, cleared_before from user_agent_state
+			where login = $2 and ($3::text is null or session_id = $3::text)
+		) cleared on cleared.session_id = marked.session_id
+	),
+	unread_direct_replies as (
+		select direct_thread.session_id, direct_thread.root_id,
+		       direct_thread.id as reply_id, direct_thread.created_at
+		from direct_thread
+		left join direct_marks on direct_marks.session_id = direct_thread.session_id
+		where direct_thread.author->>'kind' = 'session'
+		  and direct_thread.created_at > coalesce(direct_marks.at, '-infinity'::timestamptz)
+		  and not exists (
+			select 1 from user_agent_reply_read
+			where user_agent_reply_read.login = $1 and user_agent_reply_read.reply_id = direct_thread.id
+		  )
+	)`
+	frozenAgentStates = `
+	with recursive` + frozenUnreadDirectRepliesCTE + `,
+	unread as (
+		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
+	),
+	pinned as (
+		select session_id, pinned_at from user_agent_pin
+		where login = $1 and ($3::text is null or session_id = $3::text)
+	)
+	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
+	       direct_marks.cleared_before, direct_marks.read_through,
+	       coalesce(unread.unread, 0), pinned.pinned_at
+	from direct_marks
+	full join unread on unread.session_id = direct_marks.session_id
+	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
+	order by 1
+`
+)
+
+// markKindsInOrder is the order the marks list answers its kinds in (the base's markKinds).
+var markKindsInOrder = []string{"issue", "agent", "document", "thread", "message", "ask"}
+
+// listedMark is one mark as the tests compare it: its kind, its id, and what its kind says of it.
+type listedMark struct {
+	kind, id, detail string
+}
+
+func (m listedMark) String() string { return m.kind + " " + m.id + " " + m.detail }
+
+// stamp writes a time as the comparison reads it, "-" for none.
+func stamp(at *time.Time) string {
+	if at == nil {
+		return "-"
+	}
+	return at.UTC().Format(time.RFC3339Nano)
+}
+
+// answeredStamp is stamp of a time an answer wrote, "-" for none, and the text itself where it
+// reads as no time.
+func answeredStamp(text *string) string {
+	if text == nil {
+		return "-"
+	}
+	at, err := time.Parse(time.RFC3339Nano, *text)
+	if err != nil {
+		return *text
+	}
+	return stamp(&at)
+}
+
+// frozenMarks is login's whole list of marks as the base answers it (the frozen statements above),
+// by kind in markKindsInOrder and within a kind in the order the base answers it: the stored
+// kinds' as their statements order them, and the agent kind's by session id in byte order.
+func frozenMarks(t *testing.T, database *store.Store, login string) []listedMark {
+	t.Helper()
+	read := func(kind, statement string, scan func(pgx.CollectableRow) (listedMark, error), arguments ...any) []listedMark {
+		rows, err := database.Pool.Query(context.Background(), statement, arguments...)
+		if err != nil {
+			t.Fatalf("read %s's frozen %s marks: %v", login, kind, err)
+		}
+		marks, err := pgx.CollectRows(rows, scan)
+		if err != nil {
+			t.Fatalf("read %s's frozen %s marks: %v", login, kind, err)
+		}
+		return marks
+	}
+	marks := read("issue", frozenIssueMarks, func(row pgx.CollectableRow) (listedMark, error) {
+		var key string
+		var pinned bool
+		var lastRead int
+		var dismissed []byte
+		var seq int64
+		err := row.Scan(&key, &pinned, &lastRead, &dismissed, &seq)
+		return listedMark{"issue", key, fmt.Sprintf("pinned=%v last_read_seq=%d seq=%d", pinned, lastRead, seq)}, err
+	}, login, nil)
+	agents := read("agent", frozenAgentStates, func(row pgx.CollectableRow) (listedMark, error) {
+		var session string
+		var cleared, readThrough, pinnedAt *time.Time
+		var unread int
+		err := row.Scan(&session, &cleared, &readThrough, &unread, &pinnedAt)
+		return listedMark{"agent", session, fmt.Sprintf("unread_replies=%d read_through=%s cleared_before=%s pinned_at=%s",
+			unread, stamp(readThrough), stamp(cleared), stamp(pinnedAt))}, err
+	}, strings.ToLower(login), login, nil)
+	// The base orders the agent kind in Go, by session id in byte order (marksOf's slices.Sorted).
+	slices.SortFunc(agents, func(left, right listedMark) int { return strings.Compare(left.id, right.id) })
+	marks = append(marks, agents...)
+	marks = append(marks, read("document", frozenDocumentMarks, func(row pgx.CollectableRow) (listedMark, error) {
+		var id string
+		var version int
+		var at time.Time
+		err := row.Scan(&id, &version, &at)
+		return listedMark{"document", id, fmt.Sprintf("read_version=%d read_at=%s", version, stamp(&at))}, err
+	}, login, nil)...)
+	marks = append(marks, read("thread", frozenThreadMarks, func(row pgx.CollectableRow) (listedMark, error) {
+		var id string
+		var readThrough time.Time
+		var dismissed *time.Time
+		var version int64
+		err := row.Scan(&id, &readThrough, &dismissed, &version)
+		return listedMark{"thread", id, fmt.Sprintf("read_through=%s dismissed_at=%s", stamp(&readThrough), stamp(dismissed))}, err
+	}, login, nil)...)
+	marks = append(marks, read("message", frozenMessageMarks, func(row pgx.CollectableRow) (listedMark, error) {
+		var id string
+		var at time.Time
+		err := row.Scan(&id, &at)
+		return listedMark{"message", id, "dismissed_at=" + stamp(&at)}, err
+	}, login, nil)...)
+	return append(marks, read("ask", frozenAskMarks, func(row pgx.CollectableRow) (listedMark, error) {
+		var id string
+		var until time.Time
+		err := row.Scan(&id, &until)
+		return listedMark{"ask", id, "snoozed_until=" + stamp(&until)}, err
+	}, login, nil)...)
+}
+
+// orZero is the value value points to, its type's zero where it is nil.
+func orZero[T any](value *T) T {
+	if value == nil {
+		var zero T
+		return zero
+	}
+	return *value
+}
+
+// markItem is what the tests read of one item of GET /api/v2/me/marks.
+type markItem struct {
+	Kind          string  `json:"kind"`
+	ID            string  `json:"id"`
+	Pinned        *bool   `json:"pinned"`
+	LastReadSeq   *int    `json:"last_read_seq"`
+	Seq           *int64  `json:"seq"`
+	UnreadReplies *int    `json:"unread_replies"`
+	ReadThrough   *string `json:"read_through"`
+	ClearedBefore *string `json:"cleared_before"`
+	PinnedAt      *string `json:"pinned_at"`
+	ReadVersion   *int    `json:"read_version"`
+	ReadAt        *string `json:"read_at"`
+	DismissedAt   *string `json:"dismissed_at"`
+	SnoozedUntil  *string `json:"snoozed_until"`
+}
+
+// listed is item as frozenMarks writes the mark it answers.
+func (item markItem) listed() listedMark {
+	switch item.Kind {
+	case "issue":
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("pinned=%v last_read_seq=%d seq=%d", orZero(item.Pinned), orZero(item.LastReadSeq), orZero(item.Seq))}
+	case "agent":
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("unread_replies=%d read_through=%s cleared_before=%s pinned_at=%s",
+			orZero(item.UnreadReplies), answeredStamp(item.ReadThrough), answeredStamp(item.ClearedBefore), answeredStamp(item.PinnedAt))}
+	case "document":
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_version=%d read_at=%s", orZero(item.ReadVersion), answeredStamp(item.ReadAt))}
+	case "thread":
+		return listedMark{item.Kind, item.ID, fmt.Sprintf("read_through=%s dismissed_at=%s", answeredStamp(item.ReadThrough), answeredStamp(item.DismissedAt))}
+	case "message":
+		return listedMark{item.Kind, item.ID, "dismissed_at=" + answeredStamp(item.DismissedAt)}
+	case "ask":
+		return listedMark{item.Kind, item.ID, "snoozed_until=" + answeredStamp(item.SnoozedUntil)}
+	}
+	return listedMark{item.Kind, item.ID, "an unknown kind"}
+}
+
+// marksPage is a page of GET /api/v2/me/marks.
+type marksPage struct {
+	Items []markItem `json:"items"`
+	Total int        `json:"total"`
+}
+
+// listedOf is page's items as frozenMarks writes them.
+func (page marksPage) listed() []listedMark {
+	marks := make([]listedMark, len(page.Items))
+	for index, item := range page.Items {
+		marks[index] = item.listed()
+	}
+	return marks
+}
+
+// markTargetSpelling is the spelling a mark's target is matched in, as the base's markTargetID
+// spells it: a uuid in its canonical form, any other id as written.
+func markTargetSpelling(kind, id string) string {
+	if kind == "issue" || kind == "agent" {
+		return id
+	}
+	if parsed, err := uuid.Parse(id); err == nil {
+		return parsed.String()
+	}
+	return id
+}
+
+// markRelations are the tables a marks page reads its rows from, each held to the page's size: the
+// stored kinds', the agent kind's sources, the kept unread counter, and messages, which the walk
+// read every reply under the person's direct threads from.
+var markRelations = []string{
+	"user_issue_state", "user_document_reads", "user_threads", "user_agent_thread_dismissed", "user_ask_snooze",
+	"user_agent_read", "user_agent_state", "user_agent_pin", "user_agent_reply_read", agentUnreadTable, "messages",
+}
+
+// requireMarksPageRead holds what a marks page read, named what, to limit heap rows of each table
+// it reads marks from, on both plans, and to no row of messages where the page holds no agent mark.
+func requireMarksPageRead(t *testing.T, reads requestReads, what string, limit int, holdsAgent bool) {
+	t.Helper()
+	for _, relation := range markRelations {
+		requireHeapAtMost(t, reads, what, relation, limit)
+	}
+	if holdsAgent {
+		return
+	}
+	for _, plan := range reads.plans() {
+		if plan.reads["messages"] != nil {
+			t.Errorf("%s holds no agent mark and read %d heap rows of messages on its %s", what, plan.reads.heap("messages"), plan.name)
+		}
+	}
+}
+
+// TestTheV2MarksPageReadsAtMostItsPageOfRows: each page of person-0's marks (10,000 issue marks,
+// 1,000 of each other stored kind, and the agent marks of 10,000 threads to 10 sessions) reads at
+// most its page of rows of each table it reads marks from, on both plans, and a page that holds no
+// agent mark reads no row of messages: the first page, a page across two kinds, the last page, a
+// page past the end (no item and the whole total), each kind, id= with and without kind=,
+// equivalent and repeated ids, and an id no mark has. Each page answers the base's list's items.
+func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	rig := newRecordedRig(t, database, testServerOptions{}, nil)
+	person := corpus.People[0]
+	marks := frozenMarks(t, database, person.Login)
+	firstOf := func(kind string) int {
+		return slices.IndexFunc(marks, func(mark listedMark) bool { return mark.kind == kind })
+	}
+	if firstOf("thread") < 25 || len(marks) < 10000 {
+		t.Fatalf("%s holds %d marks, the first thread mark at %d: the corpus is not the one these pages are of", person.Login, len(marks), firstOf("thread"))
+	}
+	document := person.DocumentMarks[1]
+	rows := []struct {
+		name  string
+		query string
+	}{
+		{"the first page", "limit=50"},
+		{"a page across the document and thread kinds", fmt.Sprintf("limit=50&offset=%d", firstOf("thread")-25)},
+		{"the last page", fmt.Sprintf("limit=50&offset=%d", (len(marks)-1)/50*50)},
+		{"a page past the end", fmt.Sprintf("limit=50&offset=%d", len(marks)+100)},
+	}
+	for _, kind := range markKindsInOrder {
+		rows = append(rows, struct{ name, query string }{"kind=" + kind, "kind=" + kind})
+	}
+	rows = append(rows, []struct{ name, query string }{
+		{"id= of an issue with no kind", "id=" + person.IssueMarks[0]},
+		{"id= of a session with no kind", "id=" + person.Sessions[0]},
+		{"id= with its kind", "kind=document&id=" + document},
+		{"equivalent and repeated ids", "kind=document&id=" + strings.ToUpper(document) + "&id=" + document + "&id=" + document},
+		{"an id no mark has", "id=00000000-0000-4000-8000-000000000000"},
+	}...)
+	for _, row := range rows {
+		query, err := url.ParseQuery(row.query)
+		if err != nil {
+			t.Fatalf("parse %q: %v", row.query, err)
+		}
+		limit, offset := 50, 0
+		if value := query.Get("limit"); value != "" {
+			_, _ = fmt.Sscan(value, &limit)
+		}
+		if value := query.Get("offset"); value != "" {
+			_, _ = fmt.Sscan(value, &offset)
+		}
+		var wanted []listedMark
+		for _, mark := range marks {
+			if kind := query.Get("kind"); kind != "" && mark.kind != kind {
+				continue
+			}
+			if ids := query["id"]; len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool { return markTargetSpelling(mark.kind, id) == mark.id }) {
+				continue
+			}
+			wanted = append(wanted, mark)
+		}
+		want := wanted[min(offset, len(wanted)):min(offset+limit, len(wanted))]
+		what := row.name + " (GET /api/v2/me/marks?" + row.query + ")"
+		response, reads := rig.read(t, "/api/v2/me/marks?"+row.query, person.Login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
+		}
+		page := decodeBody[marksPage](t, response)
+		if got := page.listed(); page.Total != len(wanted) || !slices.Equal(got, want) {
+			t.Fatalf("%s answered %d marks of a total %d, want %d of %d: %v", what, len(got), page.Total, len(want), len(wanted), firstItemDifference(got, want))
+		}
+		reads.log(t, what)
+		requireMarksPageRead(t, reads, what, limit, slices.ContainsFunc(want, func(mark listedMark) bool { return mark.kind == "agent" }))
+	}
+}
+
+// firstItemDifference names the first item at which got and want differ.
+func firstItemDifference[T comparable](got, want []T) string {
+	for index := range max(len(got), len(want)) {
+		switch {
+		case index >= len(got):
+			return fmt.Sprintf("item %d is missing, want %v", index, want[index])
+		case index >= len(want):
+			return fmt.Sprintf("item %d is %v, want none", index, got[index])
+		case got[index] != want[index]:
+			return fmt.Sprintf("item %d is %v, want %v", index, got[index], want[index])
+		}
+	}
+	return "no item differs"
+}
+
+// TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand: the agent marks of person-2, whose
+// 10 threads go to 10 sessions, and of person-0, whose 10,000 threads go to the same 10, read the
+// same rows of each table on both plans, none of them of messages; and a page of 50 of person-1's,
+// whose 10,000 threads go to 10,000 sessions, reads at most 50 rows of the kept unread counter
+// (R1: the agents' state read reads rows that do not grow with the threads).
+func TestTheV2AgentMarksReadTheSameRowsForTenThreadsAndTenThousand(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	rig := newRecordedRig(t, database, testServerOptions{}, nil)
+	readAgentMarks := func(login, query string, limit int) requestReads {
+		what := "GET /api/v2/me/marks?" + query + " of " + login
+		response, reads := rig.read(t, "/api/v2/me/marks?"+query, login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
+		}
+		var want []listedMark
+		for _, mark := range frozenMarks(t, database, login) {
+			if mark.kind == "agent" {
+				want = append(want, mark)
+			}
+		}
+		page := decodeBody[marksPage](t, response)
+		if got := page.listed(); page.Total != len(want) || !slices.Equal(got, want[:min(limit, len(want))]) {
+			t.Fatalf("%s answered %d marks of a total %d, want %d of %d: %v", what, len(got), page.Total, min(limit, len(want)), len(want), firstItemDifference(got, want[:min(limit, len(want))]))
+		}
+		reads.log(t, what)
+		for _, plan := range reads.plans() {
+			if plan.reads["messages"] != nil {
+				t.Errorf("%s read %d heap rows of messages on its %s", what, plan.reads.heap("messages"), plan.name)
+			}
+		}
+		return reads
+	}
+	few := readAgentMarks(corpus.People[2].Login, "kind=agent", 50)
+	many := readAgentMarks(corpus.People[0].Login, "kind=agent", 50)
+	for _, plan := range []struct {
+		name      string
+		few, many planReads
+	}{{"custom plan", few.custom, many.custom}, {"generic plan", few.generic, many.generic}} {
+		relations := map[string]bool{}
+		for relation := range plan.few {
+			relations[relation] = true
+		}
+		for relation := range plan.many {
+			relations[relation] = true
+		}
+		for relation := range relations {
+			if plan.few.heap(relation) != plan.many.heap(relation) {
+				t.Errorf("on the %s, the agent marks of 10 threads read %d heap rows of %s and those of 10,000 threads to the same sessions %d",
+					plan.name, plan.few.heap(relation), relation, plan.many.heap(relation))
+			}
+		}
+	}
+	wide := readAgentMarks(corpus.People[1].Login, "kind=agent&limit=50", 50)
+	if !tableExists(t, database, agentUnreadTable) {
+		t.Errorf("a page of 50 of %s's agent marks read no kept unread counter: the database has no table user_agent_unread (%s)", corpus.People[1].Login, heapFigures(wide, "messages"))
+		return
+	}
+	for _, plan := range wide.plans() {
+		if plan.reads[agentUnreadTable] == nil {
+			t.Errorf("a page of 50 of %s's agent marks read no row of user_agent_unread on its %s", corpus.People[1].Login, plan.name)
+		}
+	}
+	requireHeapAtMost(t, wide, "a page of 50 of "+corpus.People[1].Login+"'s agent marks", agentUnreadTable, 50)
+}
+
+// frozenOwnerComments is the base's readOwnerComments statement (internal/dispatch/api/
+// comment_queries.go at 5273c550), its predicate and order word for word with the owner column
+// named, reading the ids alone: the whole list a comment list's pages are of.
+const frozenOwnerComments = `
+		select id::text
+		from comments
+		where %s = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
+		order by created_at, id
+	`
+
+// frozenCommentIDs is the whole comment list of the owner column holds value, kept to the comments
+// anchored in artifact where it names one, as the base reads it.
+func frozenCommentIDs(t *testing.T, database *store.Store, column, value, artifact string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), fmt.Sprintf(frozenOwnerComments, column), value, artifact)
+	if err != nil {
+		t.Fatalf("read the frozen comment list of %s %s: %v", column, value, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the frozen comment list of %s %s: %v", column, value, err)
+	}
+	return ids
+}
+
+// commentsPage is a page of a /api/v2 comment list, its items' ids alone.
+type commentsPage struct {
+	Items []struct {
+		ID string `json:"id"`
+	} `json:"items"`
+	Total int `json:"total"`
+}
+
+func (page commentsPage) ids() []string {
+	ids := make([]string, len(page.Items))
+	for index, item := range page.Items {
+		ids[index] = item.ID
+	}
+	return ids
+}
+
+// commentList is one of the comment lists the tests page: its path, its whole list as the base
+// reads it, and the index its page reads through (plan task 6), by name and key.
+type commentList struct {
+	name, path string
+	ids        []string
+	index, key string
+}
+
+// commentLists are the issue's list, the issue's list kept to its anchor document (artifact=),
+// and the document's list.
+func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) []commentList {
+	t.Helper()
+	return []commentList{
+		{"the issue's comments", "/api/v2/issues/" + listseed.BigIssue + "/comments?",
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), issueCommentsIndex, issueCommentsKey},
+		{"the issue's comments in its document", "/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + corpus.AnchorDocument + "&",
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), anchorCommentsIndex, anchorCommentsKey},
+		{"the document's comments", "/api/v2/artifacts/" + corpus.BigDocument + "/comments?",
+			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), documentCommentsIndex, documentCommentsKey},
+	}
+}
+
+// TestTheV2CommentPageReadsAtMostItsPageOfRows: a page of the issue's 10,000 comments, of the
+// document's 10,000, and of the issue's kept to its document (artifact=) reads at most its page of
+// comment rows on both plans, through the index of its list's order (plan task 6), at its first
+// page, at offset 5000, at its last page and past its end, and answers the base's list's comments.
+func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	rig := newRecordedRig(t, database, testServerOptions{}, nil)
+	const limit = 50
+	for _, list := range commentLists(t, database, corpus) {
+		if len(list.ids) <= 5000 {
+			t.Fatalf("%s holds %d comments: the corpus is not the one these pages are of", list.name, len(list.ids))
+		}
+		for _, offset := range []int{0, 5000, (len(list.ids) - 1) / limit * limit, len(list.ids) + limit} {
+			target := fmt.Sprintf("%slimit=%d&offset=%d", list.path, limit, offset)
+			what := list.name + " (GET " + target + ")"
+			response, reads := rig.read(t, target, "alice")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status %d %s", what, response.Code, response.Body.String())
+			}
+			page := decodeBody[commentsPage](t, response)
+			want := list.ids[min(offset, len(list.ids)):min(offset+limit, len(list.ids))]
+			if got := page.ids(); page.Total != len(list.ids) || !slices.Equal(got, want) {
+				t.Fatalf("%s answered %d comments of a total %d, want %d of %d: %v", what, len(got), page.Total, len(want), len(list.ids), firstItemDifference(got, want))
+			}
+			reads.log(t, what)
+			requireHeapAtMost(t, reads, what, "comments", limit)
+			for _, plan := range reads.plans() {
+				comments := plan.reads["comments"]
+				switch {
+				case comments == nil:
+					t.Errorf("%s read no row of comments on its %s", what, plan.name)
+				case !readsThroughIndex(t, database, comments.indexes, list.index, list.key):
+					t.Errorf("%s read comments through no index %s (%s) on its %s, only %v", what, list.index, list.key, plan.name, slices.Sorted(maps.Keys(comments.indexes)))
+				}
+			}
+		}
+	}
+}
+
+// TestEveryV2ListPageWalkAnswersTheWholeListOnce: a walk of the pages of 200 of person-0's marks,
+// of the issue's comments and of the document's comments, concatenated, is the whole list the base
+// answers (its frozen statements), in its order, each item once, and every page says the same
+// total.
+func TestEveryV2ListPageWalkAnswersTheWholeListOnce(t *testing.T) {
+	t.Parallel()
+	database, corpus := listPagesTemplate.open(t)
+	handler, _, _ := newTestServer(t, testServerOptions{store: database})
+	walk := func(what, path, login string, total int, read func(*httptest.ResponseRecorder) int) int {
+		pages := 0
+		for offset := 0; offset < total; offset += maxListLimit {
+			target := fmt.Sprintf("%slimit=%d&offset=%d", path, maxListLimit, offset)
+			response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: GET %s: status %d %s", what, target, response.Code, response.Body.String())
+			}
+			if got := read(response); got != total {
+				t.Fatalf("%s: GET %s says the total is %d, want %d", what, target, got, total)
+			}
+			pages++
+		}
+		return pages
+	}
+
+	person := corpus.People[0]
+	marks := frozenMarks(t, database, person.Login)
+	var walkedMarks []listedMark
+	pages := walk(person.Login+"'s marks", "/api/v2/me/marks?", person.Login, len(marks), func(response *httptest.ResponseRecorder) int {
+		page := decodeBody[marksPage](t, response)
+		walkedMarks = append(walkedMarks, page.listed()...)
+		return page.Total
+	})
+	t.Logf("%d pages walked %d of %s's marks", pages, len(walkedMarks), person.Login)
+	if !slices.Equal(walkedMarks, marks) {
+		t.Errorf("the walk of %s's marks answered %d marks, want the base's %d: %s", person.Login, len(walkedMarks), len(marks), firstItemDifference(walkedMarks, marks))
+	}
+
+	for _, list := range commentLists(t, database, corpus) {
+		var walked []string
+		pages := walk(list.name, list.path, "alice", len(list.ids), func(response *httptest.ResponseRecorder) int {
+			page := decodeBody[commentsPage](t, response)
+			walked = append(walked, page.ids()...)
+			return page.Total
+		})
+		t.Logf("%d pages walked %d of %s", pages, len(walked), list.name)
+		if !slices.Equal(walked, list.ids) {
+			t.Errorf("the walk of %s answered %d comments, want the base's %d: %s", list.name, len(walked), len(list.ids), firstItemDifference(walked, list.ids))
+		}
+	}
+}
