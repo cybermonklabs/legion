@@ -22,7 +22,7 @@ The shutdown waits for the fill, so the fill releases its hold before the pool c
 
 `upkeep.Run` (`dispatch-upkeep`) and both coverage counts loops (`embedqueue.RunCounts` and `RunUpkeepRecount`) also wait for the process to listen and be admitted.
 Search upkeep wakes on `dispatch_upkeep` on the shared listener and also checks once a second.
-The embedding queue and its repair pass run under a separate hold (`dispatch-embedqueue`), and only while the fleet gate is on.
+The embedding queue and its repair pass run under a separate hold, `dispatch-embed-queue` (`dispatch-embedqueue`), and only while the fleet gate is on.
 
 `cmd/dispatch` also starts the term-statistics refresh that the related-item check picks its keywords from (`api.RunSearchTermStatsRefresh`). The refresh has a tick at boot and then a tick every ten minutes. A tick runs a pass only when this process takes the lease `search-term-stats` and no process has served the ten-minute period of that tick yet (`duty.RunLeased`, `duty.Exclusive`). `cmd/dispatch/README.md` describes under "Search" what each check answers. That `advice.suggestions` shape holds no `decision` field: a check offers the items of the project it searched. Where the check searches by meaning and the store gives it a connection for a cross-project read, a check whose write asks a person a question also offers the answered questions of other projects. Such a check holds three connections of the store's shared pool for a moment rather than two, since its cross-project read runs beside its one-project read.
 
