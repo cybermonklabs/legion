@@ -2035,13 +2035,19 @@ These arrive as messages on the Dispatch issue:
   the pull request and complete again.` The implementer opens it and completes again at the same
   commit. With the open pull request at another head, the completion is refused too, and nothing
   is recorded: `the open pull request #<n> on <owner>/<repo> legion/<KEY> is at head <head>, not
-  at this completion's commit <commit>; nothing was recorded. Stand on the pull request's head
-  (…, so that @- is <head>), write the handoff record again with head set to <head>, and complete
-  again; or push <commit> to legion/<KEY> and complete again.` The implementer pushes that commit
-  to the branch, or stands on the pull request's head (`jj git fetch`, then
-  `jj new legion/<KEY>@origin`, so that `@-` is that head: the `legion` tool holds an implementing
-  round's record `head` to `@-`) and completes there with a handoff record that names it. When
-  the record holds the issue's pull request closed without merging, the refusal adds
+  at this completion's commit <commit>; nothing was recorded. If <head> holds <commit>, stand on
+  it (…), write the handoff record with head set to <head>, and complete again. If <commit> is
+  newer, GitHub did not move the pull request onto your push: carry it with an empty commit of
+  your own (…), push it, write the handoff record with head set to that new @-, and complete
+  there.` The `legion` tool holds an implementing round's record `head` to `@-`, which
+  `legion/<KEY>@origin` carries, so the completion's commit is on the branch already. When the
+  pull request's head holds it, a newer commit is on the branch: the implementer stands on it
+  (`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record
+  that names it. When the completion's commit is newer, GitHub did not move the pull request onto
+  the push: the implementer carries it with an empty commit
+  (`jj new --no-edit --insert-after @- -m '<KEY>: carry the pull request to the pushed commit'`),
+  pushes it and completes at that new `@-`. When the record holds the issue's pull request closed
+  without merging, the refusal adds
   `pull request #<n> is closed; your architect was told and decides this issue's phase.`: the
   close already told the architect, and a pull request closed without merging never moves an
   issue on. When
@@ -2555,15 +2561,16 @@ legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in imple
 daemon moves an issue on only on a pull request at the commit its implementer's completion
 reports, so a pull request that opens, reopens or is pushed at another head after that completion
 leaves the issue waiting, and so does one recorded at another head when the completion was
-applied without GitHub's answer. The implementer stands on the pull request's head
-(`jj git fetch`, then `jj new legion/<KEY>@origin`, so that `@-` is that head, the commit the
-`legion` tool holds an implementing round's record `head` to) and completes there with a handoff
-record that names it, or pushes the completion's commit to the branch, and the daemon moves the
-issue on. This notice comes each time the pull request opens or reopens, or its head
-moves, at a head other than the completion's commit, a head already told among them, and once when
-the daemon holds a completion applied without GitHub's answer on such a pull request. A pull
-request the daemon records from a completion's own read of GitHub tells nothing: that completion
-decides the issue.
+applied without GitHub's answer. The reason gives the way on for the two heads it names: where the
+pull request's head holds the completion's commit, the implementer stands on that head
+(`jj git fetch`, then `jj new legion/<KEY>@origin`) and completes there with a handoff record that
+names it; where the completion's commit is newer, GitHub did not move the pull request onto the
+push, and the implementer carries it with an empty commit of its own, pushes it and completes at
+that new commit. The daemon then moves the issue on. This notice comes each time the pull request
+opens or reopens, or its head moves, at a head other than the completion's commit, a head already
+told among them, and once when the daemon holds a completion applied without GitHub's answer on
+such a pull request. A pull request the daemon records from a completion's own read of GitHub
+tells nothing: that completion decides the issue.
 
 ## GitHub, NATS and the Secrets Broker
 

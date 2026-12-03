@@ -1078,10 +1078,12 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 // pull request the record holds open for the issue, stands at another head: the issue stays in
 // implementing (heldImplementationReady, and handoff's hold of a completion applied with GitHub
 // unread). The reason names both heads and the topic of the implementer to tell
-// (implementerWorker), and says what moves the issue on, in the two ways the `legion` tool takes,
-// which holds an implementing round's record to the commit the workspace stands on, `@-`: the
-// implementer stands on the pull request's head and completes there with a handoff record that
-// names it, or pushes its completion's commit to the branch.
+// (implementerWorker), and says what moves the issue on in a way the `legion` tool takes, which
+// holds an implementing round's record to the commit the workspace stands on, `@-`, and that
+// commit to the branch at origin: where the pull request's head holds the completion's commit,
+// the implementer stands on that head and completes there; where the completion's commit is newer,
+// GitHub did not move the pull request onto the push, and the implementer carries it with an empty
+// commit of its own, pushes it and completes there.
 func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr record.PullRequest) error {
 	worker, err := implementerWorker(issue, row)
 	if err != nil {
@@ -1089,9 +1091,12 @@ func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, is
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
-			"Tell its implementer (envoy_publish to `%s%s`) to stand on the pull request's head (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`, so that `@-` is %s), write its handoff record again with `head` set to %s and complete again, or to push %s to %s; the daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
+			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write its handoff record with `head` set to %s and complete again; "+
+			"if %s is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, and complete at that new `@-` with a handoff record that names it. "+
+			"The daemon moves %s to the next step of its task once the pull request's head is the commit its completion reports. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker, pr.Branch, pr.HeadSHA, pr.HeadSHA, row.HandoffCommit, pr.Branch, issue.Key, issue.Key)})
+			issue.Key, row.HandoffCommit, pr.Number, pr.Repo, pr.Branch, pr.HeadSHA, issue.Key, notify.RoleTopicPrefix, worker,
+			pr.HeadSHA, row.HandoffCommit, pr.Branch, pr.HeadSHA, row.HandoffCommit, issue.Key, issue.Key, issue.Key)})
 }
 
 // implementerWorker is the claim that works issue's implementer step, whose phases row is row

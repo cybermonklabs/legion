@@ -639,10 +639,12 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     FACT_APPLY_FAILED, with the completion not applied.
 //   - one open at another head: HANDOFF_NO_PULL_REQUEST, 409, naming both heads, and nothing is
 //     applied, not even the pull request's opened: the move would hand the issue's next step a
-//     commit the pull request does not hold. The refusal says the two ways on that the `legion`
-//     tool takes, which holds an implementing round's record to the commit the workspace stands
-//     on, `@-`: stand on the pull request's head and write the handoff record there, or push the
-//     completion's commit to the branch; either completion is applied.
+//     commit the pull request does not hold. The refusal names both heads and the way on for each
+//     of the two ways they part, each one the `legion` tool takes, which holds an implementing
+//     round's record to the commit the workspace stands on, `@-`, and that commit to the branch at
+//     origin: where the pull request's head holds the completion's commit, stand on that head and
+//     write the record there; where the completion's commit is newer, GitHub did not move the pull
+//     request onto the push, so carry it with an empty commit, push it and complete there.
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
@@ -734,9 +736,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if pull.Head.SHA != commit {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
 			"the open pull request #%d on %s %s is at head %s, not at this completion's commit %s; nothing was recorded. "+
-				"Stand on the pull request's head (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`, so that `@-` is %s), write the handoff record again with `head` set to %s, and complete again; "+
-				"or push %s to %s and complete again.",
-			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, branch, pull.Head.SHA, pull.Head.SHA, commit, branch))
+				"If %s holds %s, stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new %s@origin`), write the handoff record with `head` set to %s, and complete again. "+
+				"If %s is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m '%s: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there.",
+			pull.Number, issue.GitHubRepo, branch, pull.Head.SHA, commit, pull.Head.SHA, commit, branch, pull.Head.SHA, commit, issue.Key))
 		return false, false
 	}
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {

@@ -626,8 +626,8 @@ func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
 			})
 			message := refused(t, complete(headSHA, 2), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
 			if want := "the open pull request #42 on acme/widgets legion/LEGION-208 is at head " + pushedSHA + ", not at this completion's commit " + headSHA + "; nothing was recorded. " +
-				"Stand on the pull request's head (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`, so that `@-` is " + pushedSHA +
-				"), write the handoff record again with `head` set to " + pushedSHA + ", and complete again; or push " + headSHA + " to legion/LEGION-208 and complete again."; message != want {
+				"If " + pushedSHA + " holds " + headSHA + ", stand on it (`jj -R \"$LEGION_WORKSPACE\" git fetch`, then `jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), write the handoff record with `head` set to " + pushedSHA + ", and complete again. " +
+				"If " + headSHA + " is newer, GitHub did not move the pull request onto your push: carry it with an empty commit of your own (`jj -R \"$LEGION_WORKSPACE\" new --no-edit --insert-after @- -m 'LEGION-208: carry the pull request to the pushed commit'`), push it, write the handoff record with `head` set to that new `@-`, and complete there."; message != want {
 				t.Fatalf("refusal = %q, want %q", message, want)
 			}
 			if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || row.HandoffVersion != 1 {
