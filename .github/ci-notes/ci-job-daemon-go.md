@@ -7,8 +7,9 @@ or the record its job or step rests on. A value's own arithmetic stays beside th
 ## Why tmux setup checks the runner first
 
 In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
-`apt-get update` spent 74 min 15 s updating from the Azure Ubuntu mirror. The job hit its
-75-minute limit before any Go test ran. A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
+the tmux setup step lasted 74 min 15 s. The job hit its 75-minute limit while `apt-get update`
+was waiting for the Azure Ubuntu mirror, before any Go test ran.
+A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
 reported that tmux was already installed, spent 5 s in the old installer, and passed.
 
 The tmux setup steps skip apt when `tmux -V` succeeds. Otherwise they update, install, and run

@@ -1,13 +1,11 @@
 name: Pull the images tests start
 description: >-
-  Pulls each image a job's tests start, before the tests run. Testcontainers pulls a missing
-  image when a test first asks for it. The Docker daemon reports a registry connection reset as
-  an internal error, and testcontainers does not retry it. One such reset failed every test that
-  shared that container. The pull itself does not retry either. Every image comes from
-  ghcr.io/cybermonklabs/legion/ci, a registry this repository publishes, so a failed pull is a fault of
-  this repository and must be seen. The action reads each image from the Go string constant that
-  declares it (testnats.Image and testnats.HubImage, tests3.Image), so the tests and the pull
-  never name two images.
+  Pulls pinned images before the tests or builds that use them. Testcontainers can fail a test
+  if Docker loses its connection while pulling a missing image. The action reads the same
+  Go image constants as the tests. It also pulls any extra images the job lists.
+  The action retries the same pull once only if Docker reports EOF or a connection reset
+  on a GET to ghcr.io. It logs the first error and warns before it retries.
+  Any other pull error or a failed retry stops the action without pulling more images.
 inputs:
   consts:
     description: >-
@@ -39,6 +37,25 @@ runs:
           [ -z "$image" ] || images+=("$image")
         done <<<"$IMAGES"
         [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
+        pull_stderr=$(mktemp)
+        trap 'rm -f -- "$pull_stderr"' EXIT
+        # Match the failed GET even if Docker reports a token request inside an authorization error.
+        ghcr_disconnect='^Error response from daemon: (.*: )?Get "https://ghcr\.io/[^"]*": (EOF|(read tcp [^"]+: )?(read: )?connection reset by peer)$'
         for image in "${images[@]}"; do
-          docker pull "$image"
+          for attempt in 1 2; do
+            status=0
+            docker pull "$image" 2>"$pull_stderr" || status=$?
+            if [[ -s "$pull_stderr" ]]; then
+              # Keep registry text visible without letting the runner interpret it as a command.
+              sed -e 's/\r/\\r/g' -e 's/##\[/#\\x23[/g' -e 's/^/docker pull: /' "$pull_stderr" >&2
+            fi
+            if (( status == 0 )); then
+              break
+            fi
+            if (( attempt == 2 )) || ! grep -Eq "$ghcr_disconnect" "$pull_stderr"; then
+              printf '::error::Docker pull failed on attempt %d (exit code %d).\n' "$attempt" "$status"
+              exit "$status"
+            fi
+            printf '%s\n' '::warning::The GET to ghcr.io failed with EOF or a connection reset. Retrying the same image once.'
+          done
         done
