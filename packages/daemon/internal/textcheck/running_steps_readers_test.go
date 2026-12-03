@@ -78,6 +78,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
 	{file: "internal/workflow/idle.go", fn: "IdleOpenSteps"}:           {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}:         {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
+	{file: "internal/workflow/line.go", fn: "Engine.readRunning"}:      {calls: 1, tests: []string{"TestAParentHeldForItsChildrenIsReadAsOnTheOldLine"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
