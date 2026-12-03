@@ -19,10 +19,11 @@ import (
 
 // The harness the listing's tests share: the request that reads back the listing statement it
 // sent, a server whose one connection runs every statement under a forced plan, and that
-// statement's plan and counts on that connection. Its readers are the five tests over the list
-// corpus, TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
+// statement's plan and counts on that connection. Its readers are the seven tests
+// TestAPriorityListAnswersWithinItsBoundOnEveryPlan,
 // TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
@@ -226,31 +227,14 @@ func statementPrefix(statement string) string {
 			return statement[:at]
 		case c == '$' && at+1 < len(statement) && statement[at+1] >= '0' && statement[at+1] <= '9':
 			return statement[:at]
-		case c >= '0' && c <= '9' && at > 0 && !isNameByte(statement[at-1]):
+		case c >= '0' && c <= '9' && at > 0 && !identifierByte(statement[at-1]):
 			return statement[:at]
-		case (c == 't' || c == 'f') && standaloneBoolean(statement, at):
+		case strings.HasPrefix(statement[at:], "true") && standalone(statement, at, at+len("true")),
+			strings.HasPrefix(statement[at:], "false") && standalone(statement, at, at+len("false")):
 			return statement[:at]
 		}
 	}
 	return statement
-}
-
-// standaloneBoolean is whether statement reads `true` or `false` at at as a word of its own, not
-// as the start or the end of a longer name (`true_value`, `is_false`).
-func standaloneBoolean(statement string, at int) bool {
-	for _, word := range [...]string{"true", "false"} {
-		if !strings.HasPrefix(statement[at:], word) {
-			continue
-		}
-		end := at + len(word)
-		return (at == 0 || !isNameByte(statement[at-1])) && (end == len(statement) || !isNameByte(statement[end]))
-	}
-	return false
-}
-
-// isNameByte is whether c can continue an SQL name: a letter, a digit or an underscore.
-func isNameByte(c byte) bool {
-	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the

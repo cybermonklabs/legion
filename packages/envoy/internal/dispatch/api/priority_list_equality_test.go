@@ -53,10 +53,12 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 }
 
 // listAnswersAsTheMergeBaseAnswers is the comparison of both, with the fill's record written to
-// filled before the server's first read. The statement the server sends for a request that names
-// an `advances` key is held to the stored text where filled is set and to the walking one where
-// it is not; a request that names no `advances` key is held to the walking text on either side of
-// the fill.
+// filled before the server's first read. It holds the statement the server sends to a text only
+// for the requests it checks explicitly: of those that name an `advances` key, to the stored text
+// where filled is set and to the walking one where it is not, and of those that name none, to the
+// walking text on either side of the fill. The comparison loop's requests take whichever of the
+// two texts the server sends, and are held to the answer of main's text on it
+// (compareWithMergeBase).
 func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 	t.Helper()
 	corpus := seedListCorpus(t)
@@ -177,9 +179,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
-		holdToMergeBase(t, target, "the stored text's answer", "the walking text's",
+		holdToAnswer(t, target, "the stored text's answer", "the walking text's",
 			listStatementAnswer(t, mergeBase, listIssuesV2PageStoredQuery, sent.arguments, page), walked)
-		holdToMergeBase(t, target, "the stored text's answer under the generic plan", "the walking text's",
+		holdToAnswer(t, target, "the stored text's answer under the generic plan", "the walking text's",
 			listStatementAnswer(t, generic, listIssuesV2PageStoredQuery, sent.arguments, page), walked)
 	}
 
@@ -418,8 +420,8 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
 	served := listAnswer{body: response.Body.Bytes()}
 	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
-	holdToMergeBase(t, target, "the server's answer", "the merge base's", served, want)
-	holdToMergeBase(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
+	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
+	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
 	return want, listing
 }
 
@@ -479,10 +481,10 @@ func listAnswerKeys(t *testing.T, body []byte, paged bool) ([]string, int) {
 	return keys, total
 }
 
-// holdToMergeBase fails the test when got is not want's bytes, naming the issues one answers and
+// holdToAnswer fails the test when got is not want's bytes, naming the issues one answers and
 // the other does not, and where the bytes first part. base names whose answer want is: "the merge
 // base's" or "the walking text's".
-func holdToMergeBase(t *testing.T, target, what, base string, got, want listAnswer) {
+func holdToAnswer(t *testing.T, target, what, base string, got, want listAnswer) {
 	t.Helper()
 	if bytes.Equal(got.body, want.body) {
 		return
