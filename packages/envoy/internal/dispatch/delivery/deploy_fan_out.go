@@ -75,7 +75,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err != nil {
 		return 0, false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	// For no key update, so a pull_request_deploys row that names the deploy, whose foreign key
 	// takes the row for key share, is not held up by a batch.
 	var cursor *string

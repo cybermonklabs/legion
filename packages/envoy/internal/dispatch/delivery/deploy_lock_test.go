@@ -170,7 +170,7 @@ func TestRecordingADeployHoldsNoRepositoryLockAcrossTheFanOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer later.Rollback(ctx)
+	defer func() { _ = later.Rollback(ctx) }()
 	lastIssue := issues[len(issues)-1]
 	locked := make(chan error, 1)
 	go func() { locked <- events.NewBroker().LockOwners(ctx, later, model.Event{IssueKey: &lastIssue}) }()
@@ -203,7 +203,7 @@ func TestTwoProgramsOfOneRepositoryRecordTheirDeploysTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Rollback(ctx)
+	defer func() { _ = holder.Rollback(ctx) }()
 	if err := lockDeployProgram(ctx, holder, "acme/widgets", "renderer"); err != nil {
 		t.Fatal(err)
 	}

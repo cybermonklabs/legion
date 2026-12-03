@@ -86,7 +86,7 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	claimed, err := claimEffect(ctx, tx, effect)
 	if err != nil || !claimed {
 		return err

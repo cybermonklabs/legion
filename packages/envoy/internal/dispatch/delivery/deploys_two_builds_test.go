@@ -49,7 +49,7 @@ func TestTheDeployStatementsOfTheBuildBeforeRunOnTheNewSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, beforeLock, "acme/widgets"); err != nil {
 		t.Fatalf("the old lock: %v", err)
 	}
