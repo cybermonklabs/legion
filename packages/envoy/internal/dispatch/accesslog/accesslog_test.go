@@ -1,6 +1,7 @@
 package accesslog
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -9,11 +10,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -542,6 +547,466 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 					t.Errorf("access-log line %q carries %q", got, absent)
 				}
 			}
+		})
+	}
+}
+
+// valueOf is the value of the field key of an access-log line as slog's text handler writes it,
+// unquoted where the handler quoted it, and whether the line carries the field at all.
+func valueOf(t *testing.T, line, key string) (string, bool) {
+	t.Helper()
+	match := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(key) + `=("(?:[^"\\]|\\.)*"|[^ ]*)`).FindStringSubmatch(line)
+	if match == nil {
+		return "", false
+	}
+	if !strings.HasPrefix(match[1], `"`) {
+		return match[1], true
+	}
+	value, err := strconv.Unquote(match[1])
+	if err != nil {
+		t.Fatalf("access-log line %q quotes %s as %s, which does not unquote: %v", line, key, match[1], err)
+	}
+	return value, true
+}
+
+// Every line names its request's query keys as query_keys: each distinct name once, as the server
+// reads the query (an escaped name is its unescaped one, a name sent without a value is a name),
+// sorted and comma-joined, and never a value. The names are the caller's own text, so the field
+// is clipped as every such field is (Clip). A request with no query, or an empty one, carries no
+// field.
+func TestTheRequestLineNamesItsQueryKeysAndNoValue(t *testing.T) {
+	var long []string
+	for index := range 40 {
+		long = append(long, fmt.Sprintf("key-%02d-kkkk", index))
+	}
+	longQuery := url.Values{}
+	for _, key := range long {
+		longQuery.Add(key, "value-of-"+key)
+	}
+	if joined := strings.Join(long, ","); len(joined) <= fieldBytes {
+		t.Fatalf("the long query's names join to %d bytes, want more than %d so the field is clipped", len(joined), fieldBytes)
+	}
+	for _, row := range []struct {
+		name, target, want string
+		carried            bool
+	}{
+		{name: "repeated, escaped and bare names", carried: true, want: "label,open,project,status",
+			target: "/api/v1/issues?status=value-one&project=value-two&status=value-three&%6Cabel=value-four&open"},
+		{name: "no query", target: "/api/v1/issues"},
+		{name: "an empty query", target: "/api/v1/issues?"},
+		{name: "more names than the field keeps", carried: true, want: Clip(strings.Join(long, ",")),
+			target: "/api/v1/issues?" + longQuery.Encode()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler("/api/v1/issues", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.target, nil))
+			got := line(t, logged)
+			keys, carried := valueOf(t, got, "query_keys")
+			if carried != row.carried || keys != row.want {
+				t.Fatalf("access-log line %q names query_keys %q (carried %v), want %q (carried %v)", got, keys, carried, row.want, row.carried)
+			}
+			if strings.Contains(got, "value-") {
+				t.Fatalf("access-log line %q carries a value of its query", got)
+			}
+			accesslogtest.Timings(t, got)
+		})
+	}
+}
+
+// streamFields are the fields a streamed answer's line may carry: an answer that does not stream
+// carries none of them.
+var streamFields = []string{"stream_hold_start_ms", "stream_hold_ms", "stream_fetches", "first_byte_ms", "stream_end"}
+
+// streamStart is the moment each stand-in stream's request starts on its fake clock, and every
+// moment the stand-in reports is an offset from it, so the line's milliseconds are exact.
+var streamStart = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+
+// standInStream is a stream as the line sees it: a handler that says it streams, takes its
+// connection 2 ms into the request, fetches its first block 3 ms later, writes its first issue at
+// 10 ms and fetches again at 17 ms. Where rowsAfter, that fetch returned a row: the stream says
+// so, writes it and fetches its last, empty block at 21 ms, three fetches in all (B+1 rows or
+// more); else that fetch returned none and was its last, two in all (B rows, or fewer, in the one
+// block the first fetch read). It writes the list's end, gives its connection back at 24 ms and
+// returns at 30 ms. The moments are the fake's, which the line is timed on (HandlerFuncOn).
+func standInStream(fake *clocktest.Fake, rowsAfter bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		stream := StartStream(r.Context())
+		fake.Advance(2 * time.Millisecond)
+		stream.Hold()
+		fake.Advance(3 * time.Millisecond)
+		stream.Fetched()
+		fake.Advance(5 * time.Millisecond)
+		_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+		fake.Advance(7 * time.Millisecond)
+		stream.Fetched()
+		if rowsAfter {
+			stream.RowsAfterFirstWrite()
+			_, _ = io.WriteString(w, `,{"key":"PA-2"}`)
+			fake.Advance(4 * time.Millisecond)
+			stream.Fetched()
+		} else {
+			fake.Advance(4 * time.Millisecond)
+		}
+		_, _ = io.WriteString(w, "]\n")
+		fake.Advance(3 * time.Millisecond)
+		stream.Release()
+		fake.Advance(6 * time.Millisecond)
+	}
+}
+
+// abortingStream is a stream that ends early once its first issue is written and a later fetch
+// returned a row: end records the cause (or none) on the line, the stream gives its connection
+// back as every exit does, and it panics with http.ErrAbortHandler, so net/http drops the
+// connection and the client reads a body cut before its end.
+func abortingStream(fake *clocktest.Fake, end func(w http.ResponseWriter, r *http.Request, stream Stream)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		stream := StartStream(r.Context())
+		fake.Advance(2 * time.Millisecond)
+		stream.Hold()
+		defer stream.Release()
+		stream.Fetched()
+		fake.Advance(8 * time.Millisecond)
+		_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+		fake.Advance(7 * time.Millisecond)
+		stream.Fetched()
+		stream.RowsAfterFirstWrite()
+		end(w, r, stream)
+		fake.Advance(3 * time.Millisecond)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// serveStream serves one GET of target through HandlerFuncOn on fake with handler, on a context
+// the handler can end (cancel, its client's close), and answers the one line it wrote. A handler
+// that panics must panic with http.ErrAbortHandler, which reaches net/http.
+func serveStream(t *testing.T, logged *lockedBuffer, fake *clocktest.Fake, target string, handler func(cancel func()) http.HandlerFunc) string {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	request := httptest.NewRequest(http.MethodGet, target, nil).WithContext(ctx)
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+				t.Fatalf("the stand-in stream panicked with %v, want http.ErrAbortHandler", recovered)
+			}
+		}()
+		HandlerFuncOn("/api/v1/issues", handler(cancel), fake).ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	return line(t, logged)
+}
+
+// A streamed answer's line says what the stream reported of itself (StartStream), after the four
+// timings, so status, elapsed_ms and bytes stay one run: when the stream took its connection
+// (stream_hold_start_ms, from the request's start) and how long it held it (stream_hold_ms), how
+// many blocks it fetched (stream_fetches), on every streamed line; first_byte_ms, from the
+// request's start to the first body byte the recorder passed on, only where the stream reported a
+// fetch after its first issue's write that returned a row, so an empty answer and one of a single
+// block, whose last fetch returns none, carry none; and stream_end on an early end, beside the
+// aborted=true of its http.ErrAbortHandler. The first byte is the recorder's own reading: an inner
+// layer that holds the stream's first write moves it to the moment the layer passes it on, and a
+// stream whose bytes never reached the recorder names none. A stream records the write deadline it
+// set on its connection (Stream.Deadline, on the real clock as a connection's deadline is): a
+// cancel of the request's context at or after it is the server's timeout, stream_end=timeout with
+// aborted=true and never 499, and MarkClosedByClient and ClosedByClient answer false for it; a
+// cancel before it is the client's close, 499 with no aborted and no stream_end. An answer that
+// does not stream, and a stream noted on a context Detached masks or one no request made, carry
+// no stream field.
+func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		handler func(fake *clocktest.Fake, cancel func()) http.HandlerFunc
+		// want are fields the line names with these values, present fields it names with any
+		// value, and absent fields it does not name.
+		want    map[string]string
+		present []string
+		absent  []string
+	}{
+		{name: "a fetch after the first write returned a row (B+1 rows or more)",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc { return standInStream(fake, true) },
+			want: map[string]string{"status": "200", "elapsed_ms": "30", "stream_hold_start_ms": "2", "stream_hold_ms": "22",
+				"stream_fetches": "3", "first_byte_ms": "10"},
+			absent: []string{"stream_end", "aborted"}},
+		{name: "no fetch after the first write returned a row (B rows, or fewer)",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc { return standInStream(fake, false) },
+			want:    map[string]string{"status": "200", "elapsed_ms": "30", "stream_hold_start_ms": "2", "stream_hold_ms": "22", "stream_fetches": "2"},
+			absent:  []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "an empty answer",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					fake.Advance(2 * time.Millisecond)
+					stream.Hold()
+					fake.Advance(3 * time.Millisecond)
+					stream.Fetched()
+					stream.Release()
+					fake.Advance(5 * time.Millisecond)
+					_, _ = io.WriteString(w, "[]\n")
+				}
+			},
+			want:   map[string]string{"status": "200", "elapsed_ms": "10", "stream_hold_start_ms": "2", "stream_hold_ms": "3", "stream_fetches": "1"},
+			absent: []string{"first_byte_ms", "stream_end", "aborted"}},
+		{name: "an inner layer holds the first write until it flushes",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					held := bufio.NewWriter(w)
+					stream.Hold()
+					stream.Fetched()
+					fake.Advance(10 * time.Millisecond)
+					_, _ = held.WriteString(`[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					stream.Fetched()
+					stream.RowsAfterFirstWrite()
+					_, _ = held.WriteString(`,{"key":"PA-2"}]` + "\n")
+					fake.Advance(4 * time.Millisecond)
+					_ = held.Flush()
+					stream.Release()
+				}
+			},
+			want:   map[string]string{"first_byte_ms": "21", "stream_fetches": "2", "stream_hold_start_ms": "0", "stream_hold_ms": "21"},
+			absent: []string{"stream_end", "aborted"}},
+		{name: "the stream's bytes never reached the recorder",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					defer stream.Release()
+					held := bufio.NewWriter(w)
+					stream.Fetched()
+					_, _ = held.WriteString(`[{"key":"PA-1"}`)
+					fake.Advance(7 * time.Millisecond)
+					stream.Fetched()
+					stream.RowsAfterFirstWrite()
+					stream.End(StreamEndWrite)
+					panic(http.ErrAbortHandler)
+				}
+			},
+			want:    map[string]string{"status": "500", "bytes": "0", "stream_end": "write", "aborted": "true", "stream_fetches": "2"},
+			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
+			absent:  []string{"first_byte_ms"}},
+		{name: "an early end at a fetch",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) { stream.End(StreamEndDatabase) })
+			},
+			want: map[string]string{"status": "200", "stream_end": "database", "aborted": "true", "first_byte_ms": "10",
+				"stream_hold_start_ms": "2", "stream_hold_ms": "18", "stream_fetches": "2"}},
+		{name: "an early end at a write",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) { stream.End(StreamEndWrite) })
+			},
+			want: map[string]string{"status": "200", "stream_end": "write", "aborted": "true", "first_byte_ms": "10"}},
+		{name: "an early end at the stream's bound",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) { stream.End(StreamEndTimeout) })
+			},
+			want: map[string]string{"status": "200", "stream_end": "timeout", "aborted": "true"}},
+		{name: "a cancel after the recorded deadline, at a fetch that failed on it",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return abortingStream(fake, func(w http.ResponseWriter, r *http.Request, stream Stream) {
+					stream.Deadline(time.Now().Add(-time.Second))
+					cancel()
+					if MarkClosedByClient(w) || ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || MarkedClosedByClient(r.Context()) {
+						t.Error("a cancel after the stream's deadline was taken for its client's close")
+					}
+					stream.End(StreamEndDatabase)
+				})
+			},
+			want: map[string]string{"status": "200", "stream_end": "timeout", "aborted": "true"}},
+		{name: "a cancel after the recorded deadline, with no end recorded",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return abortingStream(fake, func(_ http.ResponseWriter, _ *http.Request, stream Stream) {
+					stream.Deadline(time.Now().Add(-time.Second))
+					cancel()
+				})
+			},
+			want: map[string]string{"status": "200", "stream_end": "timeout", "aborted": "true"}},
+		{name: "a cancel before the recorded deadline",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Deadline(time.Now().Add(time.Hour))
+					stream.Hold()
+					defer stream.Release()
+					stream.Fetched()
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(5 * time.Millisecond)
+					cancel()
+					if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) || !MarkedClosedByClient(r.Context()) {
+						t.Error("a cancel before the stream's deadline was not taken for its client's close")
+					}
+				}
+			},
+			want:    map[string]string{"status": "499", "stream_fetches": "1"},
+			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
+			absent:  []string{"stream_end", "aborted", "first_byte_ms"}},
+		{name: "an answer that does not stream",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					fake.Advance(5 * time.Millisecond)
+					_, _ = io.WriteString(w, "[]\n")
+				}
+			},
+			want:   map[string]string{"status": "200", "bytes": "3"},
+			absent: streamFields},
+		{name: "a stream noted where no line is",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					for _, stream := range []Stream{StartStream(Detached(r.Context())), StartStream(context.Background())} {
+						stream.Deadline(time.Now())
+						stream.Hold()
+						stream.Fetched()
+						stream.RowsAfterFirstWrite()
+						stream.End(StreamEndDatabase)
+						stream.Release()
+					}
+					_, _ = io.WriteString(w, "[]\n")
+				}
+			},
+			want:   map[string]string{"status": "200"},
+			absent: streamFields},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			fake := clocktest.New(streamStart)
+			got := serveStream(t, logged, fake, "/api/v1/issues?project=PA", func(cancel func()) http.HandlerFunc { return row.handler(fake, cancel) })
+			accesslogtest.Timings(t, got)
+			for key, want := range row.want {
+				if value, carried := valueOf(t, got, key); !carried || value != want {
+					t.Errorf("access-log line %q names %s %q (carried %v), want %q", got, key, value, carried, want)
+				}
+			}
+			for _, key := range row.present {
+				if _, carried := valueOf(t, got, key); !carried {
+					t.Errorf("access-log line %q does not name %s", got, key)
+				}
+			}
+			for _, key := range row.absent {
+				if _, carried := valueOf(t, got, key); carried || strings.Contains(got, key) {
+					t.Errorf("access-log line %q carries %s", got, key)
+				}
+			}
+			// The stream's fields come after the four timings, so status, elapsed_ms and bytes
+			// stay one run with them.
+			timings := strings.Index(got, " roster_wait_ms=")
+			for _, key := range streamFields {
+				if at := strings.Index(got, " "+key+"="); at >= 0 && at < timings {
+					t.Errorf("access-log line %q names %s before the four timings", got, key)
+				}
+			}
+		})
+	}
+}
+
+// TestTheRequestLineShapesForTheJudge serves one request of each shape the request line gained
+// for the issue list, and prints each line as the server writes it (cmd/dispatch's main installs
+// slog.NewTextHandler with no options, as capture does), so the load harness's judge parses the
+// lines this writer prints. Its fixture is captured from this test:
+//
+//	cd packages/envoy && go test -count=1 -v -run '^TestTheRequestLineShapesForTheJudge$' ./internal/dispatch/accesslog/ | grep 'msg="dispatch: request"' > loadtest/testdata/accesslog/issue-list-new-shapes.txt
+//
+// The shapes: a streamed answer with first_byte_ms, stream_hold_ms and stream_fetches; a stream
+// that ended early, aborted with http.ErrAbortHandler, with stream_end of each cause (database,
+// write, and timeout at the deadline the stream recorded); a stream its client closed, which
+// ClosedByClient marks 499; and a line with query_keys. Each line is timed on a fake clock, so its
+// milliseconds are those the handler reports; its host, caller and address are placeholders.
+func TestTheRequestLineShapesForTheJudge(t *testing.T) {
+	type shape struct {
+		name, target string
+		handler      func(fake *clocktest.Fake, cancel func()) http.HandlerFunc
+		carries      []string
+	}
+	// streamed is a stream of two blocks, the second fetch after its first write returning rows:
+	// end, where it is not nil, ends it early after that fetch as abortingStream does.
+	streamed := func(end func(w http.ResponseWriter, stream Stream, cancel func())) func(*clocktest.Fake, func()) http.HandlerFunc {
+		return func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindToken, "person@example.com")
+				stream := StartStream(r.Context())
+				stream.Deadline(time.Now().Add(2 * time.Minute))
+				fake.Advance(3 * time.Millisecond)
+				stream.Hold()
+				defer stream.Release()
+				fake.Advance(31 * time.Millisecond)
+				stream.Fetched()
+				_, _ = io.WriteString(w, `[{"key":"P01-1"}`)
+				fake.Advance(7 * time.Millisecond)
+				stream.Fetched()
+				stream.RowsAfterFirstWrite()
+				_, _ = io.WriteString(w, `,{"key":"P01-2"}`)
+				fake.Advance(770 * time.Millisecond)
+				if end != nil {
+					end(w, stream, cancel)
+					return
+				}
+				stream.Fetched()
+				_, _ = io.WriteString(w, "]\n")
+				fake.Advance(2 * time.Millisecond)
+			}
+		}
+	}
+	aborts := func(cause string) func(http.ResponseWriter, Stream, func()) {
+		return func(_ http.ResponseWriter, stream Stream, _ func()) {
+			stream.End(cause)
+			panic(http.ErrAbortHandler)
+		}
+	}
+	for _, each := range []shape{
+		{name: "a streamed answer", target: "/api/v1/issues?project=P01", handler: streamed(nil),
+			carries: []string{" status=200 ", " stream_hold_start_ms=3 ", " stream_hold_ms=810 ", " stream_fetches=3 ", " first_byte_ms=34"}},
+		{name: "a stream that ended at a fetch", target: "/api/v1/issues?project=P01", handler: streamed(aborts(StreamEndDatabase)),
+			carries: []string{" stream_end=database ", " aborted=true"}},
+		{name: "a stream that ended at a write", target: "/api/v1/issues?project=P01", handler: streamed(aborts(StreamEndWrite)),
+			carries: []string{" stream_end=write ", " aborted=true"}},
+		{name: "a stream that ended at its bound", target: "/api/v1/issues?project=P01",
+			handler: streamed(func(w http.ResponseWriter, stream Stream, cancel func()) {
+				stream.Deadline(time.Now().Add(-time.Millisecond))
+				cancel()
+				if ClosedByClient(w, fmt.Errorf("write the next block: %w", context.Canceled)) {
+					t.Error("a cancel after the stream's deadline was taken for its client's close")
+				}
+				panic(http.ErrAbortHandler)
+			}),
+			carries: []string{" status=200 ", " stream_end=timeout ", " aborted=true"}},
+		{name: "a stream its client closed", target: "/api/v1/issues?project=P01",
+			handler: streamed(func(w http.ResponseWriter, _ Stream, cancel func()) {
+				cancel()
+				if !ClosedByClient(w, fmt.Errorf("fetch the next block: %w", context.Canceled)) {
+					t.Error("a cancel before the stream's deadline was not taken for its client's close")
+				}
+			}),
+			carries: []string{" status=499 ", " stream_hold_ms="}},
+		{name: "a line with query_keys", target: "/api/v2/issues?changed_after=0&key=P01-1&key=P01-2&ancestor=P01-3",
+			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					Note(r.Context(), KindToken, "person@example.com")
+					fake.Advance(12 * time.Millisecond)
+					_, _ = io.WriteString(w, `{"items":[],"total":null,"changed_through":0,"changed_complete":true}`+"\n")
+				}
+			},
+			carries: []string{" status=200 ", " query_keys=ancestor,changed_after,key"}},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			logged := capture(t)
+			fake := clocktest.New(streamStart)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			request := httptest.NewRequest(http.MethodGet, each.target, nil).WithContext(ctx)
+			request.Host = "<name>.<tailnet>.ts.net"
+			request.Header.Set("User-Agent", "dispatch-cli/1.0")
+			route, _, _ := strings.Cut(each.target, "?")
+			func() {
+				defer func() {
+					if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+						t.Fatalf("the stand-in panicked with %v, want http.ErrAbortHandler", recovered)
+					}
+				}()
+				HandlerFuncOn(route, each.handler(fake, cancel), fake).ServeHTTP(httptest.NewRecorder(), request)
+			}()
+			got := line(t, logged)
+			accesslogtest.Timings(t, got)
+			carries(t, got, each.carries...)
+			fmt.Println(got)
 		})
 	}
 }
