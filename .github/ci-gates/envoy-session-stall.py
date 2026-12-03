@@ -1,10 +1,11 @@
 # The envoy_session_stall filter's gate: what job envoy-session-stall reads. Its steps are in the
 # legs of envoy-session-stall-legs (STALL_LEGS), two, and in the hosts job envoy-session-stall-hosts
-# (STALL_HOSTS), of the file envoy-session-stall calls (STALL_FILE); the job envoy-session-stall
-# there only restates the legs' result. So each citation names the legs' job or the hosts job, and
-# that file, whose job of that id is not ci.yaml's.
+# (STALL_HOSTS), of the file envoy-session-stall calls (STALL_FILE). ci-ok reads the legs and the
+# hosts job through the result of ci.yaml's envoy-session-stall, and no job of the file carries
+# that id, so the gate names ci.yaml as the file that holds it (`workflow=CI`) and each citation
+# names the legs' job or the hosts job, and that file.
 STALL_LEGS = "envoy-session-stall-legs"
-GATE = gate("envoy_session_stall", STALL, runs=[
+GATE = gate("envoy_session_stall", STALL, workflow=CI, runs=[
     script_run("packages/envoy-client/test/envoy-stack.ts",
                'const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {',
                f"buildGoBinaries, which both rigs of that directory call; this one's packages are the Envoy "
@@ -75,7 +76,7 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     ("scripts/pi-plugin-prepack.sh", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` runs it with --stage-skills @sjawhar/pi-legion"),
     ("packages/pi-legion/agents/**", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` reads each agent of it"),
     ("skills/**", f"{at_stall_hosts(STALL_HOSTS_STEP)}: `packages/claude-envoy/scripts/build.ts#buildLegionPlugin` stages pi-legion's partition of it"),
-) + ceiling_reads(STALL_LEGS, STALL_FILE) + service_settings_reads(STALL_LEGS, STALL_FILE)
+) + CI_SELF + job_self(STALL) + ceiling_reads(STALL_LEGS, STALL_FILE) + service_settings_reads(STALL_LEGS, STALL_FILE)
   + setup_go(STALL_LEGS, f"{ENVOY}/go.mod", STALL_FILE) + bun_job(STALL_LEGS, STALL_FILE)
   + bun_test_run(STALL_LEGS, "Stall test of envoy-client's NATS connection options", STALL_FILE)
   + install_claude_code(STALL_HOSTS, "the rig runs", STALL_FILE)

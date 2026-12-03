@@ -2056,9 +2056,9 @@ internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
 Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
-untagged tests. Its untagged companion is `daemon-go-race`. The one run of the package untagged
-is the step "Test the concurrent packages under the race detector" of `daemon-go-race-legs`, the
-matrix that job passes only when every leg passed.
+untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
+is that matrix's step "Test the concurrent packages under the race detector", whose legs ci-ok
+reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 The `TAG_RUNS` entry of `.github/ci-gates/step-models-chain.py` holds `daemon_go_tests` to every
 file this job's step reads. That entry selects no job: ci.yaml's own label terms turn each
 output on. So a pull
@@ -3212,25 +3212,25 @@ pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and env
 call ci-job-envoy-infra-go.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
 Such a file takes a `job` input and holds the jobs of each caller: each caller passes
 `job: <its own id>`, each job of the file runs under one caller alone, and each ends with the
-ci-ok-report step under its caller's id. The job named for a caller carries exactly
-`if: inputs.job == '<its id>'`, or, where it restates the result of jobs it needs,
-`${{ !cancelled() && inputs.job == '<its id>' }}`, since GitHub skips a job whose needs did not
-all succeed unless its `if:` calls a status function. A caller may run legs of its own under that
-bare comparison and a job of its id that restates the legs' result behind `!cancelled()`. A call
-runs its caller's jobs, and the other caller's read `skipped` under it.
+ci-ok-report step under its caller's id. A job carries exactly `if: inputs.job == '<its id>'`,
+which admits that caller alone. A caller may run legs of its own under that comparison and no job
+of its id, and ci-ok reads those legs through the caller
+(.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller). A call runs its
+caller's jobs, and the other caller's read `skipped` under it.
 
 .github/scripts/ci_filter_coverage.py holds that shape (check_called_jobs): once a file two
-ci.yaml jobs call holds a job named for any of its callers, each caller must have a job of it
-named for itself, which must carry one of those two `if:`s, and must pass its own id, since a job
-that ran under a second caller would read files that caller's filter is never held to, and a
-caller with no job of its own there runs nothing its filter is held to. Another job of such a
-file whose `if:` is one of those two for one caller, as such a caller's legs carry, is read as
-that caller's alone (called_job_owners); any other job is read under every caller. No other form
-of `if:` is read as admitting one caller: a term beside the comparison could admit another.
-Each new half and step-models-chain names the file it shares in its own `uses:`, and
-`.github/scripts/ci_job_reads.py#job_file` reads it there, so its gates find their steps there.
-Each job keeps a filter of its own, and both name the shared file, so a change to it selects
-both.
+ci.yaml jobs call holds a job named for any of its callers, each caller must have a job of it that
+runs under it alone — one named for it, or one whose `if:` is `inputs.job == '<its id>'` — a job
+named for a caller must carry that `if:`, and each caller must pass its own id, since a job that
+ran under a second caller would read files that caller's filter is never held to, and a caller
+with no job that runs under it alone runs nothing its filter is held to. A job named for a caller,
+and any other job whose `if:` admits one caller alone, as a caller's legs do, is read as that
+caller's alone (called_job_owners); any other job is read under every caller. No other form of
+`if:` is read as admitting one caller: a term beside the comparison could admit another.
+Each new half and step-models-chain names the file it shares in its own `uses:`,
+and `.github/scripts/ci_job_reads.py#job_file` reads it there, so its gates find their steps
+there. Each job keeps a filter of its own, and both name the shared file, so a change to it
+selects both.
 dispatch-browser.yaml has three callers,
 dispatch-browser, dispatch-browser-pr and dispatch-references, but every job of it runs under
 any of them: it takes the caller's id as `job` for its artifact names, its read of its own jobs
@@ -3363,9 +3363,9 @@ to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open wi
 and test, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 It runs in legs of .github/workflows/ci-job-daemon-go.yaml, all at the same time: the race
-step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it, and
-two jobs, daemon-go and daemon-go-race, that pass only when their kind's legs passed and keep the
-check-run names the two steps' jobs had (ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs).
+step's legs and the plain step's, each over the packages .github/go-legs.yaml lists for it
+(ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs). ci-ok reads every leg through ci.yaml's
+daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 
 ## Why the three plugin pack tests are a job of their own
 
@@ -3782,11 +3782,9 @@ line would run in leg 6 without the race detector that `./<tree>/...` gave it on
 `.github/scripts/ci_job_reads.py#hold_envoy_legs` refuses it as that file is imported: the
 ci-filters job fails naming it, and the changes job's generation falls open and selects every
 job, which the lint job fails on without naming the package; each leg runs in its step's mode;
-the jobs envoy-go and envoy-go-race keep their check-run names, wait for the jobs their `needs:`
-names and pass only when every one passed, reading the results once, through
-`needs.*.result`, and writing the words
-`.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds when one did not; and the legs
-are rebalanced from their own times. Two more are envoy's own:
+ci-ok reads the legs through ci.yaml's envoy-go and envoy-go-race
+([below](#a-job-split-into-legs-is-judged-through-its-caller)); and the legs are rebalanced from
+their own times. Two more are envoy's own:
 
 - **The NATS auth service runs in two jobs, once in each.** Its hold rows read the broker's hold row
   from Postgres and skip without it, and only database-skips.sh counts skips, so a plain unit leg
@@ -3801,14 +3799,31 @@ are rebalanced from their own times. Two more are envoy's own:
   and envoy-go-build's). check-ci-filters.test.sh holds those refusals.
 
 What it costs: each job repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
-the legs use more runner minutes than the two jobs did, and each summary job is one more wait for
-a runner after its kind's last leg. envoy-go-race-impossible installs gotestsum, and envoy-go-skips
-installs gotestsum and jj. Neither installs Bun. envoy-go-race-impossible sets no testcontainers
-variable and pulls no test image other than the Postgres service's image, which it also runs as
-its second Postgres; envoy-go-skips pulls the one image its moto run starts and sets the
-testcontainers variable for it.
-Standard runners on this public repository bill no money; the cost is runner concurrency and that
-wait.
+the legs use more runner minutes than the two jobs did. envoy-go-race-impossible installs
+gotestsum, and envoy-go-skips installs gotestsum and jj. Neither installs Bun.
+envoy-go-race-impossible sets no testcontainers variable and pulls no test image other than the
+Postgres service's image, which it also runs as its second Postgres; envoy-go-skips pulls the one
+image its moto run starts and sets the testcontainers variable for it.
+Standard runners on this public repository bill no money; the cost is runner concurrency.
+
+## A job split into legs is judged through its caller
+
+ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
+envoy-go-race-api, envoy-go-race-docs, envoy-session-stall), and GitHub makes that
+caller's result out of every job of the called file: a job that failed fails it, and a cancelled
+one fails it too. A job that its own `if:` skipped fails nothing, so no job that runs for the
+caller carries an `if:` of its own beyond the file's `inputs.job` selector, which only skips the
+other caller's jobs of a shared file: each runs whenever the call runs. ci-ok.sh then fails a
+selected caller that did not succeed, and `.github/scripts/runner-shutdown.sh` reads the legs' own
+check runs, under the caller's name, for a runner the platform shut down.
+
+No job of those files waits for the legs only to restate their result: no ruleset requires a
+check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
+waits for a runner of its own on the run's critical path. `.github/scripts/ci-ok.test.sh` holds
+each caller to this shape: ci-ok needs it, and its file holds no job of its id and no job that runs
+for it with an `if:` beyond the file's `inputs.job` selector. It also hands ci-ok.sh each caller's
+result as GitHub would make it: a failed caller fails ci-ok and names it, a failed caller whose leg
+the platform killed reads as a runner shutdown, and a caller that succeeded passes.
 
 ## What envoy-go's unit legs run, leave out and count
 
@@ -3860,8 +3875,9 @@ beside a run the counter passes, and each run is narrowed with -run to the tests
 envoy-go-differential runs `packages/envoy/internal/dispatch/pmdoc/gen/differential.sh`, which
 that script's own header describes: pmdoc's reading of one corpus at two revisions, each
 rendering read back by Go and by the browser editor's engine, and the head judged against the
-base. It needs no Postgres, so it runs beside the legs on a runner of its own, and the job
-envoy-go waits for it as it waits for the legs.
+base. It needs no Postgres, so it runs beside the legs on a runner of its own, and ci-ok reads it
+through ci.yaml's envoy-go as it reads the legs
+([above](#a-job-split-into-legs-is-judged-through-its-caller)).
 
 The script builds a test binary per revision with `go test -c` and runs each with `-test.run`, so
 the two tests it drives, TestDifferentialDump and TestDifferentialCompare, are run by their names

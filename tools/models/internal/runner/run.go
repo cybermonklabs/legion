@@ -361,7 +361,7 @@ func (s *session) quintChecks(ctx context.Context, model selection.Model, depth 
 					tasks[f.Name] = func(ctx context.Context) []faultCheck {
 						<-goTested
 						if task := goTasks[f.Name]; task != nil {
-							return task(ctx) // Its check is metered from here, once the Go stage ended.
+							return task(ctx)
 						}
 						return nil
 					}

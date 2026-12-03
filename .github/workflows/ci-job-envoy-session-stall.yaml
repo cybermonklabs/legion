@@ -15,10 +15,9 @@ name: CI job envoy-session-stall
 # go-envoy cache builds; leg 2 holds the eleven that start a Dispatch server, the NATS auth service
 # or the CI-result stack, and alone compiles those commands first
 # (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
-# gives each suite's time and why the split is this one). The job envoy-session-stall waits for
-# the legs and passes only when every leg passed: it carries the check-run name
-# `envoy-session-stall / envoy-session-stall` that ci-ok's job map and every other reader of
-# that name read.
+# gives each suite's time and why the split is this one). ci-ok reads the legs through the
+# caller's result, which GitHub makes out of every job of this file: a leg that failed or was
+# cancelled fails it, so no job here waits for the legs only to pass their result on.
 #
 # The third rig of packages/envoy-client/test/session-stall.ts runs in envoy-session-stall-hosts,
 # a job of its own of this file on ubuntu-24.04 (x64), because the pinned Oh My Pi
@@ -27,7 +26,7 @@ name: CI job envoy-session-stall
 # `envoy-session-stall / envoy-session-stall-hosts`, a leg of envoy-session-stall with the
 # five-minute bound at the 90th percentile.
 #
-# Each leg's last step, and the restating job's, reports ci-ok for the caller: on a merge-group
+# Each leg's last step reports ci-ok for the caller: on a merge-group
 # run this job's own result decides, it posts the failing ci-ok at once
 # (.github/actions/ci-ok-report), as every job of ci.yaml ends, so a failing leg does not wait for
 # the other to end. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for
@@ -337,46 +336,6 @@ jobs:
         uses: ./.github/actions/harness-times-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-session-stall
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The job of the caller's name, which restates the legs' result under the check-run name
-  # `envoy-session-stall / envoy-session-stall`, so ci-ok's job map, the merge queue and every
-  # reader of that name read what they read before the legs. A leg's own failure has already
-  # posted its early ci-ok from the leg. `!cancelled()` runs it after a leg that failed, where
-  # GitHub would skip a job whose needs did not all succeed.
-  # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
-  envoy-session-stall:
-    needs: [envoy-session-stall-legs]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      # The ci-ok report below is an action of this repository's .github.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a leg the platform killed still reads as a runner shutdown.
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.envoy-session-stall-legs.result }}" != success ]; then
-            echo "::error::envoy-session-stall's legs ended ${{ needs.envoy-session-stall-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-session-stall's legs ended success"
-
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

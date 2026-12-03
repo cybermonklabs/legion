@@ -369,16 +369,12 @@ def called_workflows(document: dict) -> dict:
 CALLER_INPUT = "job"
 
 
-def caller_ifs(name: str) -> tuple:
-    """The `if:`s, each as squash writes it, that run a job of a file several ci.yaml jobs call
-    under job `name` alone: the bare comparison of CALLER_INPUT with that id, and the same
-    comparison behind `!cancelled()`, which a job that restates the result of jobs it needs
-    carries (as check-ci-filters.test.sh's legs_and_restater fixture's tooling-checks does, after
-    its legs), since GitHub skips a job whose needs did not all succeed unless its `if:` calls a
-    status function. No other form is read as admitting one caller, however GitHub would read it:
-    a term beside the comparison, such as an `||`, could admit another."""
-    compare = f"inputs.{CALLER_INPUT} == '{name}'"
-    return compare, f"${{{{ !cancelled() && {compare} }}}}"
+def caller_ifs(name: str) -> str:
+    """The `if:` that runs a job of a file several ci.yaml jobs call under job `name` alone: the
+    bare comparison of CALLER_INPUT with that id. No other form is read as admitting one caller,
+    however GitHub would read it: a term beside the comparison, such as an `||`, could admit
+    another."""
+    return f"inputs.{CALLER_INPUT} == '{name}'"
 
 
 def called_job_owners(callers: list, name: str, jobs: dict) -> list:
@@ -386,16 +382,16 @@ def called_job_owners(callers: list, name: str, jobs: dict) -> list:
     call. A file one job calls runs every job of it under that one. A file several call runs a job
     named for one of them under that one alone, since its `if:` admits only that caller's
     CALLER_INPUT (check_called_jobs holds both halves of that). Once the file holds a job named for
-    any of its callers, so that each caller passes its own id, another job whose `if:` is one of
-    one caller's caller_ifs runs under that caller alone too, as the legs_and_restater fixture's
-    tooling-checks-legs runs under tooling-checks; any other job runs under every caller."""
+    any of its callers, so that each caller passes its own id, another job whose `if:` is one
+    caller's caller_ifs runs under that caller alone too, as legs of that caller with no job named
+    for it do; any other job runs under every caller."""
     if len(callers) < 2:
         return list(callers)
     if name in callers:
         return [name]
     if any(caller in jobs for caller in callers):
         have_if = squash(str((jobs.get(name) or {}).get("if", "")))
-        alone = [caller for caller in callers if have_if in caller_ifs(caller)]
+        alone = [caller for caller in callers if have_if == caller_ifs(caller)]
         if alone:
             return alone
     return list(callers)
@@ -407,12 +403,11 @@ def check_called_jobs(documents: dict, problems: list[Annotation]) -> None:
     alone (called_job_owners), so the rules that hold a job's go commands, its environment and its
     gated steps to its own gate hold it to that caller's. That reading is sound only while the job
     really runs under that caller alone. So, once the file holds a job named for any of its
-    callers: each caller must have a job of the file named for it, else no job of the file runs
-    under that caller for this check to hold to its gate; that job's `if:` must be exactly one of
-    caller_ifs, `inputs.job == '<its id>'` or, after jobs it needs, `${{ !cancelled() &&
-    inputs.job == '<its id>' }}`; and the caller must pass `job: <its own id>`. A job that ran
-    under a second caller would run go commands and read files that caller's filter is never held
-    to."""
+    callers: each caller must have a job of the file that runs under it alone, one named for it or
+    one whose `if:` admits it alone (legs of a caller with no job named for it run so); a job named
+    for a caller must carry exactly `inputs.job == '<its id>'`; and the caller must pass
+    `job: <its own id>`. A job that ran under a second caller would run go commands and read files
+    that caller's filter is never held to."""
     for path, callers in workflow_callers(documents[WORKFLOW]).items():
         if len(callers) < 2:
             continue
@@ -420,20 +415,22 @@ def check_called_jobs(documents: dict, problems: list[Annotation]) -> None:
         named = [name for name in callers if name in called_jobs]
         if not named:
             continue
+        owners = {job: called_job_owners(callers, job, called_jobs) for job in called_jobs}
         for name in callers:
-            if name not in called_jobs:
+            want_if = caller_ifs(name)
+            if name in called_jobs:
+                have_if = squash(str((called_jobs[name] or {}).get("if", "")))
+                if have_if != want_if:
+                    problems.append(error(path, f"job {name} of {path}, which jobs {', '.join(callers)} of {WORKFLOW} all "
+                                                f"call, carries `if: {have_if}`: give it `if: {want_if}`, so it runs under "
+                                                f"job {name} alone, which is the one caller this check holds its steps to"))
+            elif not any(owner == [name] for owner in owners.values()):
                 problems.append(error(WORKFLOW, f"job {name} calls {path}, which holds jobs named for its other "
-                                                f"callers ({', '.join(named)}) and none named {name}, so no job of it "
-                                                f"runs under {name} that this check can hold to {name}'s gate; give the "
-                                                f"file a job named {name}, or call another file"))
+                                                f"callers ({', '.join(named)}) and no job that runs under {name} alone, so "
+                                                f"no job of it runs under {name} that this check can hold to {name}'s gate; "
+                                                f"give the file a job named {name} or one with `if: {want_if}`, or call "
+                                                f"another file"))
                 continue
-            want_if, after_needs = caller_ifs(name)
-            have_if = squash(str((called_jobs[name] or {}).get("if", "")))
-            if have_if not in (want_if, after_needs):
-                problems.append(error(path, f"job {name} of {path}, which jobs {', '.join(callers)} of {WORKFLOW} all "
-                                            f"call, carries `if: {have_if}`: give it `if: {want_if}`, or "
-                                            f"`if: {after_needs}` when it restates jobs it needs, so it runs under "
-                                            f"job {name} alone, which is the one caller this check holds its steps to"))
             passed = str((((documents[WORKFLOW].get("jobs") or {}).get(name) or {}).get("with") or {}).get(CALLER_INPUT, ""))
             if passed != name:
                 problems.append(error(WORKFLOW, f"job {name} calls {path}, which other jobs of this file call too, and "
