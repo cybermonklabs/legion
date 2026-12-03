@@ -1051,7 +1051,17 @@ test.skipIf(withoutJj)(
 
     // Reading the remote head must not snapshot another role's unsaved work.
     const workspaceHead = () =>
-      jj(workspace, childEnv, "log", "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id");
+      jj(
+        workspace,
+        childEnv,
+        "log",
+        "--ignore-working-copy",
+        "-r",
+        "@",
+        "--no-graph",
+        "-T",
+        "commit_id"
+      );
     const before = await workspaceHead();
     const pendingEdit = path.join(workspace, "pending-edit.txt");
     await writeFile(pendingEdit, "an unsnapshotted change\n");
