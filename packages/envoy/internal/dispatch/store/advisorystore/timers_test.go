@@ -310,20 +310,31 @@ func TestTheHoldTable(t *testing.T) {
 			})
 			r.counts(&TestHook, 1, 1)
 		}},
-		{"SQL-only gate and change log emit no series", func(r timerTest) {
+		{"SQL gate and trigger takes emit no series", func(r timerTest) {
 			tx := r.tx()
 			r.sql(tx, `insert into delivery_session_groups (name,created_by,updated_by) values ('test', '{}', '{}')`)
 			r.ownerLocks(tx, Exclusive, "issue:ACME-1")
 			var sqlOnly int
 			must(r.t, tx.QueryRow(r.ctx, `select count(*) from pg_locks where pid=pg_backend_pid() and locktype='advisory' and classid in (6900,1331121735)`).Scan(&sqlOnly))
 			if sqlOnly != 2 {
-				r.t.Fatalf("trigger and fleet took %d SQL-only locks, want both", sqlOnly)
+				r.t.Fatalf("trigger and fleet took %d locks inside SQL, want both", sqlOnly)
 			}
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&OwnerIssue, 1, 1)
 			if text := string(r.met.Text(waitMetric, holdMetric)); strings.Contains(text, DeliveryChangeLog.Name) || strings.Contains(text, OwnerLockGate.Name) {
-				r.t.Errorf("SQL-only lock metrics exposed:\n%s", text)
+				r.t.Errorf("lock takes inside SQL exposed metrics:\n%s", text)
 			}
+		}},
+		{"batched Go change log take is timed through commit", func(r timerTest) {
+			tx := r.tx()
+			var batch pgx.Batch
+			var locks Batch
+			locks.Queue(&batch, LockDeliveryChangeLog())
+			batch.Queue(`insert into delivery_session_groups (name,created_by,updated_by) values ('go take', '{}', '{}')`)
+			must(r.t, locks.Send(r.ctx, tx, &batch).Close())
+			r.counts(&DeliveryChangeLog, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&DeliveryChangeLog, 1, 1)
 		}},
 		{"no tracer mark keeps no holds", func(r timerTest) {
 			config := r.pool.Config()

@@ -86,6 +86,7 @@ type Row struct {
 	Why           string
 	ChanceMeeting string
 	ReachedBy     string
+	KeyCapturedAt string // empty for keys captured at the registry's original base
 	Statements    []Statement
 	UnlockSQL     string
 }
@@ -104,6 +105,7 @@ const (
 	FilesBackfillKey              int64 = 0x4c45_4749_4f4e_3532
 	ProcessRegistryKey            int64 = 0x4450524F43524547
 	BuildAnnounceKey              int64 = 0x44414E4E4F554E43
+	ObservationsLockKey           int32 = 6901
 	MigrationKey                  int64 = 8150001
 	SessionOwnerName                    = "dispatch-session-owner"
 	DashboardAssetsName                 = "dispatch-dashboard-assets"
@@ -162,6 +164,10 @@ const (
 	repoRenameSQL            = `select pg_advisory_xact_lock($1, 0)`
 	migrationSQL             = "select pg_try_advisory_lock($1)"
 	migrationUnlock          = "select pg_advisory_unlock($1)"
+	DeliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
+	DeliveryChangesDrainSQL  = `select delivery_changes_drain($1)`
+	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
+	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
 )
 
 const (
@@ -346,9 +352,23 @@ var (
 	}
 	DeliveryChangeLog = Row{
 		Name: "delivery-change-log", Key: pair(literal(6900), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:    "The order of delivery change sequence numbers as seen by a reader's watermark.",
-		Why:       "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
-		ReachedBy: "delivery_change_log in the triggers on delivery_pull_requests, delivery_runs, delivery_run_jobs, delivery_session_groups, delivery_session_group_members and delivery_settings.",
+		Guards:     "The order of delivery change sequence numbers as seen by a reader's watermark.",
+		Why:        "Every delivery change shares one sequence, so its commit order must agree with sequence order across tables and processes.",
+		Statements: []Statement{{Exclusive, Transaction, DeliveryChangeLogSQL}},
+	}
+	LegionObservations = Row{
+		Name: "legion-observations", Key: pair(literal(int64(ObservationsLockKey)), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The commit order of observation IDs so that a reader paging by ID does not skip a row.",
+		Why:           "All projects draw from one observation sequence and the reader pages across projects, so a higher ID must not commit ahead of a lower one.",
+		KeyCapturedAt: "fbf8cf6f",
+		Statements:    []Statement{{Exclusive, Transaction, legionObservationsSQL}},
+	}
+	SearchItems = Row{
+		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Reads and writes of search_items by the queue worker and the fill.",
+		Why:           "Any worker or fill batch can write an item the other reads; each batch must read after the previous one commits so an older read cannot overwrite a newer item.",
+		KeyCapturedAt: "fbf8cf6f",
+		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
 	}
 )
 
@@ -360,11 +380,13 @@ var Rows = []*Row{
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
+	&LegionObservations, &SearchItems,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":            {&DeliveryChangeLog},
+	"delivery_changes_drain":         {&DeliveryChangeLog},
 	"owner_lock_legacy_arrival":      {&OwnerLockGate},
 	"owner_lock_legacy_registration": {&OwnerLockGate},
 	"owner_lock_fleet":               {&OwnerLockGate},

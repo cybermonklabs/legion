@@ -45,3 +45,7 @@ build-announce|tried|transaction||advisory|1145130574|1330990659|1|ExclusiveLock
 repo-rename|exclusive|transaction||advisory|1380860237|0|2|ExclusiveLock
 migration|tried|session||advisory|0|8150001|1|ExclusiveLock
 delivery-change-log|exclusive|transaction||advisory|6900|0|2|ExclusiveLock
+# captured at fbf8cf6f (internal/dispatch/legion/store.go:96)
+legion-observations|exclusive|transaction||advisory|6901|0|2|ExclusiveLock
+# captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)
+search-items|exclusive|transaction||advisory|2499027460|0|2|ExclusiveLock

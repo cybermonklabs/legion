@@ -1,6 +1,8 @@
 -- Dispatch advisory locks at a304f0d2cfb3d7dc86955283c1de62c4102db891.
 -- On a fresh database migrated at that commit, run from packages/envoy:
--- psql "$DB" -X -q -A -F '|' -v ON_ERROR_STOP=1 -f internal/dispatch/store/advisorystore/testdata/keys_at_base.sql > internal/dispatch/store/advisorystore/testdata/keys_at_base.txt
+-- psql "$DB" -X -q -A -F '|' -v ON_ERROR_STOP=1 -f internal/dispatch/store/advisorystore/testdata/keys_at_base.sql
+-- To capture the new rows alone on a database migrated at the newer head, add
+-- -v fixture_base=false. Keep the original captures as they are.
 -- Line format: row|take mode|scope|inputs|locktype|classid|objid|objsubid|pg_locks.mode
 -- Inputs are semicolon-separated name=value pairs (empty for a constant key).
 -- A tried take can grant either ExclusiveLock or ShareLock; the last column records which.
@@ -24,6 +26,12 @@ create temporary view fixture_advisory_locks as
 select locktype, classid, objid, objsubid, mode
 from pg_locks
 where pid = pg_backend_pid() and locktype = 'advisory';
+
+\if :{?fixture_base}
+\else
+\set fixture_base true
+\endif
+\if :fixture_base
 
 -- internal/dispatch/store/ownerlock.go:26,78-79,137,177-179,184-185
 -- public.owner_lock takes the gate as well; capture the gate separately below.
@@ -320,3 +328,20 @@ begin;
 select delivery_change_log('settings', null, null, null, null, null) \g /dev/null
 select 'delivery-change-log', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+\else
+
+-- fbf8cf6f internal/dispatch/legion/store.go:96
+prepare fixture_observations as select pg_advisory_xact_lock($1, 0);
+begin;
+execute fixture_observations(6901) \g /dev/null
+\echo '# captured at fbf8cf6f (internal/dispatch/legion/store.go:96)'
+select 'legion-observations', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- fbf8cf6f internal/dispatch/store/search_items.go:362
+begin;
+select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0) \g /dev/null
+\echo '# captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)'
+select 'search-items', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+\endif

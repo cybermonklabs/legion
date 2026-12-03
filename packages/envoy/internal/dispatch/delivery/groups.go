@@ -164,7 +164,8 @@ func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
 // trip, and its commit alone.
 func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pgx.Batch)) (SessionGroup, error) {
 	batch := &pgx.Batch{}
-	queueLockChanges(batch)
+	var locks advisorystore.Batch
+	queueLockChanges(batch, &locks)
 	queue(batch)
 	var group SessionGroup
 	batch.Queue(sessionGroupByID, id).QueryRow(func(row pgx.Row) error {
@@ -172,7 +173,7 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*pg
 		group, err = scanSessionGroup(row)
 		return err
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 		return SessionGroup{}, err
 	}
 	return group, nil
@@ -400,7 +401,8 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		return err
 	}
 	batch := &pgx.Batch{}
-	queueLockChanges(batch)
+	var locks advisorystore.Batch
+	queueLockChanges(batch, &locks)
 	batch.Queue(`delete from delivery_session_groups where id = $1::uuid returning id::text`, id).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(new(string))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -408,5 +410,5 @@ func DeleteSessionGroup(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 		return err
 	})
-	return tx.SendBatch(ctx, batch).Close()
+	return locks.Send(ctx, tx, batch).Close()
 }

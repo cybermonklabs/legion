@@ -33,7 +33,7 @@ func TestNoAdvisoryLockOutsideTheRegistry(t *testing.T) {
 	}
 }
 
-var advisoryLockSpelling = regexp.MustCompile(`(?i)pg_(?:try_)?advisory|(?:public\.owner_lock|owner_lock_fleet|delivery_change_log)\s*\(`)
+var advisoryLockSpelling = regexp.MustCompile(`(?i)pg_(?:try_)?advisory|(?:public\.owner_lock|owner_lock_fleet|delivery_change_log|delivery_changes_drain)\s*\(`)
 
 // Scan literals, not whole expressions: a literal in a concatenation or a fmt.Sprintf
 // argument is visible, but a name split in the middle of a word is a review matter.
@@ -121,6 +121,7 @@ func TestTheAdvisoryLockGuardSeesWhatItGuards(t *testing.T) {
 		{"owner lock function", handler, `func handle() { exec("select public.owner_lock('shared', $1, $2, $3, $4)") }`, 2, "handle", "select public.owner_lock('shared', $1, $2, $3, $4)"},
 		{"fleet function in dispatch command", "cmd/dispatch/command.go", `func run() { exec("select public.OWNER_LOCK_FLEET (600, 3600)") }`, 2, "run", "select public.OWNER_LOCK_FLEET (600, 3600)"},
 		{"delivery trigger helper", handler, `func handle() { exec("select delivery_change_log($1)") }`, 2, "handle", "select delivery_change_log($1)"},
+		{"delivery drain helper", handler, `func handle() { exec("select delivery_changes_drain($1)") }`, 2, "handle", "select delivery_changes_drain($1)"},
 		{"case insensitive builtin", handler, `const lock = "select PG_Try_Advisory_Lock(42)"`, 2, "lock", "select PG_Try_Advisory_Lock(42)"},
 		{"comment", handler, `// exec("select pg_advisory_xact_lock(42)")`, 0, "", ""},
 		{"test source", "internal/dispatch/api/handler_test.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},

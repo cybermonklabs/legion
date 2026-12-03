@@ -145,6 +145,14 @@ func LockDeliverySessionGroups() Take {
 	return take(&DeliverySessionGroups, Exclusive, Transaction, "")
 }
 
+func LockDeliveryChangeLog() Take { return take(&DeliveryChangeLog, Exclusive, Transaction, "") }
+
+func LockLegionObservations() Take {
+	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
+}
+
+func LockSearchItems() Take { return take(&SearchItems, Exclusive, Transaction, "") }
+
 func LockConditionalEditQueue(artifact string) Take {
 	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
 }

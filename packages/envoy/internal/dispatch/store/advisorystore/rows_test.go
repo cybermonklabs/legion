@@ -68,16 +68,23 @@ func TestEveryRowStatesWhatItGuards(t *testing.T) {
 	}
 	known := make(map[*Row]bool)
 	for _, row := range Rows {
-		known[row] = true
+		known[row] = false
 	}
 	for name, rows := range SQLFunctions {
 		if len(rows) == 0 {
 			t.Errorf("%s names no row", name)
 		}
 		for _, row := range rows {
-			if !known[row] {
+			if _, ok := known[row]; !ok {
 				t.Errorf("%s names an unregistered row: %v", name, row)
+			} else {
+				known[row] = true
 			}
+		}
+	}
+	for _, row := range Rows {
+		if row.ReachedBy != "" && !known[row] {
+			t.Errorf("SQL-only row %s is not named by SQLFunctions", row.Name)
 		}
 	}
 }
@@ -89,7 +96,7 @@ func TestTheRowCheckSeesAPlantedRow(t *testing.T) {
 		field string
 	}{
 		{IssueRank, "ChanceMeeting"},
-		{DeliveryChangeLog, "ReachedBy"},
+		{OwnerLockGate, "ReachedBy"},
 		{PriorityRank, "Why"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {

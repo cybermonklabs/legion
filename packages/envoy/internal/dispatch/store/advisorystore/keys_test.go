@@ -64,8 +64,9 @@ type lockSnapshot struct {
 
 type fixtureKey struct{ row, mode, scope string }
 type fixture struct {
-	input map[string]string
-	lock  lockSnapshot
+	input      map[string]string
+	lock       lockSnapshot
+	capturedAt string
 }
 
 func readFixture(t *testing.T) map[fixtureKey]fixture {
@@ -75,8 +76,17 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 	defer file.Close()
 	fixtureRows := make(map[fixtureKey]fixture)
 	scanner := bufio.NewScanner(file)
+	var capturedAt string
 	for scanner.Scan() {
-		f := strings.Split(scanner.Text(), "|")
+		line := scanner.Text()
+		if provenance, ok := strings.CutPrefix(line, "# captured at "); ok {
+			capturedAt, _, _ = strings.Cut(provenance, " ")
+			if capturedAt == "" {
+				t.Fatalf("missing capture commit: %q", line)
+			}
+			continue
+		}
+		f := strings.Split(line, "|")
 		if len(f) != 9 {
 			t.Fatalf("invalid fixture row: %q", scanner.Text())
 		}
@@ -99,7 +109,7 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 			must(t, err)
 			return uint32(n)
 		}
-		fixtureRows[key] = fixture{input, lockSnapshot{f[4], parse(f[5]), parse(f[6]), parse(f[7]), f[8]}}
+		fixtureRows[key] = fixture{input, lockSnapshot{f[4], parse(f[5]), parse(f[6]), parse(f[7]), f[8]}, capturedAt}
 	}
 	must(t, scanner.Err())
 	return fixtureRows
@@ -190,8 +200,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockRepoRename()
 	case &Migration:
 		return LockMigration()
+	case &DeliveryChangeLog:
+		return LockDeliveryChangeLog()
+	case &LegionObservations:
+		return LockLegionObservations()
+	case &SearchItems:
+		return LockSearchItems()
 	}
-	t.Fatalf("no base fixture take for %s", row.Name)
+	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
 }
 
@@ -216,17 +232,26 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				}
 			}
 		}
+		if row == &DeliveryChangeLog {
+			// The Go take must match the existing SQL take, not replace its check.
+			statements = append(slices.Clone(statements), Statement{Mode: Exclusive, Scope: Transaction})
+		}
 		for _, statement := range statements {
 			key := fixtureKey{row.Name, modeName(statement.Mode), scopeName(statement.Scope)}
 			want, exists := fixtures[key]
 			if !exists {
-				t.Errorf("no base fixture for %+v", key)
+				t.Errorf("no key fixture for %+v", key)
 				continue
 			}
 			seen[key] = true
+			if want.capturedAt != row.KeyCapturedAt {
+				t.Errorf("%+v: fixture capture commit %q, row capture commit %q (empty means the original base)", key, want.capturedAt, row.KeyCapturedAt)
+			}
 			name := key.row + "/" + key.mode + "/" + key.scope
 			if statement.SQL == OwnerWriteLock {
 				name += "/write"
+			} else if row == &DeliveryChangeLog && statement.SQL == "" {
+				name += "/trigger-function"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
 		}
@@ -235,7 +260,7 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 		}
 	}
 	for key := range fixtures {
-		t.Errorf("base fixture has no registry take: %+v", key)
+		t.Errorf("key fixture has no registry take: %+v", key)
 	}
 }
 
@@ -262,8 +287,8 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		defer tx.Rollback(context.Background())
 	}
 	var take Take
-	switch row {
-	case &OwnerLockGate:
+	switch {
+	case row == &OwnerLockGate:
 		if statement.Mode == Tried {
 			var legacy bool
 			must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
@@ -274,7 +299,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-build', 'index.html', 0)`)
 			must(t, err)
 		}
-	case &DeliveryChangeLog:
+	case row == &DeliveryChangeLog && statement.SQL == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
 	default:

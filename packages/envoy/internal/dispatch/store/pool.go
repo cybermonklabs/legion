@@ -1096,14 +1096,16 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
 // would wrap it, is what b's Close returns when the statement is the first of b's to fail. One
 // helper for every caller that pipelines statements, so a batch's statements report their errors
-// alike.
-func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...).Fn = func(results pgx.BatchResults) error {
+// alike. It returns the queued query so callers can track an advisory lock.
+func QueueExec(b *pgx.Batch, what, sql string, args ...any) *pgx.QueuedQuery {
+	queued := b.Queue(sql, args...)
+	queued.Fn = func(results pgx.BatchResults) error {
 		if _, err := results.Exec(); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		return nil
 	}
+	return queued
 }
 
 // Begin opens a transaction and marks the request as holding one.
