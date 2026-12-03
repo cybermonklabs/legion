@@ -407,7 +407,7 @@ test("parent-status-choice: a lane drop whose question closed while its chosen c
     await expect(
       page.getByRole("region", { name: "Project board" }).getByRole("alert"),
       "the board did not say that the drop's place was not kept"
-    ).toHaveText(placeNotKeptMessage(parent));
+    ).toHaveText(placeNotKeptMessage(parent, "landed"));
     expect(
       placeBodies(patches),
       "a place PATCH of the card went out after its question closed"
@@ -843,7 +843,7 @@ async function expectPlaceNotKept(
   patches: readonly KeyedWrite<unknown>[],
   when: { readonly line: string; readonly patch: string }
 ): Promise<void> {
-  const said = placeNotKeptMessage(parent);
+  const said = placeNotKeptMessage(parent, "landed");
   const line = pendingWrites(page).getByRole("listitem").filter({ hasText: said });
   await expect(
     line,
@@ -1303,6 +1303,102 @@ test("parent-status-choice: a copy of the tab made while the question is open sa
       (await getIssue(parent)).rank,
       "the parent no longer ranks where the original tab placed it"
     ).toBe(placed);
+  } finally {
+    await context.close();
+  }
+});
+
+// A drop whose question closed while its chosen change was out gives its place up, and a change
+// refused once the board has gone is kept in the shell's Pending changes with Retry and Discard,
+// where a later Retry can land it. The place's mark (`boardPlaceWrite`, board-place.ts) cannot
+// wait for that Retry, which joins the card's line behind it, so at its turn it says that the
+// place was not kept, in words that do not say the change landed (`placeNotKeptMessage`'s
+// "not landed"), with Discard and no Retry: nothing else says it once the Retry lands. Here the
+// reader drops a parent's card into Backlog on the flat board, chooses Move them with it and
+// presses Escape while the change is held at the route; leaves the board for the Inbox; the route
+// refuses the held change with a 403, which is no conflict, so Pending changes offers its Retry;
+// the hold comes off the route, the reader presses Retry on the change's line, and the change
+// goes through to Dispatch and lands. The first not-kept line assertion fails where the mark says
+// nothing for a change that did not land once its refusal is kept, or where only a landing says
+// it; the assertions after the Retry fail where its landing takes that line away, changes its
+// words or says it a second time, and where a place PATCH of the card goes out once it lands.
+// SLOW(>=2s): a seeded tree of four issues, a load of the board, a whole-card drag, the
+// question's dry runs, a page change, the held change's refusal and its Retry's landing.
+test("parent-status-choice: a drop whose question closed while its chosen change was out is said in the shell's Pending changes as not kept once the change is refused after the board has gone, and stays said once a Retry lands", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const tree = await seedTree("Not kept refused");
+  const parent = tree.parent.key;
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1920, height: 900 });
+    const change = await holdChosenChange(page, parent);
+    const patches = watchWrites(page, "PATCH", `/api/v1/issues/${parent}`);
+    await openBoard(page, false);
+    await dropIntoBacklogLeftOut(
+      page,
+      parent,
+      page
+        .getByRole("region", { name: "In progress", exact: true })
+        .getByRole("article", { name: `${parent} ${tree.parent.title}` }),
+      page.getByRole("region", { name: "Backlog", exact: true })
+    );
+    await leaveBoardForInbox(page);
+
+    // The route refuses the held change with no conflict, so the shell's Pending changes keeps it
+    // with its Retry.
+    const label = `${parent} set to ${statusText("backlog")}`;
+    const refusal = "The status change was refused.";
+    change.refuse(refusal);
+    const changeLine = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+    await expect(
+      changeLine,
+      "the shell's Pending changes says nothing of the change refused once the board had gone"
+    ).toContainText(`Not saved: ${label} — ${refusal}`);
+    const retry = changeLine.getByRole("button", { exact: true, name: "Retry" });
+    await expect(retry).toBeVisible();
+
+    // The mark says beside it, in words that do not say the change landed, that the place was
+    // not kept, with Discard and no Retry.
+    const said = `Not saved: ${parent} moved on the board — ${placeNotKeptMessage(parent, "not landed")}`;
+    const notKept = pendingWrites(page)
+      .getByRole("listitem")
+      .filter({ hasText: `${parent} moved on the board` });
+    await expect(
+      notKept,
+      "the shell's Pending changes says nothing of the given-up place once its change was refused after the board had gone"
+    ).toContainText(said);
+    await expect(notKept.getByRole("button", { exact: true, name: "Discard" })).toBeVisible();
+    await expect(
+      notKept.getByRole("button", { exact: true, name: "Retry" }),
+      "the given-up place offered a Retry that cannot succeed"
+    ).toHaveCount(0);
+
+    // The hold comes off the route, and the reader presses Retry on the change's line: the change
+    // goes through to Dispatch and lands.
+    await change.release();
+    await retry.click();
+    await expect
+      .poll(async () => (await getIssue(parent)).status, {
+        message: "the Retry of the refused change did not land in Dispatch",
+        timeout: 15_000,
+      })
+      .toBe("backlog");
+    await expect(changeLine, "the change's line stayed once its Retry landed").toHaveCount(0);
+    await expect(
+      notKept,
+      "the given-up place was said other than once after the change's Retry landed"
+    ).toHaveCount(1);
+    await expect(
+      notKept,
+      "the given-up place's words changed once the change's Retry landed"
+    ).toContainText(said);
+    expect(
+      placeBodies(patches),
+      "a place PATCH of the card went out once the change's Retry landed"
+    ).toEqual([]);
   } finally {
     await context.close();
   }

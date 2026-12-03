@@ -141,12 +141,13 @@ function withStatusChange(
  * own unload included - on the card's line behind the change (`markGivenUp`): once the change
  * has landed it says the place was not kept, on the board while it is drawn, so the reader can
  * move the card again, or in the shell's Pending changes once the board has gone, with Discard
- * and no Retry, there too after a reload; where the change did not land it says nothing. The
- * change is a plain write, which a reload makes again in any build of the page, and a build that
- * does not know the mark lets the mark alone go. A change that did not land is said in `error`,
- * read from the move's end (`landing`), or by the shell's Pending changes once the board has
- * gone. A move of a card the board knew no parent or open child of that Dispatch refuses under
- * the rule asks the same question, at once: the read of the list its refusal starts goes on
+ * and no Retry, there too after a reload; where the change did not land, it says so in words
+ * that do not say it landed once the store keeps that change for a Retry, and else says nothing.
+ * The change is a plain write, which a reload makes again in any build of the page, and a build
+ * that does not know the mark lets the mark alone go. A change that did not land is said in
+ * `error`, read from the move's end (`landing`), or by the shell's Pending changes once the board
+ * has gone. A move of a card the board knew no parent or open child of that Dispatch refuses
+ * under the rule asks the same question, at once: the read of the list its refusal starts goes on
  * beside it (`commit`). A move tells its caller once its card stands where the move puts it
  * (`OnPlaced`): one whose question closed while its chosen change was out, once the read that
  * carries the landed change writes the card in its new cell (`tellOnceDrawn`).
@@ -357,10 +358,11 @@ export function useBoardMoves(
    *  (`OnGivenUp`), in that close's own task - Close, Escape, the backdrop, the board going away,
    *  the page's own unload: the mark of the place the drop gives up (`markGivenUpPlace`), kept
    *  before the page can go. It waits behind the change on the card's line, and says the place
-   *  was not kept once the change (`change`, the key it was pressed under) has landed, nothing
-   *  where it did not: on the board while it is drawn, on its line, else in the shell's Pending
-   *  changes, with Discard and no Retry. Nothing of it is made, and nothing said, where another
-   *  person than the one who pressed the move (`login`) is signed in. */
+   *  was not kept once the change (`change`, the key it was pressed under) has landed, or where
+   *  it did not land and the store keeps it for a Retry, and nothing else: on the board while it
+   *  is drawn, on its line, else in the shell's Pending changes, with Discard and no Retry.
+   *  Nothing of it is made, and nothing said, where another person than the one who pressed the
+   *  move (`login`) is signed in. */
   const markGivenUp = useCallback(
     (key: string, login: string | undefined): OnGivenUp =>
       (change, landing) => {

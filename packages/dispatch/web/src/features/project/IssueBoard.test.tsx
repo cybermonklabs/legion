@@ -3036,7 +3036,9 @@ test("board: writing - a lane drop whose chosen write lands after the question c
       write.resolve(fixtureAnswer("changed"));
       await settle();
     });
-    await waitFor(() => expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1")));
+    await waitFor(() =>
+      expect(hook.result.current.error).toBe(placeNotKeptMessage("CORE-1", "landed"))
+    );
     expect(
       patchIssue,
       "the drop's place went out after its question closed"
@@ -3065,7 +3067,7 @@ test("board: writing - a lane drop whose chosen write lands after the question c
 async function expectGivenUpInPendingChanges(): Promise<void> {
   await waitFor(() =>
     expect(screen.getByRole("region", { name: "Pending changes" })).toHaveTextContent(
-      `Not saved: CORE-1 moved on the board — ${placeNotKeptMessage("CORE-1")}`
+      `Not saved: CORE-1 moved on the board — ${placeNotKeptMessage("CORE-1", "landed")}`
     )
   );
   const pending = screen.getByRole("region", { name: "Pending changes" });
