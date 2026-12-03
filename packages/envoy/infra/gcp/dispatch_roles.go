@@ -1,0 +1,332 @@
+package gcp
+
+import (
+	"fmt"
+	"iter"
+
+	"github.com/pulumi/pulumi-go-provider/infer"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+)
+
+// DispatchRoleArgs configures one Deployment of envoy-dispatch.
+type DispatchRoleArgs struct {
+	Name            string                  `pulumi:"name"`
+	Roles           []string                `pulumi:"roles"`
+	Replicas        *int                    `pulumi:"replicas,optional"`
+	Autoscaler      *DispatchAutoscalerArgs `pulumi:"autoscaler,optional"`
+	Cpu             *string                 `pulumi:"cpu,optional"`
+	Memory          *string                 `pulumi:"memory,optional"`
+	PdbMinAvailable *int                    `pulumi:"pdbMinAvailable,optional"`
+	PoolSizes       *DispatchPoolSizesArgs  `pulumi:"poolSizes,optional"`
+}
+
+func (*DispatchRoleArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchRole") }
+
+// DispatchAutoscalerArgs bounds a Deployment's replicas and sets its target CPU utilization.
+type DispatchAutoscalerArgs struct {
+	MinReplicas          int `pulumi:"minReplicas"`
+	MaxReplicas          int `pulumi:"maxReplicas"`
+	TargetCpuUtilization int `pulumi:"targetCpuUtilization"`
+}
+
+func (*DispatchAutoscalerArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchAutoscaler") }
+
+// DispatchPoolSizesArgs overrides the sizes of pools opened by the Deployment's roles.
+type DispatchPoolSizesArgs struct {
+	Shared       *int `pulumi:"shared,optional"`
+	Rooms        *int `pulumi:"rooms,optional"`
+	RoomAppends  *int `pulumi:"roomAppends,optional"`
+	Compaction   *int `pulumi:"compaction,optional"`
+	EventHorizon *int `pulumi:"eventHorizon,optional"`
+	Outbox       *int `pulumi:"outbox,optional"`
+	TextTrees    *int `pulumi:"textTrees,optional"`
+	Leases       *int `pulumi:"leases,optional"`
+}
+
+func (*DispatchPoolSizesArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchPoolSizes") }
+
+type dispatchRole struct {
+	name             string
+	roles            roles.Set
+	replicas         *int
+	autoscaler       *DispatchAutoscalerArgs
+	strategyReplicas int
+	pdbMinAvailable  int
+	cpu, memory      string
+	poolSizes        *DispatchPoolSizesArgs
+}
+
+func (r dispatchRole) hasAPI() bool { return r.roles.Has(roles.API) }
+
+// newDispatchRoles resolves the named app Deployments before anything registers.
+func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatchRole, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	resolved := make([]dispatchRole, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	var covered roles.Set
+	for i := range entries {
+		entry := &entries[i]
+		refuse := func(format string, args ...any) error {
+			return core.InputErrorf("roles", "roles[%d] %q: %s", i, entry.Name, fmt.Sprintf(format, args...))
+		}
+		if !dnsLabel(entry.Name) {
+			return nil, refuse("name must be a DNS label")
+		}
+		if _, duplicate := seen[entry.Name]; duplicate {
+			return nil, refuse("name repeats an earlier entry")
+		}
+		seen[entry.Name] = struct{}{}
+		switch entry.Name {
+		case s.hostname + "-listener", s.hostname + "-tailnet", dispatchMergeWindowName(s):
+			return nil, refuse("name is reserved for another workload")
+		}
+		mask, err := dispatchRoleMask(entry.Roles)
+		if err != nil {
+			return nil, refuse("%v", err)
+		}
+		r := dispatchRole{name: entry.Name, roles: mask, replicas: entry.Replicas, autoscaler: entry.Autoscaler}
+		switch {
+		case r.hasAPI() && !mask.Has(roles.Rooms):
+			return nil, refuse("api requires rooms in the same entry")
+		case mask.Has(roles.Rooms) && !r.hasAPI():
+			return nil, refuse("rooms requires api in the same entry")
+		case r.hasAPI() && covered.Has(roles.API):
+			return nil, refuse("an earlier entry already runs api")
+		case r.hasAPI() && entry.Name != s.hostname:
+			return nil, refuse("the api entry must be named %q to match hostname", s.hostname)
+		case (entry.Replicas == nil) == (entry.Autoscaler == nil):
+			return nil, refuse("set exactly one of replicas or autoscaler")
+		}
+		covered |= mask
+		if a := entry.Autoscaler; a != nil {
+			switch {
+			case a.MinReplicas < minDispatchReplicas:
+				return nil, refuse("autoscaler.minReplicas %d must be at least %d", a.MinReplicas, minDispatchReplicas)
+			case a.MaxReplicas < a.MinReplicas:
+				return nil, refuse("autoscaler.maxReplicas %d must be at least minReplicas (%d)", a.MaxReplicas, a.MinReplicas)
+			case a.TargetCpuUtilization < 1 || a.TargetCpuUtilization > 100:
+				return nil, refuse("autoscaler.targetCpuUtilization %d must be from 1 to 100", a.TargetCpuUtilization)
+			}
+			r.strategyReplicas = a.MinReplicas
+		} else {
+			if *entry.Replicas < minDispatchReplicas {
+				return nil, refuse("replicas %d must be at least %d", *entry.Replicas, minDispatchReplicas)
+			}
+			r.strategyReplicas = *entry.Replicas
+		}
+		if budget := entry.PdbMinAvailable; budget != nil {
+			if *budget < 1 || *budget > r.strategyReplicas {
+				limit := "replicas"
+				if entry.Autoscaler != nil {
+					limit = "autoscaler.minReplicas"
+				}
+				return nil, refuse("pdbMinAvailable %d must be from 1 to %s (%d)", *budget, limit, r.strategyReplicas)
+			}
+			r.pdbMinAvailable = *budget
+		}
+		resources := &s.appResources
+		r.cpu, r.memory = resources.appCPU, resources.appMemory
+		if entry.Cpu != nil || entry.Memory != nil {
+			cpu, memory := entry.Cpu, entry.Memory
+			if cpu == nil {
+				cpu = &resources.appCPU
+			}
+			if memory == nil {
+				memory = &resources.appMemory
+			}
+			sized, err := newDispatchCPUAndMemory("cpu", "memory", cpu, memory, &resources.proxyCPU, &resources.proxyMemory)
+			if err != nil {
+				return nil, refuse("%v", err)
+			}
+			r.cpu, r.memory = sized.appCPU, sized.appMemory
+		}
+		if err := dispatchPoolSizes(mask, entry.PoolSizes, refuse); err != nil {
+			return nil, err
+		}
+		r.poolSizes = entry.PoolSizes
+		resolved[i] = r
+	}
+	for _, role := range [...]roles.Role{roles.API, roles.Rooms, roles.Worker} {
+		if !covered.Has(role) {
+			return nil, core.InputErrorf("roles", "roles must include an entry that runs %s", roles.Set(role))
+		}
+	}
+	return resolved, nil
+}
+
+func dispatchRoleMask(words []string) (roles.Set, error) {
+	if len(words) == 0 {
+		return 0, fmt.Errorf("roles must contain at least one role word")
+	}
+	var mask roles.Set
+	for i, word := range words {
+		var role roles.Role
+		switch word {
+		case "api":
+			role = roles.API
+		case "rooms":
+			role = roles.Rooms
+		case "worker":
+			role = roles.Worker
+		case "all":
+			if len(words) != 1 {
+				return 0, fmt.Errorf("roles[%d]: role %q must appear alone", i, word)
+			}
+			return roles.All, nil
+		case "":
+			return 0, fmt.Errorf("roles[%d]: empty role word", i)
+		default:
+			return 0, fmt.Errorf("roles[%d]: unknown role %q", i, word)
+		}
+		if mask.Has(role) {
+			return 0, fmt.Errorf("roles[%d]: repeated role %q", i, word)
+		}
+		mask |= roles.Set(role)
+	}
+	return mask, nil
+}
+
+// dispatchConnectionsPerPod is the default connection demand of an app pod running all roles.
+// TestDispatchConnectionsPerPodIsTheServers holds it to store.ConnectionsPerProcess.
+const dispatchConnectionsPerPod = 124
+
+const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
+
+type dispatchPoolRow struct {
+	name         string
+	roles        roles.Set
+	configurable bool
+	setting      string
+	defaultSize  int
+	floor        int
+	field        func(*DispatchPoolSizesArgs) **int
+}
+
+// dispatchPoolTable mirrors store.PoolTable without linking the server store into the plugin.
+var dispatchPoolTable = [...]dispatchPoolRow{
+	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 64, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"health", roles.All, false, "", 1, 0, nil},
+	{"registry", roles.All, false, "", 1, 0, nil},
+	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
+	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
+	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
+	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 33, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
+	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
+	{"listener: hub", roles.All, false, "", 1, 0, nil},
+	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
+	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
+	{"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, nil},
+	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
+}
+
+// leaseCallersFor mirrors store.LeaseCallersFor, including the caller shared by all roles.
+func leaseCallersFor(mask roles.Set) int {
+	if mask == 0 {
+		return 0
+	}
+	count := 1 // parent status fix
+	if mask.Has(roles.API) {
+		count += 2 // keyword fill and its renewal
+	}
+	if mask.Has(roles.Worker) {
+		count += 30 // local, delivery resume, delivery and Legion intake callers
+	}
+	return count
+}
+
+func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
+	if sizes == nil || !row.configurable {
+		return nil
+	}
+	return *row.field(sizes)
+}
+
+func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func(string, ...any) error) error {
+	if sizes == nil {
+		return nil
+	}
+	for _, row := range &dispatchPoolTable {
+		size := row.override(sizes)
+		if size == nil {
+			continue
+		}
+		if mask&row.roles == 0 {
+			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
+		}
+		floor := row.floor
+		if row.setting == dispatchLeasePoolSetting {
+			floor = leaseCallersFor(mask)
+		}
+		if *size < floor {
+			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
+		}
+	}
+	return nil
+}
+
+func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
+	total := 0
+	for _, row := range &dispatchPoolTable {
+		if mask&row.roles == 0 {
+			continue
+		}
+		switch size := row.override(sizes); {
+		case size != nil:
+			total += *size
+		case row.setting == dispatchLeasePoolSetting:
+			total += leaseCallersFor(mask)
+		default:
+			total += row.defaultSize
+		}
+	}
+	return total
+}
+
+type dispatchRoleConnectionTerm struct {
+	Name              string
+	PodsAtOneTime     int
+	ConnectionsPerPod int
+}
+
+// dispatchRoleConnectionTerms counts new, surge and terminating pods during a roll. Recreate
+// (including under the writer hold) never overlaps old and new pods. An autoscaled Deployment
+// takes its strategy from its minimum and its connection budget from its maximum.
+func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
+	return func(yield func(dispatchRoleConnectionTerm) bool) {
+		peakPods := func(minimum, maximum int) int {
+			if !s.replaceUnderHold {
+				if rolling := dispatchStrategyFor(minimum).rollingUpdate; rolling != nil {
+					return 2*maximum + rolling.maxSurge
+				}
+			}
+			return maximum
+		}
+		if len(s.roles) == 0 {
+			yield(dispatchRoleConnectionTerm{s.hostname, peakPods(s.replicas, s.replicas), dispatchConnectionsPerPod})
+			return
+		}
+		for _, entry := range s.roles {
+			maximum := entry.strategyReplicas
+			if entry.autoscaler != nil {
+				maximum = entry.autoscaler.MaxReplicas
+			}
+			if !yield(dispatchRoleConnectionTerm{entry.name, peakPods(entry.strategyReplicas, maximum), dispatchRoleDemand(entry.roles, entry.poolSizes)}) {
+				return
+			}
+		}
+	}
+}
+
+func dispatchRoleConnections(s dispatchSettings) int {
+	var total int
+	for term := range dispatchRoleConnectionTerms(s) {
+		total += term.PodsAtOneTime * term.ConnectionsPerPod
+	}
+	return total
+}

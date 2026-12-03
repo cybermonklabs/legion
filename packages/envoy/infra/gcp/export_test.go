@@ -1,6 +1,10 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"slices"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
@@ -230,6 +234,38 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
 	}
 	return settings, nil
+}
+
+// DispatchRoleConnectionTerm is one app Deployment's contribution to the peak connection count.
+type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
+
+// DispatchRoleConnections resolves the same inputs as the component and reports the connection
+// terms and their total.
+func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, int, error) {
+	s, err := newDispatchSettings(args)
+	if err != nil {
+		return nil, 0, err
+	}
+	return slices.Collect(dispatchRoleConnectionTerms(s)), dispatchRoleConnections(s), nil
+}
+
+// DispatchPoolSetting exposes a configurable row to the pool rendering tests.
+type DispatchPoolSetting struct {
+	Setting string
+	Set     func(*DispatchPoolSizesArgs, *int)
+}
+
+func DispatchPoolSettings() []DispatchPoolSetting {
+	var settings []DispatchPoolSetting
+	for _, row := range &dispatchPoolTable {
+		if row.configurable {
+			settings = append(settings, DispatchPoolSetting{
+				Setting: row.setting,
+				Set:     func(sizes *DispatchPoolSizesArgs, value *int) { *row.field(sizes) = value },
+			})
+		}
+	}
+	return settings
 }
 
 // DispatchKubeconfig renders the component's stable exec-plugin kubeconfig for the golden test.

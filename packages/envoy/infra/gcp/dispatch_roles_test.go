@@ -1,0 +1,369 @@
+package gcp_test
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const (
+	roleDispatchName       = "dispatch"
+	roleDispatchWorker     = "dispatch-worker"
+	dispatchAutoscalerType = "kubernetes:autoscaling/v2:HorizontalPodAutoscaler"
+)
+
+func dispatchRoleArgs() *gcp.DispatchArgs {
+	args := dispatchArgs()
+	args.Hostname = roleDispatchName
+	args.Roles = []gcp.DispatchRoleArgs{
+		{Name: roleDispatchName, Roles: []string{"rooms", "api"}, Replicas: pulumi.IntRef(2), PdbMinAvailable: pulumi.IntRef(1)},
+		{
+			Name: roleDispatchWorker, Roles: []string{"worker"},
+			Autoscaler: &gcp.DispatchAutoscalerArgs{MinReplicas: 1, MaxReplicas: 4, TargetCpuUtilization: 70},
+			Cpu:        pulumi.StringRef("2"), Memory: pulumi.StringRef("8Gi"),
+		},
+	}
+	return args
+}
+
+func renderDispatchRoles(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
+	t.Helper()
+	m, err := runDispatchNamed(t, args.Hostname, args, true)
+	require.NoError(t, err)
+	return m
+}
+
+func dispatchRoleEnv(t *testing.T, m *pulumitest.Mocks, name string) map[string]any {
+	t.Helper()
+	return containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, name), "envoy-dispatch"))
+}
+
+func TestDispatchRendersADeploymentForEachRoleEntry(t *testing.T) {
+	args := dispatchRoleArgs()
+	args.AppCpu, args.AppMemory = pulumi.StringRef("1500m"), pulumi.StringRef("5Gi")
+	m := renderDispatchRoles(t, args)
+	// Exactly the two role Deployments plus the listener and front door.
+	require.ElementsMatch(t, []string{roleDispatchName, roleDispatchWorker, "dispatch-listener", "dispatch-tailnet"},
+		registrationNames(registrationsOf(m, deploymentType)))
+	for _, row := range []struct {
+		name, roles, cpu, memory, strategy string
+	}{
+		{roleDispatchName, "api,rooms", "1500m", "5Gi", "RollingUpdate"},
+		{roleDispatchWorker, "worker", "2", "8Gi", "Recreate"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			deployment := m.Named(t, deploymentType, row.name).Inputs.Mappable()
+			spec := deployment["spec"].(map[string]any)
+			require.Equal(t, row.name, deployment["metadata"].(map[string]any)["name"])
+			require.Equal(t, map[string]any{"matchLabels": map[string]any{"app": row.name}}, spec["selector"])
+			require.Equal(t, row.strategy, spec["strategy"].(map[string]any)["type"])
+			pod := deploymentPodTemplate(t, m, row.name)
+			meta := pod["metadata"].(map[string]any)
+			require.Equal(t, map[string]any{"app": row.name}, meta["labels"])
+			require.Equal(t, roleDispatchName, pod["spec"].(map[string]any)["serviceAccountName"])
+			container := podContainer(t, pod, "envoy-dispatch")
+			require.Equal(t, row.roles, containerEnv(t, container)["DISPATCH_ROLES"])
+			require.Equal(t, appResources(row.cpu, row.memory), container["resources"])
+			require.Equal(t, appResources("1", "2Gi"), proxyContainer(t, pod)["resources"])
+			annotations := meta["annotations"].(map[string]any)
+			const safeToEvict = "cluster-autoscaler.kubernetes.io/safe-to-evict"
+			if row.name == roleDispatchName {
+				require.Equal(t, float64(2), spec["replicas"])
+				require.NotContains(t, annotations, safeToEvict)
+			} else {
+				require.NotContains(t, spec, "replicas")
+				require.Equal(t, "false", annotations[safeToEvict])
+			}
+		})
+	}
+
+	service := m.Named(t, "kubernetes:core/v1:Service", roleDispatchName).Inputs.Mappable()["spec"].(map[string]any)
+	require.Equal(t, map[string]any{"app": roleDispatchName}, service["selector"])
+	require.Equal(t, []any{map[string]any{"port": float64(8766), "targetPort": float64(8766)}}, service["ports"])
+
+	require.Equal(t, []string{roleDispatchWorker}, registrationNames(registrationsOf(m, dispatchAutoscalerType)))
+	hpa := m.Named(t, dispatchAutoscalerType, roleDispatchWorker).Inputs.Mappable()
+	require.Equal(t, roleDispatchWorker, hpa["metadata"].(map[string]any)["name"])
+	require.Equal(t, map[string]any{
+		"minReplicas": float64(1), "maxReplicas": float64(4),
+		"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": roleDispatchWorker},
+		"metrics": []any{map[string]any{
+			"type":     "Resource",
+			"resource": map[string]any{"name": "cpu", "target": map[string]any{"type": "Utilization", "averageUtilization": float64(70)}},
+		}},
+	}, hpa["spec"])
+
+	const budgetType = "kubernetes:policy/v1:PodDisruptionBudget"
+	require.Equal(t, []string{roleDispatchName}, registrationNames(registrationsOf(m, budgetType)))
+	budget := m.Named(t, budgetType, roleDispatchName).Inputs.Mappable()["spec"].(map[string]any)
+	require.Equal(t, float64(1), budget["minAvailable"])
+	require.Equal(t, map[string]any{"matchLabels": map[string]any{"app": roleDispatchName}}, budget["selector"])
+}
+
+func TestDispatchAdmitsEveryEntrysPodsToTheListenerProxyAndMergeWindow(t *testing.T) {
+	args := dispatchRoleArgs()
+	args.MergeWindowImage = dispatchMergeWindowImage
+	m := renderDispatchRoles(t, args)
+	require.Equal(t, []string{roleDispatchName, roleDispatchWorker}, policyIngressPods(t, m, "dispatch-listener", core.DefaultListenerPort))
+	require.Equal(t, []string{roleDispatchName, roleDispatchWorker, "dispatch-listener"}, policyIngressPods(t, m, "dispatch-tailnet", 1055))
+	require.Equal(t, []string{roleDispatchName, roleDispatchWorker}, policyIngressPods(t, m, "dispatch-merge-window", 8780))
+}
+
+func TestDispatchFencesTheIngressOfAnEntryThatServesNoAPI(t *testing.T) {
+	args := dispatchRoleArgs()
+	args.AllowedNamespaces = []string{"envoy", "legion"}
+	m := renderDispatchRoles(t, args)
+	worker := m.Named(t, networkPolicyType, roleDispatchWorker).Inputs.Mappable()["spec"].(map[string]any)
+	require.Equal(t, map[string]any{"matchLabels": map[string]any{"app": roleDispatchWorker}}, worker["podSelector"])
+	require.Equal(t, []any{"Ingress"}, worker["policyTypes"])
+	require.Empty(t, worker["ingress"])
+	api := m.Named(t, networkPolicyType, roleDispatchName).Inputs.Mappable()["spec"].(map[string]any)
+	require.Equal(t, map[string]any{"matchLabels": map[string]any{"app": roleDispatchName}}, api["podSelector"])
+	require.Equal(t, []any{namespaceRule(8766, "envoy", "legion"), podRule(8766, map[string]any{"app": "dispatch-tailnet"})},
+		policyIngressRules(t, m, roleDispatchName, 2))
+}
+
+func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
+	seed, _ := testnats.User(t)
+	for _, row := range []struct {
+		name, want string
+		change     func(*gcp.DispatchArgs)
+	}{
+		{"empty entries", "roles must contain at least one entry", func(a *gcp.DispatchArgs) { a.Roles = []gcp.DispatchRoleArgs{} }},
+		{"empty name", `roles[1] "": name must be a DNS label`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "" }},
+		{"malformed name", `roles[1] "Bad.name": name must be a DNS label`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "Bad.name" }},
+		{"long name", `roles[1] "` + strings.Repeat("a", 64) + `": name must be a DNS label`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = strings.Repeat("a", 64) }},
+		{"repeated name", `roles[1] "dispatch": name repeats`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = a.Hostname }},
+		{"listener name", `roles[1] "dispatch-listener": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "dispatch-listener" }},
+		{"front door name", `roles[1] "dispatch-tailnet": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "dispatch-tailnet" }},
+		{"merge window name", `roles[1] "dispatch-merge-window": name is reserved`, func(a *gcp.DispatchArgs) { a.Roles[1].Name = "dispatch-merge-window" }},
+		{"api name differs from hostname", `roles[0] "dispatch-api": the api entry must be named "dispatch"`, func(a *gcp.DispatchArgs) { a.Roles[0].Name = "dispatch-api" }},
+		{"empty role list", `roles[1] "dispatch-worker": roles must contain at least one role word`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = nil }},
+		{"empty word", `roles[1] "dispatch-worker": roles[0]: empty role word`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = []string{""} }},
+		{"repeated word", `roles[1] "dispatch-worker": roles[1]: repeated role "worker"`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = []string{"worker", "worker"} }},
+		{"unknown word", `roles[1] "dispatch-worker": roles[0]: unknown role "background"`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = []string{"background"} }},
+		{"comma in word", `roles[0] "dispatch": roles[0]: unknown role "api,rooms"`, func(a *gcp.DispatchArgs) { a.Roles[0].Roles = []string{"api,rooms"} }},
+		{"all with another word", `roles[0] "dispatch": roles[0]: role "all" must appear alone`, func(a *gcp.DispatchArgs) { a.Roles[0].Roles = []string{"all", "worker"} }},
+		{"all repeated", `roles[0] "dispatch": roles[0]: role "all" must appear alone`, func(a *gcp.DispatchArgs) { a.Roles[0].Roles = []string{"all", "all"} }},
+		{"no worker", "roles must include an entry that runs worker", func(a *gcp.DispatchArgs) { a.Roles = a.Roles[:1] }},
+		{"no api", "roles must include an entry that runs api", func(a *gcp.DispatchArgs) { a.Roles = a.Roles[1:] }},
+		{"two api entries", `roles[1] "dispatch-worker": an earlier entry already runs api`, func(a *gcp.DispatchArgs) { a.Roles[1].Roles = []string{"api", "rooms", "worker"} }},
+		{"api without rooms", `roles[0] "dispatch": api requires rooms`, func(a *gcp.DispatchArgs) { a.Roles[0].Roles = []string{"api"} }},
+		{"rooms without api", `roles[0] "dispatch": rooms requires api`, func(a *gcp.DispatchArgs) { a.Roles[0].Roles = []string{"rooms"} }},
+		{"both replica modes", `roles[1] "dispatch-worker": set exactly one of replicas or autoscaler`, func(a *gcp.DispatchArgs) { a.Roles[1].Replicas = pulumi.IntRef(2) }},
+		{"no replica mode", `roles[1] "dispatch-worker": set exactly one of replicas or autoscaler`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler = nil }},
+		{"zero replicas", `roles[0] "dispatch": replicas 0 must be at least 1`, func(a *gcp.DispatchArgs) { a.Roles[0].Replicas = pulumi.IntRef(0) }},
+		{"zero minimum", `roles[1] "dispatch-worker": autoscaler.minReplicas 0 must be at least 1`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler.MinReplicas = 0 }},
+		{"maximum below minimum", `roles[1] "dispatch-worker": autoscaler.maxReplicas 3 must be at least minReplicas (4)`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 4, 3
+		}},
+		{"zero target", `roles[1] "dispatch-worker": autoscaler.targetCpuUtilization 0 must be from 1 to 100`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler.TargetCpuUtilization = 0 }},
+		{"target above 100", `roles[1] "dispatch-worker": autoscaler.targetCpuUtilization 101 must be from 1 to 100`, func(a *gcp.DispatchArgs) { a.Roles[1].Autoscaler.TargetCpuUtilization = 101 }},
+		{"zero budget", `roles[0] "dispatch": pdbMinAvailable 0 must be from 1 to replicas (2)`, func(a *gcp.DispatchArgs) { a.Roles[0].PdbMinAvailable = pulumi.IntRef(0) }},
+		{"budget above fixed replicas", `roles[0] "dispatch": pdbMinAvailable 3 must be from 1 to replicas (2)`, func(a *gcp.DispatchArgs) { a.Roles[0].PdbMinAvailable = pulumi.IntRef(3) }},
+		{"budget above autoscaler minimum", `roles[1] "dispatch-worker": pdbMinAvailable 2 must be from 1 to autoscaler.minReplicas (1)`, func(a *gcp.DispatchArgs) { a.Roles[1].PdbMinAvailable = pulumi.IntRef(2) }},
+		{"top-level replicas", "roles cannot be set with top-level replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(1) }},
+		{"top-level budget", "roles cannot be set with top-level appPdbMinAvailable", func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) }},
+		{"seed in name", "roles[1].name holds an nkey seed", func(a *gcp.DispatchArgs) { a.Roles[1].Name = seed }},
+		{"seed in word", "roles[0].roles[1] holds an nkey seed", func(a *gcp.DispatchArgs) { a.Roles[0].Roles[1] = seed }},
+		{"seed in cpu", "roles[1].cpu holds an nkey seed", func(a *gcp.DispatchArgs) { a.Roles[1].Cpu = &seed }},
+		{"seed in memory", "roles[1].memory holds an nkey seed", func(a *gcp.DispatchArgs) { a.Roles[1].Memory = &seed }},
+		{"invalid cpu", `roles[1] "dispatch-worker": cpu "invalid"`, func(a *gcp.DispatchArgs) { a.Roles[1].Cpu = pulumi.StringRef("invalid") }},
+		{"invalid memory", `roles[1] "dispatch-worker": memory "invalid"`, func(a *gcp.DispatchArgs) { a.Roles[1].Memory = pulumi.StringRef("invalid") }},
+		{"cpu over the pod maximum", `roles[1] "dispatch-worker": cpu "100" and proxyCpu "1" must make at most`, func(a *gcp.DispatchArgs) { a.Roles[1].Cpu = pulumi.StringRef("100") }},
+		{"memory over the pod maximum", `roles[1] "dispatch-worker": memory "200Gi" and proxyMemory "2Gi" must make at most`, func(a *gcp.DispatchArgs) { a.Roles[1].Memory = pulumi.StringRef("200Gi") }},
+		{"invalid pod ratio", "must hold between 1 and 6.5 GiB", func(a *gcp.DispatchArgs) {
+			a.Roles[1].Cpu, a.Roles[1].Memory = pulumi.StringRef("8"), pulumi.StringRef("512Mi")
+		}},
+		{"below pool floor", `roles[1] "dispatch-worker": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) size 1 is below its floor of 2`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(1)}
+		}},
+		{"below lease callers", `roles[1] "dispatch-worker": pool lease (DISPATCH_POOL_SIZE_LEASES) size 30 is below its floor of 31`, func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(30)}
+		}},
+		{"pool outside the roles", `roles[0] "dispatch": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) is not open for roles api,rooms`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(3)}
+		}},
+		{"cluster-only", "roles configures Dispatch, which clusterOnly does not build", func(a *gcp.DispatchArgs) {
+			*a = *dispatchClusterOnlyArgs()
+			a.Roles = []gcp.DispatchRoleArgs{}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			a := dispatchRoleArgs()
+			row.change(a)
+			_, err := gcp.ResolveDispatch(a)
+			requireInputError(t, err, "roles")
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, err.Error(), seed)
+		})
+	}
+
+	t.Run("Construct refuses an explicit empty list", func(t *testing.T) {
+		inputs := dispatchConstructBaseInputs()
+		inputs["roles"] = property.New(property.NewArray(nil))
+		m, _, err := constructDispatch(t, inputs, true)
+		require.ErrorContains(t, err, "roles must contain at least one entry")
+		require.Empty(t, m.Types())
+	})
+	t.Run("Construct refuses a nested pool floor", func(t *testing.T) {
+		inputs := dispatchConstructBaseInputs()
+		inputs["roles"] = property.New(property.NewArray([]property.Value{
+			prodRenderObject(map[string]property.Value{
+				"name": property.New("example-dispatch"), "roles": prodRenderStrings("all"), "replicas": prodRenderInt(2),
+				"poolSizes": prodRenderObject(map[string]property.Value{"shared": prodRenderInt(0)}),
+			}),
+		}))
+		m, _, err := constructDispatch(t, inputs, true)
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 1`)
+		require.Empty(t, m.Types())
+	})
+	t.Run("Construct refuses a nested fractional pool size", func(t *testing.T) {
+		inputs := dispatchConstructBaseInputs()
+		inputs["roles"] = property.New(property.NewArray([]property.Value{
+			prodRenderObject(map[string]property.Value{
+				"name": property.New("example-dispatch"), "roles": prodRenderStrings("all"), "replicas": prodRenderInt(2),
+				"poolSizes": prodRenderObject(map[string]property.Value{"shared": property.New(16.5)}),
+			}),
+		}))
+		m, _, err := constructDispatch(t, inputs, true)
+		require.ErrorContains(t, err, "roles[0].poolSizes.shared 16.5 must be a whole number")
+		require.Empty(t, m.Types())
+	})
+}
+
+func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(*gcp.DispatchArgs)
+		terms  []gcp.DispatchRoleConnectionTerm
+		total  int
+	}{
+		{"fixed entries roll", func(a *gcp.DispatchArgs) {
+			a.Roles[1].Autoscaler, a.Roles[1].Replicas = nil, pulumi.IntRef(3)
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 7, ConnectionsPerPod: 120},
+		}, 1285},
+		{"autoscaler recreates at minimum one", func(a *gcp.DispatchArgs) {}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 120},
+		}, 925},
+		{"autoscaler rolls at its maximum", func(a *gcp.DispatchArgs) {
+			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 2, 5
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 11, ConnectionsPerPod: 120},
+		}, 1765},
+		{"hold prevents overlap", func(a *gcp.DispatchArgs) {
+			a.Roles[1].Autoscaler.MinReplicas, a.Roles[1].Autoscaler.MaxReplicas = 2, 5
+			a.ReplaceUnderHold = true
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 2, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 5, ConnectionsPerPod: 120},
+		}, 778},
+		{"all beside worker", func(a *gcp.DispatchArgs) {
+			a.Roles[0].Roles = []string{"all"}
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 124},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 120},
+		}, 1100},
+		{"worker shares 16 connections", func(a *gcp.DispatchArgs) {
+			a.Roles[1].PoolSizes = &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 89},
+			{Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: 72},
+		}, 733},
+		{"legacy mode accounts for all roles", func(a *gcp.DispatchArgs) {
+			a.Roles, a.Replicas = nil, pulumi.IntRef(2)
+		}, []gcp.DispatchRoleConnectionTerm{
+			{Name: roleDispatchName, PodsAtOneTime: 5, ConnectionsPerPod: 124},
+		}, 620},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchRoleArgs()
+			row.change(args)
+			terms, total, err := gcp.DispatchRoleConnections(args)
+			require.NoError(t, err)
+			require.Equal(t, row.terms, terms)
+			require.Equal(t, row.total, total)
+		})
+	}
+}
+
+func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
+	mask := roles.Of(roles.Worker)
+	settings := gcp.DispatchPoolSettings()
+	require.Len(t, settings, 8)
+	defaults := make(map[string]int, len(settings))
+	for _, row := range store.PoolTable() {
+		if row.Configurable {
+			defaults[row.Setting] = row.DefaultFor(mask)
+		}
+	}
+	check := func(t *testing.T, sizes *gcp.DispatchPoolSizesArgs, want map[string]string) {
+		t.Helper()
+		args := dispatchRoleArgs()
+		args.Roles[1].PoolSizes = sizes
+		m := renderDispatchRoles(t, args)
+		workerEnv := dispatchRoleEnv(t, m, roleDispatchWorker)
+		wantOrder := []string{"DISPATCH_ROLES"}
+		apiEnv := dispatchRoleEnv(t, m, roleDispatchName)
+		for _, row := range settings {
+			if value, set := want[row.Setting]; set {
+				require.Equal(t, value, workerEnv[row.Setting], row.Setting)
+				wantOrder = append(wantOrder, row.Setting)
+			} else {
+				require.NotContains(t, workerEnv, row.Setting)
+			}
+			require.NotContains(t, apiEnv, row.Setting)
+		}
+		var order []string
+		pod := deploymentPodTemplate(t, m, roleDispatchWorker)
+		for _, item := range podContainer(t, pod, "envoy-dispatch")["env"].([]any) {
+			name := item.(map[string]any)["name"].(string)
+			if name == "DISPATCH_ROLES" || strings.HasPrefix(name, "DISPATCH_POOL_SIZE_") {
+				order = append(order, name)
+			}
+		}
+		require.Equal(t, wantOrder, order)
+		var serverSizes store.PoolSizes
+		if sizes != nil {
+			serverSizes = store.PoolSizes(*sizes)
+		}
+		terms, _, err := gcp.DispatchRoleConnections(args)
+		require.NoError(t, err)
+		require.Len(t, terms, 2)
+		require.Equal(t, gcp.DispatchRoleConnectionTerm{
+			Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: store.ConnectionsFor(mask, serverSizes),
+		}, terms[1])
+	}
+	t.Run("defaults render no overrides", func(t *testing.T) { check(t, nil, nil) })
+	allSizes := &gcp.DispatchPoolSizesArgs{}
+	allEnv := make(map[string]string, len(settings))
+	for _, row := range settings {
+		size := defaults[row.Setting] + 1
+		if row.Setting == "DISPATCH_POOL_SIZE_SHARED" {
+			size = 16
+		}
+		row.Set(allSizes, &size)
+		allEnv[row.Setting] = strconv.Itoa(size)
+		t.Run(row.Setting, func(t *testing.T) {
+			sizes := &gcp.DispatchPoolSizesArgs{}
+			row.Set(sizes, &size)
+			check(t, sizes, map[string]string{row.Setting: strconv.Itoa(size)})
+		})
+	}
+	t.Run("all overrides", func(t *testing.T) { check(t, allSizes, allEnv) })
+}

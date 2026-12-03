@@ -34,10 +34,9 @@ const dispatchType = "envoy-infra:gcp:Dispatch"
 const (
 	defaultDispatchDatabaseVersion = "POSTGRES_18"
 	// defaultDispatchDatabaseTier is the Cloud SQL tier when databaseTier is unset: 4 vCPU and
-	// 15 GB. During a roll, every app pod that holds connections (the replicas, the surge pod and
-	// pods still terminating, for up to their grace period) times dispatchConnectionsPerPod must
-	// fit in the instance's max_connections less PostgreSQL's 3 superuser-reserved slots, so a
-	// consumer sets databaseTier for its replica count.
+	// 15 GB. The app's peak connection count (dispatchRoleConnections) must fit in the
+	// instance's max_connections less PostgreSQL's 3 superuser-reserved slots, so a
+	// consumer sets databaseTier for its workloads.
 	defaultDispatchDatabaseTier = "db-custom-4-15360"
 	defaultDispatchNamespace    = "dispatch"
 	defaultDispatchReplicas     = 1
@@ -87,8 +86,8 @@ const (
 
 	// defaultDispatchProxyCPU and defaultDispatchProxyMemory size the app pod's cloud-sql-proxy
 	// sidecar when proxyCpu and proxyMemory are unset; Autopilot counts it in the pod's request
-	// beside envoy-dispatch. Every database call of the pod passes through the proxy's TLS: up
-	// to dispatchConnectionsPerPod connections at once. The proxy's own
+	// beside envoy-dispatch. Every database call of the pod passes through the proxy's TLS:
+	// dispatchConnectionsPerPod connections at the default sizes with all roles. The proxy's own
 	// Kubernetes sidecar example requests 1 CPU, since its CPU use scales linearly with the IO
 	// between the database and the application, and 2Gi, since its memory scales linearly with
 	// the active connections
@@ -119,13 +118,6 @@ const (
 	// this (newDispatchDrain).
 	dispatchStopGraceSeconds = 30
 )
-
-// dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
-// store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools and its permanent listeners. The listener's and the front door's pods open none.
-// TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
-// does not.
-const dispatchConnectionsPerPod = 124
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -562,6 +554,9 @@ type DispatchArgs struct {
 	// Replicas is the app Deployment's replica count, 1 by default. Above 1 the Deployment rolls
 	// its pods instead of being recreated.
 	Replicas *int `pulumi:"replicas,optional"`
+	// Roles replaces the single app Deployment with one per entry. Unset keeps the single
+	// Deployment and the server's default roles. Refused with clusterOnly.
+	Roles []DispatchRoleArgs `pulumi:"roles,optional"`
 	// FrontDoorReplicas is the front door's (<hostname>-tailnet) replica count, 2 by default, and
 	// ListenerReplicas the listener's (<hostname>-listener), 1 by default; each at least 1. Each
 	// Deployment is recreated at one replica and rolls above one, by its own count.
@@ -897,6 +892,22 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return "existingCluster.location", true
 		}
 	}
+	for i, entry := range args.Roles {
+		if bus.HoldsSeed(entry.Name) {
+			return fmt.Sprintf("roles[%d].name", i), true
+		}
+		for j, word := range entry.Roles {
+			if bus.HoldsSeed(word) {
+				return fmt.Sprintf("roles[%d].roles[%d]", i, j), true
+			}
+		}
+		if entry.Cpu != nil && bus.HoldsSeed(*entry.Cpu) {
+			return fmt.Sprintf("roles[%d].cpu", i), true
+		}
+		if entry.Memory != nil && bus.HoldsSeed(*entry.Memory) {
+			return fmt.Sprintf("roles[%d].memory", i), true
+		}
+	}
 	return "", false
 }
 
@@ -1017,6 +1028,7 @@ type dispatchSettings struct {
 	appKeySecretName, appKeySecretKey           string
 	deletionProtection, existingNamespace       bool
 	replicas                                    int
+	roles                                       []dispatchRole
 	frontDoorReplicas, listenerReplicas         int
 	natsInCluster                               bool
 	natsReplicas, streamMaxBytes                int
@@ -1404,6 +1416,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"existingCluster", args.ExistingCluster != nil},
 		{"existingDatabaseInstance", args.ExistingDatabaseInstance != nil},
 		{"replicas", args.Replicas != nil},
+		{"roles", args.Roles != nil},
 		{"frontDoorReplicas", args.FrontDoorReplicas != nil},
 		{"listenerReplicas", args.ListenerReplicas != nil},
 		{"preStopSeconds", args.PreStopSeconds != nil},
@@ -2469,6 +2482,16 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		}
 	}
 	s.deletionProtection = dispatchDeletionProtection(args.DeletionProtection)
+	if args.Roles != nil {
+		switch {
+		case len(args.Roles) == 0:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles must contain at least one entry. Omit roles for a single Deployment with the server's default roles")
+		case args.Replicas != nil:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles cannot be set with top-level replicas. Set replicas or autoscaler on each entry instead")
+		case args.AppPdbMinAvailable != nil:
+			return dispatchSettings{}, core.InputErrorf("roles", "roles cannot be set with top-level appPdbMinAvailable. Set pdbMinAvailable on each entry that needs a budget")
+		}
+	}
 	if s.replicas, err = dispatchReplicas("replicas", args.Replicas, defaultDispatchReplicas); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -2513,6 +2536,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	if s.appResources, err = newDispatchAppResources(args); err != nil {
+		return dispatchSettings{}, err
+	}
+	if s.roles, err = newDispatchRoles(args.Roles, s); err != nil {
 		return dispatchSettings{}, err
 	}
 	if s.pprofPort, err = newDispatchPprofPort(args); err != nil {
@@ -2763,41 +2789,54 @@ type dispatchAppResources struct {
 // refusal's message names the inputs whose sum it judges, and its core.InputError the one to
 // correct (podSizeInput).
 func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
-	cpu, appCPU, err := appQuantity("appCpu", args.AppCpu, defaultDispatchAppCPU, "1, 1500m or 2")
+	resources, err := newDispatchCPUAndMemory("appCpu", "appMemory", args.AppCpu, args.AppMemory, args.ProxyCpu, args.ProxyMemory)
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	memory, appMemory, err := appQuantity("appMemory", args.AppMemory, defaultDispatchAppMemory, "4Gi or 6144Mi")
+	resources.appEphemeralStorage, resources.proxyEphemeralStorage, err = newDispatchEphemeralStorage(args)
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	proxyCPU, proxyCPUValue, err := appQuantity("proxyCpu", args.ProxyCpu, defaultDispatchProxyCPU, "1, 1500m or 2")
+	return resources, nil
+}
+
+// newDispatchCPUAndMemory checks the app and proxy requests together for each app workload.
+func newDispatchCPUAndMemory(appCPUName, appMemoryName string, appCPUInput, appMemoryInput, proxyCPUInput, proxyMemoryInput *string) (dispatchAppResources, error) {
+	cpu, appCPU, err := appQuantity(appCPUName, appCPUInput, defaultDispatchAppCPU, "1, 1500m or 2")
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
-	proxyMemory, proxyMemoryValue, err := appQuantity("proxyMemory", args.ProxyMemory, defaultDispatchProxyMemory, "2Gi or 1536Mi")
+	memory, appMemory, err := appQuantity(appMemoryName, appMemoryInput, defaultDispatchAppMemory, "4Gi or 6144Mi")
+	if err != nil {
+		return dispatchAppResources{}, err
+	}
+	proxyCPU, proxyCPUValue, err := appQuantity("proxyCpu", proxyCPUInput, defaultDispatchProxyCPU, "1, 1500m or 2")
+	if err != nil {
+		return dispatchAppResources{}, err
+	}
+	proxyMemory, proxyMemoryValue, err := appQuantity("proxyMemory", proxyMemoryInput, defaultDispatchProxyMemory, "2Gi or 1536Mi")
 	if err != nil {
 		return dispatchAppResources{}, err
 	}
 	podCPU := new(big.Rat).Add(appCPU, proxyCPUValue)
 	podMemory := new(big.Rat).Add(appMemory, proxyMemoryValue)
-	cpuInput := podSizeInput("appCpu", "proxyCpu", args.AppCpu != nil, args.ProxyCpu != nil)
-	memoryInput := podSizeInput("appMemory", "proxyMemory", args.AppMemory != nil, args.ProxyMemory != nil)
+	cpuInput := podSizeInput(appCPUName, "proxyCpu", appCPUInput != nil, proxyCPUInput != nil)
+	memoryInput := podSizeInput(appMemoryName, "proxyMemory", appMemoryInput != nil, proxyMemoryInput != nil)
 	if podCPU.Cmp(autopilotPodMinCPU) < 0 {
-		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
-			cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "%s %q and proxyCpu %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+			appCPUName, cpu, proxyCPU, milliCPU(autopilotPodMinCPU))
 	}
 	if podCPU.Cmp(autopilotPodMaxCPU) > 0 {
-		return dispatchAppResources{}, core.InputErrorf(cpuInput, "appCpu %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
-			cpu, proxyCPU, autopilotPodMaxCPU.RatString())
+		return dispatchAppResources{}, core.InputErrorf(cpuInput, "%s %q and proxyCpu %q must make at most %s CPU together: Autopilot rejects an app pod that requests more",
+			appCPUName, cpu, proxyCPU, autopilotPodMaxCPU.RatString())
 	}
 	if podMemory.Cmp(autopilotPodMinMemory) < 0 {
-		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
-			memory, proxyMemory, mebibytes(autopilotPodMinMemory))
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "%s %q and proxyMemory %q must make at least %s together: below it Autopilot raises the app pod's request, since the pod carries pod anti-affinity (and safe-to-evict when no budget covers it)",
+			appMemoryName, memory, proxyMemory, mebibytes(autopilotPodMinMemory))
 	}
 	if podMemory.Cmp(autopilotPodMaxMemory) > 0 {
-		return dispatchAppResources{}, core.InputErrorf(memoryInput, "appMemory %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
-			memory, proxyMemory)
+		return dispatchAppResources{}, core.InputErrorf(memoryInput, "%s %q and proxyMemory %q must make at most 110Gi together: Autopilot rejects an app pod that requests more",
+			appMemoryName, memory, proxyMemory)
 	}
 	gibPerCPU := new(big.Rat).Quo(podMemory, podCPU)
 	gibPerCPU.Quo(gibPerCPU, new(big.Rat).SetInt64(1<<30))
@@ -2808,15 +2847,10 @@ func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 		if gibPerCPU.Cmp(autopilotMinGiBPerCPU) < 0 {
 			smaller = memoryInput
 		}
-		return dispatchAppResources{}, core.InputErrorf(smaller, "appCpu %q, appMemory %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
-			cpu, memory, proxyCPU, proxyMemory)
+		return dispatchAppResources{}, core.InputErrorf(smaller, "%s %q, %s %q, proxyCpu %q and proxyMemory %q: the app pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two",
+			appCPUName, cpu, appMemoryName, memory, proxyCPU, proxyMemory)
 	}
-	appEphemeral, proxyEphemeral, err := newDispatchEphemeralStorage(args)
-	if err != nil {
-		return dispatchAppResources{}, err
-	}
-	return dispatchAppResources{appCPU: cpu, appMemory: memory, proxyCPU: proxyCPU, proxyMemory: proxyMemory,
-		appEphemeralStorage: appEphemeral, proxyEphemeralStorage: proxyEphemeral}, nil
+	return dispatchAppResources{appCPU: cpu, appMemory: memory, proxyCPU: proxyCPU, proxyMemory: proxyMemory}, nil
 }
 
 // podSizeInput is the input a refusal of the app pod's summed size names as the one to correct:
