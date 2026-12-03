@@ -373,8 +373,8 @@ export function DecisionCard({
   // left edge. In a card narrower than 32rem by its own box
   // (`@container/decision-card`, never the window) - today's comments margin at 384 px, a phone -
   // the heading takes the whole line and each part of the end moves to a line of its own before
-  // it gives up width, as the ask body's first line does (`firstLineEnd` in
-  // `ask-body/AskBody.tsx`).
+  // it gives up width. The ask body's first line takes the row's width from its left under 32rem
+  // in the same way where nothing leads it (`UNLED` in `ask-body/AskHeader.tsx`).
   // The root is drawn as a block as wide as the box each caller gives the card, so the
   // inline-size containment a container takes - its own content no longer widens it - takes no
   // width from the card.
@@ -410,7 +410,8 @@ export function DecisionCard({
               <>
                 {dot}
                 {/* In a narrow card the author's name wraps onto a second line before it is
-                    cut, as the ask body's asker does (`askerName` in `ask-body/AskBody.tsx`). */}
+                    cut, as the ask body's asker does where it stands on a line of its own under
+                    the kind (`askerName` in `ask-body/AskHeader.tsx`). */}
                 <span
                   className="min-w-0 truncate @max-[32rem]/decision-card:line-clamp-2 @max-[32rem]/decision-card:whitespace-normal @max-[32rem]/decision-card:[overflow-wrap:anywhere]"
                   {...authorMark}

@@ -105,11 +105,16 @@ const computeClassKey = "cloud.google.com/compute-class"
 // pod alone; a gVisor pod, the image probe's and a repository cache's carry none.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
-// Karpenter's own (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request
-// for extended-duration protection. podTemplate sets both against eviction, unconditionally;
-// probeManifest sets only the first; and cachePodTemplate sets the first and the second as "true",
-// so the cluster autoscaler may move a cache pod and remove the node it held.
+// doNotDisruptAnnotation and safeToEvictAnnotation are the two autoscaler annotation keys a pod
+// template can carry: Karpenter's own (AWS), which every pod carries, the image probe's included
+// (podTemplate, probeManifest), and the Cluster Autoscaler's, which GKE Autopilot honours as a
+// request for extended-duration protection. podTemplate sets the second against eviction only on
+// a pod asking for that run time (podKind.asksExtendedRunTime): the controller's pod always, an
+// issue pod only while its reservation is Guaranteed. An issue pod whose cpu or memory request is
+// below its limit carries the second not at all, so Autopilot stops giving it a node of its own
+// and it shares a node and bursts; evictedOverRequest states which of the cluster's ends of such a
+// pod the daemon charges. cachePodTemplate sets the first and the second as "true", so the
+// cluster autoscaler may move a cache pod and remove the node it held.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -315,16 +320,17 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 
 // legionVolumeNames are the volumes Legion puts in a pod, an issue pod's, the controller's or the
 // probe's, whose names the operator's volumes may not take: the shared ones, the role homes, the
-// test database's, and each launcher role's private ones. The agent-secrets volumes are reserved
-// whether or not this deployment enrolls, the workload identity token whether or not a pod of it,
-// an issue's or the controller's, serves the metadata endpoint, the session writer token whether
-// or not its session database names a writer audience, and the test database's whether or not it
-// sets `runtime.kubernetes.test_postgres`: an operator's pod may never claim them. The exchange
-// identity's (agentSecretsExchangeVolume) is Legion's only where exchange says the deployment
-// names an exchange audience: one that names none keeps that name the operator's, as it was before
-// the key existed. Every launcher role, the controller's included, has a key volume when the pod
-// enrolls and a gh volume always.
-func legionVolumeNames(exchange bool) []string {
+// test database's, and each launcher role's private ones, for every role of roles (the runtime's
+// issue roles, a role the deployment defines among them, then the controller). The agent-secrets
+// volumes are reserved whether or not this deployment enrolls, the workload identity token whether
+// or not a pod of it, an issue's or the controller's, serves the metadata endpoint, the session
+// writer token whether or not its session database names a writer audience, and the test
+// database's whether or not it sets `runtime.kubernetes.test_postgres`: an operator's pod may
+// never claim them. The exchange identity's (agentSecretsExchangeVolume) is Legion's only where
+// exchange says the deployment names an exchange audience: one that names none keeps that name
+// the operator's, as it was before the key existed. Every launcher role, the controller's
+// included, has a key volume when the pod enrolls and a gh volume always.
+func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume,
@@ -332,7 +338,7 @@ func legionVolumeNames(exchange bool) []string {
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
 	}
-	for _, role := range launcherRoles {
+	for _, role := range roles {
 		for _, prefix := range slotVolumePrefixes {
 			names = append(names, roleVolume(prefix, role))
 		}
@@ -1005,7 +1011,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	case named != l.kind:
 		return launch{}, refuse("its pod's labels %v name another kind of pod than the one it builds", r.labels(l))
 	}
-	l.roles = named.roles()
+	l.roles = named.roles(r.issueRoles)
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return launch{}, refuse("%w", err)
@@ -1062,9 +1068,9 @@ func SessionFromVolume(file, root string) (string, error) {
 
 // agentArgv is the command the shim runs, the launch's own harness: the Claude Code command for a
 // Claude role (claudeArgv), and otherwise the image's Oh My Pi with its two explicit extensions,
-// the Envoy plugin first, `--model @default` so the session runs the model the pod's overlay puts
-// on the `default` role, the session, then RPC mode and `--append-system-prompt` naming the file
-// the launcher writes the launch's system prompt to (systemPromptPath), never the text.
+// the Envoy plugin first, `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says
+// why every launch names one), the session, then RPC mode and `--append-system-prompt` naming the
+// file the launcher writes the launch's system prompt to (systemPromptPath), never the text.
 //
 // The session: a launch that resumes a claim's session that records no file names the session's
 // id as one `--resume=<id>` (ResumeSession), which the launcher replaces with the file it looks up
@@ -1094,16 +1100,6 @@ func SessionFromVolume(file, root string) (string, error) {
 // route's `enabledModels` still bounds the session's model. The two plugins are roots the worker
 // image leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named
 // by --extension twice, which the boot gate's pod lane refuses an image for.
-//
-// `--model @default` rides every launch, not the resuming one alone: @default is Oh My Pi's name
-// for the `default` model role, which every pod's operator overlay sets, the operator's current
-// role is resolved per launch, and a resumed session without the flag runs the session file's
-// recorded model. From Oh My Pi 18.18.6 of the fork (upstream oh-my-pi #18534), a resumed launch
-// under this role alias appends a replacement `model_change` for its resolved model, which later
-// launches without the flag read; that replacement is the role as it stood at the launch that
-// wrote it, so it stands in for no later launch's flag. A profile with no `default` role is not
-// refused here: Oh My Pi launches silently on a built-in model instead, which is the deployment's
-// to notice (deploy/kubernetes/operator-route/README.md, "Changing a role's model").
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
@@ -1112,7 +1108,7 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.spec.Plugins != nil {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", "@default")
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -1143,8 +1139,8 @@ func (l launch) agentArgv(agent []string) []string {
 func (l launch) claudeArgv() []string {
 	claude := claudeCodeBinary(roleStateHome(l.spec.Role), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, generationDir(l.spec.Generation)+"/"+claudeMCPFile, l.claude.session, l.claude.resume,
-		systemPromptPath(l.spec.Generation))
+	return claudelaunch.Argv(paths, claudelaunch.Args{MCPConfig: generationDir(l.spec.Generation) + "/" + claudeMCPFile,
+		Session: l.claude.session, Resume: l.claude.resume, PromptFile: systemPromptPath(l.spec.Generation), Model: l.spec.Model})
 }
 
 // labels are the pod's resource labels, as its kind gives them (podKind.labels).
@@ -1233,21 +1229,29 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // asks nothing of its placement: an ephemeral disk is made where the pod is scheduled, so the
 // scheduler puts such a pod wherever a node has room. A claim that outlives its pods binds each
 // later pod to the zones of its volume. The controller applies a template only to the next pod
-// it creates, so the template is rebuilt for every relaunch. Its metadata
-// carries, beside the two stop-eviction annotations, the configuration the pod is built from
-// (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
+// it creates, so the template is rebuilt for every relaunch. Its metadata carries Karpenter's
+// stop-eviction annotation, which every pod of every kind carries; the Cluster Autoscaler's, only
+// where the pod's kind and its reservation ask GKE for extended run time
+// (podKind.asksExtendedRunTime), a microVM pod's as a gVisor pod's; and the configuration the pod
+// is built from (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
-// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
-// (floorDrift). It carries the PI_CONFIG_FILES entries the pod's launches are told as well
-// (settingsOverlaysAnnotation, settingsOverlaysRecord): for each role of the pod the operator's
-// entries and the role's own, and the files of every arm the project declares, as the
-// configuration reads when the pod is made. This is the one write of that record, so a launch that
-// later keeps the pod tells its role the entries the pod was made with that it can be shown to
-// hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
-// carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
-// carry exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks
-// Kata for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
+// without rebuilding the launch that built it (drift.go); and, under a configured leak check
+// setting, the checker digest the pod was built under (leakCheckerAnnotation). Neither
+// stop-eviction annotation is in that shape, and the conditional one is not either: the only thing
+// that moves it is a request, which the shape already holds, so a pod whose annotation would move
+// is drifted by its reservation alone, while putting the annotation in the shape would change the
+// shape string of every pod of every deployment at this release and open a fleet-wide update
+// round for a value that did not change. It carries the contract of the daemon that makes the pod
+// too (contractAnnotation), which a later daemon reads against its floor (floorDrift). It carries
+// the PI_CONFIG_FILES entries the pod's launches are told as well (settingsOverlaysAnnotation,
+// settingsOverlaysRecord): for each role of the pod the operator's entries and the role's own, and
+// the files of every arm the project declares, as the configuration reads when the pod is made.
+// This is the one write of that record, so a launch that later keeps the pod tells its role the
+// entries the pod was made with that it can be shown to hold (keptBy, keptOverlays), and no launch
+// that keeps a pod writes it. A microVM pod's labels carry labelSandbox beside its kind's, on the
+// template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do, and
+// its annotations carry the guest memory it asks Kata for (kataDefaultMemoryAnnotation), which no
+// gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1277,12 +1281,15 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	for i := range spec.Containers {
 		kubeletLiteral(&spec.Containers[i])
 	}
-	labels := r.labels(l)
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
-		podShapeAnnotation: r.podShapes[l.shapeKey()],
-		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation: "true",
+		podShapeAnnotation:     r.podShapes[l.shapeKey()],
+		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
 	}
+	if l.kind.asksExtendedRunTime(r) {
+		annotations[safeToEvictAnnotation] = "false"
+	}
+	labels := r.labels(l)
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
@@ -1944,10 +1951,11 @@ const (
 	// (`go help module-auth`) in a directory it then makes read-only, which only `go build
 	// -modcacherw` leaves writable. They are the issue's rather than the tree's because each issue
 	// has a volume of its own; a pair is 751 MiB of build cache and 375 MiB of module cache for this
-	// repository, so the six roles of an issue pod with a pair each would hold five redundant
-	// copies, about 5.5 GiB of the issue's volume spent on nothing. They keep their own place at
-	// `/legion/go`, beside the workspaces rather than under the issue's scratch (scratchRoot),
-	// where they were the issue's one pair before the rest of the scratch became the issue's too.
+	// repository, so roles with a pair each would hold a redundant copy for each role but one, five
+	// for Legion's six roles, about 5.5 GiB of the issue's volume spent on nothing. They keep their
+	// own place at `/legion/go`, beside the workspaces rather than under the issue's scratch
+	// (scratchRoot), where they were the issue's one pair before the rest of the scratch became the
+	// issue's too.
 	// The state home is the one directory of that scratch no two roles share: Oh My Pi's browser
 	// broker takes its lock as an abstract unix socket named from a path under the state home, one
 	// name across every container of the pod, so one state home would block every role's broker

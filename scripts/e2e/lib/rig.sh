@@ -51,12 +51,36 @@
 # then finds that HOME's mise config as a parent directory's config with no trust record and exits
 # with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
 # so boot refuses.
+# Where mise pins no NAME, as on a host whose mise pins none of these tools, such as a Legion issue
+# pod, DEST/NAME links to the first NAME on PATH that is the program itself (first_native,
+# lib/process-tree.sh). Such a host's real binaries are on PATH behind wrapper scripts of the same
+# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH is what this
+# directory keeps from it: boot refuses a gh that is a script (RefuseScriptGH,
+# packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which NAME` fails saying
+# "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise has not installed:
+# mise (2026.8.12) says the same words for a pin it has not installed, which may be NAME's. Every
+# other failure of `mise which NAME`, as under a config mise does not trust or cannot read, stops
+# the run naming NAME and mise's own words, and so does a pin not installed, with no link made: a
+# host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
+# never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
+# where mise pins no NAME and no NAME on PATH is the program itself.
 real_bin_path() {
-  local dest=$1 name target
+  local dest=$1 name target said missing
   shift
   mkdir -p "$dest"
   for name in "$@"; do
-    target=$(mise which "$name" 2>/dev/null) || fail "real_bin_path: mise which $name failed; is $name pinned in mise.toml?"
+    if ! target=$(mise which "$name" 2>"$work/real-bin-path.err"); then
+      said=$(<"$work/real-bin-path.err")
+      said=${said//$'\n'/; }
+      [[ $said == *"mise ERROR $name is not a mise bin."* ]] ||
+        fail "real_bin_path: mise which $name failed: ${said:-mise said nothing on stderr}"
+      missing=$(mise ls --current --missing 2>"$work/real-bin-path.err") ||
+        fail "real_bin_path: mise which $name failed ($said), and mise ls --current --missing, which names the pins mise has not installed, failed: $(<"$work/real-bin-path.err")"
+      [ -z "$missing" ] ||
+        fail "real_bin_path: mise which $name failed ($said), and mise pins tools it has not installed, any of which may be $name's (mise install installs them): ${missing//$'\n'/; }"
+      target=$(first_native "$name") ||
+        fail "real_bin_path: mise which $name failed, as mise pins no $name ($said), and $target"
+    fi
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"

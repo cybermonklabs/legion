@@ -142,8 +142,8 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		return modeltools.Install(cmd.Context(), repo, java, stdout, stderr)
 	})
 	tools.Flags().BoolVar(&java, "java", false, "also install the pinned Java runtime and Apalache")
-	reads := command("reads", "Print the manifest's CI read paths", func(_ *cobra.Command, repo string) error {
-		data, err := manifest.DerivedReads(repo)
+	reads := command("reads", "Print the manifest's CI read paths", func(cmd *cobra.Command, repo string) error {
+		data, err := manifest.DerivedReads(cmd.Context(), repo)
 		if err != nil {
 			return err
 		}

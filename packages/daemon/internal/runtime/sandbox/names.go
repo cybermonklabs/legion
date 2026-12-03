@@ -388,7 +388,7 @@ const (
 const volumeResetAnnotation = "legion.dev/volume-reset"
 
 // secretsReleasedAnnotation is the release's record on the Sandbox of an issue's kept volume that
-// it deleted the Secrets the Sandbox owns: the provisioning Secret and the six role Secrets
+// it deleted the Secrets the Sandbox owns: the provisioning Secret and each role's Secret
 // (deleteIssueSecrets). Its value is the Sandbox's uid. The release writes it once every delete
 // has succeeded, so it is never on a Sandbox that still owns one of them. A launch that keeps the
 // Sandbox removes it before it writes the first Secret (relaunch, annotate). A Sandbox
@@ -455,9 +455,14 @@ func SandboxName(t claim.Token) string {
 	return dnsName(pod, maxNameLength)
 }
 
-// launcherRoles is every role a launcher can run: the six workflow roles of an issue pod, and the
-// controller of the project controller's pod. Each has a role Secret of its own in its pod.
-var launcherRoles = append(slices.Clone(claim.Roles), claim.RoleController)
+// launcherRoles is every role a launcher of the runtime can run: every role of its issue pods
+// (issueRoles: Legion's six, then each role the deployment defines), then the controller of the
+// project controller's pod. Each has a role Secret of its own in its pod. They are also the roles
+// Options.RoleConfigFiles may name, in the order the image probe is told them (probeManifest) and
+// a pod's drift check reads their overlays (movedRoleOverlays).
+func (r *Runtime) launcherRoles() []claim.Role {
+	return append(slices.Clone(r.issueRoles), claim.RoleController)
+}
 
 // issueSandboxName is SandboxName of issue's role claims, from the issue key. project need not
 // already be a claim.ProjectToken (the caller's own Options.Project, the legion.dev/project

@@ -100,6 +100,20 @@ describe("isStepRole", () => {
       expect(isStepRole(role), role).toBeFalse();
     }
   });
+
+  // A role of a deployment may take no name an issue pod uses for itself: the Go daemon's loader
+  // refuses each (claim.PodNames), so no claim of such a role exists.
+  test.each([
+    "launcher",
+    "legion-testpg",
+    "panic",
+    "runtime",
+    "testpg",
+    "workload-identity",
+    "session-writer",
+  ])("isStepRole refuses %s, a name an issue pod uses for itself", (role) => {
+    expect(isStepRole(role)).toBeFalse();
+  });
 });
 
 // The Go daemon's claim.ProjectToken reads the same fixture: a project an operator writes names one
