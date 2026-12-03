@@ -646,9 +646,12 @@ html:has([data-issue-page]) {
 }
 
 /* Each button of the new issue page's box, `[data-issue-composer]`, is at least WCAG 2.2's 24 px
-   target (2.5.8) at every width, and this rule alone sets it: a kind's chip, the control that
-   ends a target, Send, Stop trying, and a refusal's Retry and Discard draft,
-   which their own classes draw shorter (`pageComposerControl` only centres their words). Below
+   target (2.5.8) at every width, and this rule alone sets it: the control that ends a target,
+   Stop trying, and a refusal's Retry and Discard draft, which their own classes draw shorter
+   (`pageComposerControl` only centres their words). A kind's chip and Send are controls of the
+   page's first row (design part 4): `pageControlHeight` draws them 28 px tall with a mouse and 36
+   px by touch, and `pageControlHitArea` gives them their 44 px hit area by touch, so the 24 px
+   below never reaches them. Below
    `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, that 24 px
    replaces the 44 px floor on its buttons. Its line takes none of the floor: at rest it is one
    line, its form at most 40 px tall, its line 26 px, the height its own classes give it. There

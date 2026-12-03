@@ -13,7 +13,7 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
-import { pageListLine } from "../../../theme/classes";
+import { pageLinkTarget, pageListLine } from "../../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import {
   type KnownReferences,
@@ -916,7 +916,7 @@ function OpenedStep({
         <RowText focused={focused} markdown={task.text} source={task.source} tree={task.tree} />
       </div>
       <p
-        className={`flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs leading-5 ${pageQuietText}`}
+        className={`flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-xs leading-5 any-pointer-coarse:gap-x-2 any-pointer-coarse:gap-y-2 ${pageQuietText}`}
         data-plan-facts=""
       >
         <span data-plan-size="" {...pageChrome}>
@@ -948,7 +948,7 @@ function OpenedStep({
                     <span {...authorText}>{one.line}</span>
                   ) : (
                     <Link
-                      className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageMutedText}`}
+                      className={`underline decoration-page-bullet underline-offset-[3px] ${pageLinkTarget} ${pageMutedText}`}
                       tabIndex={-1}
                       to={href}
                       {...authorText}

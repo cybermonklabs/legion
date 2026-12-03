@@ -1,7 +1,8 @@
 import { CONTROL_LABELS, DECISIONS_WORDS, sentenceCase } from "../page-words";
 import type { ViewFilter } from "../view-row-tools";
 import { decisionsIndex, type IndexedPart } from "./decisions-index";
-import { DECISIONS_PART_ORDER, type DecisionsParts } from "./decisions-parts";
+import { DECISIONS_PART_ORDER } from "./decisions-part-order";
+import type { DecisionsParts } from "./decisions-parts";
 
 /**
  * The Decisions view's states in the view row's Filter menu (design parts 5 and 5.6): its parts,

@@ -94,6 +94,9 @@ export function ViewVerificationSlot({
             {...(tells ? { addressed } : {})}
             checks={checks}
             context={view.context}
+            // The group the address names by its fixed fragment, `#no-statement`, which the body
+            // lands on once every read the tree is built from has settled.
+            {...(address.group === undefined ? {} : { group: address.group })}
             namesLine={names}
             published={published}
             reads={reads}

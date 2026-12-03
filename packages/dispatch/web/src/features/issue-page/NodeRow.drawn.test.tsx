@@ -17,7 +17,7 @@ import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "../../api/types";
-import { pageKindBullet, pageKindTag } from "../../theme/classes";
+import { pageControlHitArea, pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
@@ -166,6 +166,7 @@ function renderRow(
     folded,
     parties,
     published,
+    statementNumbers,
     trailUnderWords,
   }: {
     answerer?: string;
@@ -177,6 +178,7 @@ function renderRow(
     folded?: number;
     parties?: Parties;
     published?: PublishedReferences;
+    statementNumbers?: ReadonlyMap<string, number>;
     trailUnderWords?: boolean;
   } = {}
 ) {
@@ -206,6 +208,7 @@ function renderRow(
                 ownAnswer={false}
                 pinned={false}
                 rowKey="row"
+                {...(statementNumbers === undefined ? {} : { statementNumbers })}
                 tabStop={false}
                 {...(trailUnderWords === undefined ? {} : { trailUnderWords })}
               />
@@ -1918,6 +1921,67 @@ test("a chip names its target by its first words and never by an address", async
     expect(trail?.previousElementSibling?.textContent).toBe("Keep one reading.");
     // The named chip is the link a reader follows to its target.
     expect(drawn()[0]?.querySelector("a")?.getAttribute("href")).toBe("/issues/CORE-1/spec#b-r2");
+  } finally {
+    view.unmount();
+  }
+});
+
+// Design part 4's last row and part 5.1: a row's other parents stand as one line of links that
+// wraps, each a link that stands on its own. A parent that has a number is named by the number
+// alone, its first words in the link's accessible name, and one that has none by its chip name.
+// By touch each link is at least 44 px wide, with the hit area of any control (`pageControlHitArea`)
+// round it, so its 44 px square is its box, which the line sets 8 px from the next (`gap-x-2`) and
+// 44 px under the line above (a 24 px line and `gap-y-5`), so no two squares overlap. happy-dom
+// lays nothing out and reads no media query, so the case reads the classes that give each.
+test("a row's other parents are links that stand on their own: a number alone with its first words in its name, a chip name where it has no number, and by touch a 44 px target set 8 px from the next", async () => {
+  const statement = (block: string, words: string): NodeChip => ({
+    answered: true,
+    gone: false,
+    reading: { words },
+    ref: `dispatch://CORE-1/spec#b-${block}`,
+  });
+  const chips: NodeChip[] = [
+    statement("r2", "The page draws the plan."),
+    statement("r13", "Each row has one line."),
+    {
+      answered: true,
+      gone: false,
+      reading: { words: "Add the routes." },
+      ref: "dispatch://CORE-1/artifact/plan-md#b-t4",
+    },
+  ];
+  const numbers = new Map([
+    ["dispatch://CORE-1/spec#b-r2", 2],
+    ["dispatch://CORE-1/spec#b-r13", 13],
+  ]);
+  const view = renderRow(
+    node({ alsoUnder: chips, id: "plan-md#b-t9", text: "Draw the chart.", type: "plan_task" }),
+    { body: false, published: publishedChips(chips), statementNumbers: numbers }
+  );
+  try {
+    const line = view.container.querySelector<HTMLElement>("[data-other-parents]");
+    await waitFor(() => expect(line?.querySelectorAll("a")).toHaveLength(3));
+    const links = [...(line?.querySelectorAll<HTMLElement>("a") ?? [])];
+    expect(links.map((link) => link.textContent)).toEqual(["2", "13", "Add the routes."]);
+    expect(
+      links.map((link) => link.getAttribute("aria-label")),
+      "a statement's number carries its first words in the link's name, a chip name none"
+    ).toEqual(["2 The page draws the plan.", "13 Each row has one line.", null]);
+    for (const link of links) {
+      for (const token of pageControlHitArea.split(" ")) {
+        expect(link.classList.contains(token), `"${link.textContent}" lacks ${token}`).toBe(true);
+      }
+      expect(
+        link.classList.contains("any-pointer-coarse:min-w-11"),
+        `"${link.textContent}" is not at least 44 px wide by touch`
+      ).toBe(true);
+    }
+    // The line: 8 px between two links by touch, and 44 px from one wrapped line to the next.
+    for (const token of ["any-pointer-coarse:gap-x-2", "any-pointer-coarse:gap-y-5"]) {
+      expect(line?.classList.contains(token), `the line of other parents lacks ${token}`).toBe(
+        true
+      );
+    }
   } finally {
     view.unmount();
   }

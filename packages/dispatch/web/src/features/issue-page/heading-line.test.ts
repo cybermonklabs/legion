@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 
-import { changesHeads, headingAt } from "./heading-line";
+import { changesHeads, headingAt, lineFoot } from "./heading-line";
 
 /**
  * Which group the heading line under the view row names (design part 5, `headingAt`): the group
@@ -43,6 +43,57 @@ test("consecutive first lines of one group are that group, which the next group'
   const ids = ["r1", "no-statement", "no-statement", "no-statement", "r2"];
   expect(named(ids, [-900, -300, -200, 110, 400])).toEqual({ id: "no-statement", push: 0 });
   expect(named(ids, [-900, -300, -200, -100, 110])).toEqual({ id: "no-statement", push: -26 });
+});
+
+/**
+ * The heading line hangs from the view row's padding box, which ends above the row's 1 px rule,
+ * and stands 1 px over the rule (`-mt-px`), so it begins 2 px above the row's foot. A group brought
+ * to the top of the column stands at the foot, which is where the page puts what it scrolls to
+ * (`scroll-padding-top` is the row's whole height); measured from the hanger's top the line named
+ * no group at the foot, 2 px under that edge, so a press on a part's link in Decisions' header, and
+ * on a line of a view's index, left the group at the top and the line naming none. The edge is the
+ * foot, and the line's height is what it reaches below the foot. The row stands at 100 px here, its
+ * rule from 99 to 100, and the hanger at 98.
+ */
+test("a group at the view row's foot is the group the line names, though the line begins 2 px above the foot", () => {
+  const row = document.createElement("div");
+  const hanger = document.createElement("div");
+  row.append(hanger);
+  row.getBoundingClientRect = () => new DOMRect(0, 48, 300, 52);
+  hanger.getBoundingClientRect = () => new DOMRect(0, 98, 300, 45);
+  const { foot, hang } = lineFoot(hanger);
+  expect(foot, "the foot is the row's lower edge").toBe(100);
+  expect(hang, "the line begins this far above the foot").toBe(2);
+  const at = (top: number) =>
+    headingAt({
+      count: 2,
+      edge: foot,
+      height: 45 - hang,
+      idAt: (index) => ["r1", "r2"][index],
+      topAt: (index) => [top, 900][index] ?? Number.POSITIVE_INFINITY,
+    });
+  expect(at(100)?.id, "a group landed at the foot is the group the line names").toBe("r1");
+  // From the hanger's own top, the edge the page measured before, it is named by none.
+  expect(
+    headingAt({
+      count: 2,
+      edge: 98,
+      height: 45,
+      idAt: (index) => ["r1", "r2"][index],
+      topAt: (index) => [100, 900][index] ?? Number.POSITIVE_INFINITY,
+    })
+  ).toBeUndefined();
+  // The next group pushes the line by the same distance it did: its first line is 41 px under
+  // the foot, which is 2 px inside the 45 px line that begins at 98.
+  expect(
+    headingAt({
+      count: 2,
+      edge: foot,
+      height: 45 - hang,
+      idAt: (index) => ["r1", "r2"][index],
+      topAt: (index) => [-500, 141][index] ?? Number.POSITIVE_INFINITY,
+    })
+  ).toEqual({ id: "r1", push: -2 });
 });
 
 /**

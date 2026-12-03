@@ -13,18 +13,26 @@ import {
 } from "react-router-dom";
 import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
-import type { IssueDetails } from "../../../api/types";
+import type { ArtifactBlock, IssueAskRow, IssueDetails } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { answeredAsk } from "../../inbox/ask-card-fixture";
 import { buildIssuePath, parseIssuePath } from "../../refs/page-routes";
 import { useKeymapScope } from "../../shell/keymap";
 import { useWatchReaderPlace } from "../current-point";
-import { issueDetails } from "../decisions-filter/decisions-fixtures";
+import { issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
+import { headingAt } from "../heading-line";
+import {
+  HEADING_LINE_HEIGHT_PROPERTY,
+  IDENTITY_HEIGHT_PROPERTY,
+  publishHeadingHeads,
+} from "../identity-block";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
+import { blockNodeId } from "../statement-rules";
 import { ContentsSlot } from "./contents";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
-import { AppProviders, rowTakesFocus, stubReads } from "./stage-fixtures";
+import { AppProviders, focusedRow, rowTakesFocus, stubReads } from "./stage-fixtures";
 
 /**
  * A choice of a Contents entry writes one entry of the reader's history (plan v22 of
@@ -356,6 +364,214 @@ test("a Contents entry chosen keeps the words filter, and chosen again at its ow
       "Back after the second choice did not come back to the address before the first"
     ).toBe(before);
   } finally {
+    cleanup();
+  }
+});
+
+// A press on a line of a view's index writes one entry of the reader's history as a Contents
+// entry's does (INFRA-6968's design part 3.3, check `c-contents-back`): from Spec's sheet at 390
+// px, Back left the issue, since the press scrolled the group and wrote none. The page's stage and
+// its Contents slot are drawn side by side over the spec's three statements.
+
+/** The block ids of the spec's three statements. */
+const STATEMENTS = ["r1", "r2", "r3"] as const;
+
+/** One typed block of the spec as the blocks read answers it. */
+function requirementBlock(id: string): ArtifactBlock {
+  return {
+    attributes: [],
+    from: 0,
+    id,
+    references: { asks: 0, comments: 0 },
+    to: 1,
+    token: id,
+    type: "requirement",
+  };
+}
+
+/** Answers the reads that hold the spec's statements: its blocks and the coverage read's text of
+ *  each, which the tree places as the statements of the issue. */
+function answerSpecReads(): void {
+  spyOn(api, "getIssueCoverage").mockResolvedValue({
+    gaps: [],
+    has_plan: false,
+    issue: KEY,
+    requirements: STATEMENTS.map((block) => ({
+      block_id: block,
+      checks: 0,
+      gaps: [],
+      plan_tasks: 0,
+      ref: specRef(block),
+      text: `Statement ${block} stands on a row of its own.`,
+    })),
+    spec_artifact_id: "artifact-spec",
+  });
+  spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) =>
+    id === "artifact-spec" ? STATEMENTS.map(requirementBlock) : []
+  );
+}
+
+/** The line of the view's index for group `id`, once the index draws it. */
+function indexLineOf(view: RenderResult, id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const line = view.container.querySelector<HTMLElement>(`[data-index-entry="${id}"]`);
+    expect(line, `the view's index draws no line of ${id}`).not.toBeNull();
+    return line as HTMLElement;
+  });
+}
+
+const SPEC = presetPath(KEY, "spec");
+
+test("a press on a line of Spec's index pushes one history entry at the statement's block, Back comes back to the address before it, Forward to the statement's", async () => {
+  answerSpecReads();
+  const user = userEvent.setup();
+  // The state the Filter menu has on goes with the reader, as it does to a Contents entry's.
+  const before = `${SPEC}?state=no_check`;
+  const { held, view } = drawPage(before);
+  try {
+    const second = blockNodeId(SPEC_SLUG, "r2");
+    await user.click(await indexLineOf(view, second));
+    const pushed = `${SPEC}?state=no_check#b-r2`;
+    await waitFor(() =>
+      expect(held.address, "the press wrote no address of the statement's block").toBe(pushed)
+    );
+    expect(held.move, "the press replaced the address the reader was at").toBe("PUSH");
+
+    await go(held, -1);
+    expect(held.address, "Back did not come back to the address before the press").toBe(before);
+    expect(held.move).toBe("POP");
+
+    await go(held, 1);
+    expect(held.address, "Forward did not come back to the statement's address").toBe(pushed);
+
+    // A second press of the line at its own address writes no second entry, as a Contents
+    // entry's second choice writes none, so Back still comes back to where the reader was.
+    await user.click(await indexLineOf(view, second));
+    await waitFor(() =>
+      expect(held.move, "the press at the line's own address pushed it again").toBe("REPLACE")
+    );
+    expect(held.address).toBe(pushed);
+    await go(held, -1);
+    expect(held.address, "Back after the second press did not come back to the first address").toBe(
+      before
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+/** The issue's asks as the asks read answers them: one still open, and one the reader answered,
+ *  so Decisions draws the parts of open questions and the reader's own. */
+const ASKED: readonly IssueAskRow[] = [
+  answeredAsk({ id: "ask-open", answer: null, question: "Which flag?", state: "open" }),
+  answeredAsk({ id: "ask-answered" }),
+].map((asked) => ({ ...asked, last_reply: null }));
+
+// A Decisions part is a group of no node of the tree, so it has a fixed address of its own,
+// `#part-<part>` (the architect's answer, dispatch://INFRA-6968/comment/664ce442-770e-4658-9639-
+// 570d7e51d40c, choice B), which the press writes as one entry of the history: Back comes back to
+// the address before it, and Forward to the part's, which names it, where the view's own address
+// named no group and Forward depended on the landing's state.
+test("a press on a line of Decisions' index pushes one history entry at the part's fixed address, and Back and Forward move between it and the address before", async () => {
+  spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
+  const user = userEvent.setup();
+  const before = `${presetPath(KEY, "decisions")}?q=flag`;
+  const { held, view } = drawPage(before);
+  try {
+    await user.click(await indexLineOf(view, "open_questions"));
+    const pushed = `${presetPath(KEY, "decisions")}?q=flag#part-open_questions`;
+    await waitFor(() =>
+      expect(
+        held.address,
+        "the press wrote no fixed address of the part, with the words kept"
+      ).toBe(pushed)
+    );
+    expect(held.move, "the press replaced the address the reader was at").toBe("PUSH");
+
+    await go(held, -1);
+    expect(held.address, "Back did not come back to the address before the press").toBe(before);
+    await go(held, 1);
+    expect(held.address, "Forward did not come back to the part's address").toBe(pushed);
+  } finally {
+    cleanup();
+  }
+});
+
+// A press on a line of Decisions' index leaves the part at the top of the column, its top at the
+// view row's foot, where the heading line names it (design part 3.3, row A9). The part's first row
+// takes the focus there as a view's opening focus (`focusAsOpening`), which does not place the row
+// itself: placed by the page's one rule, which clears the heading line as well, the row stood
+// whole under the line and the part 18 px under the view row, and the line named the part before
+// it, as the header's links did (`DecisionsFilterBody.tsx`'s `jumpToPart`). happy-dom lays
+// nothing out, so the case lays the page out as a column - each group and each row at a place of
+// its own, less how far the page has scrolled, which the page's own scrolls (`window.scrollBy`)
+// move - under a band of 100 px and a heading line of 36 px.
+test("a press on a line of Decisions' index leaves the part at the column's top, where the heading line names it", async () => {
+  spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
+  const user = userEvent.setup();
+  const band = 100;
+  const lineHeight = 36;
+  const root = document.documentElement;
+  root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
+  root.style.setProperty(HEADING_LINE_HEIGHT_PROPERTY, `${lineHeight}px`);
+  root.style.setProperty("scroll-padding-top", `${band}px`);
+  // Where each part stands on the page, 700 px apart; its heading takes 26 px, then its rows
+  // follow 124 px apart.
+  const parts = ["open_questions", "review", "yours", "agents"];
+  let scrolled = 0;
+  // On `HTMLElement.prototype`, where the file's other cases spy too: a spy of theirs that is
+  // restored leaves the method as an own property of that prototype, which shadows a spy set on
+  // `Element.prototype`, so the case held in one order of the file and not in another.
+  const real = HTMLElement.prototype.getBoundingClientRect;
+  const boxes = spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    const group = this.closest("[data-group]");
+    const part = group?.getAttribute("data-group") ?? "";
+    if (group === null || !parts.includes(part)) return real.call(this);
+    const top = parts.indexOf(part) * 700;
+    if (this === group) return new DOMRect(0, top - scrolled, 600, 600);
+    const at = [...group.querySelectorAll("[data-node-row]")].indexOf(this);
+    return at < 0 ? real.call(this) : new DOMRect(0, top + 26 + at * 124 - scrolled, 600, 100);
+  });
+  // The page scrolls by `scrollBy(0, down)` alone, so the mock reads the second argument.
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(((
+    _across: number,
+    down: number
+  ) => {
+    scrolled += Number(down);
+  }) as typeof window.scrollBy);
+  // The heads of the groups the heading line names, as the line tells the page's rule for a row.
+  publishHeadingHeads("[data-decisions-body] [data-group]");
+  // In the page's frame, where an index line finds its group (`[data-issue-page]`).
+  const { view } = drawPage(presetPath(KEY, "decisions"), true);
+  try {
+    const line = await indexLineOf(view, "yours");
+    await user.click(line);
+    await waitFor(() => expect(focusedRow()).toBe("ask-answered"));
+    const groups = [...view.container.querySelectorAll<HTMLElement>("[data-group]")];
+    const named = headingAt({
+      count: groups.length,
+      edge: band,
+      height: lineHeight,
+      idAt: (index) => groups[index]?.getAttribute("data-group") ?? undefined,
+      topAt: (index) => groups[index]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
+    });
+    expect(named?.id, "the heading line does not name the part the press brought to the top").toBe(
+      "yours"
+    );
+    const top = view.container
+      .querySelector<HTMLElement>('[data-group="yours"]')
+      ?.getBoundingClientRect().top;
+    expect(top, "the part's top is not at the view row's foot").toBe(band);
+    expect(scrollBy).toHaveBeenCalled();
+  } finally {
+    publishHeadingHeads(undefined);
+    scrollBy.mockRestore();
+    boxes.mockRestore();
+    root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+    root.style.removeProperty(HEADING_LINE_HEIGHT_PROPERTY);
+    root.style.removeProperty("scroll-padding-top");
     cleanup();
   }
 });

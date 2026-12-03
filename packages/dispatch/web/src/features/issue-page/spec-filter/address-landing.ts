@@ -1,8 +1,10 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
+import { placeInView } from "../../doc/readers-place";
 import { landOnRow } from "../IssueTree";
-import { followingOf } from "../reader-acts";
+import { abortOnReaderAct, followingOf } from "../reader-acts";
 import { useFollowing } from "../slots/following";
+import { focusAsOpening } from "../tree-focus";
 
 /**
  * Puts the focus on the item of `tree` that draws node `id`, the node the address names, once
@@ -109,4 +111,75 @@ export function treeItemOf(tree: HTMLElement | null, id: string): HTMLElement | 
   return (
     tree?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(id)}"][role="treeitem"]`) ?? null
   );
+}
+
+/** A group's first row, which landing on the group puts the focus on. */
+const GROUP_ROW = "[data-node-row]";
+
+/**
+ * Brings `group`, a group of a view - a part of Decisions, a Verification statement's group or the
+ * checks that serve no statement, a statement's row under Spec - to the top of the column: its top
+ * at the view row's foot (`placeInView`, under the page's `scroll-padding-top`), where the heading
+ * line under the row names it (`heading-line.tsx`'s `headingAt`). Its first row takes the focus as
+ * a view's opening focus does (`focusAsOpening`), which the row does not place itself on screen
+ * for: placed by the page's one rule, which clears the heading line as well, the row stood whole
+ * under the line and the group under the view row, so the line named the group before it.
+ * Answers whether a row took the focus.
+ */
+export function landOnGroup(group: HTMLElement): boolean {
+  placeInView(group, { block: "start" });
+  const row = group.matches(GROUP_ROW) ? group : group.querySelector<HTMLElement>(GROUP_ROW);
+  if (row === null) return false;
+  focusAsOpening(row);
+  return true;
+}
+
+/**
+ * Lands the view on the group its address names by a fixed fragment (`IssueAddress.group`), once
+ * per following of the address, in the next frame, as the landing of a node does (`landOnRow`):
+ * a cold load of the address, a copy of it in a new tab, and the browser's Back and Forward to an
+ * entry a press of the view's index or a part's link in its header wrote. A group is no node, so
+ * the stage swaps nothing for the outline over it, and the view lands on it alone.
+ *
+ * The group is not on the page until the reads that hold it have answered, so this looks again
+ * each time the view draws other rows (`drawn`, as `useAddressLanding` reads it) and waits while
+ * it draws none; `id` is given only once every read of the page's tree has settled, since the
+ * groups above this one may still grow until then. The reader's first act since they followed the
+ * address ends the landing (`acts`), as it ends a node's: a reader who acted keeps the page where
+ * they put it.
+ */
+export function useGroupLanding({
+  acts,
+  drawn,
+  id,
+  tree,
+}: {
+  acts: RefObject<AbortController | undefined> | undefined;
+  /** The ids of the rows the view draws, joined by spaces, and empty while it draws none. */
+  drawn: string;
+  /** The id of the group the address names (`data-group`), once the view may land on it. */
+  id: string | undefined;
+  tree: RefObject<HTMLElement | null>;
+}): void {
+  const held = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => held.current?.abort(), []);
+  const following = useFollowing();
+  const taken = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (id === undefined || drawn === "") return;
+    const landingKey = `${following}:${id}`;
+    if (taken.current === landingKey) return;
+    const group = tree.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(id)}"]`);
+    if (group === null || group === undefined) return;
+    taken.current = landingKey;
+    if (acts?.current?.signal.aborted === true) return;
+    held.current?.abort();
+    const landing = abortOnReaderAct();
+    held.current = landing;
+    const frame = requestAnimationFrame(() => {
+      landing.abort();
+      if (group.isConnected) landOnGroup(group);
+    });
+    landing.signal.addEventListener("abort", () => cancelAnimationFrame(frame));
+  }, [acts, drawn, following, id, tree]);
 }

@@ -433,7 +433,7 @@ export function NodeRow({
                   </span>
                 ) : null}
                 {node.parentLine === undefined ? null : (
-                  <NodeParentLine line={node.parentLine} tabStops={tabStops} />
+                  <NodeParentLine line={node.parentLine} standalone tabStops={tabStops} />
                 )}
                 {oneLine ? null : trail}
               </div>
@@ -1406,7 +1406,13 @@ export function NodeEdges({
   return (
     <>
       {node.alsoUnder.length === 0 ? null : (
-        <span className="min-w-0" data-other-parents="">
+        // One line of links that wraps. By touch each link is a target of its own, so the line
+        // lays them out as the row's trail does (`NodeRow`'s `trail`): 8 px apart, and one line
+        // 44 px under the next, so no two of their 44 px squares overlap.
+        <span
+          className="min-w-0 any-pointer-coarse:flex any-pointer-coarse:flex-wrap any-pointer-coarse:items-baseline any-pointer-coarse:gap-x-2 any-pointer-coarse:gap-y-5"
+          data-other-parents=""
+        >
           <span {...pageChrome}>{CONTROL_LABELS.also_under} </span>
           {node.alsoUnder.map((chip, at) => {
             const number = statementNumbers?.get(chip.ref);
@@ -1485,7 +1491,8 @@ function Chip({
   issue: string | undefined;
   label?: string;
   /** The page's own short name for the target, drawn in place of its name where the page has
-   *  one: a statement's number in a row's line of other parents (`NodeEdges`). */
+   *  one: a statement's number in a row's line of other parents (`NodeEdges`). The name is read
+   *  all the same, and the link's accessible name holds both. */
   shortName?: string;
   tabStops: boolean;
 }): ReactNode {
@@ -1528,12 +1535,7 @@ function Chip({
   // The address as one text run, which the projection reads as the reference it is.
   const address = useMemo(() => titleReading(chip.ref), [chip.ref]);
   const { reads, text } = usePlainHeadline(
-    ambiguous ||
-      gone ||
-      word !== undefined ||
-      blockLine ||
-      citation !== undefined ||
-      shortName !== undefined
+    ambiguous || gone || word !== undefined || blockLine || citation !== undefined
       ? undefined
       : address,
     undefined,
@@ -1609,9 +1611,14 @@ function Chip({
         // chip, and Enter on it follows the link (R9, WCAG 2.1.1, `useTreeKeymap.ts`). It is the
         // page's control (dispatch://INFRA-6968's design part 4), 28 px tall with a mouse and 36
         // px by touch with its 44 px hit area, and gives back above and below what it is taller
-        // than its 24 px line, so the line does not grow.
+        // than its 24 px line, so the line does not grow. By touch it is at least 44 px wide, so
+        // the hit area of a short link, a statement's number, is its own box, which the line sets
+        // 8 px from the next. Where the chip names a statement by its number, the link's
+        // accessible name holds the statement's first words too, which its number alone does not
+        // say.
         <Link
-          className={`-my-0.5 inline-flex items-center font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] any-pointer-coarse:-my-1.5 ${pageControlHeight} ${pageControlHitArea} ${pageMutedText}`}
+          aria-label={shortName === undefined || name === "" ? undefined : `${shortName} ${name}`}
+          className={`-my-0.5 inline-flex items-center font-medium whitespace-nowrap underline decoration-page-bullet underline-offset-[3px] any-pointer-coarse:-my-1.5 any-pointer-coarse:min-w-11 any-pointer-coarse:justify-center ${pageControlHeight} ${pageControlHitArea} ${pageMutedText}`}
           data-chip-name=""
           tabIndex={tabStops ? undefined : -1}
           to={href}

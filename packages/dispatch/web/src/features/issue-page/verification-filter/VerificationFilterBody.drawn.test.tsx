@@ -18,6 +18,7 @@ import { api } from "../../../api/client";
 import { issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
 import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "../../../api/types";
 import { shortCommit } from "../../../lib/commits";
+import { pageLinkTarget } from "../../../theme/classes";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { type PublishedReferences, ReferenceNamesProvider } from "../../refs/reference-names";
@@ -2438,6 +2439,21 @@ test("a check under several statements stands whole under the first and as one l
       [`/issues/${ISSUE_KEY}/spec#b-r2`, 0],
       [`/issues/${ISSUE_KEY}/spec#b-r3`, 0],
     ]);
+    // Each number is a link that stands on its own (design part 4's last row): by touch a target
+    // at least 44 px wide and 36 px tall with the control's 44 px hit area, which the line sets
+    // 8 px from the next (`gap-x-2`) and 44 px under the line above (36 px and `gap-y-2`), so no
+    // two squares overlap. happy-dom reads no media query, so the case reads the classes that
+    // give each.
+    for (const token of ["any-pointer-coarse:gap-x-2", "any-pointer-coarse:gap-y-2"]) {
+      expect(serves?.classList.contains(token), `the line of "Also serves" lacks ${token}`).toBe(
+        true
+      );
+    }
+    for (const link of serves?.querySelectorAll("a") ?? []) {
+      for (const token of pageLinkTarget.split(" ")) {
+        expect(link.classList.contains(token), `"${link.textContent}" lacks ${token}`).toBe(true);
+      }
+    }
     expect(
       [
         ...view.container.querySelectorAll(`[data-verification-drawn-under][data-node-id="${id}"]`),

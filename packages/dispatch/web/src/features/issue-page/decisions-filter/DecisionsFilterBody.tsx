@@ -3,6 +3,7 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -11,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useNavigate } from "react-router-dom";
+import { createPath, useLocation, useNavigate } from "react-router-dom";
 
 import type { Artifact, IssueDetails } from "../../../api/types";
 import {
@@ -19,7 +20,7 @@ import {
   pageControlHeight,
   pageControlHitArea,
   pageHairBg,
-  pageInlineLink,
+  pageLinkTarget,
   textMutedOnCanvas,
 } from "../../../theme/classes";
 import {
@@ -28,7 +29,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { placeInView } from "../../doc/readers-place";
 import { useAgentText } from "../../refs/AgentName";
 import { isPlainClick } from "../../refs/picture-lightbox";
 import {
@@ -41,6 +41,7 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
+import { keepingTheView, partPath } from "../issue-address";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import type { OutlineReads } from "../outline-reads";
@@ -59,7 +60,8 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
-import { focusAsOpening, focusIsLoose } from "../tree-focus";
+import { landOnGroup, useGroupLanding } from "../spec-filter/address-landing";
+import { focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
@@ -74,13 +76,8 @@ import {
 import { DecisionsRow } from "./DecisionsRow";
 import { useDecisionsEntries } from "./decisions-entries";
 import { type DecisionsIndexLine, decisionsIndex, type IndexedPart } from "./decisions-index";
-import {
-  conversationPath,
-  DECISIONS_PART_ORDER,
-  type DecisionsEntry,
-  type DecisionsPart,
-  type NamedEntry,
-} from "./decisions-parts";
+import { DECISIONS_PART_ORDER, type DecisionsPart } from "./decisions-part-order";
+import { conversationPath, type DecisionsEntry, type NamedEntry } from "./decisions-parts";
 import { DECISIONS_STATES, decisionsFilter, narrowedParts, partWord } from "./decisions-states";
 import { entryStanding } from "./entry-standing";
 
@@ -170,7 +167,9 @@ const NOTHING = (): void => {};
  */
 export function DecisionsFilterBody({
   artifacts,
+  addressActs,
   emptyLine,
+  group,
   holdsEscape,
   isClosed,
   issue,
@@ -183,12 +182,20 @@ export function DecisionsFilterBody({
   root,
   view,
 }: {
+  /** The reader's acts since the address was followed, which the stage watches and the group's
+   *  landing reads (`useGroupLanding`): a reader who acted keeps the page as they left it. None
+   *  where the body is drawn without the stage, which lands as where the reader made no act. */
+  addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
   artifacts: ReadonlyMap<string, Artifact>;
   /** What the page says where the issue holds no ask and no decision the filter draws, once
    *  the reads that say which asks and decisions there are hold their answers. */
   emptyLine: string;
+  /** The part the address names by its fixed fragment (`IssueAddress.group`), given once every
+   *  read the tree is built from has settled: the body lands on it, its top at the view row's
+   *  foot, once per following of the address. Undefined for an address that names none. */
+  group?: string;
   /** Whether the page takes Escape from a row before the list is left: a filter by words to
    *  clear or a view to turn off comes first in the key table's order
    *  (`slots/view-decisions.tsx`). */
@@ -431,6 +438,10 @@ export function DecisionsFilterBody({
     }
     return parted;
   }, [parts]);
+  // The address's part, which the body lands on (`useGroupLanding`): a cold load of
+  // `#part-<part>`, a copy of it in a new tab, and Back and Forward to an entry a press wrote.
+  const drawnEntries = useMemo(() => [...partOf.keys()].join(" "), [partOf]);
+  useGroupLanding({ acts: addressActs, drawn: drawnEntries, id: group, tree: body });
   // Takes the reader to one entry: the foot is unfolded where the entry is one of its own, and
   // the row takes the focus once this render has drawn it.
   const goTo = useCallback(
@@ -832,23 +843,25 @@ export function DecisionsFilterBody({
     ));
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
-  const partId = (part: IndexedPart): string => `${headings}-part-${part}`;
-  // Takes the reader to one part from its link in the header: brings the part's group to the top
-  // of the column, its top at the view row's foot (`scroll-padding-top` clears what stays), so
-  // the heading line names the part and the pane's mark is on its line (`heading-line.tsx`'s
+  // Takes the reader to one part from its link in the header: writes the part's fixed address,
+  // `#part-<part>`, as one entry of the reader's history (`partPath`; a press at that address
+  // replaces it, as a link to the address the reader is at does), and brings the part's group to
+  // the top of the column, its top at the view row's foot (`scroll-padding-top` clears what stays),
+  // so the heading line names the part and the pane's mark is on its line (`heading-line.tsx`'s
   // `headingAt`: the group whose first line stands at or above the row's foot). The part's first
-  // row takes the focus as the view's opening focus does (`focusAsOpening`), which it does not
-  // place itself on screen for: placed by the page's one rule (`bringOnScreen`, which clears the
-  // heading line too), the row stood whole under the line and the part 30 px under the view row,
-  // so the line still named the part before it. Until the reader's next act the row stays where
-  // the landing left it; the foot's control, where the foot is folded, scrolls nothing.
+  // row takes the focus as the view's opening focus does (`landOnGroup`), which it does not place
+  // itself on screen for: placed by the page's one rule (`bringOnScreen`, which clears the heading
+  // line too), the row stood whole under the line and the part 30 px under the view row, so the
+  // line still named the part before it. Until the reader's next act the row stays where the
+  // landing left it; the foot's control, where the foot is folded, scrolls nothing.
+  const here = useLocation();
   const jumpToPart = (part: IndexedPart): void => {
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
-    placeInView(group, { block: "start" });
-    const row = group.querySelector<HTMLElement>("[data-node-row]");
-    if (row !== null) focusAsOpening(row);
-    else if (part === "agents") footControl.current?.focus({ preventScroll: true });
+    const to = keepingTheView(partPath(issue.key, part), here.search);
+    navigate(to, { replace: to === createPath(here) });
+    if (!landOnGroup(group) && part === "agents")
+      footControl.current?.focus({ preventScroll: true });
   };
   // The lines the body says over the list: each read that says which entries there are and
   // stands refused, the decisions before the questions, then the names' line (`namesLine`), as
@@ -907,8 +920,8 @@ export function DecisionsFilterBody({
       {/* The view's header (design part 5.6): each drawn part with its count as a link to it,
           and what the list shows while a part of the view row's Filter menu is on. */}
       <DecisionsHeader
+        hrefOf={(part) => partPath(issue.key, part)}
         onJump={jumpToPart}
-        partId={partId}
         parts={headerParts}
         shown={filterWords}
       />
@@ -947,7 +960,6 @@ export function DecisionsFilterBody({
               className="mt-8 flex min-w-0 flex-col"
               data-decisions-part={part}
               data-group={part}
-              id={partId(part)}
               key={part}
               role="group"
             >
@@ -980,7 +992,6 @@ export function DecisionsFilterBody({
           className="mt-8 flex min-w-0 flex-col"
           data-decisions-part="agents"
           data-group="agents"
-          id={partId("agents")}
         >
           {/* The foot (the prototype's `.minor-t`): one control that says how many decisions
               it holds and whether they are drawn, and unfolds them, at the page's control height
@@ -1081,13 +1092,15 @@ function partHeaderWords(part: IndexedPart, count: number): string {
  * Filter menu is on. Holds no filter control; a part the view does not draw is not counted.
  */
 function DecisionsHeader({
+  hrefOf,
   onJump,
-  partId,
   parts,
   shown,
 }: {
+  /** The fixed address of a part (`partPath`), which a link with a key that opens it elsewhere
+   *  follows, and a copy of the link names. */
+  hrefOf: (part: IndexedPart) => string;
   onJump: (part: IndexedPart) => void;
-  partId: (part: IndexedPart) => string;
   parts: readonly DecisionsIndexLine[];
   shown: FilterShown | undefined;
 }): ReactNode {
@@ -1098,7 +1111,9 @@ function DecisionsHeader({
       data-view-header=""
     >
       {parts.length === 0 ? null : (
-        <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+        // Each count is a link that stands on its own: by touch a target of 44 px that no other
+        // overlaps, 8 px from the next and one line 44 px under the line above (design part 4).
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 any-pointer-coarse:gap-x-2 any-pointer-coarse:gap-y-2">
           {parts.map(({ count, part }, at) => (
             <Fragment key={part}>
               {at === 0 ? null : (
@@ -1107,9 +1122,9 @@ function DecisionsHeader({
                 </span>
               )}
               <a
-                className={`${pageInlineLink} hover:decoration-page-ink hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
+                className={`underline decoration-page-hair underline-offset-[3px] ${pageLinkTarget} hover:decoration-page-ink hover:text-page-ink ${pageMutedText} ${focusVisibleRing}`}
                 data-decisions-header-part={part}
-                href={`#${partId(part)}`}
+                href={hrefOf(part)}
                 onClick={(event) => {
                   if (!isPlainClick(event.nativeEvent)) return;
                   event.preventDefault();

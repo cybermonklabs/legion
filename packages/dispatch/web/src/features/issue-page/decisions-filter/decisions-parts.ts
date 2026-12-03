@@ -74,19 +74,6 @@ import { type DecisionState, isReader } from "../page-words";
  *   row draws as the one word it has.
  */
 
-/** The parts, in the order the filter draws them (R2). */
-export const DECISIONS_PART_ORDER = [
-  "named",
-  "open_questions",
-  "review",
-  "yours",
-  "others",
-  "agents",
-] as const;
-
-/** One part of the filter, by its own token, which is its `data-decisions-part`. */
-export type DecisionsPart = (typeof DECISIONS_PART_ORDER)[number];
-
 /** One statement a decision's `shaped` tie names, as the decision's row draws it. */
 export interface ShapedStatement {
   /** The statement's node id. */

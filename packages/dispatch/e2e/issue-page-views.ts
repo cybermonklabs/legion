@@ -138,7 +138,8 @@ export async function withViews(
 
 /** Opens `view` of issue `key` (the seed's parent where none is named) and waits until the
  *  page's reads have gone quiet, so what the row reads next is the whole seed drawn. `search` is
- *  the address's query, `?state=unreadable` or `?comment=<id>`. */
+ *  what follows the view's path: the address's query, `?state=unreadable` or `?comment=<id>`, or
+ *  a group's fragment, `#part-yours`. */
 export async function openView(
   page: Page,
   seed: ViewsSeed,
@@ -389,22 +390,48 @@ const LIST_LINES =
  *  alone, as Conversation's Filter menu does with no state to offer, still stands. */
 const TEXT_BOXES = 'input[type="search"], input[type="text"], textarea';
 
-/** Part 4's first row, found by role: a button, a chip, a toggle and a menu's control, and the
- *  Outline control, Hide, Close and a section's heading, which are buttons. */
+/** The links that stand on their own in a line of links (part 4's last row, the architect's
+ *  correction, dispatch://INFRA-6968/comment/84a3a316-c313-404d-8243-8320fdf38494), each a target
+ *  of R2k by touch: a 44 px hit area that no other target overlaps. By the group each belongs to,
+ *  which A1 names where one is missing from a state it must stand in:
+ *  - `chip`: a chip of a row's trail, which holds a row's other parents ("Also under"), the
+ *    chips naming what it needs or serves, and a step's line under Plan's Steps;
+ *  - `parent`: the statement a step's line under Plan's Steps names;
+ *  - `count`: each count of Decisions' header ("1 open question · 52 yours");
+ *  - `serves`: each statement an opened chart row serves;
+ *  - `also-serves`: each statement number of a check's "Also serves".
+ *  Each is a link in a line of links and none is in a sentence. */
+export const STANDALONE_LINKS = {
+  "also-serves": "[data-check-also-serves] a",
+  chip: "[data-node-chip] a",
+  count: "[data-view-header] a[data-decisions-header-part]",
+  parent: "[data-node-trail-line] [data-node-parent-line] a",
+  serves: "[data-plan-opened] [data-plan-serve] a",
+} as const;
+
+/** One group of `STANDALONE_LINKS`. */
+export type StandaloneLink = keyof typeof STANDALONE_LINKS;
+
+/** Part 4's first row, found by role: a button, a toggle and a menu's control, and the Outline
+ *  control, Hide, Close and a section's heading, which are buttons; and the links that stand on
+ *  their own (`STANDALONE_LINKS`), which part 4 gives a hit area as it gives a control. A chip
+ *  that is no link, an address as its author wrote it, is no control. */
 const FIRST_ROW_CONTROLS =
   'button, [role="button"], [role="switch"], [role="checkbox"], [role="combobox"], ' +
-  '[role="tab"], [data-node-chip]';
+  `[role="tab"], ${Object.values(STANDALONE_LINKS).join(", ")}`;
 
 /** What is no part of the views: the header, which INFRA-6758 draws, and Details. */
 const OUTSIDE_THE_VIEWS =
   '[data-issue-header], [data-testid="desktop-margin-shell"], [data-details]';
 
-/** A line of links inside a sentence, which part 4's last row leaves as today: a row's other
- *  parents, "Also under 7, 8, 9, 21", one line of links that wraps (part 5.1). WCAG 2.2's 2.5.5
- *  and 2.5.8 do not count a link inside a sentence, and two-character links a comma apart cannot
- *  each hold a 44 px square, so its links are no control of part 4's first row. A chip in a row's
- *  trail outside that line ("Statement 13 of the views…") is still one. */
-const IN_A_SENTENCE = "[data-other-parents]";
+/** What holds a link inside a sentence, which part 4's last row leaves as today: the words of a
+ *  node's own text (`.dispatch-markdown`, which a row's words, an answer and a decision's line
+ *  draw their markdown in), an answer's own text, and the "whole answer ›" and "whole decision ›"
+ *  link of a decision's line. WCAG 2.2's 2.5.5 and 2.5.8 do not count a link inside a sentence,
+ *  and the architect's correction keeps R2k's 44 px for every other link, which stands on its own
+ *  in a line of links (`STANDALONE_LINKS`): a row's other parents are one, "Also under 7, 8, 9,
+ *  21", and no longer a sentence. A chip in a row's trail is outside the words' markdown. */
+const IN_A_SENTENCE = ".dispatch-markdown, [data-answer-text], [data-spec-whole]";
 
 /** One control of part 4's first row, as A1 and A2 read it. */
 export interface ControlTarget {
@@ -412,6 +439,9 @@ export interface ControlTarget {
   readonly control: string;
   /** Its drawn box's height, by `getBoundingClientRect`. */
   readonly height: number;
+  /** The group of `STANDALONE_LINKS` it belongs to where it is a link that stands on its own;
+   *  undefined for a control of part 4's first row by role. */
+  readonly link: StandaloneLink | undefined;
   /** Each corner of the 44 px square centred on it, 1 px inside, at which `elementFromPoint`
    *  answered neither the control nor a node inside it. */
   readonly missed: readonly string[];
@@ -429,16 +459,22 @@ export interface ControlTarget {
  * stood over a control that the scroll brought to the page's top (In short above Verification's
  * first group, the page scrolled down to a check's facts). A line of a list, and a control inside
  * one, is read by `listLines` instead, and a link inside a sentence is read by neither
- * (`IN_A_SENTENCE`).
+ * (`IN_A_SENTENCE`). A link that stands on its own in a line of links is read as a control is,
+ * by the corners of its 44 px square (`STANDALONE_LINKS`).
  */
 export function controlTargets(
   page: Page,
   regions: readonly string[] = CONTROL_REGIONS
 ): Promise<ControlTarget[]> {
   return page.evaluate(
-    async ({ controls, lists, outside, regions, sentence }) => {
+    async ({ controls, groups, lists, outside, regions, sentence }) => {
       const seen = new Set<Element>();
-      const found: { control: string; height: number; missed: string[] }[] = [];
+      const found: {
+        control: string;
+        height: number;
+        link: StandaloneLink | undefined;
+        missed: string[];
+      }[] = [];
       const words = (element: Element) =>
         (element.getAttribute("aria-label") ?? element.textContent ?? "")
           .replace(/\s+/g, " ")
@@ -449,9 +485,13 @@ export function controlTargets(
           for (const control of scope.querySelectorAll<HTMLElement>(controls)) {
             if (seen.has(control)) continue;
             seen.add(control);
+            // A link that stands on its own is a target in its own right wherever it stands: in
+            // a chart row opened in place, which is a line of a list, the statements it serves
+            // are links of their own (part 4's last row), and not the line's second target.
+            const alone = groups.some(([, selector]) => control.matches(selector));
             if (
               control.closest(outside) !== null ||
-              control.closest(lists) !== null ||
+              (!alone && control.closest(lists) !== null) ||
               control.closest(sentence) !== null
             ) {
               continue;
@@ -486,6 +526,9 @@ export function controlTargets(
             found.push({
               control: `${role} "${words(control)}" in ${region}`,
               height: Math.round(box.height * 10) / 10,
+              link: groups.find(([, selector]) => control.matches(selector))?.[0] as
+                | StandaloneLink
+                | undefined,
               missed,
             });
           }
@@ -495,6 +538,7 @@ export function controlTargets(
     },
     {
       controls: FIRST_ROW_CONTROLS,
+      groups: Object.entries(STANDALONE_LINKS),
       lists: LIST_LINES,
       outside: OUTSIDE_THE_VIEWS,
       regions: [...regions],
@@ -1330,6 +1374,92 @@ export function otherParentsLines(row: Locator): Promise<{ links: number; lines:
       }
       return { links: parents.length, lines: tops.length };
     }, CONTROL_LABELS.also_under)
+  );
+}
+
+/** One link of a row's line of other parents as A22 reads it. */
+export interface OtherParentLink {
+  /** The link's accessible name: its `aria-label`, else its words. */
+  readonly name: string;
+  /** What it draws. */
+  readonly words: string;
+}
+
+/**
+ * A row's line of other parents, "Also under 7, 8, 9, 21" (`[data-other-parents]`), as A22 reads
+ * it by touch (part 4's last row, part 5.1): each link by what it draws and what it is named, and
+ * which of the links' 44 px squares overlap one another. A link's square is its box grown to at
+ * least 44 px each way about its middle, as its hit area is (`pageControlHitArea`, and the
+ * link's 44 px minimum width), so two links closer than that overlap. Null where the page draws
+ * no such line; read with no wait on the row, so a row the page does not draw answers at once.
+ */
+export function otherParentLinks(
+  row: Locator
+): Promise<{ links: readonly OtherParentLink[]; overlaps: readonly string[] } | null> {
+  return settledValue("a row's other parents' squares", () =>
+    row.evaluateAll((elements) => {
+      const element = elements.find((one) => one.checkVisibility());
+      const line = element?.querySelector<HTMLElement>("[data-other-parents]") ?? null;
+      if (line === null) return null;
+      const links = [...line.querySelectorAll<HTMLElement>("a")];
+      const squares = links.map((link) => {
+        const box = link.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        const across = Math.max(box.width, 44) / 2;
+        const down = Math.max(box.height, 44) / 2;
+        return { bottom: y + down, left: x - across, right: x + across, top: y - down };
+      });
+      const words = (link: HTMLElement) => (link.textContent ?? "").replace(/\s+/g, " ").trim();
+      const overlaps: string[] = [];
+      for (let first = 0; first < links.length; first += 1) {
+        for (let second = first + 1; second < links.length; second += 1) {
+          const a = squares[first];
+          const b = squares[second];
+          if (a === undefined || b === undefined) continue;
+          // Squares that meet along an edge overlap by nothing; 0.5 px is the layout's rounding.
+          if (
+            Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 &&
+            Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5
+          ) {
+            overlaps.push(
+              `"${words(links[first] as HTMLElement)}" and "${words(links[second] as HTMLElement)}"`
+            );
+          }
+        }
+      }
+      return {
+        links: links.map((link) => ({
+          name: link.getAttribute("aria-label") ?? words(link),
+          words: words(link),
+        })),
+        overlaps,
+      };
+    })
+  );
+}
+
+/**
+ * How many section heading lines of the pane or the sheet `scope` a reader sees whole now: each
+ * `[data-section-line]` (In short, the view's index, Contents) whose box lies inside the window
+ * and whose middle `elementFromPoint` answers inside it, so the head, a heading line stuck over
+ * it or the edge of a scroller cuts none. Row A3's bound is one entry less for each of them past
+ * the first (part 3.2): the pane or the sheet keeps the name of each section in view.
+ */
+export function headingsInView(scope: Locator): Promise<number> {
+  return settledValue("the section headings the pane or the sheet shows", () =>
+    scope.evaluate(
+      (root) =>
+        [...root.querySelectorAll<HTMLElement>("[data-section-line]")].filter((line) => {
+          const box = line.getBoundingClientRect();
+          if (box.height === 0 || box.top < 0 || box.bottom > window.innerHeight) return false;
+          const hit = document.elementFromPoint(
+            box.left + Math.min(box.width / 2, 24),
+            box.top + box.height / 2
+          );
+          return hit !== null && line.contains(hit);
+        }).length
+    )
   );
 }
 

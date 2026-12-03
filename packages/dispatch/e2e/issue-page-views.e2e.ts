@@ -7,9 +7,9 @@
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
  * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
  * with a mouse as each row names - F1 to F6 of check `c-focus` (plan Task 11's state table,
- * spec R4), where the focus goes when what holds it leaves, and B1 and B2 of check
+ * spec R4), where the focus goes when what holds it leaves, and B1 to B5 of check
  * `c-contents-back` (plan v22, fault (d)), where the browser's Back goes after a press of a
- * Contents entry. Each row fails at this part's base on `main` on its own rule, but A10, A15,
+ * Contents entry (B1, B2) and of a line of a view's index (B3 to B5). Each row fails at this part's base on `main` on its own rule, but A10, A15,
  * A20, A16, F2, F4 and F6, which guard what the base already does; A17 is one row for each line
  * of the design's part 3.3, and A28 is one row for each line of part 5's table of the view row's
  * counts.
@@ -92,8 +92,15 @@
  *   `[data-plan-track]` on its track cell, at most 16 characters ("No estimate", "after 12",
  *   an issue's key); no dashed box (part 5.5).
  * - `[data-other-parents]`: the one line of links of a row's other parents, "Also under …",
- *   which wraps (part 5.1); A1 and A2 read its links as links inside a sentence, which part 4's
- *   last row leaves as they are.
+ *   which wraps (part 5.1); a statement is named by its number alone, its first words in the
+ *   link's accessible name, and a parent with no number by its chip name. Each link stands on its
+ *   own, so by touch A1 reads it as a target of part 4's last row, as it reads the links of
+ *   `STANDALONE_LINKS` (`e2e/issue-page-views.ts`): the chips of a row's trail, Decisions' header
+ *   counts, a check's "Also serves", the statements an opened chart row serves and the statement
+ *   a step's line under Plan's Steps names. A link inside the words of a node, an answer or a
+ *   decision's line is left as it is (`IN_A_SENTENCE`). A22 reads the squares of the seven other
+ *   parents of one step (no two overlap, at most two lines at 390 px) and of the one other parent
+ *   of a decision that cites two questions, which has no number (`WEIGHED_DECISION`).
  * - Conversation: every level drawn at every width, a child's words at least 16 px right of its
  *   parent's (24 px in a column of 480 px or more), and `button` "Fold" or "Unfold"
  *   (`CONTROL_LABELS.fold`, `unfold`) on every row that holds rows (part 5.1).
@@ -108,7 +115,12 @@
  *   (`issue-address.ts`'s `issueAddress`; for a thread, the item its own id names, as
  *   `?comment=<id>` does), so the browser's Back comes back to the issue's Conversation at the
  *   address and the focused row of before the press, and Forward to the entry's. The base's
- *   press focuses the node and writes no entry, so its Back leaves the issue.
+ *   press focuses the node and writes no entry, so its Back leaves the issue. A press of a line
+ *   of a view's index writes one too (B3 to B5 by touch from the Outline sheet at 390×844): the
+ *   address of the line's group - a statement's `#b-` block on the Spec view's own address (B3),
+ *   a part of Decisions' fixed `#part-<part>` (B4), Verification's `#no-statement` (B5) - so Back
+ *   keeps the reader on the view at the place of before the press, and Forward brings the group
+ *   to the column's top by an address that names it, which a cold load of it lands on too (A17).
  *
  * What these rows read that the base draws, which the build keeps: `[data-issue-page]`,
  * `[data-filter-row]`, `[data-node-row]` with `data-node-id`, `data-node-type`, `aria-level` and
@@ -153,6 +165,7 @@ import {
   SPEC_WORDS,
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { parseIssuePath } from "../web/src/features/refs/page-routes";
 import {
   createComment,
@@ -198,6 +211,7 @@ import {
   group,
   headingLine,
   headingReading,
+  headingsInView,
   hideControl,
   holdReads,
   INVENTORY_STATES,
@@ -214,6 +228,7 @@ import {
   NO_STATEMENT_GROUP,
   notCarried,
   openView,
+  otherParentLinks,
   otherParentsLines,
   outlineControl,
   PART_SIX_PRESSES,
@@ -230,6 +245,7 @@ import {
   rowsWithoutFold,
   SECTIONS,
   STATE_WORDS,
+  type StandaloneLink,
   type StatedLineReading,
   type StateInventory,
   scrollDocumentTo,
@@ -322,6 +338,8 @@ interface ControlsRead {
   readonly controls: {
     readonly control: string;
     readonly height: number;
+    /** The group of links that stand on their own it belongs to, if it is one. */
+    readonly link: StandaloneLink | undefined;
     readonly missed: readonly string[];
     readonly state: string;
   }[];
@@ -337,6 +355,18 @@ const LAYERS = {
   sheet: '[data-testid="issue-outline-sheet"]',
 } as const;
 
+/** The state A1 and A2 read the box at the foot of Conversation in, with the caret in it, and the
+ *  words of its two controls of part 4's first row: Send, and the Question chip (a kind's chip,
+ *  with Comment beside it). Each is drawn 28 px tall with a mouse and 36 px by touch, with a 44 px
+ *  hit area by touch (part 4; the architect's answer, point 3). */
+const COMPOSER_STATE = "Conversation's box with the caret in it";
+const COMPOSER_CONTROLS = [CONTROL_LABELS.send, CONTROL_LABELS.composer_question] as const;
+
+/** Whether `control`, as `controlTargets` names it, is one of the box's two. */
+function isComposerControl(control: string): boolean {
+  return COMPOSER_CONTROLS.some((word) => control.includes(`"${word}`));
+}
+
 /** Reads every control and list line of A1's states at `size`: Conversation with the pane or the
  *  Outline sheet open, Spec, Verification with a check's facts open, Plan's chart and Steps,
  *  Decisions, and the view menu and the Filter menu each of them opens. In a state with a layer
@@ -349,9 +379,11 @@ async function readEveryControl(
   size: ViewSize
 ): Promise<ControlsRead> {
   const read: ControlsRead = { controls: [], lines: [], missing: [] };
-  const take = async (state: string, layer?: string) => {
+  const take = async (state: string, layer?: string, withLines = true) => {
     const controls = await controlTargets(page, layer === undefined ? undefined : [layer]);
-    const lines = await listLines(page, layer);
+    // A chart row opened in place is one line of a list that is taller than the list's line: the
+    // state that opens one reads its controls alone, and the state before it its lines.
+    const lines = withLines ? await listLines(page, layer) : [];
     // A menu holds lines of its list (part 4's fourth row) and no control of the first; the
     // Filter menu holds its words box (part 4's third row) too, and Conversation's, which has no
     // state to offer (part 5), holds that box alone, so a text box counts as what stands there.
@@ -391,10 +423,42 @@ async function readEveryControl(
     await page.keyboard.press("Escape");
     await expect(filterMenu(page)).toHaveCount(0);
   };
+  /** Notes in `read.missing` each of `wanted` that no control read in `state` is, so that a read
+   *  which finds nothing of what part 4 names does not pass for one that found it fine. */
+  const requireRead = (
+    state: string,
+    what: string,
+    found: (one: ControlsRead["controls"][number]) => boolean
+  ) => {
+    if (!read.controls.some((one) => one.state === state && found(one))) {
+      read.missing.push(`${sizeName(size)}, ${state}: A1 and A2 read no ${what}`);
+    }
+  };
   await openView(page, seed, "conversation");
   if (size.width >= 1024)
     await expect(contentsPane(page), `the pane does not stand at ${sizeName(size)}`).toBeVisible();
   await take("Conversation");
+  // The box at the foot of Conversation: its Send and its Question chip are controls of part 4's
+  // first row. By touch below 761 px a kind's chip stands only once the box holds the caret
+  // (`pageComposer.chip`), so the caret is put in it for the read, and the page's control height
+  // and hit area are read on both.
+  await page.locator("[data-issue-composer] textarea").first().focus();
+  await take(COMPOSER_STATE);
+  for (const word of COMPOSER_CONTROLS) {
+    requireRead(
+      COMPOSER_STATE,
+      `control named "${word}", a control of the box at the foot of Conversation`,
+      (one) => one.control.includes(`"${word}`)
+    );
+  }
+  await page.locator("[data-issue-composer] textarea").first().blur();
+  // Each group of links that stands on its own, in a state that draws one (part 4's last row): a
+  // row's other parents and the chips of a row's trail in Conversation.
+  requireRead(
+    "Conversation",
+    "link of a chip in a row's trail, or of a row's other parents",
+    (one) => one.link === "chip"
+  );
   if (size.width < 1024) {
     await outlineControl(page).click();
     await expect(
@@ -410,20 +474,44 @@ async function readEveryControl(
   await take("Spec");
   await menus("spec");
   await openView(page, seed, "verification");
+  requireRead("Spec", "link", () => true);
   const words = rowOf(page, seed.command).locator("[data-verification-check-words]").first();
   await expect(words, "the long command's check draws no words to press").toHaveCount(1);
   await settleAfter(page, () => words.click());
   await take("Verification with a check's facts open");
+  requireRead(
+    "Verification with a check's facts open",
+    'link of a check\'s "Also serves"',
+    (one) => one.link === "also-serves"
+  );
   await menus("verification");
   await openView(page, seed, "plan");
   await take("Plan's chart");
+  // A press on a chart row opens it in place, with the statements it serves as links.
+  const opened = page.locator(
+    `[data-issue-page] [data-plan-chart] [data-node-row][data-node-id="${seed.needing}"]`
+  );
+  await expect(opened, "Plan's chart draws no row of the step that needs another").toHaveCount(1);
+  await settleAfter(page, () => opened.click());
+  await take("Plan's chart with a step opened", undefined, false);
+  requireRead(
+    "Plan's chart with a step opened",
+    "link of a statement the opened chart row serves",
+    (one) => one.link === "serves"
+  );
   await settleAfter(page, () =>
     issuePage(page).getByRole("button", { exact: true, name: PLAN_WORDS.steps }).click()
   );
   await take("Plan's Steps");
+  requireRead(
+    "Plan's Steps",
+    "link of the statement a step's line names",
+    (one) => one.link === "parent"
+  );
   await menus("plan");
   await openView(page, seed, "decisions");
   await take("Decisions");
+  requireRead("Decisions", "count of Decisions' header", (one) => one.link === "count");
   await menus("decisions");
   return read;
 }
@@ -481,6 +569,12 @@ test("A1 by touch, every control of part 4's first row is at most 36 px tall and
       for (const one of read.controls) {
         if (one.height > 36)
           failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
+        // The box's Send and Question chip are drawn at the page's control height, 36 px by
+        // touch, and not under it: the preview read them 24 px tall with a mouse at 1440.
+        if (one.state === COMPOSER_STATE && isComposerControl(one.control) && one.height < 35.5)
+          failures.push(
+            `${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall, not the page's 36 px by touch`
+          );
         if (one.missed.length > 0) {
           failures.push(
             `${sizeName(size)}, ${one.state}: ${one.control} has no hit area at its ${one.missed.join(", ")}`
@@ -566,6 +660,12 @@ test("A2 with a mouse, every control is at most 28 px tall and a list line at mo
       for (const one of read.controls) {
         if (one.height > 28)
           failures.push(`${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall`);
+        // The box's Send and Question chip are drawn at the page's control height, 28 px with a
+        // mouse, and not under it: the preview read them 24 px tall at 1440.
+        if (one.state === COMPOSER_STATE && isComposerControl(one.control) && one.height < 27.5)
+          failures.push(
+            `${sizeName(size)}, ${one.state}: ${one.control} is ${one.height} px tall, not the page's 28 px with a mouse`
+          );
       }
       for (const line of read.lines) {
         if (line.height > 32)
@@ -599,13 +699,28 @@ async function outlineScope(page: Page, size: ViewSize): Promise<{ head: string;
   return { head: CONTROL_LABELS.close, scope: outlineSheet(page) };
 }
 
-/** A3's sizes, each with the entries its pane or sheet shows at least. */
+/** A3's sizes, each with the entries its pane or sheet shows at least under one section heading
+ *  (A3's number for the size). */
 const A3_SIZES: readonly (readonly [ViewSize, number])[] = [
   [PHONE, 15],
   [{ height: 1024, touch: true, width: 768 }, 20],
   [{ height: 768, touch: true, width: 1024 }, 11],
   [DESKTOP, 20],
 ];
+
+/**
+ * The entries the pane or the sheet shows at least where `headings` section heading lines stand
+ * in view: A3's number for the size less one for each heading past the first (part 3.2, the
+ * architect's answer, dispatch://INFRA-6968/comment/e623c34c-4397-45e9-b182-6f82cd129200, point
+ * 1). Under a view whose index is short, the index's heading and Contents' both stand in view,
+ * and the reader keeps the name of each section, so the pane holds one line fewer: 10 on
+ * Decisions at 1024×768 by touch, 19 on INFRA-481's Verification and Decisions at 1440×900.
+ * The bound is read for every view and every size from the headings the pane or the sheet draws
+ * in view, so a pane that holds one line fewer than it gives fails the row.
+ */
+function entriesBound(least: number, headings: number): number {
+  return least - Math.max(0, headings - 1);
+}
 
 // SLOW(>=2s): the views seed, then at four sizes three loads of the page, the sheet opened or
 // the pane read, and every entry and scroller of it read.
@@ -629,10 +744,15 @@ test("A3 the pane or the sheet is one scroller and shows its entries whole, the 
           `at ${where}, with the current entry ${place}, an element inside the pane or the sheet scrolls on its own: ${JSON.stringify(scrollers)}`
         ).toEqual([]);
         const shown = await shownEntries(scope);
+        const headings = await headingsInView(scope);
+        expect(
+          headings,
+          `at ${where}, opened from Conversation with the current entry ${place}, no section heading stands in view`
+        ).toBeGreaterThan(0);
         expect(
           shown.shown.length,
-          `at ${where}, opened from Conversation with the current entry ${place}, it shows ${shown.shown.length} entries whole`
-        ).toBeGreaterThanOrEqual(least);
+          `at ${where}, opened from Conversation with the current entry ${place}, it shows ${shown.shown.length} entries whole under ${headings} section headings`
+        ).toBeGreaterThanOrEqual(entriesBound(least, headings));
         expect(
           shown.current,
           `at ${where}, the current entry is not the thread the address names (${place})`
@@ -656,27 +776,47 @@ test("A3 the pane or the sheet is one scroller and shows its entries whole, the 
       }
       if (size.width === 1024) await expectEntryCuts(page, seed);
       // The architect's ruling 1: under a view with an index, the reader's place is the index
-      // line of the group at the column's top, and a cold load of Spec puts its first statement
+      // line of the group at the column's top, and a cold load of a view puts its first group
       // there, so the pane or the sheet opens at the index's first line, which carries the
-      // current mark, the sheet with the focus on it.
-      await openView(page, seed, "spec");
-      const { scope: specScope } = await outlineScope(page, size);
-      const first = seed.statements[0] ?? "";
-      const shown = await shownEntries(specScope);
-      expect(
-        shown.shown.length,
-        `at ${where}, opened from Spec, the index's and Contents' entries show ${shown.shown.length} whole`
-      ).toBeGreaterThanOrEqual(least);
-      expect(
-        shown.current,
-        `at ${where}, opened from a cold load of Spec, the current mark is not on the index's first line alone`
-      ).toBe(first);
-      expect(shown.shown, `at ${where}, the index's first line is not in view`).toContain(first);
-      if (size.width < 1024) {
-        await expect(
-          indexEntry(specScope, first),
-          `at ${where}, the sheet opened from Spec does not hold the focus on the index's first line`
-        ).toBeFocused();
+      // current mark, the sheet with the focus on it. The architect's answer, point 1: A3 reads
+      // every view that has an index, Spec, Verification and Decisions, and its bound is A3's
+      // number less one for each section heading past the first in view.
+      for (const view of ["spec", "verification", "decisions"] as const) {
+        await openView(page, seed, view);
+        const { scope: indexed } = await outlineScope(page, size);
+        const first = (await entryLines(indexed))[0]?.id ?? "";
+        expect(
+          first,
+          `at ${where}, opened from ${view}, the pane or the sheet draws no entry`
+        ).not.toBe("");
+        if (view === "spec") {
+          expect(first, `at ${where}, Spec's index does not open on its first statement`).toBe(
+            seed.statements[0] ?? ""
+          );
+        }
+        const shown = await shownEntries(indexed);
+        const headings = await headingsInView(indexed);
+        expect(
+          headings,
+          `at ${where}, opened from ${view}, no section heading stands in view`
+        ).toBeGreaterThan(0);
+        expect(
+          shown.shown.length,
+          `at ${where}, opened from ${view}, the index's and Contents' entries show ${shown.shown.length} whole under ${headings} section headings`
+        ).toBeGreaterThanOrEqual(entriesBound(least, headings));
+        expect(
+          shown.current,
+          `at ${where}, opened from a cold load of ${view}, the current mark is not on the index's first line alone`
+        ).toBe(first);
+        expect(shown.shown, `at ${where}, ${view}'s index's first line is not in view`).toContain(
+          first
+        );
+        if (size.width < 1024) {
+          await expect(
+            indexEntry(indexed, first),
+            `at ${where}, the sheet opened from ${view} does not hold the focus on the index's first line`
+          ).toBeFocused();
+        }
       }
     });
   }
@@ -1141,13 +1281,61 @@ function headingPlaces(
 }
 
 /**
- * A9's press on each part's link in Decisions' header (part 5.6): the part's heading stands at the
- * view row's foot, within 1 px, so that the heading line under the row names it and,
- * where the pane stands, the current mark is on its index line. Pressed from the page's top, as a
- * reader reads the header, by the screen's point, with a tap by touch. The part may stand lower
+ * What a press that brings a Decisions part to the top leaves (part 5.6, row A9): the part's
+ * heading stands at the view row's foot, within 1 px, so that the heading line under the row names
+ * it and, where the pane stands, the current mark is on its index line. The part may stand lower
  * only where the page ends before it can scroll that far. A part brought to the top and then
  * placed whole under the heading line stood 30 px under the row by touch and 18 px with a mouse,
- * and the line named the part before it.
+ * and the line named the part before it. `pressed` says what was pressed, for the failure.
+ */
+async function expectPartAtTheTop(
+  page: Page,
+  size: ViewSize,
+  part: string,
+  where: string,
+  pressed: string
+): Promise<void> {
+  const stood = await settledValue(`where ${part} stands after ${pressed} was pressed`, () =>
+    page.evaluate((id) => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const top =
+        document
+          .querySelector(
+            `[data-issue-page] [data-group="${CSS.escape(id)}"] [data-decisions-heading]`
+          )
+          ?.getBoundingClientRect().top ?? null;
+      return {
+        atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+        edge,
+        top,
+      };
+    }, part)
+  );
+  expect(stood.top, `Decisions draws no heading for the part ${part} at ${where}`).not.toBeNull();
+  if (stood.atEnd && (stood.top ?? 0) > stood.edge + 1) return;
+  expect(
+    Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+    `the press on ${pressed} left the part's heading off the view row's foot at ${where}: ${JSON.stringify(stood)}`
+  ).toBeLessThanOrEqual(1);
+  const heading = await headingReading(page, "decisions");
+  expect(
+    heading.stuck.map((line) => line.id),
+    `the heading line does not name ${part} after the press on ${pressed} at ${where}`
+  ).toEqual([part]);
+  if (size.width >= 1024) {
+    const shown = await shownEntries(contentsPane(page));
+    expect(
+      shown.current,
+      `the current mark is not on ${part}'s index line after the press on ${pressed} at ${where}`
+    ).toBe(part);
+  }
+}
+
+/**
+ * A9's press on each part's link in Decisions' header (part 5.6): `expectPartAtTheTop`. Pressed
+ * from the page's top, as a reader reads the header, by the screen's point, with a tap by touch.
  */
 async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string): Promise<void> {
   const parts = await settledValue("Decisions' header links", () =>
@@ -1172,42 +1360,47 @@ async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string
     await settleAfter(page, () =>
       size.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y)
     );
-    const stood = await settledValue(`where ${part} stands after its link was pressed`, () =>
-      page.evaluate((id) => {
-        const edge =
-          document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
-            .bottom ?? 0;
-        const top =
-          document
-            .querySelector(
-              `[data-issue-page] [data-group="${CSS.escape(id)}"] [data-decisions-heading]`
-            )
-            ?.getBoundingClientRect().top ?? null;
-        return {
-          atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
-          edge,
-          top,
-        };
-      }, part)
-    );
-    expect(stood.top, `Decisions draws no heading for the part ${part} at ${where}`).not.toBeNull();
-    if (stood.atEnd && (stood.top ?? 0) > stood.edge + 1) continue;
+    // The press writes the part's fixed address, `#part-<part>` (part 5.6).
     expect(
-      Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
-      `the press on the link of ${part} left the part's heading off the view row's foot at ${where}: ${JSON.stringify(stood)}`
-    ).toBeLessThanOrEqual(1);
-    const heading = await headingReading(page, "decisions");
-    expect(
-      heading.stuck.map((line) => line.id),
-      `the heading line does not name ${part} after the press on its link at ${where}`
-    ).toEqual([part]);
-    if (size.width >= 1024) {
-      const shown = await shownEntries(contentsPane(page));
-      expect(
-        shown.current,
-        `the current mark is not on ${part}'s index line after the press on its link at ${where}`
-      ).toBe(part);
+      new URL(page.url()).hash,
+      `the press on the link of ${part} wrote no #part-${part} at ${where}`
+    ).toBe(`#part-${part}`);
+    await expectPartAtTheTop(page, size, part, where, `the link of ${part}`);
+  }
+}
+
+/**
+ * A9's press on each line of Decisions' index in the pane or the sheet (part 3.3): the part is
+ * left as a press on its link in the header leaves it, `expectPartAtTheTop`. The part's first row
+ * takes the press's focus as a view's opening focus, which places no row of its own: a row placed
+ * whole under the heading line left the part under the view row and the line naming the part
+ * before it. Pressed by the line's own point, with a tap by touch, from the page's top, the sheet
+ * opened again for each.
+ */
+async function expectPartIndexLinesAtTheTop(
+  page: Page,
+  size: ViewSize,
+  where: string
+): Promise<void> {
+  // The page at its top, loaded: the pane stands, or the sheet is opened (by the Outline control,
+  // once for each press, since a press closes it).
+  let scope = (await outlineScope(page, size)).scope;
+  const parts = await settledValue("Decisions' index lines", () =>
+    scope.evaluate((root) =>
+      [...root.querySelectorAll("[data-index-entry]")].map(
+        (line) => line.getAttribute("data-index-entry") ?? ""
+      )
+    )
+  );
+  expect(parts.length, `Decisions' index draws no line for a part at ${where}`).toBeGreaterThan(0);
+  for (const [at, part] of parts.entries()) {
+    if (at > 0) {
+      await scrollDocumentTo(page, 0);
+      scope = (await outlineScope(page, size)).scope;
     }
+    const line = indexEntry(scope, part);
+    await settleAfter(page, () => (size.touch ? line.tap() : line.click()));
+    await expectPartAtTheTop(page, size, part, where, `the index line of ${part}`);
   }
 }
 
@@ -1388,10 +1581,13 @@ test("A9 the heading line under the view row names the group at the column's top
             ).toBeFocused();
           }
         }
-        // A press on a part's link in Decisions' header lands the part at the column's top.
+        // A press on a part's link in Decisions' header, and one on a line of its index, lands
+        // the part at the column's top.
         if (view === "decisions") {
           await openView(page, seed, view);
           await expectPartLinksAtTheTop(page, size, `${view}, ${sizeName(size)}`);
+          await openView(page, seed, view);
+          await expectPartIndexLinesAtTheTop(page, size, `${view}, ${sizeName(size)}`);
         }
       }
     });
@@ -2098,6 +2294,64 @@ test("A17 a press on an entry closes the sheet and puts the outline at the entry
       "the entry's row is not on the screen"
     ).toBe(true);
   });
+});
+
+// SLOW(>=2s): the views seed, then at three sizes each of two views loaded cold at the fixed address
+// of one of its groups, and the group's place read once its first row took the focus.
+test("A17 a cold load of /verification#no-statement and of /decisions#part-yours lands on the group, its heading at the view row's foot @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [PHONE, LANDSCAPE_TABLET, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      for (const [view, group, fragment] of [
+        ["verification", NO_STATEMENT_GROUP, "#no-statement"],
+        ["decisions", "yours", "#part-yours"],
+      ] as const) {
+        await openView(page, seed, view, { search: fragment });
+        expect(
+          new URL(page.url()).hash,
+          `a load of ${view} at ${sizeName(size)} lost the fragment of ${group}`
+        ).toBe(fragment);
+        await expectGroupAtTheTop(
+          page,
+          view,
+          group,
+          `after a cold load of ${fragment} at ${sizeName(size)}`
+        );
+      }
+    });
+  }
+});
+
+// SLOW(>=2s): the views seed, then at two sizes Verification loaded, the pane read or the sheet
+// opened, and its "Serve no statement" index line pressed.
+test("A17 a press on Verification's \"Serve no statement\" index line lands the group at the view row's foot and writes #no-statement @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  for (const size of [PHONE, DESKTOP]) {
+    await withViews(browser, seed, size, async (page) => {
+      await openView(page, seed, "verification");
+      const { scope } = await outlineScope(page, size);
+      const line = indexEntry(scope, NO_STATEMENT_GROUP);
+      await settleAfter(page, () => (size.touch ? line.tap() : line.click()));
+      await expect(
+        page,
+        `the press of "Serve no statement" wrote no #no-statement at ${sizeName(size)}`
+      ).toHaveURL((url) =>
+        namesGroup(url, seed, "verification", NO_STATEMENT_GROUP, "#no-statement")
+      );
+      await expectGroupAtTheTop(
+        page,
+        "verification",
+        NO_STATEMENT_GROUP,
+        `after the press of "Serve no statement" at ${sizeName(size)}`
+      );
+    });
+  }
 });
 
 // SLOW(>=2s): the views seed, then the sheet opened and closed three ways, at 390 px and at
@@ -2845,6 +3099,59 @@ test("A22 at 390 px other parents stand in two lines, a focused step draws its o
     expect
       .soft(parents?.lines ?? 99, "the seven other parents take more than two lines (C6)")
       .toBeLessThanOrEqual(2);
+    // Part 4's last row, the architect's correction: each of the seven is a link that stands on
+    // its own, so by touch its 44 px square is its own, and no two of them overlap; a statement
+    // is named by its number alone, with its first words in the link's accessible name.
+    const squares = await otherParentLinks(step);
+    expect
+      .soft(
+        squares?.overlaps ?? ["the row draws no line of other parents"],
+        "the 44 px squares of two of the seven other parents overlap (C6, part 4)"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        squares?.links.map((link) => link.words),
+        "each of the seven other parents is not named by its statement's number alone (part 5.1)"
+      )
+      .toEqual(seed.otherParents.map((id) => String(seed.statements.indexOf(id) + 1)));
+    expect
+      .soft(
+        squares?.links.filter(
+          (link) =>
+            !(link.name.startsWith(`${link.words} `) && link.name.length > link.words.length + 1)
+        ),
+        "an other parent's link names its number and no first words (part 5.1)"
+      )
+      .toEqual([]);
+    // A node whose one other parent has no number: a decision that cites two questions. The
+    // question is named by its chip name, a link of its own with a square that nothing overlaps.
+    const weighed = rowOf(page, seed.weighed).first();
+    await expect(
+      weighed,
+      "Conversation draws no row of the decision that cites two questions"
+    ).toHaveCount(1);
+    const question = await otherParentLinks(weighed);
+    expect
+      .soft(
+        question?.links.length,
+        "the decision that cites two questions has not one other parent (part 5.1)"
+      )
+      .toBe(1);
+    expect
+      .soft(
+        question?.links.filter(
+          (link) => link.words === "" || /^\d+$/u.test(link.words) || link.name !== link.words
+        ),
+        "an other parent with no number is not named by its chip name alone (part 5.1)"
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        question?.overlaps ?? ["the row draws no line of other parents"],
+        "the square of the only other parent overlaps another's"
+      )
+      .toEqual([]);
 
     await openView(page, seed, "plan");
     const needing = page.locator(
@@ -3727,6 +4034,243 @@ test("B2 with a mouse, an entry clicked in the pane writes one history entry: Ba
         (target) => target.click()
       );
     }
+  });
+});
+
+// Rows B3 to B5, check `c-contents-back` as Verification versions 9, 12 and 13 widen it (the
+// architect's answers on the preview's finding 1, dispatch://INFRA-6968/comment/e623c34c-4397-
+// 45e9-b182-6f82cd129200 and dispatch://INFRA-6968/comment/664ce442-770e-4658-9639-570d7e51d40c):
+// a press of a line of a view's index writes one history entry too, whose address names the line's
+// group, so from an Outline sheet at 390 px Back keeps the reader on the view, at the address and
+// the place of before the press, and Forward brings the group back to the column's top by an
+// address that names it: a statement's `#b-` block (B3, Spec), a part of Decisions' `#part-<part>`
+// (B4) and Verification's "Serve no statement" `#no-statement` (B5). The base's press scrolls the
+// group and writes no entry, so its Back leaves the issue; the rows reach the press at the base
+// too, through the base's own Outline control, sheet and index lines, and fail there on the
+// history's length. Their negative controls are the head with the press's history entry taken out
+// (`runs/neg-index-push.patch`), and with each fixed fragment taken out of the address the press
+// writes (`runs/neg-part-yours.patch` for B4, `runs/neg-no-statement.patch` for B5): then the
+// length stands and the address does not name the group.
+
+/** Whether `url` opens the seed's issue on Spec at the block of statement `id`, read as the page
+ *  reads an address (`issue-address.ts`'s `issueAddress`): the `#b-` fragment of the Spec view's
+ *  own address (`blockPath`). */
+function namesStatement(url: URL, seed: ViewsSeed, id: string): boolean {
+  const route = parseIssuePath(url.pathname, url.search);
+  if (route === undefined || route.key !== seed.key) return false;
+  const { preset, target } = issueAddress(route, url.search, url.hash, seed.slugs.spec);
+  return (
+    preset === "spec" && target?.kind === "block" && blockNodeId(seed.slugs.spec, target.id) === id
+  );
+}
+
+/** Whether `url` opens the seed's issue on `view` at `group` by `fragment`, its fixed one
+ *  (`partPath`, `noStatementPath`), read as the page reads an address. */
+function namesGroup(
+  url: URL,
+  seed: ViewsSeed,
+  view: "decisions" | "verification",
+  group: string,
+  fragment: string
+): boolean {
+  const route = parseIssuePath(url.pathname, url.search);
+  if (route === undefined || route.key !== seed.key) return false;
+  const address = issueAddress(route, url.search, url.hash, seed.slugs.spec);
+  return address.preset === view && address.group === group && url.hash === fragment;
+}
+
+/** Fails unless the row of node `id` stands at the column's top: its top at the view row's foot,
+ *  within 2 px, where the page is long enough to scroll it so far (`placeInView`'s block start
+ *  under `scroll-padding-top`). */
+async function expectRowAtTheTop(page: Page, id: string, when: string): Promise<void> {
+  const stood = await settledValue(`where the row of ${id} stands ${when}`, () =>
+    page.evaluate((node) => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const row = document.querySelector(
+        `[data-issue-page] [data-node-row][data-node-id="${CSS.escape(node)}"]`
+      );
+      return {
+        atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+        edge,
+        top: row?.getBoundingClientRect().top ?? null,
+      };
+    }, id)
+  );
+  expect(stood.top, `${when}, the view draws no row of ${id}`).not.toBeNull();
+  if (stood.atEnd && (stood.top ?? 0) > stood.edge + 2) return;
+  expect(
+    Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+    `${when}, the row of ${id} is not at the column's top: ${JSON.stringify(stood)}`
+  ).toBeLessThanOrEqual(2);
+}
+
+/** Fails unless the group `id` of `view` stands at the column's top: its top at the view row's
+ *  foot, within 2 px, where the page is long enough to scroll it so far, and the heading line under
+ *  the row names it (`headingAt`: the group whose first line stands at or above the foot). */
+async function expectGroupAtTheTop(
+  page: Page,
+  view: "decisions" | "verification",
+  id: string,
+  when: string
+): Promise<void> {
+  // The landing's focus is on the group's first row once it has placed the group.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            document.activeElement
+              ?.closest("[data-issue-page] [data-group]")
+              ?.getAttribute("data-group") ?? null
+        ),
+      { message: `${when}, the focus is not on a row of the group ${id}` }
+    )
+    .toBe(id);
+  const stood = await settledValue(`where the group ${id} stands ${when}`, () =>
+    page.evaluate((group) => {
+      const edge =
+        document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+          .bottom ?? 0;
+      const box = document.querySelector(`[data-issue-page] [data-group="${CSS.escape(group)}"]`);
+      return {
+        atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+        edge,
+        top: box?.getBoundingClientRect().top ?? null,
+      };
+    }, id)
+  );
+  expect(stood.top, `${when}, ${view} draws no group ${id}`).not.toBeNull();
+  if (stood.atEnd && (stood.top ?? 0) > stood.edge + 2) return;
+  expect(
+    Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+    `${when}, the group ${id} is not at the column's top: ${JSON.stringify(stood)}`
+  ).toBeLessThanOrEqual(2);
+  const heading = await headingReading(page, view);
+  expect(
+    heading.stuck.map((line) => line.id),
+    `${when}, the heading line does not name the group ${id}`
+  ).toEqual([id]);
+}
+
+/**
+ * Check `c-contents-back` around one press of the index line `line` of `view`, at 390×844 by touch
+ * from the Outline sheet: the view loaded and scrolled to its middle, where the reader has a place
+ * of their own and not the page's top. The press writes one history entry whose address `names`;
+ * the group stands at the column's top (`atTheTop`); Back comes back to the address and the row at
+ * the column's top of before the press, on the view; and Forward comes back to the address that
+ * names the group, with the group at the column's top again.
+ */
+async function expectIndexPressWritesOneEntry(
+  page: Page,
+  seed: ViewsSeed,
+  view: "decisions" | "spec" | "verification",
+  line: string,
+  names: (url: URL) => boolean,
+  atTheTop: (when: string) => Promise<void>
+): Promise<void> {
+  await openView(page, seed, view);
+  // A turn of the wheel first, the reader's own act, which ends whatever the page's opening holds
+  // on the screen; then the page put at its middle.
+  await page.mouse.wheel(0, 1);
+  await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
+  const had = await rowAtColumnTop(page);
+  expect(had, `no row stands at the column's top at ${view}'s middle`).not.toBeNull();
+  const sheet = await openSheet(page)();
+  const historyLength = () => page.evaluate(() => window.history.length);
+  const before = { address: page.url(), history: await historyLength() };
+  await settleAfter(page, () => indexEntry(sheet, line).tap());
+  await expect
+    .poll(historyLength, {
+      message: "the press of an index line wrote no history entry, or more than one",
+    })
+    .toBe(before.history + 1);
+  await expect(page, "the address the press wrote does not name the line's group").toHaveURL(names);
+  await atTheTop("after the press");
+  await settleAfter(page, async () => {
+    await page.goBack();
+  });
+  await expect(
+    page,
+    `Back did not keep the reader on ${view} at the address of before the press`
+  ).toHaveURL(before.address);
+  await expect(
+    page.locator(`[data-issue-page] [data-${view}-body]`),
+    `Back left ${view}`
+  ).toBeVisible();
+  expect(
+    await rowAtColumnTop(page),
+    "Back did not give the reader the place they had before the press"
+  ).toBe(had);
+  await settleAfter(page, async () => {
+    await page.goForward();
+  });
+  await expect(
+    page,
+    "Forward did not come back to the address that names the line's group"
+  ).toHaveURL(names);
+  await atTheTop("after Forward");
+}
+
+// SLOW(>=2s): the views seed, then Spec loaded at 390 px, scrolled to its middle, the Outline sheet
+// tapped open and an index line tapped, and the browser's Back and Forward, each waited on until the
+// page's reads went quiet.
+test("B3 by touch, an index line tapped in Spec's Outline sheet writes one history entry: Back keeps the reader on Spec before it, Forward brings the statement's group to the column's top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    // A line that is not the first.
+    const pressed = seed.statements[5] ?? "";
+    await expectIndexPressWritesOneEntry(
+      page,
+      seed,
+      "spec",
+      pressed,
+      (url) => namesStatement(url, seed, pressed),
+      (when) => expectRowAtTheTop(page, pressed, when)
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then Decisions loaded at 390 px, scrolled to its middle, the Outline
+// sheet tapped open and the "yours" index line tapped, and the browser's Back and Forward.
+test("B4 by touch, the \"yours\" index line tapped in Decisions' Outline sheet writes one history entry at #part-yours: Back keeps the reader on Decisions before it, Forward brings the part back to the column's top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await expectIndexPressWritesOneEntry(
+      page,
+      seed,
+      "decisions",
+      "yours",
+      (url) => namesGroup(url, seed, "decisions", "yours", "#part-yours"),
+      (when) => expectGroupAtTheTop(page, "decisions", "yours", when)
+    );
+  });
+});
+
+// SLOW(>=2s): the views seed, then Verification loaded at 390 px, scrolled to its middle, the
+// Outline sheet tapped open and the "Serve no statement" index line tapped, and the browser's Back
+// and Forward.
+test("B5 by touch, the \"Serve no statement\" index line tapped in Verification's Outline sheet writes one history entry at #no-statement: Back keeps the reader on Verification before it, Forward brings the group back to the column's top @views", async ({
+  browser,
+}) => {
+  test.setTimeout(300_000);
+  const seed = seeded();
+  await withViews(browser, seed, PHONE, async (page) => {
+    await expectIndexPressWritesOneEntry(
+      page,
+      seed,
+      "verification",
+      NO_STATEMENT_GROUP,
+      (url) => namesGroup(url, seed, "verification", NO_STATEMENT_GROUP, "#no-statement"),
+      (when) => expectGroupAtTheTop(page, "verification", NO_STATEMENT_GROUP, when)
+    );
   });
 });
 

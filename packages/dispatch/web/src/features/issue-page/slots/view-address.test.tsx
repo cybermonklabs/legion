@@ -192,6 +192,39 @@ test("a comment of the issue or a check, named on the Verification view's addres
   }
 });
 
+// The checks that serve no statement are a group of Verification of no node of the tree, with a
+// fixed address of their own, `#no-statement` (the architect's answer, dispatch://INFRA-6968/
+// comment/664ce442-770e-4658-9639-570d7e51d40c): a cold load of it, a copy in a new tab and
+// Forward to an entry a press wrote land on the group, its first check taking the focus as the
+// view's opening focus does, in place of the tab stop, the issue's first statement the stage
+// gives the focus to. The address names no node, so the stage keeps the view.
+test("the checks that serve no statement, named by #no-statement on the Verification view's address, keep the view and land on the group's first check", async () => {
+  answerVerificationReads();
+  const loose = "c-loose";
+  spyOn(api, "getArtifactBlocks").mockImplementation(async (id: string) => [
+    ...(BLOCKS[id] ?? []),
+    ...(id === VERIFICATION_DOCUMENT.id ? [typedBlock(loose, "check")] : []),
+  ]);
+  spyOn(api, "getIssueResults").mockResolvedValue({
+    checks: [check({ block_id: CHECK }), check({ block_id: loose })],
+    issue: KEY,
+    verification_artifact_id: VERIFICATION_DOCUMENT.id,
+  });
+  const view = drawStage("#no-statement", { issue: verifiedIssue(), preset: "verification" });
+  const row = blockNodeId(VERIFICATION_SLUG, loose);
+  await waitFor(() =>
+    expect(
+      focusedRow(),
+      `the group's address left the focus on ${focusedRow() ?? document.activeElement?.tagName}; the stage drew ${drawnSlot(view)}`
+    ).toBe(row)
+  );
+  expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
+  expect(
+    view.container.querySelector(`[data-verification-body] [data-group="no-statement"]`),
+    "the view drew no group of the checks that serve no statement"
+  ).not.toBeNull();
+});
+
 // The Plan view draws a row for a task alone, so a comment named beside it has no row of the view
 // to land on. Once every read is held the view tells the stage so, and the stage draws the outline
 // in the view's place: for an id no comment holds, the comment's own read finds none, and the

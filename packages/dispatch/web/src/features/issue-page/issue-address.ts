@@ -2,13 +2,16 @@ import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { type DispatchHrefItem, itemFromSearch } from "@legion/contracts/dispatch-href";
 
 import type { Ask, Comment, MessageRead } from "../../api/types";
+import { addressPath } from "../../lib/page-address";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { parseNodeReference } from "../refs/routes";
 import { historyIds } from "./agents-only";
+import { DECISIONS_PART_ORDER } from "./decisions-filter/decisions-part-order";
 import type { TreeNode } from "./issue-tree";
 import type { Preset } from "./page-words";
 import { blockNodeId } from "./statement-rules";
+import { NO_STATEMENT_GROUP } from "./verification-filter/verification-index";
 
 /**
  * What one address of the issue page says.
@@ -66,6 +69,12 @@ export interface IssueAddress {
     | undefined;
   /** What `?q=` narrows the preset to; `""` for an address that narrows nothing. */
   readonly filter: string;
+  /** The group of the view the address names by its fixed fragment (`partPath`,
+   *  `noStatementPath`): a part of Decisions, by its token, or the checks that serve no
+   *  statement. A group is no node of the tree, so the address names no `target`; the view lands
+   *  on the group, its top at the view row's foot, as the outline lands on a node. Undefined for
+   *  every other address. */
+  readonly group: string | undefined;
   /** Whether the address opens the node menu, which `/artifacts` does (R20). */
   readonly nodeMenu: boolean;
   readonly preset: Preset;
@@ -108,6 +117,61 @@ export function presetPath(key: string, preset: Preset): string {
  *  (part N's R4), or nothing where there are no words. */
 export function wordsQuery(words: string): string {
   return words === "" ? "" : `?${new URLSearchParams({ q: words })}`;
+}
+
+/** The parts of Decisions an address can name: every part but `named`, the node an address
+ *  names beside the view, which is no group. */
+const NAMED_PARTS: readonly string[] = DECISIONS_PART_ORDER.filter((part) => part !== "named");
+
+/** The fixed fragment of each part of Decisions: `#part-<part>`, with the part's token
+ *  (`DECISIONS_PART_ORDER`). A part is a group of the view and no node, so it has no `#b-` block;
+ *  its fragment is the same for every issue and every reader, which a copy of the address or a new
+ *  tab can open, where an element id the page makes up for itself (`useId`) cannot. */
+const PART_FRAGMENT = "#part-";
+
+/** The fixed fragment of Verification's last group, the checks that serve no statement. */
+const NO_STATEMENT_FRAGMENT = `#${NO_STATEMENT_GROUP}`;
+
+/** The address of part `part` of Decisions on the issue `key`: the view's own address with the
+ *  part's fixed fragment, which the page reads as the part and lands on (`IssueAddress.group`). */
+export function partPath(key: string, part: string): string {
+  return `${presetPath(key, "decisions")}${PART_FRAGMENT}${part}`;
+}
+
+/** The address of Verification's checks that serve no statement on the issue `key`, with their
+ *  fixed fragment (`partPath`'s for the other kind of group). */
+export function noStatementPath(key: string): string {
+  return `${presetPath(key, "verification")}${NO_STATEMENT_FRAGMENT}`;
+}
+
+/** `path`, the address of a group, with what a press inside the view keeps of the address the
+ *  reader is at, `search`: the words filter and the state the Filter menu has on (`?q=` and
+ *  `?state=`). What else the address holds - an `?ask=` or a `?comment=` beside the view - names
+ *  a node of its own, which the group's address would not outrank. */
+export function keepingTheView(path: string, search: string): string {
+  const at = path.indexOf("#");
+  const hash = at < 0 ? "" : path.slice(at);
+  const route = at < 0 ? path : path.slice(0, at);
+  const held = new URLSearchParams(search);
+  const kept = new URLSearchParams();
+  for (const name of ["q", "state"]) {
+    const value = held.get(name);
+    if (value !== null) kept.set(name, value);
+  }
+  return addressPath(route, kept, hash);
+}
+
+/** The group the fragment `hash` names on the view `route` opens: a part of Decisions by
+ *  `#part-<part>`, or Verification's checks that serve no statement by `#no-statement`;
+ *  undefined for any other fragment and for a route of another view. */
+function groupOf(route: IssueRoute, hash: string): string | undefined {
+  if (route.kind === "decisions" && hash.startsWith(PART_FRAGMENT)) {
+    const part = hash.slice(PART_FRAGMENT.length);
+    return NAMED_PARTS.includes(part) ? part : undefined;
+  }
+  return route.kind === "verification" && hash === NO_STATEMENT_FRAGMENT
+    ? NO_STATEMENT_GROUP
+    : undefined;
 }
 
 /** The address of `preset` on the issue that holds `node` (`presetPath`), with `node`'s block as
@@ -234,6 +298,7 @@ export function issueAddress(
         : undefined,
     documentItem,
     filter,
+    group: groupOf(route, hash),
     nodeMenu: route.kind === "artifacts",
     preset,
     record: route.kind === "threads" ? route.record : undefined,

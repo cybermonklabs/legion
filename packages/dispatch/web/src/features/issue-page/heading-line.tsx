@@ -50,6 +50,22 @@ export interface HeadingAt {
 const EDGE_ROUNDING = 1;
 
 /**
+ * Where the view row's foot is, and how far above it the line `hanger` hangs. The foot is the
+ * row's own lower edge, the place a group brought to the top of the column stands
+ * (`placeInView` under the page's `scroll-padding-top`, which the page keeps equal to the band's
+ * height, `identity-block.ts`), so a group landed there is the group the line names. The hanger
+ * is not at that edge: it hangs from the row's padding box, which ends above the row's 1 px rule,
+ * and stands 1 px over it (`-mt-px`), so it begins 2 px above the foot. Read from the hanger
+ * alone, the edge named no group whose first line stood at the foot, 2 px under it, which is
+ * where a press on a part's link in Decisions' header, and on a line of a view's index, leaves a
+ * group.
+ */
+export function lineFoot(hanger: HTMLElement): { readonly foot: number; readonly hang: number } {
+  const foot = (hanger.parentElement ?? hanger).getBoundingClientRect().bottom;
+  return { foot, hang: Math.max(0, foot - hanger.getBoundingClientRect().top) };
+}
+
+/**
  * Which group the heading line names (`HeadingAt`), of `count` groups' first lines in reading
  * order, each at `topAt(index)` in the window and starting group `idAt(index)`: the last whose
  * first line stands at or above `edge`, the view row's lower edge, which is the group whose rows
@@ -276,10 +292,13 @@ export function HeadingLine({
         );
         stale = false;
       }
+      // The line reaches its height less what it hangs above the foot below the foot.
+      const { foot, hang } = lineFoot(hung);
+      const line = hung.querySelector("[data-heading-line]")?.getBoundingClientRect().height ?? 0;
       const next = headingAt({
         count: found.length,
-        edge: hung.getBoundingClientRect().top,
-        height: hung.querySelector("[data-heading-line]")?.getBoundingClientRect().height ?? 0,
+        edge: foot,
+        height: line === 0 ? 0 : Math.max(0, line - hang),
         idAt: (index) => {
           const head = found[index];
           return head === undefined ? undefined : offered.current?.idOf(head);

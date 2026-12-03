@@ -27,7 +27,13 @@ import type {
   MessageRead,
   SearchResult,
 } from "../../api/types";
-import { pageFailedText, pagePathRing, pagePointRing } from "../../theme/classes";
+import {
+  pageControlHeight,
+  pageControlHitArea,
+  pageFailedText,
+  pagePathRing,
+  pagePointRing,
+} from "../../theme/classes";
 import { pageMutedText } from "../../theme/shell-classes";
 import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
@@ -312,6 +318,28 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
     expect(createComment).toHaveBeenCalledWith(KEY, { body: "Is the box done?" }, keyedAttempt)
   );
   expect(createAsk).not.toHaveBeenCalled();
+});
+
+// Design part 4's first row, which the box's Send and its Question chip belong to: a control of the
+// page is drawn 28 px tall with a mouse and 36 px by touch, with a 44 px hit area made by a
+// pseudo-element of the control, so the drawn box stays 36 px. The preview measured both at 24 px
+// with a mouse. happy-dom lays nothing out and reads no media query, so the case reads that each
+// control carries the page's two composites, which give the height and the hit area
+// (`theme/classes.ts`), and no height of its own.
+test("Send and a kind's chip are controls of the page's first row, with its height and hit area", () => {
+  renderPage();
+  const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
+  const chips = [...composerBox().querySelectorAll<HTMLElement>("[data-composer-kind]")];
+  expect(chips, "the box draws no kind chip").toHaveLength(2);
+  for (const control of [send, ...chips]) {
+    const name = control.textContent;
+    for (const token of `${pageControlHeight} ${pageControlHitArea}`.split(" ")) {
+      expect(
+        control.classList.contains(token),
+        `"${name}" does not carry ${token}, which the page's control height and hit area hold`
+      ).toBe(true);
+    }
+  }
 });
 
 // R1: while a view is on or a document is open the box is hidden, never unmounted, so what the

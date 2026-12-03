@@ -358,6 +358,15 @@ export const DECISIONS = {
   },
 } as const;
 
+/** A decision of `decisions.md` that cites two of the issue's questions and shapes no statement,
+ *  so it stands under the first and, in Conversation, its one other parent is the second: a
+ *  question, which has no number (A22). The two are the questions of the person's decisions
+ *  `DECISIONS.answered` and `DECISIONS.chose`, which the page draws as their decisions, so it adds
+ *  an entry to no part of Decisions. */
+export const WEIGHED_DECISION = {
+  heading: "Weigh each count against the two questions asked",
+} as const;
+
 /** The statement whose words change after the decision that waits for review named it, so its
  *  line says "Changed since". */
 const CHANGED_SINCE_STATEMENT = 13;
@@ -428,6 +437,9 @@ export interface ViewsSeed {
   readonly decisions: Readonly<Record<keyof typeof DECISIONS, string>>;
   /** The id of each ask a person's decision answers. */
   readonly decisionAsks: { readonly answered: string; readonly chose: string };
+  /** The node id of the decision that cites both of those questions and shapes no statement
+   *  (`WEIGHED_DECISION`), whose one other parent has no number. */
+  readonly weighed: string;
   /** The statement whose words changed after its decision named it. */
   readonly changedSince: string;
   /** The day the seed was written, as the page's short form draws it. */
@@ -575,6 +587,7 @@ function decisionsDocument(key: string, asks: { answered: string; chose: string 
     `## ${d.changed.heading}\n\n${d.changed.words}${shapes(d.changed.statements)}`,
     `## ${d.unsure.heading}\n\nThe reader folds what they choose to fold.\n\n${d.unsure.unsure}${shapes(d.unsure.statements)}`,
     `## ${d.untied.heading}\n\nEvery word the page draws stands in one table.`,
+    `## ${WEIGHED_DECISION.heading}\n\nDecided in dispatch://${key}/ask/${asks.answered} and dispatch://${key}/ask/${asks.chose}.`,
     `## Replaced\n\n### ${d.replaced.heading}\n\nReplaced by the tree above.${shapes(d.replaced.statements)}`,
   ].join("\n\n")}\n`;
 }
@@ -1036,6 +1049,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
   const decisions = Object.fromEntries(
     Object.entries(DECISIONS).map(([kind, decision]) => [kind, decisionOf(decision.heading)])
   ) as Record<keyof typeof DECISIONS, string>;
+  const weighed = decisionOf(WEIGHED_DECISION.heading);
 
   const landingQuestion = landingAsks.find((ask) => ask.waiting_on_person === VIEWS_READER);
   held(landingQuestion !== undefined, "the landing issue's question waits on nobody");
@@ -1093,6 +1107,7 @@ export async function readViewsSeed(): Promise<ViewsSeed> {
       id: blockNodeId(slugs.verification, checkBlockId(UNREADABLE_CHECK)),
     },
     unserving: step(UNSERVING_STEP),
+    weighed,
     writtenAt: parent?.created_at ?? "",
   };
 }

@@ -862,6 +862,19 @@ export const pageStateText = {
 } as const;
 
 /**
+ * The one control height of the issue page's views, its Contents pane, its Outline sheet and
+ * the menus they open (dispatch://INFRA-6968's design, part 4): a button, a chip, a toggle, a
+ * menu's control and a text box are drawn 28 px tall with a mouse and 36 px by touch. Touch is
+ * `any-pointer: coarse`, which reads every pointer of the device, so a laptop with a touch
+ * screen beside its mouse draws the finger's size. `dispatch-page-control` is the mark by which
+ * `styles.css` takes the control out of its 44 px floor below 1280 px on the new page and in
+ * its layers, so the height is the control's own at every width, and a control of the page that
+ * does not take it keeps the floor. The height no longer comes from the control's padding, so
+ * it centres what it holds itself (`inline-flex items-center`, or a flex box of its own).
+ */
+export const pageControlHeight = "dispatch-page-control h-7 any-pointer-coarse:h-9";
+
+/**
  * A control's hit area by touch (part 4): a box of at least 44 by 44 px centred on the control,
  * drawn by its `::after`, so a press anywhere in the box presses the control while its drawn box
  * stays 36 px. Each edge of the box stands `min(0px, 50% - 22px)` outside the control's own: 4 px
@@ -872,6 +885,21 @@ export const pageStateText = {
  */
 export const pageControlHitArea =
   "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-[min(0px,calc(50%-22px))]";
+
+/**
+ * A link that stands on its own in a line of links (design part 4's last row): Decisions' header
+ * counts, a check's "Also serves", Steps' line under a step, a row's "Also under", and the
+ * statements an opened chart row serves. With a mouse it is the link it is today, an underlined
+ * link in its line; by touch it is a target of its own, drawn 36 px tall and at least 44 px wide,
+ * its words centred in that box, with the hit area of any control (`pageControlHitArea`), so the
+ * drawn link keeps its look and its 44 px square is its own: the line it stands in sets its
+ * links 8 px apart and one line 44 px under the next, so no two squares overlap (WCAG 2.2's
+ * 2.5.5 excepts a link inside a sentence, which a line of links is not). It carries no
+ * `dispatch-inline-link`, the mark that gives a link in a sentence 6 px of padding by touch
+ * (`styles.css`), and it carries `dispatch-page-control`'s mark, which takes it out of the 44 px
+ * floor there.
+ */
+export const pageLinkTarget = `dispatch-page-control any-pointer-coarse:inline-flex any-pointer-coarse:h-9 any-pointer-coarse:min-w-11 any-pointer-coarse:items-center any-pointer-coarse:justify-center ${pageControlHitArea}`;
 
 /**
  * The box a row's editor scrolls in, while the editor is built (`issue-page/StagedDocument.tsx`'s
@@ -908,7 +936,7 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_rgba(28,25,23,0.07)] focus-within:border-page-ink",
-  chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold any-pointer-coarse:-my-1.5 any-pointer-coarse:h-9 max-[761px]:hidden max-[761px]:group-focus-within:my-0 max-[761px]:group-focus-within:inline-flex ${pageControlHitArea}`,
+  chip: `inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold -my-0.5 any-pointer-coarse:-my-1.5 max-[761px]:hidden max-[761px]:group-focus-within:my-0 max-[761px]:group-focus-within:inline-flex ${pageControlHeight} ${pageControlHitArea}`,
   chipOff: {
     ask: "border-page-question bg-page-paper text-page-question",
     comment: "border-page-ink bg-page-paper text-page-ink",
@@ -936,7 +964,7 @@ export const pageComposer = {
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
  *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-[22px] font-semibold text-page-paper any-pointer-coarse:-my-1.5 any-pointer-coarse:h-9 max-[761px]:group-focus-within:my-0 refused:cursor-default refused:bg-page-hair refused:text-page-muted ${pageControlHitArea} ${focusVisibleRing}`;
+const pageSendBox = `ml-1 rounded-[7px] px-3 text-xs leading-[22px] font-semibold text-page-paper -my-0.5 any-pointer-coarse:-my-1.5 max-[761px]:group-focus-within:my-0 refused:cursor-default refused:bg-page-hair refused:text-page-muted ${pageControlHeight} ${pageControlHitArea} ${focusVisibleRing}`;
 export const pageSend = `${pageSendBox} bg-page-ink`;
 export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
 
@@ -969,19 +997,6 @@ export const pageMenu = `absolute top-full z-30 mt-1 flex min-w-[260px] flex-col
 const pageMenuItemLook = `rounded-[7px] px-2 text-left text-sm font-medium ${pageInkText} ${pageRowHoverBg}`;
 /** The header's menu item, which keeps the 44 px floor below 1280 px (`styles.css`). */
 export const pageMenuItem = `min-h-11 py-[7px] md:min-h-0 ${pageMenuItemLook}`;
-
-/**
- * The one control height of the issue page's views, its Contents pane, its Outline sheet and
- * the menus they open (dispatch://INFRA-6968's design, part 4): a button, a chip, a toggle, a
- * menu's control and a text box are drawn 28 px tall with a mouse and 36 px by touch. Touch is
- * `any-pointer: coarse`, which reads every pointer of the device, so a laptop with a touch
- * screen beside its mouse draws the finger's size. `dispatch-page-control` is the mark by which
- * `styles.css` takes the control out of its 44 px floor below 1280 px on the new page and in
- * its layers, so the height is the control's own at every width, and a control of the page that
- * does not take it keeps the floor. The height no longer comes from the control's padding, so
- * it centres what it holds itself (`inline-flex items-center`, or a flex box of its own).
- */
-export const pageControlHeight = "dispatch-page-control h-7 any-pointer-coarse:h-9";
 
 /** The 8 px between two controls side by side, with a mouse and by touch (part 4), on the
  *  element that holds them: by touch the 44 px hit areas of two 36 px controls then meet and

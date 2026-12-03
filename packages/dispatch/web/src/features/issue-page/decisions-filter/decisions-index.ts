@@ -1,4 +1,5 @@
-import { DECISIONS_PART_ORDER, type DecisionsPart, type DecisionsParts } from "./decisions-parts";
+import { DECISIONS_PART_ORDER, type DecisionsPart } from "./decisions-part-order";
+import type { DecisionsParts } from "./decisions-parts";
 
 /**
  * The Decisions view's index (design part 3.2, the Parts section of the Contents pane and the

@@ -17,7 +17,12 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../../api/types";
-import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
+import {
+  pageFocusedRow,
+  pageLinkTarget,
+  pageOwnWordsRule,
+  pageStateText,
+} from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
@@ -2835,9 +2840,14 @@ test("the header counts each drawn part as a link to it, omits empty parts and n
       '[data-decisions-header-part="yours"]'
     );
     if (yoursLink === null) throw new Error("no header link for yours");
-    const yoursGroup = view.container.querySelector('[data-group="yours"]');
-    expect(yoursLink.getAttribute("href")).toBe(`#${yoursGroup?.id}`);
+    // The link's address is its part's fixed one, which a press writes as one entry of the
+    // history (the architect's answer, dispatch://INFRA-6968/comment/664ce442-770e-4658-9639-
+    // 570d7e51d40c): the fragment of an element id the page makes up for itself named no address
+    // a copy of the link or a new tab could open.
+    const yoursAddress = `/issues/${KEY}/decisions#part-yours`;
+    expect(yoursLink.getAttribute("href")).toBe(yoursAddress);
     await user.click(yoursLink);
+    expect(view.getByTestId("where").textContent).toBe(yoursAddress);
     expect(scrollBy.mock.calls).toEqual([[0, 400]]);
     expect(focusedRow(view)).toBe(D("kept"));
 
@@ -2889,6 +2899,49 @@ test("the header counts each drawn part as a link to it, omits empty parts and n
   } finally {
     scrollBy.mockRestore();
     boxes.mockRestore();
+  }
+});
+
+// Design part 4's last row: each count of the header is a link that stands on its own, a line of
+// jump links being no running text. By touch each is a target of at least 44 px by 44 px with the
+// control's hit area, which the line sets 8 px from the next (`gap-x-2`) and 44 px under the line
+// above (36 px and `gap-y-2`), so no two squares overlap; with a mouse they are the links they
+// were. happy-dom reads no media query, so the case reads the classes that give each.
+test("each count of the header is a link that stands on its own, a 44 px target by touch set 8 px from the next", () => {
+  const view = renderBody(wholeIssue());
+  try {
+    const line = view.container.querySelector("[data-view-header] p");
+    for (const token of ["any-pointer-coarse:gap-x-2", "any-pointer-coarse:gap-y-2"]) {
+      expect(line?.classList.contains(token), `the header's line of counts lacks ${token}`).toBe(
+        true
+      );
+    }
+    const links = [...view.container.querySelectorAll("[data-view-header] a[href]")];
+    expect(links.length).toBeGreaterThan(1);
+    // Each link's address is its part's fixed one, `#part-<part>`, which a copy of the link and a
+    // new tab can open: no fragment of an element id the page makes up for itself.
+    expect(
+      links.map((link) => [
+        link.getAttribute("data-decisions-header-part"),
+        link.getAttribute("href"),
+      ])
+    ).toEqual(
+      links.map((link) => {
+        const part = link.getAttribute("data-decisions-header-part");
+        return [part, `/issues/${KEY}/decisions#part-${part}`];
+      })
+    );
+    for (const link of links) {
+      for (const token of pageLinkTarget.split(" ")) {
+        expect(link.classList.contains(token), `"${link.textContent}" lacks ${token}`).toBe(true);
+      }
+      expect(
+        link.classList.contains("dispatch-inline-link"),
+        `"${link.textContent}" keeps the padding of a link in a sentence`
+      ).toBe(false);
+    }
+  } finally {
+    view.unmount();
   }
 });
 

@@ -20,9 +20,9 @@ import {
   pageControlHeight,
   pageControlHitArea,
   pageFailedText,
-  pageInlineLink,
   pageKindBullet,
   pageKindTag,
+  pageLinkTarget,
   pageWordsText,
 } from "../../../theme/classes";
 import {
@@ -74,7 +74,11 @@ import {
 } from "../page-words";
 import { RowText } from "../RowText";
 import { FailedReadLine } from "../slots/failed-read-line";
-import { useAddressActed, useAddressLanding } from "../spec-filter/address-landing";
+import {
+  useAddressActed,
+  useAddressLanding,
+  useGroupLanding,
+} from "../spec-filter/address-landing";
 import { statementNumbers } from "../spec-filter/spec-index";
 import { COUNT_SEPARATOR, CountsRun } from "../stated-parts";
 import { moveToRow } from "../useTreeKeymap";
@@ -221,6 +225,7 @@ export function VerificationFilterBody({
   addressed,
   checks,
   context,
+  group,
   namesLine,
   published,
   reads,
@@ -244,6 +249,11 @@ export function VerificationFilterBody({
   /** The ids of the rows the filter draws as context, which under Verification is every
    *  statement (`presets.ts`). */
   context: ReadonlySet<string>;
+  /** The group the address names by its fixed fragment (`IssueAddress.group`): the checks that
+   *  serve no statement, `#no-statement`. The body lands on it, its top at the view row's foot,
+   *  once every read the tree is built from has settled (`readsSettled`), once per following of
+   *  the address (`useGroupLanding`). Undefined for an address that names none. */
+  group?: string;
   /** The names' line while the page's names reads stand failed (`outline-reads.ts`'s
    *  `useOutlineReads`), the outline's own: its words and a Retry that asks those reads again, and
    *  none while they do not stand failed. Every reference the rows and the headings draw waits on
@@ -450,6 +460,12 @@ export function VerificationFilterBody({
   // from has settled, as the Spec view's does (`useAddressLanding`).
   const tree = useRef<HTMLDivElement>(null);
   useAddressLanding({ acts: addressActs, drawn: rows.join(" "), id: addressRow, tree });
+  useGroupLanding({
+    acts: addressActs,
+    drawn: rows.join(" "),
+    id: readsSettled ? group : undefined,
+    tree,
+  });
   // The body's one reading of its width, which every group's heading cuts its statement's first
   // line to (`GroupHeading`), and the names a heading's first line names its references by.
   const column = useRef<HTMLDivElement>(null);
@@ -1593,12 +1609,21 @@ function AlsoServes({
     return statement === undefined ? [] : [{ ref: chip.ref, ...statement }];
   });
   return (
-    <span data-check-also-serves="">
+    // By touch each number is a link that stands on its own, a target of 44 px that no other
+    // overlaps (design part 4): the line lays them out 8 px apart, one line 44 px under the next.
+    <span
+      className="any-pointer-coarse:inline-flex any-pointer-coarse:flex-wrap any-pointer-coarse:items-baseline any-pointer-coarse:gap-x-2 any-pointer-coarse:gap-y-2"
+      data-check-also-serves=""
+    >
       <span {...pageChrome}>{VERIFICATION_WORDS.also_serves} </span>
       {named.map((statement, at) => (
         <Fragment key={statement.ref}>
           {at === 0 ? null : <span {...pageChrome}>, </span>}
-          <Link className={pageInlineLink} to={statement.to} {...authorText}>
+          <Link
+            className={`underline decoration-page-hair underline-offset-[3px] ${pageLinkTarget}`}
+            to={statement.to}
+            {...authorText}
+          >
             {statement.number}
           </Link>
         </Fragment>

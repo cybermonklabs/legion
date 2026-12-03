@@ -157,6 +157,29 @@ const ASKED: readonly IssueAskRow[] = [
   answeredAsk({ id: "ask-answered" }),
 ].map((asked) => ({ ...asked, last_reply: null }));
 
+// A part of Decisions has a fixed address, `#part-<part>` (the architect's answer, dispatch://
+// INFRA-6968/comment/664ce442-770e-4658-9639-570d7e51d40c): a cold load of it, a copy of it in a new
+// tab and Forward to an entry a press wrote land on the part, its first row taking the focus as
+// the view's opening focus does, in place of the list's tab stop, the first row of the first part
+// the stage gives the focus to. The address names no node, so the stage keeps the view and never
+// swaps the outline for it, and one that names a part the view draws none of lands nowhere.
+test("a part named by its fixed fragment, #part-<part>, keeps the view and lands on the part's first row", async () => {
+  spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
+  const view = drawStage("#part-yours");
+  await waitFor(() =>
+    expect(
+      focusedRow(),
+      `the part's address left the focus on ${focusedRow() ?? document.activeElement?.tagName}; the stage drew ${drawnSlot(view)}`
+    ).toBe("ask-answered")
+  );
+  expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
+  cleanup();
+  // The first part's own address leaves the focus where the stage gave it: on its first row.
+  const first = drawStage("#part-open_questions");
+  await waitFor(() => expect(focusedRow()).toBe("ask-open"));
+  expect(drawnSlot(first)).toBe("the view");
+});
+
 /** The decisions read: the reader's write-up of their answer to `ask-answered`, a section the
  *  server marks a person's because it names that ask. */
 const WRITE_UP = decisionsRead([

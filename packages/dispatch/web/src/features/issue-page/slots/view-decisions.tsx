@@ -19,7 +19,12 @@ import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
 
 /** Filled by INFRA-1196 part Q, "The Decisions view". */
-export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProps): ReactNode {
+export function ViewDecisionsSlot({
+  acts,
+  issue,
+  onAddressDrawn,
+  route,
+}: ViewSlotProps): ReactNode {
   // The Decisions view (part Q's R1): the issue's asks and decisions as one list in parts, drawn
   // from the issue's one tree as the Decisions view leaves it. The stage draws this slot only
   // where the address opens Decisions (`slots/stage.tsx`).
@@ -69,11 +74,17 @@ export function ViewDecisionsSlot({ issue, onAddressDrawn, route }: ViewSlotProp
           draws its controls in. */}
       {firstFrame ? (
         <DecisionsFilterBody
+          // The reader's acts since the address was followed, which the stage watches and the
+          // body's landing on a part reads: a reader who acted keeps the page as they left it.
+          {...(acts === undefined ? {} : { addressActs: acts })}
           artifacts={artifacts}
           emptyLine={
             address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
           }
           // The view's Escape, which turns it off, comes before the list is left (part N).
+          // The part the address names by its fixed fragment, which the body lands on once every
+          // read the tree is built from has settled: the parts above it may grow until then.
+          {...(readsSettled && address.group !== undefined ? { group: address.group } : {})}
           holdsEscape
           isClosed={issue.closed_at !== null}
           issue={issue}

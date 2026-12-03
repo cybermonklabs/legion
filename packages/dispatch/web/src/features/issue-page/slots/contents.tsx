@@ -14,7 +14,7 @@ import { createPath, parsePath, useLocation, useNavigate } from "react-router-do
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
-import { placeInView, whereTheReaderIs } from "../../doc/readers-place";
+import { whereTheReaderIs } from "../../doc/readers-place";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
 import { useContentsChosen } from "../contents-chosen";
@@ -39,6 +39,9 @@ import {
   blockPath,
   type IssueAddress,
   issueAddress,
+  keepingTheView,
+  noStatementPath,
+  partPath,
   presetPath,
   wordsQuery,
 } from "../issue-address";
@@ -50,6 +53,7 @@ import { useAskOutline, useFocusBranch } from "../outline-request";
 import { CONTROL_LABELS, SPEC_WORDS, VERIFICATION_WORDS } from "../page-words";
 import { presetView } from "../presets";
 import type { SlotProps } from "../slot-props";
+import { landOnGroup } from "../spec-filter/address-landing";
 import { specIndex, statementNumbers } from "../spec-filter/spec-index";
 import { MARK_TONES, markToken, markWord, SPEC_STATES } from "../spec-filter/spec-states";
 import { specSummary } from "../spec-summary";
@@ -96,6 +100,11 @@ import { useVerificationReads } from "./view-verification";
  * zooms by, then closes the Outline sheet the list is drawn in (`useContentsChosen`), which does
  * nothing in the pane. Focus branch is the outline's own (`useFocusBranch`), so the pane and the
  * sheet share it.
+ *
+ * A press on a line of the view's index writes one entry of the history as an entry of Contents
+ * does (`writeEntry`, the one mechanism of both): the address of the line's group, the
+ * statement's block fragment under Spec and Verification, which Back leaves for the address and
+ * the place of before the press and Forward comes back to, with the group at the column's top.
  */
 export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const tree = useContentsTree({ issue, route });
@@ -128,20 +137,63 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
   const here = useLocation();
   // The node the focus was last on, the row the reader had (`LastFocusedRow`).
   const lastFocused = useRef<string | undefined>(undefined);
-  // A line of the index closes the sheet, then brings its group to the top of the column, a frame
-  // later, once the sheet has given the focus back, and puts the focus on the group's first row.
+  // One entry of the reader's history, which a press of a Contents entry (`onGo`) and a press of a
+  // line of the view's index (`toGroup`) write alike, so one mechanism serves both. The row the
+  // reader had - the node the focus was last on, where its row stands on the screen, else the row
+  // at the column's top, else the focused one where no row stands there - is recorded on the entry
+  // they leave, beside what it holds already, as the words box's mark of its following
+  // (`slots/following.ts`); and where the page stood at its very top, that the top was theirs,
+  // which Back gives back (`body.tsx`'s `ReaderRow`). A focus the reader scrolled away from is no
+  // row they had: the page's opening focuses its first row, and Back from a place 2,048 to 5,400
+  // px down went to that first row. Then `to` is pushed, with `entryRow` on the entry it writes
+  // where it names a node. A press at the address the reader is at replaces it, as a link to it
+  // does (`RowText.tsx`'s `useFollowInPlace`), so a second press adds nothing to Back.
+  const writeEntry = useCallback(
+    (to: string, entryRow: ReaderRow | undefined): void => {
+      const state = entryRow === undefined ? undefined : { state: entryRow };
+      if (to === createPath(here)) {
+        navigate(to, { replace: true, ...state });
+        return;
+      }
+      const focused = lastFocused.current;
+      const had =
+        focused !== undefined && rowOnScreen(focused) ? focused : (readerPlaceNode() ?? focused);
+      if (had !== undefined) {
+        const held: ReaderRow = { readerRow: had, readerTop: whereTheReaderIs(null) === 0 };
+        const kept = typeof here.state === "object" && here.state !== null ? here.state : {};
+        navigate(createPath(here), { replace: true, state: { ...kept, ...held } });
+      }
+      navigate(to, state);
+    },
+    [here, navigate]
+  );
+  // A line of the index writes one entry of the reader's history (`writeEntry`), closes the sheet,
+  // then brings its group to the top of the column, a frame later, once the sheet has given the
+  // focus back (`landOnGroup`: the focus on the group's first row as a view's opening focus, which
+  // the row does not place itself on screen for). The frame is asked for before the entry is
+  // written, so it runs before the frame in which the view lands on the address the entry names
+  // (`useGroupLanding`, and a statement's own landing). The entry's address is the line's
+  // (`IndexLine.href`) with the reader's words and state kept, since the press stays in the view:
+  // a statement's `#b-` block (`blockPath`), a part of Decisions' `#part-<part>` and Verification's
+  // `#no-statement` (`partPath`, `noStatementPath`), each of which the page reads as the group it
+  // names and lands the group on again at Forward, in a copy of the address and in a new tab.
   const toGroup = useCallback(
     (line: IndexLine) => {
-      chosen();
       requestAnimationFrame(() => {
         const group = document.querySelector<HTMLElement>(line.target);
-        if (group === null) return;
-        placeInView(group, { block: "start" });
-        const row = group.matches(GROUP_ROW) ? group : group.querySelector<HTMLElement>(GROUP_ROW);
-        row?.focus({ preventScroll: true });
+        if (group !== null) landOnGroup(group);
       });
+      // A statement is a node, whose row the entry records as it does a Contents entry's; a part
+      // and the checks that serve no statement are groups, which no row stands for.
+      const { hash, pathname } = parsePath(line.href);
+      const node = hash?.startsWith("#b-") === true;
+      writeEntry(
+        keepingTheView(`${pathname ?? ""}${hash ?? ""}`, here.search),
+        node ? { readerRow: line.id } : undefined
+      );
+      chosen();
     },
-    [chosen]
+    [chosen, here.search, writeEntry]
   );
   return (
     <NoTooltips>
@@ -178,31 +230,7 @@ export function ContentsSlot({ issue, route }: SlotProps): ReactNode {
           const path = node === undefined ? undefined : conversationPath(node);
           if (path !== undefined) {
             const to = createPath({ ...parsePath(path), search: wordsQuery(address.filter) });
-            const entryRow: ReaderRow = { readerRow: id };
-            if (to === createPath(here)) {
-              navigate(to, { replace: true, state: entryRow });
-            } else {
-              // The row the reader had - the node the focus was last on, where its row stands on
-              // the screen, else the row at the column's top, else the focused one where no row
-              // stands there - recorded on the entry they leave, beside what it holds already, as
-              // the words box's mark of its following (`slots/following.ts`); and where the page
-              // stood at its very top, that the top was theirs, which Back gives back (`body.tsx`'s
-              // `ReaderRow`). A focus the reader scrolled away from is no row they had: the
-              // page's opening focuses its first row, and Back from a place 2,048 to 5,400 px
-              // down went to that first row.
-              const focused = lastFocused.current;
-              const had =
-                focused !== undefined && rowOnScreen(focused)
-                  ? focused
-                  : (readerPlaceNode() ?? focused);
-              if (had !== undefined) {
-                const held: ReaderRow = { readerRow: had, readerTop: whereTheReaderIs(null) === 0 };
-                const kept =
-                  typeof here.state === "object" && here.state !== null ? here.state : {};
-                navigate(createPath(here), { replace: true, state: { ...kept, ...held } });
-              }
-              navigate(to, { state: entryRow });
-            }
+            writeEntry(to, { readerRow: id });
           }
           chosen();
         }}
@@ -299,9 +327,6 @@ function usePlaceEntries({
   );
   return useMemo(() => entriesAtOrBefore(root, entries), [entries, root]);
 }
-
-/** A group's first row, which a line of the index puts the focus on. */
-const GROUP_ROW = "[data-node-row]";
 
 /** Where a group of the view is drawn: its own element (`data-group`, which each of
  *  Verification's and Decisions' groups carries), else, on Spec, which marks none, the
@@ -431,7 +456,7 @@ function ChecksIndex({ address, issue, lineNames, onChosen, place, root }: Index
       }));
       if (line.node === undefined) {
         return {
-          href: presetPath(issue.key, "verification"),
+          href: noStatementPath(issue.key),
           id: NO_STATEMENT_GROUP,
           parts: [{ key: "count", words: String(line.checks) }, ...states],
           stated: false,
@@ -481,7 +506,7 @@ function PartsIndex({ address, issue, lineNames, onChosen, place, root }: IndexP
     () =>
       decisionsIndex(narrowedParts(parts, on)).map(
         ({ count, part }): IndexLine => ({
-          href: presetPath(issue.key, "decisions"),
+          href: partPath(issue.key, part),
           id: part,
           parts: [{ key: "count", words: String(count) }],
           stated: false,
