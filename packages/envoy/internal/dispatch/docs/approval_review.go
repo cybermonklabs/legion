@@ -221,9 +221,9 @@ func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFi
 	return result, nil
 }
 
-// latestApprovedReviewQuery selects the newest approval of the document $1 names. Like
-// latestReviewByQuery it reads one row from artifact_reviews_by_artifact_event_seq (migration
-// 0120), the index in ReviewOrder's own order, rather than sorting every review of the document.
+// latestApprovedReviewQuery selects the newest approval of the document $1 names. It reads one
+// row from artifact_reviews_by_artifact_event_seq (migration 0120), the index in ReviewOrder's own
+// order, rather than sorting every review of the document.
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
@@ -232,18 +232,8 @@ const latestApprovedReviewQuery = `
 	limit 1
 `
 
-// latestReviewByQuery selects the newest review of the document $1 names given by the person
-// whose canonical login $2 names.
-const latestReviewByQuery = `
-	select ` + ReviewColumns + `
-	from artifact_reviews
-	where artifact_id = $1 and actor->>'kind' = 'user' and lower(trim(actor->>'id')) = $2
-	order by ` + ReviewOrder + `
-	limit 1
-`
-
 // newestReviewQuery selects the newest review of the document $1 names, in any state. Like the
-// two above it reads one row from artifact_reviews_by_artifact_event_seq (migration 0120), the
+// one above it reads one row from artifact_reviews_by_artifact_event_seq (migration 0120), the
 // index in ReviewOrder's own order, rather than sorting every review of the document.
 const newestReviewQuery = `
 	select ` + ReviewColumns + `
@@ -311,12 +301,6 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 		}
 	}
 	return true, nil
-}
-
-// latestReviewBy is the newest review of artifactID a person gave, in any state, by his canonical
-// login (model.CanonicalLogin), or nil when he has reviewed the document at no version.
-func latestReviewBy(ctx context.Context, q store.Queryer, artifactID, login string) (*model.ArtifactReview, error) {
-	return newestReview(ctx, q, fmt.Sprintf("latest review by %q", login), latestReviewByQuery, artifactID, login)
 }
 
 // changesRequestedSince reports whether anyone requested changes on review's document after
