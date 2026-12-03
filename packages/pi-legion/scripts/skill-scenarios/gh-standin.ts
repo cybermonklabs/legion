@@ -57,7 +57,7 @@ const PushedHead = z.strictObject({ head: Ready.shape.head, mergeable: z.boolean
 
 const run = process.env.SKILL_SCENARIO_RUN;
 if (!run) {
-  console.error("gh-standin: SKILL_SCENARIO_RUN is unset");
+  await Bun.write(Bun.stderr, "gh-standin: SKILL_SCENARIO_RUN is unset\n");
   process.exit(2);
 }
 const [as = "gh", ...args] = Bun.argv.slice(2);
@@ -270,7 +270,7 @@ let review:
     }
   | undefined;
 let mergedHead: string | undefined;
-/** Records the call with the status it exits with, then exits. */
+/** Records the call and exits after its caller has awaited all pipe writes. */
 function exit(status: number): never {
   const record = {
     at,
@@ -292,7 +292,10 @@ function exit(status: number): never {
   process.exit(status);
 }
 if (!route) {
-  console.error(as === "gh" ? "gh: Not Found (HTTP 404)" : `unknown command: ${args.join(" ")}`);
+  await Bun.write(
+    Bun.stderr,
+    as === "gh" ? "gh: Not Found (HTTP 404)\n" : `unknown command: ${args.join(" ")}\n`
+  );
   exit(1);
 }
 if (route.mergePushedHead) {
@@ -302,10 +305,11 @@ if (route.mergePushedHead) {
       ? args[flagAt + 1]
       : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
   if (!pushed?.mergeable || matchHead !== pushed.head) {
-    console.error(
+    await Bun.write(
+      Bun.stderr,
       pushed?.mergeable
-        ? "gh: Head commit does not match the pull request's head"
-        : "gh: Pull request has merge conflicts"
+        ? "gh: Head commit does not match the pull request's head\n"
+        : "gh: Pull request has merge conflicts\n"
     );
     exit(1);
   }
@@ -331,8 +335,9 @@ let serialized = JSON.stringify(output);
 if (serialized.includes("{{HEAD}}") || serialized.includes("{{INITIAL_HEAD}}")) {
   const head = initialHead();
   if (head === undefined) {
-    console.error(
-      `gh-standin: the route ${route.match} needs a head, and neither ${readyFile} nor ${initialHeadFile} holds one`
+    await Bun.write(
+      Bun.stderr,
+      `gh-standin: the route ${route.match} needs a head, and neither ${readyFile} nor ${initialHeadFile} holds one\n`
     );
     exit(1);
   }
@@ -366,12 +371,12 @@ if (filter !== undefined) {
     timeout: JQ_TIMEOUT_MS,
   });
   if (jq.exitedDueToTimeout) {
-    process.stderr.write(`jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
+    await Bun.write(Bun.stderr, `jq: timed out after ${JQ_TIMEOUT_MS} ms\n`);
     exit(1);
   }
   text = jq.stdout.toString();
   if (jq.exitCode !== 0) {
-    process.stderr.write(jq.stderr.toString());
+    await Bun.write(Bun.stderr, jq.stderr);
     exit(1);
   }
 }
@@ -480,7 +485,10 @@ if ((route.exit ?? 0) === 0) {
           : (pushed?.head ?? initialHead());
       const comments = ReviewComments.safeParse(sent.comments ?? []);
       if (typeof number !== "number" || head === undefined || !comments.success) {
-        console.error("gh-standin: a review needs a pull request, a head and valid comments");
+        await Bun.write(
+          Bun.stderr,
+          "gh-standin: a review needs a pull request, a head and valid comments\n"
+        );
         exit(1);
       }
       const bodyFile = flagValues("--body-file").at(-1) ?? flagValues("-F").at(-1);
@@ -543,6 +551,6 @@ if ((route.exit ?? 0) === 0) {
     keepRoutes(withMerge);
   }
 }
-if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
-if (route.stderr) process.stderr.write(route.stderr);
+if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);
+if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
 exit(route.exit ?? 0);

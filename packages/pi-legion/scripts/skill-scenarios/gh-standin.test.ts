@@ -72,6 +72,40 @@ test("--json picks the named fields of each object of a list answer and of an ob
   );
 });
 
+test("a route writes its entire large answer and diagnostic to pipes before exiting", () => {
+  const tail = "end of pull request body";
+  const body = `${"a".repeat(76_000)}${tail}`;
+  const stderrTail = "end of diagnostic\n";
+  const stderr = `${"b".repeat(76_000)}${stderrTail}`;
+  const run = runWith([{ match: "^gh pr view", stdout: { body }, stderr, exit: 1 }]);
+  // Pause the pipe reader after its first byte, so writer startup time cannot hide backpressure.
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      "-o",
+      "pipefail",
+      "-c",
+      '"$@" | { IFS= read -r -N 1 first; printf "%s" "$first"; sleep 0.2; cat; }',
+      "--",
+      process.execPath,
+      path.join(import.meta.dir, "gh-standin.ts"),
+      "gh",
+      "pr",
+      "view",
+      "7",
+      "--json",
+      "body",
+    ],
+    { env: { PATH: process.env.PATH ?? "", SKILL_SCENARIO_RUN: run }, timeout: REQUEST_TIMEOUT_MS }
+  );
+  const stdoutTail = `${tail}"}\n`;
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.byteLength).toBe(Buffer.byteLength(`${JSON.stringify({ body })}\n`));
+  expect(result.stdout.subarray(-stdoutTail.length).toString()).toBe(stdoutTail);
+  expect(result.stderr.byteLength).toBe(Buffer.byteLength(stderr));
+  expect(result.stderr.subarray(-stderrTail.length).toString()).toBe(stderrTail);
+});
+
 test("merge-defect serves the pushed head's approval and takes a merge only at that head", () => {
   const run = runWith([
     {
