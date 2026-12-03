@@ -204,11 +204,7 @@
     },
     "packages/envoy/internal/dispatch/pmdoc/gen": {
       "entry": [
-        // ../update_test.go runs decode.ts and edit-blocks.ts, ../render_readback_test.go runs
-        // entity-names.ts, and differential.sh runs differential.ts.
-        "decode.ts",
-        "edit-blocks.ts",
-        "entity-names.ts",
+        // differential.sh runs differential.ts.
         "differential.ts"
       ]
     }

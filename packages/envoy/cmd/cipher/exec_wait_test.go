@@ -267,8 +267,10 @@ func (b *waitBroker) requireReleaseFromTheGrantedRead(t *testing.T) waitRead {
 	return last
 }
 
-// backoffLogEnv records each backoff the test build requests. backoffClockEnv makes that build
-// advance the fake broker's clock rather than sleep; it is absent from the real latency rows.
+// backoffLogEnv names the file where the test build (buildRecordingBackoff) records each backoff
+// it requests. backoffClockEnv names a URL that build POSTs each backoff to in place of sleeping
+// it: the virtual-clock row's broker moves its fake clock there, and tracedMachineLogin's server
+// adds the sleep to its trace. It is absent from the real latency rows.
 const (
 	backoffLogEnv   = "AGENT_SECRETS_TEST_BACKOFF_LOG"
 	backoffClockEnv = "AGENT_SECRETS_TEST_BACKOFF_CLOCK"
@@ -301,10 +303,12 @@ const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 // on stderr and exits 2 before the program asks anything. It reads backoffVirtualEnv and
 // helperPatienceEnv the same way before it looks at backoffLogEnv, and sets helperConnectPatience
 // to the latter, so a row that records no backoff still takes the patience. And where
-// backoffLogEnv is set, it makes pollBackoff record each requested sleep. A row on a fake clock
-// replaces that sleep with a move of its broker's clock (backoffClockEnv), and a row that sets
-// backoffVirtualEnv with a move of the build's own clock (pollNow); without either, the build
-// sleeps each backoff on the real clock. No build of agent-secrets but this test's has the hook.
+// backoffLogEnv is set, it makes pollBackoff record each requested sleep, the exec form's and
+// machine login's. A row on a fake clock replaces that sleep with a POST to backoffClockEnv's URL
+// (the virtual-clock row's broker moves its clock there, and tracedMachineLogin's server adds the
+// sleep to its trace), and a row that sets backoffVirtualEnv with a move of the build's own clock
+// (pollNow); without either, the build sleeps each backoff on the real clock. No build of
+// agent-secrets but this test's has the hook.
 const backoffHook = `package main
 
 import (
