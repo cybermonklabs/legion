@@ -1659,13 +1659,14 @@ func (r *refresh) verifyQueued(ctx context.Context, rb *rebuildState) (bool, err
 
 // The batches that yield to a person's write (watchedBatch), as the lines a yield logs name them:
 // of the rebuild (rebuildBatch), a batch of a walk of its day rows (rebuildWalk), a batch of a
-// figures walk (foldRebuild) and a check run of verifyQueued; and a day of a walk in the open
-// (walkBatch).
+// figures walk (foldRebuild) and a check run of verifyQueued; a day of a walk in the open
+// (walkBatch); and a project's fold of the figures of the days the walks wrote (foldWalked).
 const (
-	batchWalk     = "walk"
-	batchFigures  = "figures walk"
-	batchCheck    = "check run"
-	batchOpenWalk = "open walk"
+	batchWalk          = "walk"
+	batchFigures       = "figures walk"
+	batchCheck         = "check run"
+	batchOpenWalk      = "open walk"
+	batchWalkedFigures = "walked figures"
 )
 
 // rebuildBatch runs run, one batch of kind that builds days days or end days of rb's walk key, as

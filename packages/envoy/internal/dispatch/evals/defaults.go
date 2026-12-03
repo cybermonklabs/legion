@@ -113,10 +113,11 @@ import (
 // stored figures and then a mark of the cut, so neither holds a mark while it waits for the
 // figures lock the other holds.
 //
-// A transaction of a watched page, batch of the rebuild (rebuildBatch) or day of a walk in the
-// open (walkBatch) of the refresher takes the watch's lock in share mode before any of these
-// (joinWatch, flip_yield.go); only the wait for the end of one a person's write rolled back takes
-// it otherwise, holding no other lock, so it adds no edge to these steps.
+// A transaction of a watched page, batch of the rebuild (rebuildBatch), day of a walk in the open
+// (walkBatch) or fold of the walked figures (foldWalked) of the refresher takes the watch's lock in
+// share mode before any of these (joinWatch, flip_yield.go); only the wait for the end of one a
+// person's write rolled back takes it otherwise, holding no other lock, so it adds no edge to these
+// steps.
 
 // defaultsMove is what a page publishes of the projects' default repositories (syncDefaults):
 // every project's default repository as it stands (live, by project), the projects whose published
