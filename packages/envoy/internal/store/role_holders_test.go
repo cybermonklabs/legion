@@ -344,10 +344,10 @@ func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer: %v", err)
 	}
-	if _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
 		t.Fatalf("claim planner: %v", err)
 	}
 	js, err := conn.JetStream()
@@ -392,7 +392,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	js, err := conn.JetStream()
@@ -511,7 +511,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	reg.watcher = kvwatch.New("interest registry", bus.NewKeyValue(&endingGetKeyValue{KeyValue: kv, key: oldSession, end: cancel}, interests.WatchHandle(), interests.Streams()), interestCache{reg})
 
 	claim := RoleClaimRequest{SessionID: newSession, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(ctx, claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(ctx, claim); err != nil {
 		t.Fatalf("a claim that landed returned %v when its request ended during the cleanup, want success", err)
 	}
 	assertRoleHolder(t, reg, role, newSession)

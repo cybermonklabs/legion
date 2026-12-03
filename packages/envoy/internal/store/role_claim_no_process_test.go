@@ -248,10 +248,11 @@ func TestARoleClaimThatNamesNoProcess(t *testing.T) {
 						// An hour on, so the grant's moment is one the claim the hand-back read
 						// cannot share.
 						{later: time.Hour},
-						// No time on, so the grant is stamped in the very millisecond of the
-						// claim the hand-back read: its ClaimedAt and RenewedAt are that claim's,
-						// and only the grant's own identity tells the two apart.
-						{name: " in the same millisecond"},
+						// One microsecond on, still in the very millisecond of the claim the
+						// hand-back read (its ClaimedAt and RenewedAt are that claim's, so only
+						// the grant's own identity tells the two apart) while letting a
+						// change-of-holder grant raise the microsecond holder epoch.
+						{name: " in the same millisecond", later: time.Microsecond},
 					} {
 						for name, instance := range map[string]string{
 							"naming no process":                      "",
@@ -443,6 +444,20 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 				claimed := storedRoleClaim(t, first, role)
 
 				advance(beat)
+				if adopter.now().UnixMicro() <= int64(claimed.HolderEpoch()) {
+					// Adoption raises the holder epoch (P3, P5) and must wait for the clock to pass E.
+					row := registeredRow(t, adopter, holder)
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+					_, err := adopter.RenewRoleClaims(ctx, holder, roleClaimInstance, row, nil)
+					cancel()
+					if err == nil {
+						t.Fatalf("adoption succeeded with clock at %v <= epoch %d, want wait timeout", adopter.now(), claimed.HolderEpoch())
+					}
+					// Move adopter's clock 1 microsecond past E (still in the same millisecond for a
+					// clock that does not move) so adoption can raise and land.
+					past := time.UnixMicro(int64(claimed.HolderEpoch()) + 1).UTC()
+					adopter.now = func() time.Time { return past }
+				}
 				if _, err := renewRoleClaims(t, adopter, holder, roleClaimInstance); err != nil {
 					t.Fatalf("the first registration stating a process: %v", err)
 				}
@@ -450,7 +465,6 @@ func TestARoleClaimThatNamesNoProcessIsAdoptedOnlyAtItsFirstHeartbeat(t *testing
 				if adopted.ClientInstanceID != roleClaimInstance || adopted.HolderSessionID != holder || adopted.ClaimedAt != claimed.ClaimedAt {
 					t.Fatalf("the claim after the first registration stating a process is %+v, want %s's claim of %d adopted by %q", adopted, holder, claimed.ClaimedAt, roleClaimInstance)
 				}
-
 				advance(2 * beat)
 				for name, listener := range map[string]*Registry{"the first listener": first, "the second listener": second} {
 					for _, instance := range []string{roleClaimSecondInstance, ""} {

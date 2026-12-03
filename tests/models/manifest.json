@@ -53,7 +53,9 @@
         "packages/envoy/internal/store/role_claim.go",
         "packages/envoy/internal/store/role_renewal.go",
         "packages/envoy/internal/store/role_release.go",
-        "packages/envoy/internal/store/reaper.go"
+        "packages/envoy/internal/store/reaper.go",
+        "packages/envoy/internal/store/role_epoch.go",
+        "packages/envoy/internal/store/role_epoch_raise.go"
       ],
       "quint": { "main": "role_epoch.qnt", "module": "role_epoch", "tests": ["role_epoch.qnt"] },
       "properties": [

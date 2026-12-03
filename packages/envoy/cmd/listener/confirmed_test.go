@@ -163,7 +163,7 @@ func claimRoleFor(t *testing.T, registry *store.Registry, sessions *session.Sess
 	if err := sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Capabilities: capabilities}); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }

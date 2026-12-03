@@ -665,7 +665,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
-	if _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
+	if _, _, err := registry.SetRole("ses_"+machineID, machineID, "role-"+machineID, false); err != nil {
 		t.Fatalf("claim a role for the restart to restore: %v", err)
 	}
 	registry.StopWatch()

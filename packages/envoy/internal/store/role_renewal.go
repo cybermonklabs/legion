@@ -393,9 +393,19 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 		},
 		send: func(claim RoleClaim) (uint64, error) {
 			renewed := claim
+			adopting := claim.ClientInstanceID == "" && clientInstanceID != ""
 			renewed.ClientInstanceID = clientInstanceID
 			renewed.RenewedWithoutProcess = clientInstanceID == ""
-			renewed.RenewedAt = r.now().UnixMilli()
+			if adopting || claim.HolderEpoch() == 0 {
+				newEpoch, nowTime, raiseErr := r.raiseHolderEpoch(ctx, claim.HolderEpoch())
+				if raiseErr != nil {
+					return 0, fmt.Errorf("%w: %w", ErrRoleEpochAheadOfClock, raiseErr)
+				}
+				applyRaisedEpoch(&renewed, newEpoch)
+				renewed.RenewedAt = nowTime.UnixMilli()
+			} else {
+				renewed.RenewedAt = r.now().UnixMilli()
+			}
 			data, err := json.Marshal(renewed)
 			if err != nil {
 				return 0, err

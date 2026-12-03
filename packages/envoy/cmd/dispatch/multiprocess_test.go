@@ -451,7 +451,7 @@ func (r *sessionRig) registerHolder(t *testing.T, role, holder string) {
 // claimRole writes holder's claim of role in the role-claim bucket, a hard claim that takes the
 // role from whoever held it.
 func (r *sessionRig) claimRole(role, holder string) error {
-	_, err := r.roles.SetRole(holder, holderMachineID, role, false)
+	_, _, err := r.roles.SetRole(holder, holderMachineID, role, false)
 	return err
 }
 

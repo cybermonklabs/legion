@@ -35,7 +35,7 @@ func TestAClaimThisBuildWritesNamesItsHoldersProcessAndWhenItLastAnswered(t *tes
 		holder = "ses_claiming_process"
 	)
 	claim := RoleClaimRequest{SessionID: holder, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 
@@ -157,7 +157,7 @@ func renewedRoleClaim(t *testing.T, role, holder string) (*Registry, func(time.D
 	var elapsed atomic.Int64
 	reg.now = func() time.Time { return claimed.Add(time.Duration(elapsed.Load())) }
 	claim := RoleClaimRequest{SessionID: holder, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
@@ -301,7 +301,7 @@ func renewableRoleClaim(t *testing.T, role, holder, instance string) (*Registry,
 		PreviousSessionID: roleClaimPredecessor,
 		Soft:              true,
 	}
-	if _, err := reg.SetRoleWithPrevious(ctx, claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(ctx, claim); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	return reg, func(since time.Duration) { elapsed.Store(int64(since)) }
@@ -473,7 +473,7 @@ func TestARenewalThatLosesItsCompareAndSwapWritesNothingAndIsNotRetried(t *testi
 		// A hard claim retries a conflict until it lands, so it lands under the renewal's read
 		// and the renewal's own update meets the bucket's refusal, not one this hook invented.
 		winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
-		if _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
+		if _, _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
 			t.Errorf("the claim that wins the race: %v", err)
 		}
 	}

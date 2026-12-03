@@ -540,7 +540,7 @@ func TestPublishHandler_RoleMessageReachesTheCurrentHolderWithoutTheRoleLane(t *
 	harness := newListenerDeliveryHarness(t)
 	const role = "legion-delivery"
 	roleTopic := contracts.RoleTopicPrefix + role
-	if _, err := harness.registry.SetRole("ses_role_a", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_role_a", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role for A: %v", err)
 	}
 	// Set B as the KV value that the route must resolve. This models a
@@ -739,7 +739,7 @@ func TestPublishHandler_ExplicitDedupeKeyIsNotForwardedAgainOnceStored(t *testin
 	if err := harness.sessions.Put("ses_slow", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register slow holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_slow", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_slow", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	forwards := make(chan contracts.Envelope, 8)
@@ -1772,7 +1772,7 @@ func setupSessionsTest(t *testing.T, interests map[string][]string, live []strin
 func claimRoles(t *testing.T, registry *store.Registry, sessionID string, roles ...string) {
 	t.Helper()
 	for _, role := range roles {
-		if _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+		if _, _, err := registry.SetRole(sessionID, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 		}
 	}
@@ -2986,7 +2986,7 @@ func TestTheStoresFollowAConnectionReplacedWhileTheDurableIsHeld(t *testing.T) {
 	if _, err := startListenerSubscription(client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }); err == nil {
 		t.Fatal("bound a durable the old task holds")
 	}
-	if _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
+	if _, _, err := registry.SetRole(holderID, machineID, role, false); err != nil {
 		t.Fatalf("claim %s: %v", role, err)
 	}
 
@@ -3137,10 +3137,10 @@ func TestListenerDeliveryHandler_RoleReleasedByReplacementIsKeptForItsNextHolder
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const controller = "legion-controller"
-	if _, err := harness.registry.SetRole("ses_role", "test-machine", controller, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_role", "test-machine", controller, false); err != nil {
 		t.Fatalf("claim controller role: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_role", "test-machine", "legion-reviewer", false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_role", "test-machine", "legion-reviewer", false); err != nil {
 		t.Fatalf("claim reviewer role: %v", err)
 	}
 	controllerTopic := contracts.RoleTopicPrefix + controller
@@ -3189,7 +3189,7 @@ func TestListenerDeliveryHandler_ExpiredRoleKeepsTheClaimAndItsMessageIsKept(t *
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
 	const role = "expired-holder"
-	if _, err := harness.registry.SetRole("ses_expired", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_expired", "test-machine", role, false); err != nil {
 		t.Fatalf("claim expired role: %v", err)
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "expired-role-delivery")
@@ -3243,7 +3243,7 @@ func TestListenerDeliveryHandler_RoleLaneForwardsToAHolderItsSessionCacheHasNotS
 	if err := claimant.Put(holderID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole(holderID, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(holderID, "test-machine", role, false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	var mu sync.Mutex
@@ -3285,7 +3285,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 	if err := harness.sessions.Put("ses_unreachable", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_unreachable", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_unreachable", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	var forwards atomic.Int32
@@ -3342,7 +3342,7 @@ func TestListenerDeliveryHandler_RoleForwardRefusesUnadvertisedDeliveryMode(t *t
 	}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	var forwards atomic.Int32
@@ -3398,7 +3398,7 @@ func TestListenerDeliveryHandler_RoleForwardDedupeSkipsCapabilityRecheckOnRedeli
 	}); err != nil {
 		t.Fatalf("register holder: %v", err)
 	}
-	if _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole("ses_holder", "test-machine", role, false); err != nil {
 		t.Fatalf("claim role: %v", err)
 	}
 	var forwards atomic.Int32
@@ -3491,7 +3491,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureIsAlwaysDeliveryFailed(t *tes
 			if err := harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register holder: %v", err)
 			}
-			if _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
 				t.Fatalf("claim role: %v", err)
 			}
 			cfg := harness.config

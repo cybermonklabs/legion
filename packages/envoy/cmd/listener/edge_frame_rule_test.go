@@ -427,7 +427,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 			http.StatusOK, "the claim of "+own)
 		// The claim of the other project's role is written to the role bucket as a forged
 		// record would be: the edge refuses the claim itself (edgeRoleRefusal).
-		if _, err := rig.deps.registry.SetRole(session, "test-machine", other, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(session, "test-machine", other, false); err != nil {
 			t.Fatalf("write the claim of %s naming %s: %v", other, session, err)
 		}
 		publishRole := func(role string) {
@@ -492,7 +492,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		const session, infraRole = "ses_scope_late_claim", "legion-infra-infra-8-reviewer"
 		client, _ := registerScopeSession(t, rig, session, "notifications.dispatch.issue."+scopeProject+".>")
 		relay := watchRelay(t, rig, session)
-		if _, err := rig.deps.registry.SetRole(session, "shared-listener", infraRole, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(session, "shared-listener", infraRole, false); err != nil {
 			t.Fatalf("write the claim of %s naming %s: %v", infraRole, session, err)
 		}
 		testwait.Eventually(t, "the role claim copy to name the claim", func() bool {
@@ -600,7 +600,7 @@ func TestAnEdgeRelaysOnlyItsTokensProjects(t *testing.T) {
 		// Both claims are written to the role bucket as a forged record would be: the edge
 		// refuses the claim of the other project's role itself (edgeRoleRefusal).
 		for _, role := range []string{otherRole, ownRole} {
-			if _, err := rig.deps.registry.SetRole(session, "test-machine", role, false); err != nil {
+			if _, _, err := rig.deps.registry.SetRole(session, "test-machine", role, false); err != nil {
 				t.Fatalf("write the claim of %s naming %s: %v", role, session, err)
 			}
 		}

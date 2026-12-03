@@ -57,7 +57,7 @@ func TestAStoppedRowKeepsTheSessionsSubscriptionsAndNothingElse(t *testing.T) {
 	reg, kv := clockedRegistry(t, clock)
 	const issue = "notifications.dispatch.issue.ACME.ACME-7.>"
 	live := upsertOrFail(t, reg, "ses_follower", "notifications.agent.ses_follower", "notifications.agent.ACME.ses_follower", stoppedTestTopic, issue)
-	if _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
+	if _, _, err := reg.SetRole("ses_follower", "m1", "acme-worker", false); err != nil {
 		t.Fatalf("claim a role: %v", err)
 	}
 	putInterest(t, kv, Interest{SessionID: "ses_inbox_only", MachineID: "m1", UpdatedAt: live.UpdatedAt, Topics: []string{

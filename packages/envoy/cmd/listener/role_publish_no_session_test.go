@@ -110,7 +110,7 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 			d, client, held := heldSessionKeptRoleDeps(t)
 			tc.register(t, d, held, tc.holder)
 			if tc.holder != "" {
-				if _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+				if _, _, err := d.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 					t.Fatalf("claim %s for %s: %v", tc.role, tc.holder, err)
 				}
 			}
@@ -224,7 +224,7 @@ func TestAPublishWithNoSourceSessionReadsTheHolderFromTheLeaderWhileACopyIsBehin
 		// holder is live however long the row takes.
 		d.sessions.StopWatch()
 		storeSessionHeartbeat(t, d.client, holder, held.Now())
-		if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 		frames := startStandIn(t, testnats.URL(t), holder)

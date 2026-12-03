@@ -93,7 +93,7 @@ func newRoleClaimRetryRig(t *testing.T, sessionIDs ...string) *roleClaimRetryRig
 func (r *roleClaimRetryRig) landsDuringTheClaimsWrite(claimant, winner, role string) {
 	r.t.Helper()
 	r.relay.pause("$KV."+bus.InterestBucket+"."+claimant, 1, func() {
-		if _, err := r.outside.SetRole(winner, "other-machine", role, false); err != nil {
+		if _, _, err := r.outside.SetRole(winner, "other-machine", role, false); err != nil {
 			r.t.Errorf("the claim that lands under the one being made: %v", err)
 		}
 		r.raced.Store(true)
@@ -176,7 +176,7 @@ func TestARoleClaimStatingItsOwnRevisionIsRefusedWhenItsRecordMovesAndIsNeverDec
 		role     = "legion-retry-caller-precondition"
 	)
 	rig := newRoleClaimRetryRig(t, claimant)
-	if _, err := rig.outside.SetRole(seeded, "other-machine", role, false); err != nil {
+	if _, _, err := rig.outside.SetRole(seeded, "other-machine", role, false); err != nil {
 		t.Fatalf("seed %s's claim on %s: %v", seeded, role, err)
 	}
 	required := rig.standingClaim(role).Revision

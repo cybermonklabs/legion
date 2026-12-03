@@ -2773,7 +2773,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
-			item, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+			item, _, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:         body.SessionID,
 				MachineID:         machineID,
 				ClientInstanceID:  claimantInstanceID,

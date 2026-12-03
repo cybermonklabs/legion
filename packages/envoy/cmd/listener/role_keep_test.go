@@ -111,7 +111,7 @@ func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, rol
 	if err := harness.sessions.Put(sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }
@@ -257,7 +257,7 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 			t.Parallel()
 			d, client, held := heldSessionKeptRoleDeps(t)
 			lastSeen := tc.register(t, d, client, held, tc.holder)
-			if _, err := d.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
+			if _, _, err := d.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
 				t.Fatalf("claim %s for %s: %v", role, tc.holder, err)
 			}
 
@@ -301,7 +301,7 @@ func TestAPublishWithKeepFalseToALapsedClaimIsRefusedAndKeepsNothing(t *testing.
 		role   = "kept-lapsed-opted-out"
 		holder = "ses_kept_lapsed_opted_out"
 	)
-	if _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := d.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for a session the store does not hold: %v", role, err)
 	}
 	probe, err := client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + role)
@@ -791,7 +791,7 @@ func TestTheRoleLaneKeepsAMessageNoLiveHolderTakesWithNoException(t *testing.T) 
 			harness := newListenerDeliveryHarness(t)
 			topic := contracts.RoleTopicPrefix + tc.role
 			if tc.holder != "" {
-				if _, err := harness.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
+				if _, _, err := harness.registry.SetRole(tc.holder, "test-machine", tc.role, false); err != nil {
 					t.Fatalf("claim %s for a session the store does not hold: %v", tc.role, err)
 				}
 			}
@@ -1288,7 +1288,7 @@ func TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained(t *testing.T) 
 	if err != nil {
 		t.Fatalf("open the registry that writes the claim: %v", err)
 	}
-	if _, err := writer.SetRole(holder, "test-machine", role, false); err != nil {
+	if _, _, err := writer.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for a session the store does not hold: %v", role, err)
 	}
 	harness := newListenerDeliveryHarnessOn(t, client)

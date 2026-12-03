@@ -719,7 +719,7 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 	// holder the answer's own body names, and the copy the answer names.
 	const lapsedHolder = "ses_recorded_lapsed_holder"
 	lapsedRole := "recorded-lapsed"
-	if _, err := registry.SetRole(lapsedHolder, "test-machine", lapsedRole, false); err != nil {
+	if _, _, err := registry.SetRole(lapsedHolder, "test-machine", lapsedRole, false); err != nil {
 		t.Fatalf("claim role %s for a session the store does not hold: %v", lapsedRole, err)
 	}
 	lapsedTopic := contracts.RoleTopicPrefix + lapsedRole

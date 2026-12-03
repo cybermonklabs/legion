@@ -510,7 +510,7 @@ func TestARoleClaimKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, kept}})
 
-	if _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
+	if _, _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 	row, _, err := reg.RefreshAt(context.Background(), sessionID)

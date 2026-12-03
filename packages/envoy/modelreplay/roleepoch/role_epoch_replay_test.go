@@ -230,7 +230,17 @@ func (r *replayer) step(before, after decodedState) error {
 				if msg == nil {
 					continue
 				}
-				if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: msg.Subject, Header: msg.Header, Data: msg.Data}); err != nil {
+				var header natsgo.Header
+				if len(msg.Header) > 0 {
+					header = make(natsgo.Header, len(msg.Header))
+					for k, vals := range msg.Header {
+						if k == natsgo.ExpectedLastSubjSeqHdr {
+							continue
+						}
+						header[k] = append([]string(nil), vals...)
+					}
+				}
+				if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: msg.Subject, Header: header, Data: msg.Data}); err != nil {
 					return fmt.Errorf("put back %s's record: %w", name, err)
 				}
 			}

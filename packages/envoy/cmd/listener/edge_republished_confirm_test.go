@@ -55,7 +55,7 @@ func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
 	rig.placeElsewhere(t, foreign, "PUB")
-	if _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{
+	if _, _, err := rig.deps.registry.SetRoleWithPrevious(context.Background(), store.RoleClaimRequest{
 		SessionID: foreign, MachineID: "shared-listener", ClientInstanceID: "instance-foreign", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, foreign, err)
 	}
@@ -223,7 +223,7 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	token := rig.personToken(claimant, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
 	rig.placeElsewhere(t, holder, "PRIV")
-	if _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
+	if _, _, err := rig.deps.registry.SetRole(holder, "shared-listener", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 	named := func(when string) any {

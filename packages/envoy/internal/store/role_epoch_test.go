@@ -825,6 +825,8 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		var (
 			tries      atomic.Int32
 			racedEpoch atomic.Uint64
+			racedClaim RoleClaim
+			racedErr   error
 		)
 		raced := make(chan (<-chan struct{}), 1)
 
@@ -846,14 +848,22 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 						}
 						// Another listener grants at clk2 (5s ahead) and immediately releases,
 						// leaving a delete marker carrying Envoy-Holder-Epoch above clk1.
-						cOther := claimWithEpoch(t, reg2, RoleClaimRequest{
+						_, cOther, err := reg2.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 							SessionID:        holderB,
 							MachineID:        "host-2",
 							ClientInstanceID: roleClaimSecondInstance,
 							Role:             role,
 						})
+						if err != nil {
+							racedErr = err
+							t.Errorf("raced listener grant: %v", err)
+							closed := make(chan struct{})
+							close(closed)
+							raced <- closed
+							return err
+						}
+						racedClaim = cOther
 						racedEpoch.Store(cOther.HolderEpoch())
-						ledger.recordRaised(t, "raced listener grant", cOther)
 						if _, err := reg2.Remove(context.Background(), holderB, []string{lane}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance}); err != nil {
 							t.Errorf("raced listener release: %v", err)
 						}
@@ -868,6 +878,9 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		}()
 
 		waiting := testwait.Receive(t, "racing grant and release", raced)
+		if racedErr != nil {
+			t.Fatalf("raced listener grant failed: %v", racedErr)
+		}
 		select {
 		case res := <-done:
 			t.Fatalf("raced claim finished before clock passed marker epoch %d: claim=%+v err=%v", racedEpoch.Load(), res.claim, res.err)
@@ -889,6 +902,7 @@ func TestARoleClaimsEpochRisesPastAReleaseAndAReap(t *testing.T) {
 		if want := uint64(above.UnixMicro()); res.claim.HolderEpoch() != want {
 			t.Fatalf("raced claim epoch = %d, want %d (above marker %d)", res.claim.HolderEpoch(), want, racedEpoch.Load())
 		}
+		ledger.recordRaised(t, "raced listener grant", racedClaim)
 		ledger.recordRaised(t, "retried grant over marker", res.claim)
 	})
 

@@ -37,6 +37,10 @@ type RoleClaim struct {
 	// its mark write back a claim decoded without the field, so a record it rewrites loses the
 	// id. Such a claim renews, is adopted, released and marked as it was.
 	GrantID string `json:"grant_id,omitempty"`
+	// BoundEpoch is the holder epoch bound to a claim whose grant_id carries none
+	// (a claim granted by the previous build and renewed by this build). This
+	// build never sets BoundEpoch when GrantID carries an epoch prefix.
+	BoundEpoch uint64 `json:"holder_epoch,omitempty"`
 	// ClientInstanceID is the client instance of the process that holds the claim, which the
 	// claimant named when it took the role. A session id alone does not name that process: a
 	// second process can resume a live session's id, and it carries a client instance of its
@@ -112,6 +116,16 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 	return instance != "" && c.ClientInstanceID == instance
 }
 
+// HolderEpoch returns the claim's holder epoch: the numeric prefix of a
+// grant_id of the exact form `<epoch>-<32 lower-case hex>`, else BoundEpoch,
+// else 0.
+func (c RoleClaim) HolderEpoch() uint64 {
+	if ep, _, ok := parseEpochGrantID(c.GrantID); ok {
+		return ep
+	}
+	return c.BoundEpoch
+}
+
 // sameGrant reports whether c is the grant read is, as the holder's renewals and the adoption
 // leave it: the question a release asks of the claim it reads again after a write of its own lost
 // its compare-and-swap, the delete that frees the claim (Registry.releaseReadRoleClaim) and the
@@ -125,6 +139,11 @@ func (c RoleClaim) HeldByProcess(instance string) bool {
 // such build writes the bucket.
 func (c RoleClaim) sameGrant(read RoleClaim) bool {
 	if c.GrantID != "" {
+		if _, cID, ok := parseEpochGrantID(c.GrantID); ok {
+			if _, readID, ok := parseEpochGrantID(read.GrantID); ok {
+				return cID == readID
+			}
+		}
 		return c.GrantID == read.GrantID
 	}
 	return c.ClaimedAt == read.ClaimedAt
@@ -1097,8 +1116,9 @@ func (r *Registry) RoleViewErr() error {
 // ErrRoleHeld reports a soft claim that found the role held by another session.
 // The holder is carried on the error so callers can report who has it.
 type ErrRoleHeld struct {
-	Role   string
-	Holder string
+	Role        string
+	Holder      string
+	HolderEpoch uint64
 }
 
 func (e *ErrRoleHeld) Error() string {
@@ -1115,10 +1135,11 @@ func (e *ErrRoleHeld) Error() string {
 // left it, and a claim that lost the write's compare-and-swap rolled its own topic back unless
 // the winning claim names the claimant itself.
 type ErrRoleClaimRevisionMismatch struct {
-	Role     string
-	Expected uint64
-	Actual   uint64
-	Holder   string
+	Role        string
+	Expected    uint64
+	Actual      uint64
+	Holder      string
+	HolderEpoch uint64
 }
 
 func (e *ErrRoleClaimRevisionMismatch) Error() string {
@@ -1164,21 +1185,34 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 // message the server wrote under the role's key is ErrMalformedRoleClaim, as a value no claim
 // decodes from is.
 func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleClaim, error) {
+	claim, _, _, err := r.readRoleRecordFromLeader(ctx, role)
+	return claim, err
+}
+
+// readRoleRecordFromLeader reads role's newest message from the role bucket
+// stream's leader and returns the standing claim (zero when absent or a delete
+// or purge marker), the revision the next conditional Update must name (0 when
+// absent, the marker's revision for a marker, or the claim's revision for a
+// put), and floorEpoch (the claim's HolderEpoch, or Envoy-Holder-Epoch from a
+// marker, else 0).
+func (r *Registry) readRoleRecordFromLeader(ctx context.Context, role string) (claim RoleClaim, writeRev uint64, floorEpoch uint64, err error) {
 	leader, err := r.roles().ReadFromLeader(ctx, role)
 	switch {
 	case err != nil:
-		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
-	case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
-		return RoleClaim{}, nil
+		return RoleClaim{}, 0, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+	case leader.Kind == bus.LeaderAbsent:
+		return RoleClaim{}, 0, 0, nil
+	case leader.Kind == bus.LeaderMarker:
+		return RoleClaim{}, leader.Revision, parseHeaderEpoch(leader.Header), nil
 	case leader.Kind == bus.LeaderServerWritten:
-		return RoleClaim{}, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
+		return RoleClaim{}, 0, 0, fmt.Errorf("%w: role %s's key holds a message the server wrote", ErrMalformedRoleClaim, role)
 	}
-	claim, err := DecodeRoleClaim(leader.Value)
+	claim, err = DecodeRoleClaim(leader.Value)
 	if err != nil {
-		return RoleClaim{}, err
+		return RoleClaim{}, 0, 0, err
 	}
 	claim.Revision = leader.Revision
-	return claim, nil
+	return claim, leader.Revision, claim.HolderEpoch(), nil
 }
 
 // RoleHolder returns the authoritative session ID for role, read with no deadline of its own. Only

@@ -449,7 +449,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	// a claim that lands between the batch's resolution of the role and its keep does.
 	publisher := &keptUnderAClaim{Client: harness.client, nth: 2, claim: func() {
 		lane.register(t, holder)
-		if _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := harness.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Errorf("claim %s for %s under the keep: %v", role, holder, err)
 		}
 	}}

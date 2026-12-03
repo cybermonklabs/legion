@@ -120,7 +120,7 @@ func TestARoleResolutionWhoseStoreCallDoesNotAnswerAnswersInsideTheBudget(t *tes
 			client := setupPublishTestClient(t)
 			clk := clocktest.New(time.Unix(0, 0))
 			state := budgetRouteDeps(t, client, clk)
-			if _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
+			if _, _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
 				t.Fatalf("seed the role claim: %v", err)
 			}
 			released := make(chan struct{})
@@ -196,7 +196,7 @@ func TestARoleLookupWhoseStoreDoesNotAnswerIsRefusedAsTheBusNotAnswering(t *test
 			client := setupPublishTestClient(t)
 			clk := clocktest.New(time.Unix(0, 0))
 			state := budgetRouteDeps(t, client, clk)
-			if _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
+			if _, _, err := state.registry.SetRole(holder, "test-machine", role, false); err != nil {
 				t.Fatalf("seed the role claim: %v", err)
 			}
 			released := make(chan struct{})

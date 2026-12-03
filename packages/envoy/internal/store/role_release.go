@@ -227,7 +227,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 		// fresh grant, while this release may free it.
 		writes: func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
 		send: func(claim RoleClaim) (uint64, error) {
-			return 0, r.roles().Delete(role, nats.LastRevision(claim.Revision))
+			return 0, r.roles().DeleteWithHeader(role, claim.Revision, epochDeleteHeader(claim.HolderEpoch()))
 		},
 		landed: func(claim RoleClaim, _, epoch uint64) { r.forgetRoleHolder(role, claim.Revision, epoch) },
 	})
@@ -373,7 +373,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
 	_, _, err := bus.Bounded(ctx, roles.Conn(), func() (struct{}, error) {
-		return struct{}{}, roles.Delete(role, nats.LastRevision(claim.Revision))
+		return struct{}{}, roles.DeleteWithHeader(role, claim.Revision, epochDeleteHeader(claim.HolderEpoch()))
 	})
 	switch {
 	case err == nil:

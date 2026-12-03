@@ -66,7 +66,7 @@ func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 	}
 
 	holders, registry, _, js := bucketsRig(t)
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	kv, err := js.KeyValue(bus.RoleClaimBucket)
@@ -97,7 +97,7 @@ func TestBucketsReadAClaimAsTheRegistryWroteIt(t *testing.T) {
 // has ended answers that context's error, naming the read.
 func TestBucketsDecodeAClaimAsTheRegistryDoesWithinTheirContext(t *testing.T) {
 	holders, registry, _, js := bucketsRig(t)
-	if _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole("ses_holder", "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim the role: %v", err)
 	}
 	kv, err := js.KeyValue(bus.RoleClaimBucket)

@@ -23,7 +23,7 @@ var releasedByItsProcess = RoleReleaseAuthority{ClientInstanceID: roleClaimInsta
 func claimRoleAs(t *testing.T, reg *Registry, sessionID, machineID, role, instance string) {
 	t.Helper()
 	claim := RoleClaimRequest{SessionID: sessionID, MachineID: machineID, ClientInstanceID: instance, Role: role}
-	if _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
+	if _, _, err := reg.SetRoleWithPrevious(context.Background(), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
 	}
 }
@@ -232,6 +232,7 @@ func TestARefusedReleaseLeavesTheStoredClaimAtItsOwnRevision(t *testing.T) {
 type racingEachDeleteKeyValue struct {
 	natsgo.KeyValue
 
+	base         bus.KeyValue
 	deletes      int
 	racedDeletes int
 	beforeDelete func()
@@ -245,13 +246,21 @@ func (kv *racingEachDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt)
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+func (kv *racingEachDeleteKeyValue) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+	kv.deletes++
+	if kv.deletes <= kv.racedDeletes {
+		kv.beforeDelete()
+	}
+	return kv.base.DeleteWithHeader(key, revision, header)
+}
+
 // raceReleaseWith lands the write wins makes against role under each of the first races
 // conditional deletes a release sends, which is the race a release meets between its read of the
 // claim and the delete conditional on the revision that read returned. It returns the wrapper,
 // whose count of deletes is how many the release sent in all.
 func raceReleaseWith(t *testing.T, reg *Registry, role string, races int, wins func()) *racingEachDeleteKeyValue {
 	t.Helper()
-	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), racedDeletes: races, beforeDelete: wins}
+	racing := &racingEachDeleteKeyValue{KeyValue: reg.roleKV.Legacy(), base: reg.roleKV, racedDeletes: races, beforeDelete: wins}
 	reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 	return racing
 }
@@ -367,7 +376,7 @@ func TestAReleaseLeavesAClaimGrantedSinceItsReadStanding(t *testing.T) {
 // so the moment it was claimed at cannot tell the two apart: the grant id each grant draws does
 // (RoleClaim.GrantID, RoleClaim.sameGrant), and the grant stands as it does a second later.
 func TestAReleaseLeavesAClaimGrantedInTheMillisecondOfItsReadStanding(t *testing.T) {
-	releaseUnderAFreshGrant(t, "ses_released_under_a_same_moment_grant", "ses_granted_in_the_same_moment", 0)
+	releaseUnderAFreshGrant(t, "ses_released_under_a_same_moment_grant", "ses_granted_in_the_same_moment", time.Microsecond)
 }
 
 // releaseUnderAFreshGrant runs the race of a grant landing between a release's read of the

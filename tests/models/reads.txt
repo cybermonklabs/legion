@@ -8,6 +8,8 @@ packages/envoy/internal/cipher/proxyrules/**
 packages/envoy/internal/fold/**
 packages/envoy/internal/store/reaper.go
 packages/envoy/internal/store/role_claim.go
+packages/envoy/internal/store/role_epoch.go
+packages/envoy/internal/store/role_epoch_raise.go
 packages/envoy/internal/store/role_release.go
 packages/envoy/internal/store/role_renewal.go
 packages/envoy/internal/store/roles.go

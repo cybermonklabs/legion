@@ -47,6 +47,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -95,6 +96,7 @@ const (
 // otherwise report.
 type sweepRouteRoleKV struct {
 	natsgo.KeyValue
+	base bus.KeyValue
 
 	mu          sync.Mutex
 	gets        map[string]int
@@ -121,6 +123,15 @@ func (kv *sweepRouteRoleKV) Delete(key string, opts ...natsgo.DeleteOpt) error {
 	return kv.KeyValue.Delete(key, opts...)
 }
 
+func (kv *sweepRouteRoleKV) DeleteWithHeader(key string, revision uint64, header natsgo.Header) error {
+	kv.mu.Lock()
+	kv.deletes[key]++
+	kv.deleteTotal++
+	kv.mu.Unlock()
+	time.Sleep(sweepRouteCallDelay)
+	return kv.base.DeleteWithHeader(key, revision, header)
+}
+
 // totals is how many Gets and Deletes the role bucket has taken through this handle.
 func (kv *sweepRouteRoleKV) totals() (gets, deletes int) {
 	kv.mu.Lock()
@@ -142,10 +153,18 @@ func (kv *sweepRouteRoleKV) callsOn(key string) (gets, deletes int) {
 // here, before the counting one is installed, so no fixture write is counted as a request's.
 func delayRoleBucketCalls(t *testing.T, registry *store.Registry) *sweepRouteRoleKV {
 	t.Helper()
-	base := registryRoleKV(t, registry)
-	handle := &sweepRouteRoleKV{KeyValue: base, gets: map[string]int{}, deletes: map[string]int{}}
-	setRegistryRoleKV(t, registry, handle)
-	t.Cleanup(func() { setRegistryRoleKV(t, registry, base) })
+	var (
+		previous bus.KeyValue
+		handle   *sweepRouteRoleKV
+	)
+	swapRegistryRoleHandle(t, registry, func(base bus.KeyValue) bus.KeyValue {
+		previous = base
+		handle = &sweepRouteRoleKV{KeyValue: base.Legacy(), base: base, gets: map[string]int{}, deletes: map[string]int{}}
+		return bus.NewKeyValue(handle, base.WatchHandle(), base.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return previous })
+	})
 	return handle
 }
 
@@ -276,7 +295,7 @@ func TestBothDeregistrationRoutesAnswerInsideTheRouteBudgetOverARoleBucketOfFive
 	for _, testCase := range cases {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		claim := store.RoleClaimRequest{SessionID: testCase.sessionID, MachineID: "test-machine", ClientInstanceID: holdingProcess, Role: testCase.onRecordRole}
-		if _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
+		if _, _, err := registry.SetRoleWithPrevious(ctx, claim); err != nil {
 			t.Fatalf("claim %s for %s: %v", testCase.onRecordRole, testCase.sessionID, err)
 		}
 		cancel()

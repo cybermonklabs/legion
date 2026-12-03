@@ -94,7 +94,7 @@ func TestAClaimOfARoleAnEarlierListenersSessionHeldSucceeds(t *testing.T) {
 		}
 	})
 	for role, holder := range roles {
-		item, err := registry.SetRole("ses_new", "example-host", role, false)
+		item, _, err := registry.SetRole("ses_new", "example-host", role, false)
 		if err != nil {
 			t.Fatalf("claim %s from a %d-byte session: %v", role, len(holder), err)
 		}

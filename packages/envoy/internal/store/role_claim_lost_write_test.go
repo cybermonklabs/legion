@@ -51,13 +51,13 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 			conn, cleanup := connectNATS(t)
 			t.Cleanup(cleanup)
 			reg, _ := coldRegistry(t, conn)
-			racing := &racingCreateKeyValue{KeyValue: reg.roleKV.Legacy()}
-			racing.beforeFirstCreate = func() {
+			racing := &racingUpdateKeyValue{KeyValue: reg.roleKV.Legacy()}
+			racing.beforeFirstUpdate = func() {
 				claimRoleAs(t, reg, holder, "example-host", role, tc.standing)
 			}
 			reg.roleKV = bus.NewKeyValue(racing, reg.roleKV.WatchHandle(), reg.roleKV.Streams())
 
-			_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+			_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 				SessionID:        holder,
 				MachineID:        "example-host",
 				ClientInstanceID: tc.claimant,
@@ -65,7 +65,7 @@ func TestAClaimWhoseWriteFailedIsSuccessOnlyForTheClaimantsOwnProcess(t *testing
 				Soft:             true,
 			})
 
-			if racing.creates == 0 {
+			if racing.updates == 0 {
 				t.Fatalf("the claim never reached a conditional write, so it never raced")
 			}
 			if tc.granted {
