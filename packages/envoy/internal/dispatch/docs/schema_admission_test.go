@@ -1014,7 +1014,12 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.T
 	deadline := rowDeadline(t)
 	for {
 		writes, _ := socket.record()
+		// A write still going out has no bytes yet (serverSocket.Write records them once it
+		// returns), and closeFrameCode reads a frame that must not be empty.
 		if slices.ContainsFunc(writes, func(write socketWrite) bool {
+			if len(write.bytes) == 0 {
+				return false
+			}
 			code, ok := closeFrameCode(write.bytes)
 			return ok && !write.startedAt.Before(revokedAt) && code == contracts.DocumentAdmissionRevokedCloseCode
 		}) {

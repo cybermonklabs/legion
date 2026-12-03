@@ -173,8 +173,9 @@ require (
 // its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
 // PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
 // fix/persist-observer-never-waits-sami.11, at sjawhar/ygo v1.55.1-sami.14 whole: a commit never
-// waits on the room's persistence worker, an update it cannot hand over at once queuing for a
-// feeder (persistUpdate), and a wait on that queue covers only what was queued before it
+// waits on the room's persistence worker while that worker runs (a worker that is retiring can
+// hold it, persistStranded), an update it cannot hand over at once queuing for a feeder
+// (persistUpdate), and a wait on that queue covers only what was queued before it
 // (awaitPersistence, awaitOverflow); and the member rel/v1.55.1-gorilla-websocket-mask-key, which
 // requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own
 // fix, so this module requires it too; a later gorilla makes ygo's closing handshake end on a
