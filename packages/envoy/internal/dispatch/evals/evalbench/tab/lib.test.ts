@@ -30,6 +30,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import {
   APP_SOURCE,
@@ -2347,6 +2348,7 @@ describe("the interleaved run's summary", () => {
   });
 });
 describe("the recompute drive's I/O pressure and disk counters", () => {
+  const makeDir = temporaryDirectories("evalbench-diskstats");
   const samplePsi = [
     "some avg10=1.25 avg60=0.50 avg300=0.10 total=987654",
     "full avg10=0.40 avg60=0.15 avg300=0.05 total=123456",
@@ -2354,7 +2356,7 @@ describe("the recompute drive's I/O pressure and disk counters", () => {
   ].join("\n");
 
   const sampleMountinfo = [
-    "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw",
+    "22 1 0:44 / / rw,relatime - overlay overlay rw",
     "35 22 0:42 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw",
     "41 22 8:1 /var/lib/kubelet/pods/abc/volumes/kubernetes.io~empty-dir/scratch /scratch rw,relatime - ext4 /dev/sda1 rw",
     "42 22 259:1 /sub /scratch/with\\040space rw,relatime - ext4 /dev/nvme0n1p1 rw",
@@ -2426,16 +2428,55 @@ describe("the recompute drive's I/O pressure and disk counters", () => {
       ok: false,
       reason: "not_in_diskstats:0:42",
     });
-    expect(readDiskStats(undefined)).toEqual({ ok: false, reason: "no_pgdata" });
+    expect(readDiskStats(undefined, { postgresMountinfoPath: "" })).toEqual({
+      boot: { ok: false, reason: "no_pgdata" },
+    });
     expect(
-      readDiskStats("/scratch/pg", "/nonexistent/evalbench-mountinfo", "/nonexistent/diskstats")
-    ).toEqual({ ok: false, reason: "mountinfo:ENOENT" });
+      readDiskStats("/scratch/pg", {
+        mountinfoPath: "/nonexistent/evalbench-mountinfo",
+        postgresMountinfoPath: "",
+      })
+    ).toEqual({ boot: { ok: false, reason: "mountinfo:ENOENT" } });
+  });
+
+  test("samples the boot disk and Postgres's own disk, mounted only in Postgres", () => {
+    const dir = makeDir();
+    const mountinfoPath = join(dir, "driver-mountinfo");
+    const postgresMountinfoPath = join(dir, "postgres-mountinfo");
+    const diskstatsPath = join(dir, "diskstats");
+    writeFileSync(mountinfoPath, sampleMountinfo);
+    writeFileSync(
+      postgresMountinfoPath,
+      "45 22 259:1 / /pg-volume rw,relatime - ext4 /dev/nvme0n1p1 rw\n"
+    );
+    writeFileSync(diskstatsPath, sampleDiskstats);
+    const opts = {
+      mountinfoPath,
+      postgresMountinfoPath,
+      diskstatsPath,
+      scratchPath: "/scratch/work",
+    };
+    const psi = ioPressureOf(samplePsi);
+    const disks = readDiskStats("/pg-volume/work", opts);
+    const line = ioLine("A", "ten", "start", psi, disks);
+    expect(line).toBe(
+      "tab io phase=A rate=ten at=start psi_some_total_us=987654 psi_full_total_us=123456 " +
+        "psi_some_avg10=1.25 psi_full_avg10=0.40 dev=8:1 read_ios=1234 write_ios=4321 io_ms=777 weighted_io_ms=1888 " +
+        "pg_dev=259:1 pg_read_ios=100 pg_write_ios=200 pg_io_ms=22 pg_weighted_io_ms=46"
+    );
+    const missing = readDiskStats("/pg-volume/work", {
+      ...opts,
+      postgresMountinfoPath: join(dir, "missing"),
+    });
+    expect(ioLine("A", "ten", "start", psi, missing)).toBe(
+      `${line.slice(0, line.indexOf(" pg_dev="))} pg_dev=unread pg_dev_reason=mountinfo:ENOENT`
+    );
   });
 
   test("formats the tab io RESULT line with counters or unread reasons", () => {
     const psi = ioPressureOf(samplePsi);
     const disk = diskStatsOf(sampleDiskstats, "8:1");
-    expect(ioLine("B", "ten", "start", psi, disk)).toBe(
+    expect(ioLine("B", "ten", "start", psi, { boot: disk })).toBe(
       "tab io phase=B rate=ten at=start psi_some_total_us=987654 psi_full_total_us=123456 " +
         "psi_some_avg10=1.25 psi_full_avg10=0.40 dev=8:1 read_ios=1234 write_ios=4321 io_ms=777 weighted_io_ms=1888"
     );
@@ -2445,7 +2486,7 @@ describe("the recompute drive's I/O pressure and disk counters", () => {
         "stated",
         "end",
         { ok: false, reason: "ENOENT" },
-        { ok: false, reason: "not_in_diskstats:0:42" }
+        { boot: { ok: false, reason: "not_in_diskstats:0:42" } }
       )
     ).toBe(
       "tab io phase=A rate=stated at=end psi=unread psi_reason=ENOENT dev=unread dev_reason=not_in_diskstats:0:42"

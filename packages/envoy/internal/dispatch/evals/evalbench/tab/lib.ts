@@ -3753,6 +3753,12 @@ export interface DiskStats {
 }
 
 export type DiskStatsReading = { ok: true; value: DiskStats } | { ok: false; reason: string };
+export type MountDeviceReading = { ok: true; dev: string } | { ok: false; reason: string };
+
+interface PhaseDiskStats {
+  boot: DiskStatsReading;
+  postgres?: DiskStatsReading;
+}
 
 /** Parses one line of /proc/pressure/io (`<kind> avg10=<x> ... total=<n>`). */
 function parsePsiLine(line: string): { avg10: number; total: number } | null {
@@ -3796,10 +3802,7 @@ function trimTrailingSlash(path: string): string {
 
 /** Finds the `<major>:<minor>` device of the mount holding `targetPath` in /proc/self/mountinfo:
  *  longest mount-point prefix wins, and later lines win ties (stacked mounts). */
-export function mountDeviceOf(
-  mountinfo: string,
-  targetPath: string
-): { ok: true; dev: string } | { ok: false; reason: string } {
+export function mountDeviceOf(mountinfo: string, targetPath: string): MountDeviceReading {
   if (targetPath === "") return { ok: false, reason: "no_pgdata" };
   const target = trimTrailingSlash(targetPath);
   let bestLen = -1;
@@ -3872,13 +3875,46 @@ export function readIoPressure(path = "/proc/pressure/io"): IoPressureReading {
   }
 }
 
-/** Reads /proc/diskstats for the block device holding `targetPath` via /proc/self/mountinfo; never
- *  throws. */
+/** Reads the scratch device and, in a Job, the separate PGDATA device. The two device readings
+ *  share a /proc/diskstats snapshot, but PGDATA's mount entry comes from the Postgres container. */
 export function readDiskStats(
+  pgdata: string | undefined,
+  {
+    mountinfoPath = "/proc/self/mountinfo",
+    diskstatsPath = "/proc/diskstats",
+    postgresMountinfoPath = process.env.EVALBENCH_PG_MOUNTINFO,
+    scratchPath = process.env.EVALBENCH_WORK,
+  }: {
+    mountinfoPath?: string;
+    diskstatsPath?: string;
+    postgresMountinfoPath?: string;
+    scratchPath?: string;
+  } = {}
+): PhaseDiskStats {
+  let counters: { ok: true; text: string } | { ok: false; reason: string } | undefined;
+  function readDevice(path: string | undefined, mountinfo: string): DiskStatsReading {
+    const device = readMountDevice(path, mountinfo);
+    if (!device.ok) return device;
+    if (counters === undefined) {
+      try {
+        counters = { ok: true, text: readFileSync(diskstatsPath, "utf8") };
+      } catch (err) {
+        counters = { ok: false, reason: `diskstats:${errorCodeOf(err)}` };
+      }
+    }
+    return counters.ok ? diskStatsOf(counters.text, device.dev) : counters;
+  }
+  if (!postgresMountinfoPath) return { boot: readDevice(pgdata, mountinfoPath) };
+  return {
+    boot: readDevice(scratchPath, mountinfoPath),
+    postgres: readDevice(pgdata, postgresMountinfoPath),
+  };
+}
+
+function readMountDevice(
   targetPath: string | undefined,
-  mountinfoPath = "/proc/self/mountinfo",
-  diskstatsPath = "/proc/diskstats"
-): DiskStatsReading {
+  mountinfoPath: string
+): MountDeviceReading {
   if (targetPath === undefined || targetPath === "") return { ok: false, reason: "no_pgdata" };
   let resolved: string;
   try {
@@ -3892,15 +3928,7 @@ export function readDiskStats(
   } catch (err) {
     return { ok: false, reason: `mountinfo:${errorCodeOf(err)}` };
   }
-  const mounted = mountDeviceOf(mountinfo, resolved);
-  if (!mounted.ok) return mounted;
-  let diskstats: string;
-  try {
-    diskstats = readFileSync(diskstatsPath, "utf8");
-  } catch (err) {
-    return { ok: false, reason: `diskstats:${errorCodeOf(err)}` };
-  }
-  return diskStatsOf(diskstats, mounted.dev);
+  return mountDeviceOf(mountinfo, resolved);
 }
 
 /** Formats a reason token on a RESULT line: one bare word, or JSON-quoted if it holds whitespace or
@@ -3909,23 +3937,30 @@ function reasonWord(reason: string): string {
   return reason === "" ? "unknown" : /[\s"\\]/.test(reason) ? JSON.stringify(reason) : reason;
 }
 
+function diskFields(disk: DiskStatsReading, prefix = ""): string {
+  if (!disk.ok) return `${prefix}dev=unread ${prefix}dev_reason=${reasonWord(disk.reason)}`;
+  const { dev, readIos, writeIos, ioMs, weightedIoMs } = disk.value;
+  return (
+    `${prefix}dev=${dev} ${prefix}read_ios=${readIos} ${prefix}write_ios=${writeIos} ` +
+    `${prefix}io_ms=${ioMs} ${prefix}weighted_io_ms=${weightedIoMs}`
+  );
+}
+
 /** Formats the `tab io` RESULT body for a recompute phase boundary (`start` or `end`). */
 export function ioLine(
   phase: string,
   rate: string,
   at: "start" | "end",
   psi: IoPressureReading,
-  disk: DiskStatsReading
+  disks: PhaseDiskStats
 ): string {
   const psiFields = psi.ok
     ? `psi_some_total_us=${psi.value.someTotalUs} psi_full_total_us=${psi.value.fullTotalUs} ` +
       `psi_some_avg10=${psi.value.someAvg10.toFixed(2)} psi_full_avg10=${psi.value.fullAvg10.toFixed(2)}`
     : `psi=unread psi_reason=${reasonWord(psi.reason)}`;
-  const diskFields = disk.ok
-    ? `dev=${disk.value.dev} read_ios=${disk.value.readIos} write_ios=${disk.value.writeIos} ` +
-      `io_ms=${disk.value.ioMs} weighted_io_ms=${disk.value.weightedIoMs}`
-    : `dev=unread dev_reason=${reasonWord(disk.reason)}`;
-  return `tab io phase=${phase} rate=${rate} at=${at} ${psiFields} ${diskFields}`;
+  const postgresFields =
+    disks.postgres === undefined ? "" : ` ${diskFields(disks.postgres, "pg_")}`;
+  return `tab io phase=${phase} rate=${rate} at=${at} ${psiFields} ${diskFields(disks.boot)}${postgresFields}`;
 }
 
 /** Matched Postgres jsonlog lock-wait and checkpoint lines and their counts (pglogSummary). */

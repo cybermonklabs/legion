@@ -1,8 +1,8 @@
 # The eval registry's measurement Job (dispatch://INFRA-2916, T15: k2, k8, k13, k16, and
-# dispatch://INFRA-978's k14, T19.9) on the build farm. One pod of three containers that share the
-# pod's network and one volume: `server` runs envoy-dispatch and nothing else, held to the size of
-# the deployment this judges (SERVER_CPU and SERVER_MEMORY, request equal to limit), `postgres` runs
-# a Postgres 18 of its own with pg_stat_statements preloaded and its data on the volume, and
+# dispatch://INFRA-978's k14, T19.9) on the build farm. Three containers share the pod's network
+# and scratch volume. `server` runs envoy-dispatch and nothing else, held to the size of the
+# deployment this judges (SERVER_CPU and SERVER_MEMORY, request equal to limit). `postgres` runs
+# Postgres 18 with pg_stat_statements, and keeps its data and WAL on a disk of its own (`postgres-data`).
 # `driver` serves nothing: it builds the generator, the instrument and envoy-dispatch from the
 # checkout, loads the fixture at INFRA's stated rate (or ten times its run rate), and measures the
 # first paint (evalbench/job.sh). A supervisor in each of the other two (supervise.sh) runs its
@@ -133,9 +133,10 @@
 #                          not a served one's, and the run prints it
 #   POD_CPU                the whole pod's CPU request, 24 unless set: the driver gets what the
 #                          server and Postgres leave, 9
-#   DRIVER_MEMORY SCRATCH  the driver's memory and the size of the volume the run writes, 8Gi and
-#                          32Gi unless set
-# Postgres's and the volume's sizes are their measured peaks with a margin (dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc):
+#   DRIVER_MEMORY SCRATCH  the driver's memory and the shared scratch volume's size, 8Gi and
+#                          32Gi unless set. The Postgres volume is sized separately below.
+# Postgres's CPU and memory and the scratch volume are sized from measured peaks with a margin
+# (dispatch://INFRA-898/comment/fdb3f43c-6487-453a-958b-bd5e021e30dc):
 # over the 116 tab pods of 2026-11-24 to 2026-11-30, both rates, Cloud Monitoring's
 # kubernetes.io/container metrics (memory: all of it, page cache too, at its one-minute maximum;
 # CPU: the one-minute rate) and kubectl top's 15-second means gave Postgres 3.05 CPUs and 8.8 GiB,
@@ -198,16 +199,40 @@ spec:
       runtimeClassName: ${RUNTIME_CLASS}
       activeDeadlineSeconds: ${ATTEMPT_SECONDS}
       terminationGracePeriodSeconds: 30
+      securityContext:
+        # The worker image runs as UID/GID 1000. Initdb must be able to create PGDATA on the SSD.
+        fsGroup: 1000
       nodeSelector:
         cloud.google.com/compute-class: ${COMPUTE_CLASS}
       volumes:
-      # Everything the run writes: the clone (and the base worktree), the Go and Bun caches, the
-      # builds, the web app and Chromium, the Postgres data with its WAL (the fixture is about 4 GB of
-      # tables and indexes at the stated rate, more at ten times the run rate), the logs and the
-      # supervisors' control files.
+      # The clone, worktrees, caches, builds, Chromium, logs, sockets and supervisor control files.
       - name: scratch
         emptyDir:
           sizeLimit: ${SCRATCH}
+      # Production Cloud SQL uses PD_SSD. The farm's build-jobs policy admits "a new filesystem
+      # ephemeral volume of build-scratch, build-scratch-xfs or build-scratch-noatime whose claim
+      # template has no labels or annotations and names no data source, volume or selector".
+      # Postgres data and WAL get their own disk, but not pd-ssd. Use the default filesystem with
+      # noatime to avoid writes for file access times. The class picks hyperdisk-balanced where
+      # supported, otherwise pd-balanced.
+      # Of 36 phases in nine ten-times runs, c54a phase A had the highest boot-disk write rate:
+      # (1,213,588 - 657,665) / 315.892 s ≈ 1,760 IOPS, including writes other than Postgres's.
+      # Target 3 x 1,760 = 5,280 IOPS. At 6 IOPS/GiB, 5,280 / 6 = 880 GiB without counting
+      # the VM's shared 3,000 IOPS baseline. Use 900 GiB for 5,400 IOPS and 900 x 0.28 = 252 MiB/s
+      # from pd-balanced capacity, or 8,400 IOPS and 392 MiB/s with the shared baseline.
+      # Hyperdisk Balanced defaults at 900 GiB: 3,000 + 6 x 900 = 8,400 IOPS, and
+      # min(2,400, 140 + 1.5 x 900) = 1,490 MiB/s. Both disk types are subject to VM limits.
+      # https://cloud.google.com/compute/docs/disks/performance#balanced_sample_tables
+      # https://cloud.google.com/compute/docs/disks/hd-types/hyperdisk-balanced#default-perf
+      - name: postgres-data
+        ephemeral:
+          volumeClaimTemplate:
+            spec:
+              accessModes: [ReadWriteOnce]
+              storageClassName: build-scratch-noatime
+              resources:
+                requests:
+                  storage: 900Gi
       # What the API server says each container's requests and limits are, in millicores and MiB,
       # for the driver's SHAPE line.
       - name: podinfo
@@ -276,6 +301,7 @@ spec:
         - {name: HOME, value: /scratch/home}
         volumeMounts:
         - {name: scratch, mountPath: /scratch}
+        - {name: postgres-data, mountPath: &pg-volume /pg-volume}
         resources:
           requests: {cpu: "${PG_CPU}", memory: "${PG_MEMORY}", ephemeral-storage: 2Gi}
           limits: {cpu: "${PG_CPU}", memory: "${PG_MEMORY}", ephemeral-storage: 2Gi}
@@ -306,6 +332,7 @@ spec:
         - {name: EVALBENCH_GATING_CLASS, value: "${GATING_CLASS}"}
         - {name: EVALBENCH_RUNTIME_CLASS, value: "${RUNTIME_CLASS}"}
         - {name: EVALBENCH_CONTROL, value: /scratch/control}
+        - {name: EVALBENCH_PG_VOLUME, value: *pg-volume}
         - {name: EVALBENCH_PODINFO, value: /podinfo}
         volumeMounts:
         - {name: scratch, mountPath: /scratch}

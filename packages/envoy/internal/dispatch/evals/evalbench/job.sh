@@ -5,6 +5,8 @@
 # instruments built from the checkout, the database migrated by the server, the evalbench fixture
 # loaded, and run.sh's measurement. job.yaml runs it on the build farm; it runs the same in a pod at
 # a small EVALBENCH_SCALE.
+# The build-farm Job keeps Postgres's data and WAL on a disk of its own (job.yaml's postgres-data). Outside that Job they
+# stay under EVALBENCH_WORK. Postgres's logs, sockets and supervisor files stay on scratch.
 #
 # Postgres and the server each run under a supervisor (supervise.sh): in a container of their own
 # where the pod runs them so (job.yaml, which names their directory in EVALBENCH_CONTROL and holds
@@ -51,7 +53,7 @@
 #                  run does not depend on Postgres 15+'s default) and exports EVALBENCH_PGDATA so
 #                  run.sh prints Postgres's lock-wait and checkpoint jsonlog lines (`PGLOG `,
 #                  `RESULT tab recompute pglog`), per-phase /proc/pressure/io and /proc/diskstats
-#                  counters (`RESULT tab io`), and project-timeline patched vs full read counts
+#                  counters for scratch and Postgres's own disk (`RESULT tab io`), and timeline reads
 #                  (`RESULT tab recompute timeline`) to name the cause of any database stall
 #                  (dispatch://INFRA-2918/comment/aa28aa14-6766-4405-8395-b1a90cc0d086, point 5)
 #   job.sh tab, interleaved   with EVALBENCH_INTERLEAVE_PAIRS (N), EVALBENCH_FROZEN_PATCH_URL and
@@ -88,7 +90,7 @@
 # the day it reads the most is that day.
 #
 # Environment:
-#   EVALBENCH_WORK         scratch for everything the run writes (required)
+#   EVALBENCH_WORK         scratch for everything but Postgres data and WAL in the Job (required)
 #   EVALBENCH_SOURCE       the checkout (the repository this script is in)
 #   EVALBENCH_COMMIT       the commit the head server is stamped with (the checkout's HEAD)
 #   EVALBENCH_BASE         the base: main at the commit this head merges, `git merge-base <head>
@@ -103,6 +105,7 @@
 #                          -failure-day-jobs, at head and at the base
 #   EVALBENCH_PGPORT (55432), EVALBENCH_SHARED_BUFFERS (1GB), PGBIN (the newest
 #                          /usr/lib/postgresql/*/bin)
+#   EVALBENCH_PG_VOLUME    the mount of Postgres's own disk in its container. Unset, keep PGDATA on scratch.
 #   EVALBENCH_NODE         the node the run is on (job.yaml sets it from the pod's spec.nodeName),
 #                          printed with the machine's CPUs and memory
 #   EVALBENCH_INSTANCE_TYPE  the node's node.kubernetes.io/instance-type where the run knows it;
@@ -360,9 +363,9 @@ shape() {
     "pod_cpu_request=${pod}m reasons=\"$(IFS=';'; echo "${reasons[*]:-none}")\""
 }
 
-# Postgres, its data on the run's own volume. pg_stat_statements is the instrument (track_utility
-# off, so a transaction's begin and commit are not statements of their own, and track_planning on,
-# so a statement's planning counts in its database time), and the jsonlog file holds each
+# Postgres keeps its data and WAL on the dedicated mount when set. pg_stat_statements is the
+# instrument (track_utility off, so a transaction's begin and commit are not statements of their
+# own, and track_planning on, so planning counts in database time). The jsonlog file holds each
 # statement the instrument turns the log on for, with its query id and parameters. Its timestamps
 # are in UTC (log_timezone), the zone the instrument reads them in: Go reads a zone abbreviation it
 # does not know at offset 0, so a log in another zone would shift each statement away from the read
@@ -374,9 +377,14 @@ shape() {
 # made it. Each pg_ctl runs under Postgres's supervisor, so the postmaster it starts runs in
 # Postgres's container. The trap is set before Postgres starts, so every exit from here on stops it,
 # and then the supervisors started here.
+PGDATA=$work/pg
+if [ -n "${EVALBENCH_PG_VOLUME:-}" ]; then
+  # k22 initializes once for work-base and once for work-head on the same volume.
+  PGDATA=$EVALBENCH_PG_VOLUME/${work##*/}
+fi
 pg_ctl() {
   local code=0
-  "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" --pgdata "$work/pg" "$@" || code=$?
+  "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" --pgdata "$PGDATA" "$@" || code=$?
   if [ "$code" -ne 0 ]; then
     echo "job.sh: pg_ctl ${*: -1} exited $code; the end of $work/pg-ctl.log:"
     tail -n 20 "$work/pg-ctl.log" || true
@@ -391,7 +399,22 @@ stop_postgres() {
   fi
 }
 trap stop_postgres EXIT
-"$PGBIN/initdb" --pgdata "$work/pg" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$work/initdb.log"
+initdb=("$PGBIN/initdb" --pgdata "$PGDATA" --username postgres --auth=trust --encoding=UTF8 --no-sync)
+if [ "$mode" = tab ] && [ -n "${EVALBENCH_PG_VOLUME:-}" ]; then
+  # The driver cannot see that disk's mount. Record the mount entry from the Postgres container.
+  # An unreadable entry affects telemetry only. The driver samples diskstats at phase boundaries.
+  export EVALBENCH_PG_MOUNTINFO=$work/pg-mountinfo
+  initdb=(bash -c 'awk -v mount="$2" "\$5 == mount" /proc/self/mountinfo >"$1" || true
+    shift 2
+    exec "$@"' bash "$EVALBENCH_PG_MOUNTINFO" "$EVALBENCH_PG_VOLUME" "${initdb[@]}")
+fi
+initdb_status=0
+"$here/supervise.sh" exec "$control/postgres" "$work/initdb.log" "${initdb[@]}" || initdb_status=$?
+if [ "$initdb_status" -ne 0 ]; then
+  echo "job.sh: initdb exited $initdb_status; the end of $work/initdb.log:"
+  tail -n 20 "$work/initdb.log" || true
+  exit "$initdb_status"
+fi
 # log_lock_waits and log_checkpoints (on by default since Postgres 15; set explicitly so the run
 # does not depend on the default) write lock waits and checkpoints to the jsonlog so a database
 # stall during a run names a lock wait or a checkpoint if one occurred
@@ -460,11 +483,11 @@ fi
 mark "built the generator and the instruments at $commit and envoy-dispatch at $stamp"
 
 export EVALBENCH_WORK=$work/run EVALBENCH_MEASURE=$work/bin/measure EVALBENCH_PG_LOG=$work/pglog/postgres.json
-export EVALBENCH_PGDATA=$work/pg
+export EVALBENCH_PGDATA=$PGDATA
 export EVALBENCH_SOURCE=$server_source EVALBENCH_NOW=$now EVALBENCH_PAGES=$work/bin/timelinepages
 export EVALBENCH_BASE_TIMELINE=${EVALBENCH_BASE_TIMELINE:-$work/base-timeline.json}
 EVALBENCH_PG_RESTART=$(printf '%q ' "$here/supervise.sh" exec "$control/postgres" "$work/pg-ctl.log" "$PGBIN/pg_ctl" \
-  --pgdata "$work/pg" --log "$work/pg-server.log" --wait --timeout 300 --mode fast restart)
+  --pgdata "$PGDATA" --log "$work/pg-server.log" --wait --timeout 300 --mode fast restart)
 export EVALBENCH_PG_RESTART
 mkdir -p "$EVALBENCH_WORK"
 "$here/run.sh" migrate "$database_url" "$work/bin/envoy-dispatch"
