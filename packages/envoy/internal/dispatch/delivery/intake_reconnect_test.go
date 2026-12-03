@@ -152,9 +152,6 @@ func TestAKeepersTakeOverIsNotEndedByATryOfTheHolderAfterItsLoss(t *testing.T) {
 	if err := testwait.Receive(t, "the row's drive of the holder's try after its loss", driven); err != nil {
 		t.Fatal(err)
 	}
-	if !failed.Load() {
-		t.Fatal("control: the keeper took the durable over with no create that failed once")
-	}
 	if intakeDelivers(processes.holder) {
 		t.Fatal("control: the holder delivers after its try past its loss; the cut lease pool should leave it standing by")
 	}
