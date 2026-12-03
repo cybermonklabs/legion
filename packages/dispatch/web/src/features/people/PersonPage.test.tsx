@@ -38,7 +38,8 @@ const node: PersonNode = {
 
 // The reading list's `person-node-title`: the line is drawn by the renderer, never as the
 // characters its author typed. Its mark is drawn as a mark, so no `**` shows, and its reference
-// reads as its target's key and title, a link to that issue.
+// reads as its target, a link to that issue: the issue's status mark and its key on one line, its
+// title in the link's accessible name alone.
 test("a node's line is drawn through the renderer, its marks drawn and a reference read as its target", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     limit: 50,
@@ -65,12 +66,19 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     const list = await view.findByRole("list", { name: "Person nodes" });
     const [row] = within(list).getAllByRole("listitem");
     if (row === undefined) throw new Error("the page drew no row for the node");
-    await waitFor(() => expect(row.textContent).toContain("Ask CORE-9 Warm the cache first."));
+    const reference = await within(row).findByRole("link", {
+      name: "CORE-9, In progress, Warm the cache",
+    });
+    expect(reference).toHaveAttribute("href", "/issues/CORE-9");
+    expect(row.textContent?.replace(/\s+/g, " ")).toContain("Ask CORE-9 first.");
+    expect(row.textContent).not.toContain("Warm the cache");
     expect(row.textContent).not.toContain("**");
     expect(row.textContent).not.toContain("dispatch://");
-    const reference = row.querySelector('a[href="/issues/CORE-9"]');
-    expect(reference?.textContent).toBe("CORE-9 Warm the cache");
-    expect(row.querySelector("strong")?.textContent).toBe("CORE-9 Warm the cache");
+    const mark = reference.querySelector("svg[data-status-glyph]");
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+    expect(reference.textContent?.trim()).toBe("CORE-9");
+    expect(row.querySelector("strong")?.textContent?.trim()).toBe("CORE-9");
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();
