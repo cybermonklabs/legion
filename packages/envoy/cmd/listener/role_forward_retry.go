@@ -121,6 +121,10 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 		return held, false, true
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, seq, storedAt, s.role, s.holder)
+	if errors.Is(err, errRecoveryCopyBeforeEveryClaim) {
+		s.deliveryFailed("the frame was stored before every claim's copy window")
+		return held, false, true
+	}
 	if errors.Is(err, errRecoveryCopyEnded) {
 		s.deliveryFailed("the stored takeover copy reached its recovery deadline before delivery")
 		return held, false, true
@@ -248,7 +252,10 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
 		}
 		deadline, deadlineErr = currentRecoveryDeadline(recoveryCtx, cfg, role, holder, claim, storedAt)
-		if errors.Is(deadlineErr, errRecoveryCopyEnded) || errors.Is(deadlineErr, errRecoveryCopyBeforeEveryClaim) {
+		if errors.Is(deadlineErr, errRecoveryCopyBeforeEveryClaim) {
+			return false, errRecoveryCopyBeforeEveryClaim
+		}
+		if errors.Is(deadlineErr, errRecoveryCopyEnded) {
 			return false, errRecoveryCopyEnded
 		}
 		if deadlineErr != nil {

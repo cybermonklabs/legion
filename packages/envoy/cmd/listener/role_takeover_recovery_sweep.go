@@ -170,8 +170,11 @@ func takeoverRecoveryScanNames(machine string, edge bool) []string {
 }
 
 type takeoverRecoverySubjectScan struct {
-	present  map[string]struct{}
-	complete bool
+	present         map[string]struct{}
+	complete        bool
+	capacityRefused bool
+	maxConsumers    int
+	consumerCount   int
 }
 
 func (s takeoverRecoverySubjectScan) has(subject string) bool {
@@ -202,10 +205,9 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		return result, fmt.Errorf("read stream before recovery subject scan: %w", err)
 	}
 	if !takeoverRecoveryScanHasCapacity(before) {
-		cfg.logger.LogEvent(slog.LevelDebug, "listener takeover recovery subject scan left records pending because the notification stream has too few free consumer slots",
-			slog.String("consumer", name),
-			slog.Int("max_consumers", before.Config.MaxConsumers),
-			slog.Int("consumers", before.State.Consumers))
+		result.capacityRefused = true
+		result.maxConsumers = before.Config.MaxConsumers
+		result.consumerCount = before.State.Consumers
 		return result, nil
 	}
 	if !budget.take() || !budget.take() {
@@ -225,9 +227,6 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		Metadata:           map[string]string{"takeover_recovery_attempt": attempt},
 	})
 	if err != nil {
-		if errors.Is(err, nats.ErrConsumerNameAlreadyInUse) {
-			return result, nil
-		}
 		return result, fmt.Errorf("create recovery subject scan consumer %s: %w", name, err)
 	}
 	if consumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
@@ -357,11 +356,18 @@ func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerCo
 	subjects := slices.Collect(maps.Keys(bySubject))
 	budget := newTakeoverRecoveryRequestBudget()
 	work := &takeoverRecoverySweepWork{budget: budget, present: map[string]struct{}{}}
+	capacityReported := false
 	for batchIndex, batch := range state.nextBatches(subjects) {
 		if batchIndex == len(names) {
 			break
 		}
 		scan, err := scanTakeoverRecoverySubjects(ctx, cfg, budget, names[batchIndex], id.New(), batch)
+		if scan.capacityRefused && !capacityReported {
+			cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery subject scan left records pending because the notification stream has too few free consumer slots",
+				slog.Int("max_consumers", scan.maxConsumers),
+				slog.Int("consumers", scan.consumerCount))
+			capacityReported = true
+		}
 		if err != nil {
 			state.deferUnobserved(batch, nil)
 			cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery subject scan did not complete",

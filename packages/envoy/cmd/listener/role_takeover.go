@@ -805,11 +805,15 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return result, fmt.Errorf("read recovery binding for role %s: %w", record.Role, err)
 	}
 	if !committed {
-		cfg.logger.Warn("listener takeover pass left its recovery binding unresolved",
-			slog.String("role", record.Role),
-			slog.String("record", stored.Subject))
-		result.done = true
-		return result, nil
+		if recoveryBindingUncertain(cfg.now(), record) {
+			cfg.logger.Warn("listener takeover pass left its recovery binding unresolved",
+				slog.String("role", record.Role),
+				slog.String("record", stored.Subject))
+			result.done = true
+			return result, nil
+		}
+		record.Finished = true
+		return settle(record, true, nil)
 	}
 	copied, handed, reachedEnd := 0, 0, false
 	// The other roles a pass copied a message of, whose kept lanes a drain hands to their live
@@ -1110,21 +1114,21 @@ func recoveryClaimContainsFrame(claimedAt, storedAt time.Time) (contains, ended 
 	}
 	return recoveryFrameEligible(claimedAt, storedAt), !recoveryFrameEligible(claimedAt, storedAt)
 }
-func recoveryRecordCouldContainFrame(written, storedAt time.Time) bool {
-	if written.IsZero() {
-		return true
+
+// recoveryBindingUncertain reports whether a bound preparation could still commit. ClaimedAt is
+// written before the conditional claim and never refreshed, so a record cannot keep this window
+// open by updating its progress.
+func recoveryBindingUncertain(now time.Time, record bus.TakeoverRecord) bool {
+	if record.ClaimedAt == 0 {
+		return false
 	}
-	difference := written.Sub(storedAt)
-	if difference < 0 {
-		difference = -difference
-	}
-	return difference <= roleKeepWindow+streamClockAllowance
+	return !now.After(time.UnixMilli(record.ClaimedAt).Add(sendRequestBudget + streamClockAllowance))
 }
 
 // currentRecoveryDeadline returns the deadline of the committed bound claim whose first-hour
 // window contains storedAt. A frame stored before the claim uses the first bound claim in the next
-// hour. It leaves old unbound claims on the ordinary path, skips preparations whose conditional
-// claim lost, and reports unresolved only when no committed claim identifies the frame.
+// hour. It leaves old unbound claims on the ordinary path and reports an unresolved preparation
+// only while its conditional claim can still be in flight.
 func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous string, live store.RoleClaim, storedAt time.Time) (time.Time, error) {
 	if !cfg.takeoverRecovery {
 		return time.Time{}, nil
@@ -1177,7 +1181,7 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 			return time.Time{}, err
 		}
 		if !committed {
-			unproven = unproven || recoveryRecordCouldContainFrame(record.Written, storedAt)
+			unproven = unproven || recoveryBindingUncertain(cfg.now(), record.Record)
 			continue
 		}
 		consider(claim)

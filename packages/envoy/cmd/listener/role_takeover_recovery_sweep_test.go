@@ -299,6 +299,52 @@ func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
 	})
 }
 
+func TestTakeoverRecoveryCapacityRefusalWarnsOncePerSweep(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect the three-server recovery scan stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	stream, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the recovery stream: %v", err)
+	}
+	stream.Config.MaxConsumers = 4
+	if _, err := client.JS().UpdateStream(&stream.Config); err != nil {
+		t.Fatalf("set the recovery stream consumer limit: %v", err)
+	}
+	now := time.Now()
+	cfg := harness.config
+	cfg.machineID = "gke"
+	cfg.takeoverRecovery = true
+	cfg.now = func() time.Time { return now }
+	records := make([]bus.StoredTakeoverRecord, 0, takeoverRecoveryScanBatchLimit+1)
+	for i := range takeoverRecoveryScanBatchLimit + 1 {
+		records = append(records, bus.StoredTakeoverRecord{
+			Subject: fmt.Sprintf("takeover-recovery-capacity-%d", i),
+			Record: bus.TakeoverRecord{
+				Role:      "recovery-capacity",
+				Previous:  fmt.Sprintf("ses_recovery_capacity_%d", i),
+				Bound:     true,
+				ClaimedAt: now.Add(-roleKeepWindow - time.Nanosecond).UnixMilli(),
+			},
+		})
+	}
+	from := harness.logs.Len()
+	scheduleTakeoverRecovery(t.Context(), cfg, &takeoverRecoverySweepState{}, records)
+	logs := harness.logs.String()[from:]
+	const message = "listener takeover recovery subject scan left records pending because the notification stream has too few free consumer slots"
+	if got := strings.Count(logs, message); got != 1 {
+		t.Fatalf("the capacity refusal logged %d lines, want one warning per sweep:\n%s", got, logs)
+	}
+	if !strings.Contains(logs, `"level":"WARN"`) || !strings.Contains(logs, `"max_consumers":4`) || !strings.Contains(logs, `"consumers":0`) {
+		t.Fatalf("the capacity warning does not name its level and consumer counts:\n%s", logs)
+	}
+}
+
 // A byte-limited pull can observe some subjects without proving whether later subjects are present.
 // Each five-minute sweep must retry only those unobserved subjects so the quiet tail receives a
 // scan before the recovery deadline.

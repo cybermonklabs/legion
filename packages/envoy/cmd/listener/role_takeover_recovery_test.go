@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -12,9 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestRecoveryFrameMustPrecedeTheClaimHour(t *testing.T) {
@@ -143,6 +146,97 @@ func TestRecoveryRetryLeavesAnEndedCopyUndelivered(t *testing.T) {
 	}
 }
 
+func TestRecoveryRetryReportsAFrameBeforeEveryClaim(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveryCrashRig(t)
+	const previous, holder, role = "ses_recovery_preclaim_previous", "ses_recovery_preclaim_holder", "recovery-retry-preclaim"
+	rig.gone(previous)
+	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	rig.relayed(holder, answerDone)
+	rig.claim(rig.mux, holder, role)
+	live, err := rig.harness.registry.RoleClaim(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the claim: %v", err)
+	}
+	storedAt := time.UnixMilli(live.ClaimedAt).Add(-roleKeepWindow - streamClockAllowance - time.Nanosecond)
+	frame := contracts.Envelope{
+		EventID:   "evt_recovery_retry_preclaim",
+		Topic:     contracts.RoleTopicPrefix + role,
+		DedupeKey: contracts.RoleForwardDedupePrefix + "recovery-retry-preclaim",
+		IssuedAt:  storedAt.Add(-lateFrameAge).UnixMilli(),
+	}
+	withdrawn, err := lateFrameWithdrawn(t.Context(), rig.cfg(), frame, 1, storedAt, role, previous)
+	if !errors.Is(err, errRecoveryCopyBeforeEveryClaim) || withdrawn {
+		t.Fatalf("the retry before every claim returned withdrawn=%t, err=%v; want its distinct pre-claim error", withdrawn, err)
+	}
+}
+
+func TestRecoveryRetryStandingNamesAFrameBeforeEveryClaim(t *testing.T) {
+	t.Parallel()
+	rig := newRecoveryCrashRig(t)
+	const previous, holder, role = "ses_recovery_standing_previous", "ses_recovery_standing_holder", "recovery-retry-standing-preclaim"
+	rig.gone(previous)
+	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	rig.relayed(holder, answerDone)
+	rig.claim(rig.mux, holder, role)
+	live, err := rig.harness.registry.RoleClaim(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the claim: %v", err)
+	}
+	storedAt := time.UnixMilli(live.ClaimedAt).Add(-roleKeepWindow - streamClockAllowance - time.Nanosecond)
+	item := contracts.Envelope{
+		EventID:   "evt_recovery_standing_preclaim",
+		Topic:     contracts.RoleTopicPrefix + role,
+		DedupeKey: "recovery-retry-standing-preclaim",
+		IssuedAt:  storedAt.Add(-lateFrameAge).UnixMilli(),
+	}
+	forwarded := item
+	forwarded.DedupeKey = contracts.RoleForwardDedupePrefix + item.DedupeKey
+	subject := contracts.LegacyAgentSubject(previous)
+	ack, err := rig.harness.client.PublishStoredAck(t.Context(), subject, forwarded, bus.ForwardMsgID(item.DedupeKey, subject))
+	if err != nil {
+		t.Fatalf("store the retry frame: %v", err)
+	}
+	readAt := func(readSubject string, sequence uint64, actual time.Time) time.Time {
+		if readSubject == subject && sequence == ack.Sequence {
+			return storedAt
+		}
+		return rig.storedAt(readSubject, sequence, actual)
+	}
+	rig.cfg().takeoverFaults.storedAt.Store(&readAt)
+	t.Cleanup(func() {
+		original := rig.storedAt
+		rig.cfg().takeoverFaults.storedAt.Store(&original)
+	})
+	recorder := httptest.NewRecorder()
+	send := roleSend{
+		w: recorder,
+		record: &requestRecord{
+			logger:  rig.cfg().logger,
+			line:    "listener publish",
+			laneKey: "topic",
+			lane:    item.Topic,
+			item:    &item,
+		},
+		d:       rig.deps,
+		ctx:     t.Context(),
+		role:    role,
+		holder:  previous,
+		shown:   roles.Resolution{Holder: previous},
+		item:    item,
+		arrived: time.Now(),
+	}
+	_, withdrawn, answered := send.standing(t.Context(), ack.Sequence)
+	if !answered || withdrawn {
+		t.Fatalf("the retry standing verdict is answered=%t, withdrawn=%t; want an answered delivery failure", answered, withdrawn)
+	}
+	var failure listenerwire.RoleSendFailure
+	if err := json.Unmarshal(recorder.Body.Bytes(), &failure); err != nil || recorder.Code != http.StatusGatewayTimeout ||
+		failure.Reason != string(sendDeliveryFailed) || failure.Error != "the frame was stored before every claim's copy window" {
+		t.Fatalf("the retry standing answer is %d %s; want 504 delivery_failed naming the frame before every claim's copy window", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -199,40 +293,83 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 		})
 	}
 }
-func TestRecoveryLosingPreparationOutsideTheFrameWindowDoesNotBlockRelay(t *testing.T) {
-	cluster := testnats.StartCluster(t, 3)
-	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
-	const previous, loser, holder, role = "ses_recovery_old_loser_previous", "ses_recovery_old_loser", "ses_recovery_old_loser_holder", "recovery-old-losing-preparation"
-	rig.relayed(previous, answerDone)
-	rig.claim(rig.mux, previous, role)
-	rig.relayed(loser, answerDone)
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
-		beforeClaimTry: func(_, _ string) error {
-			return errors.New("leave an unbound preparation")
+
+// A bound preparation that lost its claim can be in flight for only the claim request budget and
+// the stream-clock allowance. After that, its record neither blocks its former holder's frames
+// nor needs another takeover pass. The frame in each row was stored just before the losing
+// preparation and the later claim is an edge claim, which writes no recovery binding.
+func TestRecoveryLosingPreparationExpiresWithoutBinding(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct {
+		name string
+		run  func(t *testing.T, rig *crashRig, role, previous, eventID string)
+	}{
+		{
+			name: "relay",
+			run: func(t *testing.T, rig *crashRig, role, previous, eventID string) {
+				rig.relayed(previous, answerDone)
+				rig.awaitStored(bus.KeptRoleSubject(role), eventID, "the relay's ordinary copy after the losing preparation expired")
+			},
 		},
-	})
-	if got := rig.claimThrough(rig.mux, loser, role, ""); got.Code == http.StatusOK {
-		t.Fatalf("the losing preparation returned %d: %s", got.Code, got.Body.String())
-	}
-	records, err := rig.harness.client.TakeoverRecords(t.Context(), role)
-	if err != nil {
-		t.Fatalf("read the losing preparation: %v", err)
-	}
-	if len(records) != 1 || !records[0].Record.Bound {
-		t.Fatalf("the losing preparation records are %+v, want one bound record", records)
-	}
-	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
-	if _, err := rig.harness.registry.SetRole(holder, "edge-machine", role, false); err != nil {
-		t.Fatalf("write the later edge claim: %v", err)
-	}
-	live, err := rig.harness.registry.RoleClaim(t.Context(), role)
-	if err != nil {
-		t.Fatalf("read the later edge claim: %v", err)
-	}
-	storedAt := records[0].Written.Add(roleKeepWindow + streamClockAllowance + time.Nanosecond)
-	deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, storedAt)
-	if err != nil || !deadline.IsZero() {
-		t.Fatalf("the stale losing preparation gives deadline=%s, err=%v; want an unblocked relay with no recovery deadline", deadline, err)
+		{
+			name: "retry",
+			run: func(t *testing.T, rig *crashRig, role, previous, eventID string) {
+				stored, err := rig.harness.client.LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(previous))
+				if err != nil {
+					t.Fatalf("read the retry frame: %v", err)
+				}
+				frame, err := readRoleFrame(stored.Data)
+				if err != nil {
+					t.Fatalf("read the retry frame: %v", err)
+				}
+				item := frame.envelope()
+				item.IssuedAt = stored.Time.Add(-lateFrameAge).UnixMilli()
+				withdrawn, err := lateFrameWithdrawn(t.Context(), rig.cfg(), item, stored.Sequence, stored.Time, role, previous)
+				if err != nil || withdrawn {
+					t.Fatalf("the retry after the losing preparation expired returned withdrawn=%t, err=%v; want its ordinary copy to stand", withdrawn, err)
+				}
+				rig.awaitStored(bus.KeptRoleSubject(role), eventID, "the retry's ordinary copy after the losing preparation expired")
+			},
+		},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			cluster := testnats.StartCluster(t, 3)
+			rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+			const previous, loser, edgeHolder, role = "ses_recovery_expired_previous", "ses_recovery_expired_loser", "ses_recovery_expired_edge", "recovery-expired-losing-preparation"
+			rig.gone(previous)
+			grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+			eventID := rig.lateForward(previous, role, "frame stored before the losing preparation")
+			rig.relayed(loser, answerDone)
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+				beforeClaimTry: func(_, _ string) error {
+					return errors.New("leave the preparation without a claim")
+				},
+			})
+			if got := rig.claimThrough(rig.mux, loser, role, ""); got.Code == http.StatusOK {
+				t.Fatalf("the losing preparation returned %d: %s", got.Code, got.Body.String())
+			}
+			records, err := rig.harness.client.TakeoverRecords(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the losing preparation: %v", err)
+			}
+			if len(records) != 1 || !records[0].Record.Bound {
+				t.Fatalf("the losing preparation records are %+v, want one bound record", records)
+			}
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+			if _, err := rig.harness.registry.SetRole(edgeHolder, "edge-machine", role, false); err != nil {
+				t.Fatalf("write the later edge claim: %v", err)
+			}
+			rig.clock.advance(sendRequestBudget + streamClockAllowance + time.Nanosecond)
+			rig.sweep(rig.cfg(), role)
+			records, err = rig.harness.client.TakeoverRecords(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the finished losing preparation: %v", err)
+			}
+			if len(records) != 1 || !records[0].Record.Finished {
+				t.Fatalf("the losing preparation records are %+v, want its only record finished", records)
+			}
+			route.run(t, rig, role, previous, eventID)
+		})
 	}
 }
 
