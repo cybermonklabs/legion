@@ -38,6 +38,15 @@ type Keep struct {
 	Key string
 }
 
+// KeepFor pairs a positive keep time with the send's original dedupe key. It returns the default
+// keep without a key when the duration is zero or negative.
+func KeepFor(keepFor time.Duration, key string) Keep {
+	if keepFor <= 0 {
+		return Keep{}
+	}
+	return Keep{For: keepFor, Key: key}
+}
+
 // KeepOf reads the keep time and original dedupe key from a stored message's headers.
 // With no usable keep time, it returns the default keep and ignores the key.
 func KeepOf(header nats.Header) Keep {

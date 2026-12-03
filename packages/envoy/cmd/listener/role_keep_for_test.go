@@ -384,7 +384,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 		if err := json.Unmarshal(marked.Body.Bytes(), &want); err != nil {
 			t.Fatal(err)
 		}
-		want.Error = "no live session holds role " + role
+		want.Error = "role " + role + " has no live holder, and a publish that asks for a running session keeps nothing"
 		var got listenerwire.APIError
 		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || answer.Code != marked.Code || got.Error != want.Error || got.Code != want.Code {
 			t.Fatalf("publish = %d %s (%v), want 409 with %+v", answer.Code, answer.Body.String(), err, want)

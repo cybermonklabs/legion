@@ -1010,10 +1010,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		defer charge.settle()
 		sender := senderOf(r, item)
-		var keep bus.Keep
-		if keepFor > 0 {
-			keep = bus.Keep{For: keepFor, Key: item.DedupeKey}
-		}
+		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		if item.Role != "" {
 			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
 			if err != nil {
@@ -1049,26 +1046,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
-			result, readErr := resolveRoleHolderFromLeaders(ctx, d, item.Role)
-			if readErr != nil {
-				refuseRoleClaimRead(w, record, item.Role, readErr)
+			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
+			if !live {
 				return
 			}
-			targetHoldsRole := result.Holder == targetSession
-			switch {
-			case targetHoldsRole && result.State == roles.Live:
-				target, recipientState, err = result.Entry, result.HolderState, nil
-			case request.ConnectedOnly && targetHoldsRole:
-				record.refuse(w, http.StatusConflict, outcomeSessionStopped,
-					fmt.Sprintf("the session holding role %s is not live, and a send that asks for a running session keeps nothing", item.Role))
-				return
-			case request.ConnectedOnly:
-				refuseConnectedRoleMiss(w, record, item.Role)
-				return
-			default:
-				handOffOrKeepRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep, &result)
-				return
-			}
+			target, recipientState, err = result.Entry, result.HolderState, nil
 		}
 		hasEntry := err == nil
 		var known session.KnownSession
@@ -1672,10 +1654,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
 			// kept copy the send stores, in headers, never on the envelope.
-			var keep bus.Keep
-			if keepFor > 0 {
-				keep = bus.Keep{For: keepFor, Key: item.DedupeKey}
-			}
+			keep := bus.KeepFor(keepFor, item.DedupeKey)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings, keep)
 			return
 		}

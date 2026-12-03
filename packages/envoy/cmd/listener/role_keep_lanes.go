@@ -187,9 +187,9 @@ type keptRoleHandover struct {
 // roleKeepDrainWindow of time - and nothing but a claim the claim route grants, that route's
 // refresh of a claimant that was not live, a keep, a registration that makes a holder live again
 // or a sweep ever starts a handover. A keep happens only while a role has no live holder, a live
-// holder claims no second time and its heartbeats start no handover, so every bound a walk
-// stopped on used to strand the copies behind it on the lane until they aged out unread, with
-// every one of their senders answered 202 kept. The handover walks the lane again instead, for
+// holder claims no second time and its heartbeats start no handover, so a bound a walk stops on
+// would strand the copies behind it on the lane until they aged out unread, with every one of their
+// senders answered 202 kept. The handover walks the lane again instead, for
 // the role's holder as it is then, until the lane is drained, a walk with no holder stops at a
 // copy inside its keep window, or the walks stop making progress (roleKeepDrainIdleRounds). What
 // ended the walk says how long that lane pauses before its next turn: a drained lane, and a copy

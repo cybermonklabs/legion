@@ -125,13 +125,13 @@ func TestARolePublishReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheSe
 // Dispatch marks a send with a Legion role and aims it at the role's stopped agent, after another
 // session took the role over through another listener. The send route reads the claim from the
 // leader before the send's target (answerRoleSend) and finds that session, and its resolution of
-// that holder (handOffOrKeepRoleSend) reads the holder's record from the session bucket stream's
-// leader. So, on a session bucket copy behind that session's registration, the send is kept for
-// that session, 202 kept, the kept lane's handover gives it to the session, and the stopped
-// agent's daemon is handed nothing. When the resolution read the record with a direct get, the
-// copy answered it absent, the holder read lapsed, and the send was handed to the stopped agent's
-// daemon, 200: the session that took the role never received it. Control: with a current copy the
-// same send is kept for that session and reaches it.
+// that holder (resolveRoleHolderFromLeaders, in answerRoleSend) reads the holder's record from the
+// session bucket stream's leader. So, on a session bucket copy behind that session's
+// registration, the send is kept for that session, 202 kept, the kept lane's handover gives it
+// to the session, and the stopped agent's daemon is handed nothing. When the resolution read the
+// record with a direct get, the copy answered it absent, the holder read lapsed, and the send was
+// handed to the stopped agent's daemon, 200: the session that took the role never received it.
+// Control: with a current copy the same send is kept for that session and reaches it.
 func TestAMarkedSendReachesTheSessionThatTookTheRoleFromAStoppedAgentWhileTheSessionsCopyIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

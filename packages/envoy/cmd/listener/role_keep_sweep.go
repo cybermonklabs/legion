@@ -10,11 +10,11 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -199,7 +199,6 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	}
 	slices.Sort(roleNames)
 	var hold keptSweepHold
-	var keepTimes []time.Duration
 	for _, role := range roleNames {
 		if ctx.Err() != nil {
 			return
@@ -211,15 +210,10 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		release, held := cfg.roleKeepDrains.tryHold(role)
 		lanes := walk.lanes[role]
-		keepTimes = keepTimes[:0]
-		for keepFor := range lanes {
-			keepTimes = append(keepTimes, keepFor)
-		}
-		slices.SortFunc(keepTimes, cmp.Compare[time.Duration])
 		var left []keptLane
-		for _, keepFor := range keepTimes {
+		for _, keepFor := range slices.Sorted(maps.Keys(lanes)) {
 			lane := keptLane{role: role, keepFor: keepFor}
-			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) && held {
+			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) {
 				left = append(left, lane)
 			}
 		}

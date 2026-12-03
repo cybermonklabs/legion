@@ -490,7 +490,8 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 // than before it changes nothing.
 func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.connectedOnly {
-		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped, fmt.Sprintf("no live session holds role %s", s.role))
+		s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
+			fmt.Sprintf("role %s has no live holder, and a publish that asks for a running session keeps nothing", s.role))
 		return
 	}
 	handed, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{

@@ -13,13 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestADrainedKeepTimeLaneLeavesTodaysLaneItsBusyClaimRetry holds the default lane to its claim retry
+// TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry holds the default lane to its claim retry
 // (TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed): a handover that finds another
 // walk's claim outstanding on the default lane pauses bus.KeptRoleClaimWindow and walks it again.
 // A keep-time lane whose copies are all finished holds nothing for the holder, and its subject
 // stays on the stream for the stream's whole retention, so it must not take that retry from the
 // default lane.
-func TestADrainedKeepTimeLaneLeavesTodaysLaneItsBusyClaimRetry(t *testing.T) {
+func TestADrainedKeepTimeLaneLeavesTheDefaultLaneItsBusyClaimRetry(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 	const (
@@ -41,7 +41,7 @@ func TestADrainedKeepTimeLaneLeavesTodaysLaneItsBusyClaimRetry(t *testing.T) {
 		t.Fatalf("finish role %s's 3-hour lane: %v", role, err)
 	}
 
-	// Today's lane: one copy, claimed by a walk that was killed before its forward.
+	// The default lane: one copy, claimed by a walk that was killed before its forward.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-00")
 	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
@@ -66,7 +66,7 @@ func TestADrainedKeepTimeLaneLeavesTodaysLaneItsBusyClaimRetry(t *testing.T) {
 	end := endedOrPaused(t, clk, bus.KeptRoleClaimWindow, ended)
 	cancelHeld()
 	if !end.paused {
-		t.Fatalf("the handover ended (%v) without its pause of %s before walking today's lane again; a finished 3-hour lane took today's lane's claim retry away", end.err, bus.KeptRoleClaimWindow)
+		t.Fatalf("the handover ended (%v) without its pause of %s before walking the default lane again; a finished 3-hour lane took the default lane's claim retry away", end.err, bus.KeptRoleClaimWindow)
 	}
 	if err := testwait.Receive(t, "the paused handover to end", ended); err != nil {
 		t.Fatalf("the paused handover: %v", err)
@@ -88,7 +88,7 @@ func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 	rig.goneHolder(holder, role)
 	rig.settle(role)
 
-	storeInterleavedLaneCopy(t, rig, role, bus.KeptRoleSubject(role), "", "today-behind-a-broken-cursor")
+	storeInterleavedLaneCopy(t, rig, role, bus.KeptRoleSubject(role), "", "default-behind-a-broken-cursor")
 	if _, err := rig.client().PublishCursorAt(rig.ctx, bus.KeptRoleCursorSubject(role), []byte("not a cursor"), 0); err != nil {
 		t.Fatalf("write the cursor no reader decodes: %v", err)
 	}
@@ -99,6 +99,6 @@ func TestALaneWhoseHeadCannotBeReadHoldsBackNoOtherLane(t *testing.T) {
 	defer cancel()
 	_ = drainKeptRole(ctx, listener.cfg, role, rig.now)
 	if got := rig.expiryNotices(role); len(got) != 1 || got[0].notice.Sequence != short.Sequence {
-		t.Fatalf("expiry notices after a handover with a broken cursor on today's lane = %+v, want the 30-minute copy's notice at %d", got, short.Sequence)
+		t.Fatalf("expiry notices after a handover with a broken cursor on the default lane = %+v, want the 30-minute copy's notice at %d", got, short.Sequence)
 	}
 }
