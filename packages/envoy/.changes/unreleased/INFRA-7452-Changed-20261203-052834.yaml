@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  An edited document room now holds one copy of its document. A room that a browser or an agent
+  edited used to keep a second, rendered copy of the document beside the live one, so an edited
+  room now takes about half the memory it took before, about what a room that is only read takes.
+  The room classifies each edit as it commits it, under the document's lock, and reads the live
+  document under that lock, so an edit waits for a read of the room that is under way, and an edit
+  the room cannot splice into its rendering, such as an edit of a footnote definition, renders the
+  whole document before the room's other browsers receive it. A browser connection whose prepared
+  document a room's load did not use no longer keeps that document until the connection closes.
+time: 2026-12-03T05:28:34Z
+custom:
+    Issue: INFRA-7452
