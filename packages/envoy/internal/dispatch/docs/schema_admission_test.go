@@ -155,7 +155,7 @@ func sendProbe(t *testing.T, connection *gws.Conn, artifactID string) {
 func hocuspocusSyncMessage(artifactID string, syncMessage []byte) []byte {
 	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(artifactID)
-		encoder.WriteVarUint(0) // Hocuspocus sync message.
+		encoder.WriteVarUint(hocuspocusSync)
 	})
 	return append(frame, syncMessage...)
 }
@@ -950,13 +950,14 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	if err := service.Quiesce(context.Background()); err != nil {
 		t.Fatalf("flush the document's room to the store: %v", err)
 	}
-	if !storedUpdatesCarry(t, service, artifactID, postRevokeMarker) {
+	history := storedHistory(t, service.store, artifactID)
+	if !historyCarries(history, postRevokeMarker) {
 		t.Fatalf("the stored history does not hold the edit made after the revoke (%q), so its silence about the revoked page's edit would prove nothing", postRevokeMarker)
 	}
-	if storedUpdatesCarry(t, service, artifactID, revokedPageMarker) {
+	if historyCarries(history, revokedPageMarker) {
 		t.Fatalf("the stored history holds the edit the revoked page sent during the closing handshake (%q): a page whose write access was revoked wrote the document", revokedPageMarker)
 	}
-	if storedUpdatesCarry(t, service, artifactID, spanningRevokeMarker) {
+	if historyCarries(history, spanningRevokeMarker) {
 		t.Fatalf("the stored history holds the edit the revoked page began before the revoke and finished during the closing handshake (%q): a page whose write access was revoked wrote the document", spanningRevokeMarker)
 	}
 	want, err := service.Text(context.Background(), artifactID)
@@ -1013,10 +1014,11 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAt time.T
 	deadline := rowDeadline(t)
 	for {
 		writes, _ := socket.record()
-		for _, write := range writes {
-			if code, ok := closeFrameCode(write.bytes); ok && !write.startedAt.Before(revokedAt) && code == contracts.DocumentAdmissionRevokedCloseCode {
-				return
-			}
+		if slices.ContainsFunc(writes, func(write socketWrite) bool {
+			code, ok := closeFrameCode(write.bytes)
+			return ok && !write.startedAt.Before(revokedAt) && code == contracts.DocumentAdmissionRevokedCloseCode
+		}) {
+			return
 		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			t.Fatalf("by the row's deadline the server had written no admission-revoked close frame to the revoked page (%d writes)", len(writes))
@@ -1068,17 +1070,11 @@ func typedParagraph(t *testing.T, text string) []byte {
 	return update
 }
 
-// storedUpdatesCarry reports whether any stored update of artifactID carries text: ygo keeps a
-// string an update inserts as its UTF-8 bytes, so an edit the room took and stored is found in
-// the rows it was stored in, whatever later rows or a compaction made of them.
-func storedUpdatesCarry(t *testing.T, service *Service, artifactID, text string) bool {
-	t.Helper()
-	for _, row := range storedHistory(t, service.store, artifactID) {
-		if bytes.Contains(row.update, []byte(text)) {
-			return true
-		}
-	}
-	return false
+// historyCarries reports whether any update of history, a document's stored rows, carries text:
+// ygo keeps a string an update inserts as its UTF-8 bytes, so an edit the room took and stored is
+// found in the rows it was stored in, whatever later rows or a compaction made of them.
+func historyCarries(history []historyRow, text string) bool {
+	return slices.ContainsFunc(history, func(row historyRow) bool { return bytes.Contains(row.update, []byte(text)) })
 }
 
 // requireTheRevokesCloseFrame fails unless the socket's end is the revoke's own close
