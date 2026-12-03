@@ -143,15 +143,6 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 	return bounded, func() { cancel(nil) }
 }
 
-// watchWentOnForTest runs the client's watchWentOn test hook, when one is set, on a watch that
-// has taken its next channel after an event that left its request unlost (lost, bound). Nothing
-// outside a test sets it.
-func (c *Client) watchWentOnForTest() {
-	if c.watchWentOn != nil {
-		c.watchWentOn()
-	}
-}
-
 // lostWithConnection reports whether ctx, a context bound returned, ended because the request it
 // watched was lost with its connection.
 func lostWithConnection(ctx context.Context) bool {

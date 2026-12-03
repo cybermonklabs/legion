@@ -1489,15 +1489,6 @@ func (c *Client) markConnected(nc *nats.Conn, dialedUp bool) {
 	c.connectedConn.Store(nil)
 }
 
-// afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
-// has set the connected flag and let go of c.mu: the moment a connection event can land after the
-// install. Nothing outside a test sets it.
-func (c *Client) afterInstallForTest(nc *nats.Conn) {
-	if c.afterInstall != nil {
-		c.afterInstall(nc)
-	}
-}
-
 // log is the logger the client writes its lines to: WithLogger's, or followsDefault, which also
 // answers a zero-value Client (nil logger) rather than leaving a line to panic, and a nil one, which
 // is what clientOwning finds for a connection no client owns.

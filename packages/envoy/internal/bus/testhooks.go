@@ -2,7 +2,11 @@
 
 package bus
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+)
 
 // firstConnectGate holds the channel the first-connect callback of a client that connects in the
 // background waits on, once it has recorded the connection's report for the connected flag
@@ -58,4 +62,22 @@ func afterSeverReset() {
 func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
+}
+
+// afterInstallForTest runs the client's afterInstall test hook, when one is set, once an install
+// has set the connected flag and let go of c.mu: the moment a connection event can land after the
+// install. Nothing outside a test sets it. The production build's twin does nothing.
+func (c *Client) afterInstallForTest(nc *nats.Conn) {
+	if c.afterInstall != nil {
+		c.afterInstall(nc)
+	}
+}
+
+// watchWentOnForTest runs the client's watchWentOn test hook, when one is set, on a watch that
+// has taken its next channel after an event that left its request unlost (lost, bound). Nothing
+// outside a test sets it. The production build's twin does nothing.
+func (c *Client) watchWentOnForTest() {
+	if c.watchWentOn != nil {
+		c.watchWentOn()
+	}
 }
