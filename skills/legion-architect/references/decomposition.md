@@ -27,6 +27,8 @@ A release refused with a code below writes nothing: release the rest again witho
 
 1. Write each child's spec as `skill://dispatch-writing-specs` says, scaled to the child, each requirement a `requirement` block, with its `verification.md`: its workers read only these.
    Cite no item number of another document and copy no text that does not apply to the child.
+   File a child only for work that needs its own owner: another repository, a design that needs its own approval, or work that you accept separately.
+   Do not file a child just for another pull request, because one issue can merge several pull requests from `main`.
    Weigh each separate pull request against combining its work: each round tests a large pull request whole again, and each small one costs a workspace, an admission wait, review, CI, a queue wait and a deploy.
    A repeated change is one child, and deleting what this tree replaced is this tree's work.
 
