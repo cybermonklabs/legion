@@ -112,8 +112,9 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
           <p className={`text-xs ${textSecondaryOnCanvas}`}>
             Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
-            If your message reaches the running turn as direct input, it closes the terminal form
-            without submitting it. If it arrives as a message card, the form stays open.
+            If this question stays here after your message is sent, the form is still open, and the
+            agent reads your message only once the form is answered or closed where the session
+            runs.
           </p>
         </div>
       )}

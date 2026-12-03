@@ -96,8 +96,9 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(
     pending.getByText(
       "Reply in the message box with Delivery mode set to Send. " +
-        "If your message reaches the running turn as direct input, it closes the terminal form " +
-        "without submitting it. If it arrives as a message card, the form stays open.",
+        "If this question stays here after your message is sent, the form is still open, " +
+        "and the agent reads your message only once the form is answered or closed " +
+        "where the session runs.",
       { exact: true }
     )
   ).toBeVisible();
@@ -128,7 +129,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
     .toEqual([{ message: reply, mode: "steer", session: sessionId }]);
   await expect(words).toBeVisible();
 
-  // The harness supplies the result for a Send that reaches the turn as direct input.
+  // The harness supplies the result that the runtime emits when a Send interrupts the turn.
   await publishAgentStreamFrame(sessionId, {
     kind: "tool-result",
     result: {

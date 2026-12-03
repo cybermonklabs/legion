@@ -21,8 +21,9 @@ Like the terminal, the preview does not use `style`, `hidden` or `aria-hidden` a
 It shows plain text only: it does not render the form, apply its styles, create links, load media or show control values.
 Reply in the message box with Delivery mode set to **Send**.
 Send delivers a chat message to the same session.
-If the message reaches the running turn as direct input, it closes the terminal form without submitting it.
-If the message arrives as a message card, the form stays open.
+If this question stays here after your message is sent, the form is still open, and the agent reads your message only once the form is answered or closed where the session runs.
+Send closes the terminal form without submitting it only if the session takes Send as an interrupt of the running turn.
+The agent waits for the form to close before reading a message card or a direct Send with Interrupt Mode set to `wait`.
 The preview cannot tell which delivery route the host uses.
 Send does not approve a tool.
 The preview and its reply instructions disappear when the tool result arrives.
