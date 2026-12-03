@@ -119,7 +119,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 // answers, which keep their handling: a reserved cleanup, a lifecycle that is absent, its row
 // missing among them, or one whose cleanup is confirmed is returned as it is, the claim left
 // exactly as it was. A failure the rule owes owes nothing: nothing of this decision has reached
-// memory before the admission lands — the forget of another agent's session, the record of
+// memory before the admission lands — the forget, the record of
 // start's agent and admitted all run after it — so memory is what the row holds.
 //
 // A revive in the window after a refused claim write's read makes no write and is made again at the
@@ -153,7 +153,6 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		}
 		abandoned = m.abandonedSession(why)
 	}
-	// Both go on the claim the admission writes: start's agent, and the forget where one was decided.
 	if start.Agent != "" {
 		c.SessionAgent = start.Agent
 	}
@@ -188,8 +187,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.lostCause = ""
 	}
 	if leave {
-		// The forget the admission wrote on the row now reaches memory: forget applies the memory-only
-		// state and makes memory's stored fields match the row (forgetMemory, forgetStored).
+		// The forget the admission wrote on the row now reaches memory (forget).
 		m.forget(abandoned)
 	}
 	if start.Agent != "" {

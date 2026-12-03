@@ -350,7 +350,7 @@ type sentences struct{ abandoned, ended bool }
 //
 //   - The first task the agent that replaced an abandoned session is given names that session
 //     (abandonedTask), and says that everything of the old session is gone. A record that still
-//     tells beside it is one of the fresh session's own processes (forgetSession), and that
+//     tells beside it is one of the fresh session's own processes (forgetStored), and that
 //     record's sentence follows the abandoned session's (the next item): the prompt tells both.
 //     What the abandoned session's sentence stands in place of is the old session's turn: the
 //     note of an interruption (interruptedTask) and the out-of-memory note behind it, which a
@@ -915,7 +915,7 @@ func (c Claim) openRoundHoldsTask() bool {
 // A third drop takes the same shape: the daemon's own delivery of a relaunch's record
 // (Delivery.Relaunch, queueRelaunch) whose record no longer tells. Its text is that record's
 // sentence and nothing else, so once the record is told it has nothing to say. The claim holds
-// one in that state when its session is abandoned before the delivery's turn (forgetSession), and
+// one in that state when its session is abandoned before the delivery's turn (forgetStored), and
 // sending it would tell the fresh agent the old session's record in the text it was queued with.
 // So does a fourth: a task queued for news of the approved design alone that has nothing left to
 // say once its news is read again from the record (currentNews). And a fifth: the task of a
@@ -2461,9 +2461,10 @@ func interruptedTask(cause string) string {
 }
 
 // abandonedTask begins the first prompt given to the agent that replaced a session the claim
-// abandoned (forgetSession): one whose last turns the provider refused, one left behind by a
+// abandoned (forgetStored): one whose last turns the provider refused, one left behind by a
 // fresh session the operator or the controller asked for or by the operator's forget-session
-// (forgottenBy), one no session store holds any more, or one the daemon replaced for the project
+// (forgottenBy), one no session store holds any more, one left behind by a start for another agent
+// than the one whose session the claim held (revive), or one the daemon replaced for the project
 // controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
 // older one existed, so a worker reading an empty transcript takes its task for a fresh start and
 // does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It

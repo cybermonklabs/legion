@@ -1900,7 +1900,7 @@ type Machine struct {
 	// lostCause is the cause of the forget the launch made last (startFresh), and "" where none is
 	// kept; the rule of how long it is kept is written here alone. It is kept from that forget
 	// until the claim's first ready after it (ready), until a later forget that drops a session
-	// (forgetSession): an operator's forget-session, or a retry in a new session, of the fresh
+	// (forgetMemory): an operator's forget-session, or a retry in a new session, of the fresh
 	// agent's own session, or until a start for another agent than the one whose session was
 	// forgotten brings the claim back (revive): the agent that start spawns never had that
 	// session. Any other forget that drops nothing keeps it. Every launch until then is built
@@ -2284,7 +2284,7 @@ type Machine struct {
 	// claim's (holdRecorded): such a name is not asked again while the claim records that session.
 	// An operator's release keeps the names of the recorded file and id, may free one of an earlier
 	// file of the session whose name contains no id, and takes each name it frees out of the cache
-	// (ReleaseNames). forgetSession empties it. Memory only: a restarted machine asks once more.
+	// (ReleaseNames). forgetMemory empties it. Memory only: a restarted machine asks once more.
 	heldNames map[Hold]bool
 	// unheldDelivery is the pending delivery sendPending last held back because the claim records a
 	// session it does not hold, so its Error line is written once per delivery rather than at every
@@ -2302,7 +2302,7 @@ type Machine struct {
 	unagedSession string
 	// admitted is the session and file the store last admitted for this claim, which holdRecorded
 	// and HoldsItsSession write, and HoldsItsSession and Admits (the daemon's step record) read
-	// without the lock; forgetSession clears it with heldNames. Memory only.
+	// without the lock; forgetMemory clears it with heldNames. Memory only.
 	admitted atomic.Pointer[admittedSession]
 	// registration is the pod-session registration this machine keeps written for the claim's
 	// current process (ensureRegistered), nil while it keeps none. A let-go stops it once the
@@ -5462,7 +5462,7 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // forgetSession drops the session the claim records now, leaving the claim as one no agent has
 // registered for: the next launch is a fresh spawn that provisions its workspace anew. It records
 // the session it drops as abandoned and applies the forget to the machine's memory and the claim's
-// stored fields in one place (forget).
+// stored fields (forget).
 //
 // It runs after the old process's record is written, and on a claim that runs nothing — queued,
 // suspended, failed or retired — whose process was already let go, or that never had one, so no
@@ -5475,7 +5475,7 @@ func (m *Machine) forgetSession(why string) {
 	m.forget(m.abandonedSession(why))
 }
 
-// forget applies a forget to the machine in one place, in the order its two halves require:
+// forget applies a forget to the machine in the order its two halves require:
 // forgetMemory reads the session and the ended-work record the claim holds and logs what the old
 // session's process ended, then forgetStored clears them and marks the record told, so the memory
 // half runs first.
@@ -5499,8 +5499,8 @@ func (m *Machine) abandonedSession(why string) AbandonedSession {
 	}
 }
 
-// forgetMemory applies the forget's memory-only state to the machine; the stored-field changes go
-// beside it (forgetStored). Where a session is dropped (abandoned names one) the cause of an earlier
+// forgetMemory applies the forget's memory-only state to the machine; forget runs the stored-field
+// changes beside it (forgetStored). Where a session is dropped (abandoned names one) the cause of an earlier
 // forget the machine kept for the fresh agent's launches goes with it (Machine.lostCause; one that
 // drops nothing keeps it), and the record of what the old session's process ended, if it still
 // tells, is logged as not told to the fresh agent — the stored change that marks it told is
@@ -5528,9 +5528,7 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // refused nothing of, so the claim's run of refused turns starts again. The mark of a start Oh My
 // Pi resumed by the session's id goes with it too (Claim.AgentResumeGeneration).
 //
-// It changes c alone. Where c is the row an admission is about to write, the row lands with the
-// forget; where c is the machine's own claim, the change stands in memory and reaches the row only
-// at the next claim write. The machine's memory-only state is applied beside it (forgetMemory).
+// It changes c alone. forget runs the memory-only state beside it (forgetMemory).
 //
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended (EndedWork): a record that still tells is marked told, by no delivery (ToldBy empty), so no

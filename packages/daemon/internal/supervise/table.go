@@ -734,8 +734,9 @@ type RequestTreeClose struct{ Claim claim.Token }
 // ends as a tree close ends it, keeping its whole session - the id, which the volume reaping reads
 // as its evidence, and the resume path. It is not a lost workspace: nothing is recovered, and the
 // issue's next run, should a person set it todo again, resumes that session on a pod and a disk of
-// its own, or a new one once Machine.forgetSession has dropped it. That start asks for no new
-// session itself. Like the tree's close it is the workflow's own decision and is not put to
+// its own, or a new one once Machine.forgetSession has dropped it, or that a start for another
+// agent leaves behind (revive). That start asks for no new session itself. Like the tree's close
+// it is the workflow's own decision and is not put to
 // TreeClosable.
 type RequestIssueClose struct{ Claim claim.Token }
 
@@ -3480,8 +3481,7 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // the admission wrote still holds them as AdmitClaim wrote them until the next claim write carries
 // the clear to it. A launch check that refuses after the admission — launchAfter's own, or a parked
 // wake's recheck when its turn comes — finds the session left behind and the record cleared on the
-// live machine, and on the row the admission wrote the session left behind with the record still as
-// it was.
+// live machine.
 //
 // The agent of a claim held for OpenAI's cyber-policy refusal (Claim.HeldForCyberPolicy) is
 // launched again by a retry someone decided alone: the held phase's retry (RequestRetry.Decided)
