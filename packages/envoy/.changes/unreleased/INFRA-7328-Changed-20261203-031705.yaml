@@ -24,7 +24,10 @@ body: |-
   architecture tree and the answers of the writes of both versions, and a listing filtered by
   `?parent=` of such an issue lists none and counts 0, while a write keeps a hidden parent it does
   not name and each hidden blocker, a `blocked_by` it names included;
-  the App's installation on a repository the caller may not see reads `installed: false`; and a
+  the App's installation on a repository the caller may not see reads `installed: false`;
+  `GET /api/v1/issues/{key}/subscribers` answers `[]` and `DELETE
+  /api/v1/issues/{key}/subscribers/{session_id}` `404 SUBSCRIBER_NOT_FOUND` for an issue the caller
+  may not read, as for a key no issue holds, without asking the listener; and a
   person no `people` row holds reads as a full member in every arm of the access rule. A write of
   a session group that holds a session its writer may not see, its delete included, answers `409
   SESSION_GROUP_HOLDS_UNSEEN` and writes nothing. `POST /api/v1/deploys` and `POST
@@ -32,6 +35,10 @@ body: |-
   includes a repository no project holds at all, where they recorded the deploy before. A going
   question of a project its asker may not see is recorded as one of a key no project holds: of no
   project, with the key in the new nullable column `going_requests.asked_project`.
+  While a project is private, `GET /api/v1/search-records` and `GET /api/v2/search-records` list
+  a search that named no project only to its maker and to a reader who sees every project, as
+  they list a search that named more projects than its record keeps, since such a search ran over
+  every project its maker saw; with no project private they list it as before.
 time: 2026-12-03T03:17:05Z
 custom:
     Issue: INFRA-7328
