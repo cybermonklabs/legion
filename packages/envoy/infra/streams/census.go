@@ -151,24 +151,25 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // consumer whose name matches no shape, or whose configuration differs from its shape's, removed
 // with CONSUMER.DELETE. A declared stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming
-// the setting, and the one that is not protected, ENVOY_MEASURE, it updates back to the build's
-// configuration with STREAM.UPDATE, never deleted. A protected one it updates nowhere: the hold's
-// preflight refuses such a stream before any held command runs (the writer hold's
-// ReadProtectedStreams), naming how to remove the setting before the hold, so under a hold the
-// census never meets one. A declared stream that is sealed, or allows a per-message TTL or message
-// schedules, settings nats-server cannot turn off, fails the census naming the setting, and it
-// stops: the hold's window restores that stream from its backup. Every listing it relies on runs
-// inside in.MetaBarrier, and the census decides and changes nothing until that barrier and its
-// listings were answered by one meta leader; a listing is complete only when STREAM.LIST's own
-// total equals the streams it returned, its missing list is empty and STREAM.NAMES agrees
-// (ListStreams), and each kept stream's CONSUMER.LIST is whole (ListConsumers); otherwise the
-// census is UNKNOWN and changes nothing. A consumer in a shape's fresh form, <base>~<nuid>, is kept
-// only when in.RecordedFreshNames names it: under a hold no creator runs, so an unrecorded one is a
-// crashed create's orphan, removed and named. A consumer of a family whose store is gone (the gone
-// names in.RecordedFreshNames reads) is left as it is and named, neither a change nor a failure.
-// The census writes, so it runs only as the operator inside a hold (held; check is the read-only
-// word), only once every family is converted, and reads the recorded session consumers and fresh
-// names only after its barrier on their bucket.
+// the setting, and one that the hold's preflight does not read (outside streamset.HoldStreams:
+// ENVOY_MEASURE and the Legion task bucket) it updates back to the build's configuration with
+// STREAM.UPDATE, never deleted. One the preflight reads it updates nowhere: the preflight refuses
+// such a stream before any held command runs (the writer hold's ReadProtectedStreams), naming how
+// to remove the setting before the hold, so under a hold the census never meets one. A declared
+// stream that is sealed, or allows a per-message TTL or message schedules, settings nats-server
+// cannot turn off, fails the census naming the setting, and it stops: the hold's window restores
+// that stream from its backup. Every listing it relies on runs inside in.MetaBarrier, and the
+// census decides and changes nothing until that barrier and its listings were answered by one meta
+// leader; a listing is complete only when STREAM.LIST's own total equals the streams it returned,
+// its missing list is empty and STREAM.NAMES agrees (ListStreams), and each kept stream's
+// CONSUMER.LIST is whole (ListConsumers); otherwise the census is UNKNOWN and changes nothing. A
+// consumer in a shape's fresh form, <base>~<nuid>, is kept only when in.RecordedFreshNames names
+// it: under a hold no creator runs, so an unrecorded one is a crashed create's orphan, removed and
+// named. A consumer of a family whose store is gone (the gone names in.RecordedFreshNames reads) is
+// left as it is and named, neither a change nor a failure. The census writes, so it runs only as
+// the operator inside a hold (held; check is the read-only word), only once every family is
+// converted, and reads the recorded session consumers and fresh names only after its barrier on
+// their bucket.
 func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error) {
 	if err := requirePhase(ctx, "streams census", in.Phase, natsgrant.OperatorPhaseHeld); err != nil {
 		return Report{}, err
@@ -201,6 +202,7 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 		}
 	}
 	declared := streamset.Declared(in.Settings)
+	held := streamset.HoldStreams()
 
 	var streams []streamset.Info
 	var consumers map[string][]*nats.ConsumerInfo
@@ -256,8 +258,8 @@ func Census(ctx context.Context, conn *nats.Conn, in CensusInput) (Report, error
 			settings[index] = write.Setting
 		}
 		named := strings.Join(settings, ", ")
-		if stream.Protected {
-			report.Failures = append(report.Failures, Finding{Stream: name, What: named + ": the census updates no protected stream; `hold set`'s preflight refuses it, naming how to remove it before the hold"})
+		if slices.Contains(held, name) {
+			report.Failures = append(report.Failures, Finding{Stream: name, What: named + ": the census updates no stream the hold's preflight reads; `hold set`'s preflight refuses one, naming how to remove it before the hold"})
 			continue
 		}
 		restored := info.Config

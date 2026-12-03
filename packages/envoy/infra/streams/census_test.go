@@ -107,14 +107,16 @@ func oneMetaLeader(ctx context.Context, listing func(context.Context) error) err
 
 // The census, under exactly the held operator's grant, fails naming and removes a stream PLANT
 // that sources ENVOY_NOTIFICATIONS, a durable filtered to every private issue event that delivers to
-// _INBOX.plant, and a consumer named for listener x whose filter is a private project's, and puts
-// ENVOY_MEASURE, which republishes, back to the build's configuration. A protected stream that
-// republishes, the declared interest bucket, it fails naming and leaves as it is: the hold's
-// preflight refuses such a stream before any held command runs, so the census updates no protected
-// stream. A second run fails on that bucket alone. The listener's own durable, its convert form
-// <name>~<nuid>, the recorded session consumer, the barrier stream and the Legion task bucket, a
-// declared bucket no listener copies, which the Legion daemon writes, survive, the bucket named by no
-// failure and no change, and the census read the records only after its barrier on their bucket.
+// _INBOX.plant, and a consumer named for listener x whose filter is a private project's. It fails
+// naming and puts back to the build's configuration, without its republish, ENVOY_MEASURE and the
+// Legion task bucket, a declared bucket no listener copies, which the Legion daemon writes, here
+// republishing to the literal subject plant.tasks: neither is a stream the hold's preflight reads.
+// A stream the preflight reads that republishes, the declared interest bucket, it fails naming and
+// leaves as it is: the preflight refuses such a stream before any held command runs, so the census
+// updates none. A second run fails on that bucket alone. The listener's own durable, its convert
+// form <name>~<nuid>, the recorded session consumer, the barrier stream and the Legion task bucket
+// survive, the bucket neither named undeclared nor removed, and the census read the records only
+// after its barrier on their bucket.
 func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	t.Parallel()
 	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
@@ -144,6 +146,12 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	tasks := legiontasks.Config(1)
 	_, err = c.js.CreateKeyValue(&tasks)
 	require.NoError(t, err)
+	info, err = c.js.StreamInfo(legiontasks.Stream)
+	require.NoError(t, err)
+	tasksRepublishing := info.Config
+	tasksRepublishing.RePublish = &natsgo.RePublish{Source: "$KV." + legiontasks.Bucket + ".k", Destination: "plant.tasks"}
+	_, err = c.js.UpdateStream(&tasksRepublishing)
+	require.NoError(t, err)
 
 	conn := c.connect(t, operatorInbox, nil)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -158,20 +166,27 @@ func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
 	requireFailureNaming(t, report, interests, "republish")
 	requireFailureNaming(t, report, streamset.MeasureStream, "republish")
 	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
+	requireFailureNaming(t, report, legiontasks.Stream, "republish")
+	require.Contains(t, report.Lines(), "CHANGED "+legiontasks.Stream+": updated back to the build's configuration, without republish")
 	for _, change := range report.Changes {
 		require.NotEqual(t, interests, change.Stream, "the census changed the protected stream %s: %v", interests, report.Lines())
-		require.NotEqual(t, legiontasks.Stream, change.Stream, "the census changed the Legion task bucket: %v", report.Lines())
+		if change.Stream == legiontasks.Stream {
+			require.Equal(t, "updated back to the build's configuration, without republish", change.What, "the census changed the Legion task bucket otherwise: %v", report.Lines())
+		}
 	}
 	for _, failure := range report.Failures {
-		require.NotEqual(t, legiontasks.Stream, failure.Stream, "the census named the Legion task bucket: %v", report.Lines())
+		if failure.Stream == legiontasks.Stream {
+			require.Equal(t, "republish", failure.What, "the census named the Legion task bucket otherwise: %v", report.Lines())
+		}
 	}
 	require.Less(t, c.barrierAt.Load(), c.recordsAt.Load(), "the census read the records before its barrier")
 	require.Less(t, c.barrierAt.Load(), c.freshAt.Load(), "the census read the fresh names before its barrier")
 
 	_, err = c.js.StreamInfo("PLANT")
 	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census left PLANT")
-	_, err = c.js.StreamInfo(legiontasks.Stream)
+	info, err = c.js.StreamInfo(legiontasks.Stream)
 	require.NoError(t, err, "the census removed the Legion task bucket")
+	require.Nil(t, info.Config.RePublish, "the census left %s's republish", legiontasks.Stream)
 	left := c.consumers(t, bus.Stream)
 	require.NotContains(t, left, "plant")
 	require.NotContains(t, left, bus.ListenerDurable("x"))

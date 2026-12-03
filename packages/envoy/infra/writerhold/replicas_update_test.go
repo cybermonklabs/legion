@@ -73,13 +73,12 @@ func (r *updateResponder) count() int {
 	return r.updates
 }
 
-// The streams rows' setup takes a copied bucket from 3 copies to 2 (setReplicas), and its one
-// update once drew no answer within nats.go's 5 s under load: the seed had just made the stream,
-// its group was still electing, and only a group's leader answers an update. updateReplicas bounds
-// each request, sends it again until answered, and reads the stream back at the new count. Scripted
-// on a plain server: the first update goes unanswered and the second is answered, so the update is
-// done at its second send and the stream reads 2 copies. The control is the setup's one update,
-// which fails against the same leaderless answer.
+// The streams rows' setup takes a copied bucket from 3 copies to 2 (setReplicas). A stream whose
+// group is still electing, as one just made is, answers no update, since only a group's leader
+// answers one; so updateReplicas bounds each request, sends it again until answered, and reads the
+// stream back at the new count. Scripted on a plain server: the first update goes unanswered and
+// the second is answered, so the update is done at its second send and the stream reads 2 copies.
+// The control is one update sent once, which fails against the same leaderless answer.
 func TestTheReplicasUpdateIsSentAgainUntilAnswered(t *testing.T) {
 	_, url := testnats.StartConfig(t, "", nil, true)
 	nc, err := testnats.ConnectSeed(t, url, "")
@@ -90,7 +89,7 @@ func TestTheReplicasUpdateIsSentAgainUntilAnswered(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 
-	// The control: one update, as the setup sent it.
+	// The control: one update, sent once.
 	interests := kvStreamPrefix + bus.InterestBucket
 	newUpdateResponder(t, url, interests, 3, 1)
 	once, cancelOnce := context.WithTimeout(ctx, 2*time.Second)

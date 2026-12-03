@@ -19,8 +19,9 @@ body: |-
   a start's own rules; a missing copied bucket it reports, naming `envoy-infra buckets create`,
   which alone makes one. It also holds `Census`, which removes every undeclared stream and
   consumer, takes every listing it relies on inside the hold's meta barrier, and updates
-  `ENVOY_MEASURE` back to the build's configuration when the server writes it with no client; it
-  updates no protected stream, which `hold set` refuses before any held command runs. The writer
+  `ENVOY_MEASURE` and the Legion task bucket, every declared stream `hold set`'s preflight does
+  not read, back to the build's configuration when the server writes it with no client; it
+  updates none the preflight reads: `hold set` refuses one before any held command runs. The writer
   hold runs these two as its held commands `streams update` and `streams census`. In this release every
   `streams census` ends UNKNOWN (exit 2), before it sets a hold, and a hub-restore `hold abort` with
   daemon stores to reconcile ends UNKNOWN too: the census's readers of the recorded session

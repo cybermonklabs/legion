@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -115,10 +116,10 @@ func (h *grantHub) admin(t *testing.T) (*nats.Conn, jetstream.JetStream, nats.Je
 	return conn, js, legacy
 }
 
-// seedProtected creates every protected stream the preflight reads (ProtectedStreams) but skip,
-// as the hub holds them: the notification stream with its carried subjects, the copied buckets
-// with the configuration envoy-infra buckets creates them with, and the other buckets, each on
-// file storage, so a restart of the server keeps them as the hub's restart does.
+// seedProtected creates every protected stream the preflight reads (streamset.HoldStreams) but
+// skip, as the hub holds them: the notification stream with its carried subjects, the copied
+// buckets with the configuration envoy-infra buckets creates them with, and the other buckets,
+// each on file storage, so a restart of the server keeps them as the hub's restart does.
 func seedProtected(t *testing.T, legacy nats.JetStreamContext, skip ...string) {
 	t.Helper()
 	skipped := func(stream string) bool {
@@ -223,7 +224,7 @@ func TestHoldPreflightAnAbsentBucket(t *testing.T) {
 	// The prepare grant holds the STREAM.INFO of every stream the preflight reads, so every
 	// answer below is the hub's, not the grant's refusal.
 	prepareGrant := natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish
-	for _, name := range ProtectedStreams() {
+	for _, name := range streamset.HoldStreams() {
 		require.Contains(t, prepareGrant, fmt.Sprintf(natsserver.JSApiStreamInfoT, name))
 	}
 	selection := kvStreamPrefix + bus.SessionConsumersBucket
@@ -237,7 +238,7 @@ func TestHoldPreflightAnAbsentBucket(t *testing.T) {
 	// recorded, and every other stream is read present.
 	readings, err := ReadProtectedStreams(ctx, prepare, []string{selection})
 	require.NoError(t, err)
-	require.Len(t, readings, len(ProtectedStreams()))
+	require.Len(t, readings, len(streamset.HoldStreams()))
 	require.True(t, readingOfStream(t, readings, selection).Absent)
 	for _, reading := range readings {
 		if reading.Name != selection {

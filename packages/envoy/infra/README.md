@@ -4201,9 +4201,10 @@ headed `envoy-infra streams update` or `envoy-infra streams census`.
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its
-  whole configuration, and updates `ENVOY_MEASURE` back to the build's configuration when it has a
-  source, mirror, republish or subject transform. It updates no protected stream: one with such a
-  setting is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
+  whole configuration, and updates `ENVOY_MEASURE` and the Legion task bucket, every declared stream
+  that `hold set`'s preflight does not read, back to the build's configuration when it has a
+  source, mirror, republish or subject transform. It updates none the preflight reads: such a
+  stream is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
   to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
   message schedules, stops it. A listing it cannot complete is `UNKNOWN`. It reads the session
   consumers the hold records, and the recorded fresh names with the gone stores, only after the
@@ -5584,12 +5585,16 @@ operator connects with that inbox prefix, which sits under the one reply root `_
 - `held`, a hold set, while only the operator should be connected: also the barrier
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
-  the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
-  create, update, delete, snapshot and restore with its chunks, and its barrier key
-  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; and the snapshot and restore of every other
-  protected stream. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
-  backup`), is taken under a hold.
+  the info and create of the Legion task bucket, `$JS.API.STREAM.INFO.KV_legion_tasks` and
+  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot
+  and restore; each copied bucket's create, update, delete, snapshot and restore with its chunks,
+  and its barrier key `$KV.<bucket>.hold.barrier.*`; the create and update of
+  `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
+  `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; and the snapshot and
+  restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`. Every snapshot, and so every backup of a copied bucket
+  (`envoy-infra buckets backup`), is taken under a hold.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,

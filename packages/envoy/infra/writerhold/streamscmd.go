@@ -453,7 +453,7 @@ func (w *heldWord) update() HeldCommand {
 	return HeldCommand{
 		Workflow: holdrecord.WorkflowStreamsUpdate, Command: CommandStreamsUpdate,
 		HoldID: w.o.holdID, Reason: w.o.reason, MintersJob: w.o.MintersJob,
-		Absent: ProtectedStreams(),
+		Absent: streamset.HoldStreams(),
 		Change: func(ctx context.Context, nc *nats.Conn, _ string) (map[string]Change, map[string]string, error) {
 			// A create or raise JetStream cannot place yet, as for a while after the hold's restart
 			// (code 10005), is sent again (RetryPlacement): each attempt is a whole streams.Update,
@@ -864,12 +864,13 @@ func streamsRefusal(r streams.Report, err error) error {
 
 // streamChanges is what a streams run did to each protected stream, for the postcheck: a stream it
 // made is recreated, with no write of its own; one it raised or put back is kept. A stream outside
-// ProtectedStreams that update makes is not the postcheck's, since step 1 reads only those:
-// ENVOY_MEASURE, which the hold does not protect (streamset.MeasureStream), and the Legion task
-// bucket (legiontasks.Stream), whose one writer, the Legion daemon, the hold refuses with every
-// other client, so a bucket update makes holds no write the hold must account for.
+// streamset.HoldStreams that update makes or raises, or that the census updates back, is not the
+// postcheck's, since step 1 reads only those: ENVOY_MEASURE, which the hold does not protect
+// (streamset.MeasureStream), and the Legion task bucket (legiontasks.Stream), whose one writer, the
+// Legion daemon, the hold refuses with every other client, so neither change holds a write the
+// hold must account for.
 func streamChanges(r streams.Report) map[string]Change {
-	protected := ProtectedStreams()
+	protected := streamset.HoldStreams()
 	changes := map[string]Change{}
 	for _, f := range r.Changes {
 		if f.Consumer == "" && f.What == "made" && slices.Contains(protected, f.Stream) {

@@ -456,7 +456,7 @@ func TestHoldTheCensusReadsTheRecordedFreshNames(t *testing.T) {
 }
 
 // A streams run's changes reach the postcheck for the hold's protected streams alone
-// (ProtectedStreams): a made protected stream is recreated, and the made ENVOY_MEASURE, the one
+// (streamset.HoldStreams): a made protected stream is recreated, and the made ENVOY_MEASURE, the one
 // declared stream the hold does not protect (streamset.MeasureStream), and the made Legion task
 // bucket (legiontasks.Stream), a declared bucket outside the hold's list, are left out. The
 // postcheck compares only what step 1 read, so a change it is handed to either stops every update

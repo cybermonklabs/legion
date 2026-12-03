@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -50,7 +51,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 
 	// Control: a republish onto an unrelated literal subject passes, and the census read it.
 	audit("audit-copy.k")
-	census, err := TakeCensus(ctx, held, ProtectedStreams(), nil)
+	census, err := TakeCensus(ctx, held, streamset.HoldStreams(), nil)
 	require.NoError(t, err)
 	listed := false
 	for _, info := range census.Streams {
@@ -60,7 +61,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 
 	// The republish onto K's record stops the hold, naming the stream.
 	audit(recordK)
-	_, err = TakeCensus(ctx, held, ProtectedStreams(), nil)
+	_, err = TakeCensus(ctx, held, streamset.HoldStreams(), nil)
 	requireRefusal(t, err, StepCensus, "AUDIT", recordK, "$KV.>")
 	t.Logf("with the check: %v", err)
 
@@ -80,7 +81,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 
 	// A republish onto a subject of ENVOY_NOTIFICATIONS, as its listed configuration holds them.
 	audit("notifications.agent.x")
-	_, err = TakeCensus(ctx, held, ProtectedStreams(), nil)
+	_, err = TakeCensus(ctx, held, streamset.HoldStreams(), nil)
 	requireRefusal(t, err, StepCensus, "AUDIT", "notifications.agent.x", "notifications.agent.>")
 	t.Logf("with the check: %v", err)
 
@@ -88,7 +89,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 	audit("")
 	_, err = legacy.AddConsumer("AUDIT", &nats.ConsumerConfig{Durable: "relay", DeliverSubject: "$KV." + bus.SessionConsumersBucket + ".x", AckPolicy: nats.AckNonePolicy})
 	require.NoError(t, err)
-	_, err = TakeCensus(ctx, held, ProtectedStreams(), nil)
+	_, err = TakeCensus(ctx, held, streamset.HoldStreams(), nil)
 	requireRefusal(t, err, StepCensus, "push consumer relay of stream AUDIT", "$KV."+bus.SessionConsumersBucket+".x")
 	t.Logf("with the check: %v", err)
 	require.NoError(t, js.DeleteConsumer(ctx, "AUDIT", "relay"))
@@ -98,7 +99,7 @@ func TestHoldWritersInsideTheServer(t *testing.T) {
 	updateStream(t, js, sessions, func(config *jetstream.StreamConfig) {
 		config.Sources = []*jetstream.StreamSource{{Name: "AUDIT"}}
 	})
-	_, err = TakeCensus(ctx, held, ProtectedStreams(), nil)
+	_, err = TakeCensus(ctx, held, streamset.HoldStreams(), nil)
 	requireRefusal(t, err, StepCensus, sessions, `sources from "AUDIT"`)
 	t.Logf("with the check: %v", err)
 }
@@ -127,7 +128,7 @@ func TestHoldASubstitutionIsNotLiteral(t *testing.T) {
 
 	for _, dest := range []string{"{{wildcard(1)}}.{{wildcard(2)}}.{{wildcard(3)}}", "$1.$2.$3"} {
 		in(dest)
-		_, err := TakeCensus(ctx, held, ProtectedStreams(), nil)
+		_, err := TakeCensus(ctx, held, streamset.HoldStreams(), nil)
 		requireRefusal(t, err, StepCensus, "IN", dest, "not a literal subject")
 		t.Logf("with the check: %v", err)
 	}

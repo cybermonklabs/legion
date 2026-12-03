@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -22,7 +23,7 @@ import (
 func (h *heldStack) seedProtectedStreams() {
 	h.t.Helper()
 	h.s.SeedProtectedStreams(h.t)
-	want := ProtectedStreams()
+	want := streamset.HoldStreams()
 	var seeded []string
 	for _, bucket := range holdtest.ProtectedBuckets() {
 		seeded = append(seeded, kvStreamPrefix+bucket)
@@ -34,7 +35,7 @@ func (h *heldStack) seedProtectedStreams() {
 // (holdtest's AwaitStreamLeaders).
 func (h *heldStack) awaitStreamLeaders() {
 	h.t.Helper()
-	h.s.AwaitStreamLeaders(h.t, ProtectedStreams())
+	h.s.AwaitStreamLeaders(h.t, streamset.HoldStreams())
 }
 
 // listener connects a listener entry of machine, reconnecting as a listener does, and returns it

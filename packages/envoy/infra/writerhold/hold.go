@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -80,7 +81,7 @@ func expectedAbsent(w holdrecord.Workflow, extra []string) []string {
 	case holdrecord.WorkflowCutover, holdrecord.WorkflowSelectionRecovery:
 		out = append(out, kvStreamPrefix+bus.SessionConsumersBucket)
 	case holdrecord.WorkflowStreamsUpdate:
-		out = append(out, ProtectedStreams()...)
+		out = append(out, streamset.HoldStreams()...)
 	}
 	return out
 }

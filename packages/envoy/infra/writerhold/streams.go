@@ -23,24 +23,6 @@ const kvStreamPrefix = "KV_"
 // kvSubjects is the subject space of every KV bucket: bucket B's records are $KV.B.<key>.
 const kvSubjects = "$KV.>"
 
-// ProtectedStreams are the streams the hold protects and the preflight reads by name, each one
-// whose STREAM.INFO the prepare grant holds: the notification stream, the session consumers'
-// records, each copied bucket, the Legion agent registry, the spent DPoP proofs and the webhook
-// redelivery records. The names come from internal/bus, never from the grant, so a grant that
-// loses one of them leaves the preflight UNKNOWN on it rather than blind to it. Each call returns a
-// fresh slice.
-func ProtectedStreams() []string {
-	names := []string{bus.Stream, kvStreamPrefix + bus.SessionConsumersBucket}
-	for _, bucket := range bus.CopiedBuckets() {
-		names = append(names, kvStreamPrefix+bucket)
-	}
-	return append(names,
-		kvStreamPrefix+bus.LegionAgentBucket,
-		kvStreamPrefix+bus.DPoPProofBucket,
-		kvStreamPrefix+bus.WebhookRedeliveryBucket,
-	)
-}
-
 // isProtectedStream reports whether name is a stream the hold protects: the notification stream
 // and every KV bucket's stream, the ones the build names and any other.
 func isProtectedStream(name string) bool {
@@ -60,7 +42,7 @@ type StreamReading struct {
 }
 
 // ReadProtectedStreams is the preflight's stream reads (step 1), on nc, the operator's
-// connection under the prepare grant: the STREAM.INFO of each of ProtectedStreams, by name.
+// connection under the prepare grant: the STREAM.INFO of each of streamset.HoldStreams, by name.
 // expectedAbsent names the protected streams the hold's workflow expects absent (the selection
 // bucket for the cutover's first create-bucket, a buckets-create target, and so on); for those
 // alone `stream not found` is recorded as expected absence. An absent stream the workflow does not
@@ -69,9 +51,9 @@ type StreamReading struct {
 // since a listener holding STREAM.UPDATE on a copied bucket could have set any of them before the
 // hold, and each makes the server write the stream with no client. Such a stream stops the hold
 // naming the stream, each setting and how to remove it before the hold (removeServerWrites). The
-// readings, in ProtectedStreams' order, are what the postcheck compares against.
+// readings, in streamset.HoldStreams' order, are what the postcheck compares against.
 func ReadProtectedStreams(ctx context.Context, nc *nats.Conn, expectedAbsent []string) ([]StreamReading, error) {
-	names := ProtectedStreams()
+	names := streamset.HoldStreams()
 	declared := make(map[string]bool, len(expectedAbsent))
 	for _, name := range expectedAbsent {
 		if !slices.Contains(names, name) {

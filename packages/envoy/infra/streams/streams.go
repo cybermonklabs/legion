@@ -13,9 +13,10 @@
 //     ENVOY_MEASURE, with the build's configuration and raises one by today's reconcile rules, and
 //     stops on any other difference.
 //   - Census, as the operator inside a hold: it lists every stream and consumer and removes what the
-//     declared set does not name, and updates ENVOY_MEASURE back to the build's configuration when
-//     the server writes it with no client; a protected stream that the server writes it updates
-//     nowhere, since the hold's preflight refuses one before any held command runs (Census).
+//     declared set does not name, and updates each declared stream the hold's preflight does not
+//     read (ENVOY_MEASURE and the Legion task bucket) back to the build's configuration when the
+//     server writes it with no client; one the preflight reads it updates nowhere, since the
+//     preflight refuses such a stream before any held command runs (Census).
 //
 // Each operator command reads the hold's phase first and refuses, naming it, any phase but its own
 // (ErrWrongPhase), so a deploy during a hold changes nothing.

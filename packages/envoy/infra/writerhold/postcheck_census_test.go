@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -71,7 +72,7 @@ func TestThePostcheckReadsTheCensusAgainWhileItIsNotWhole(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(census.Close)
 	var step1 []StreamReading
-	for _, name := range ProtectedStreams() {
+	for _, name := range streamset.HoldStreams() {
 		reading := StreamReading{Name: name, Absent: true}
 		if name == sessions {
 			reading = StreamReading{Name: sessions, Created: created, LastSeq: info.State.LastSeq, Messages: info.State.Msgs}

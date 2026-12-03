@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/streamset"
 )
 
 // ChangeKind is what a held command did to one protected stream.
@@ -67,14 +69,14 @@ type Change struct {
 // Each present stream must again show no sources, no mirror, no republish, no subject transform
 // and allow_msg_schedules false, and then the writer census runs again over the account, read
 // again while its answer is not whole, as the hold's own census is (wholeCensusIn). Any other
-// difference stops the command naming the stream. The readings, in ProtectedStreams' order, are
-// returned.
+// difference stops the command naming the stream. The readings, in streamset.HoldStreams' order,
+// are returned.
 func Postcheck(ctx context.Context, nc *nats.Conn, step1 []StreamReading, changes map[string]Change) ([]StreamReading, error) {
 	recorded := make(map[string]StreamReading, len(step1))
 	for _, reading := range step1 {
 		recorded[reading.Name] = reading
 	}
-	names := ProtectedStreams()
+	names := streamset.HoldStreams()
 	for name, change := range changes {
 		if _, ok := recorded[name]; !ok {
 			return nil, unknownf(StepPostcheck, nil, "the command states a change to %s, which step 1 did not read", name)

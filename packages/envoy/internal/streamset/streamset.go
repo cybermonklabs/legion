@@ -56,7 +56,8 @@ type Stream struct {
 	// barrier.
 	Name string
 	// Protected is every stream but MeasureStream: only the operator, under a hold, makes or
-	// changes one.
+	// changes one. It is not the list of streams the hold's preflight reads (HoldStreams), which
+	// leaves out the Legion task bucket and the hold's barrier.
 	Protected bool
 	// Transient is the writer hold's barrier (natsgrant.HoldBarrierStream), which the hold makes and
 	// removes: the census keeps it while it stands, and nothing else makes it or misses it.
@@ -105,6 +106,23 @@ func Find(streams []Stream, name string) (Stream, bool) {
 		}
 	}
 	return Stream{}, false
+}
+
+// HoldStreams are the streams the writer hold protects and its preflight reads by name, in this
+// order: the notification stream, the session consumers' records, each copied bucket, the Legion
+// agent registry, the spent DPoP proofs and the webhook redelivery records, each one whose
+// STREAM.INFO the prepare grant holds (natsgrant.Operator). The names come from internal/bus, never
+// from the grant, so a grant that loses one of them leaves the preflight UNKNOWN on it rather than
+// blind to it. The preflight refuses one that the server writes with no client, so the census
+// (envoy-infra streams census) updates none of them back; a declared stream outside them that the
+// server writes, MeasureStream or the Legion task bucket, the census updates back to the build's
+// configuration. Each call returns a fresh slice.
+func HoldStreams() []string {
+	names := []string{bus.Stream, "KV_" + bus.SessionConsumersBucket}
+	for _, bucket := range bus.CopiedBuckets() {
+		names = append(names, "KV_"+bucket)
+	}
+	return append(names, "KV_"+bus.LegionAgentBucket, "KV_"+bus.DPoPProofBucket, "KV_"+bus.WebhookRedeliveryBucket)
 }
 
 // BucketConfig is the configuration the program that owns bucket opens it with under s, the one

@@ -151,13 +151,13 @@ func (r Restart) Run(ctx context.Context, nc *nats.Conn) ([]Restarted, error) {
 func (r Restart) limit() time.Duration { return PlacementBound(r.Limit) }
 
 // presentStreams are the protected streams present before the first eviction, in
-// ProtectedStreams' order, each read until its group is led with every copy current, within one
-// pod's limit; an absent one is left out.
+// streamset.HoldStreams' order, each read until its group is led with every copy current, within
+// one pod's limit; an absent one is left out.
 func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, r.limit())
 	defer cancel()
 	var present []string
-	for _, name := range ProtectedStreams() {
+	for _, name := range streamset.HoldStreams() {
 		found, err := awaitStreamLed(ctx, nc, "before the first eviction", name, streamRead, true)
 		if err != nil {
 			return nil, err

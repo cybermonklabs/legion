@@ -35,9 +35,9 @@ func streamConfigOf(t *testing.T, nc *nats.Conn, stream string) map[string]json.
 // edit KV_envoy_interests --no-republish --force` and that listener's token. What that command
 // sends, as the same listener (STREAM.INFO, then STREAM.UPDATE of the configuration it read without
 // the republish), removes it, and the rerun `hold set --hold` is admitted. In that hold `streams
-// census`, through StreamsCommand, updates ENVOY_MEASURE, the one declared stream the preflight
-// does not read, back to the build's configuration without its republish, and changes no protected
-// stream.
+// census`, through StreamsCommand, updates ENVOY_MEASURE, a declared stream the preflight does not
+// read, back to the build's configuration without its republish, and changes no stream the
+// preflight reads.
 func TestHoldSetNamesHowToRemoveAProtectedStreamsRepublish(t *testing.T) {
 	t.Parallel()
 	h := newHeldStackWith(t, holdtest.Options{StreamsNotOperatorMade: true})
