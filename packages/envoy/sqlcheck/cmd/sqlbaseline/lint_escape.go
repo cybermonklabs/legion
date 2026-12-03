@@ -32,7 +32,15 @@ func checkLintEscapes(repo fs.FS, base string, git func(...string) ([]byte, erro
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() || !isNonTestGo(name) {
+		if entry.IsDir() {
+			// Go's ./... does not load packages under these directories.
+			dir := entry.Name()
+			if name != envoyDir && (dir == "testdata" || strings.HasPrefix(dir, ".") || strings.HasPrefix(dir, "_")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !isNonTestGo(name) {
 			return nil
 		}
 		module, err := modules.ModuleOf(name)

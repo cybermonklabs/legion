@@ -1,6 +1,7 @@
 package testlimits
 
 //ci:reads packages/daemon/docker/legion-testpg TestLegionTestPGAllowsServerConnections os.ReadFile (legionTestPG, ../../../../daemon/docker/legion-testpg): its max_connections literal must equal testlimits.ServerConnections plus Postgres's default superuser reserve, and TestTheDocumentsStateTheTestServersListenQueue holds the listen queue its comment states (twice that max_connections) to the same sum through docnumbers.Check under ../../../../..
+//ci:reads .github/scripts/postgres-service-settings.sh TestTheDocumentsStateTheTestServersListenQueue docnumbers.Check under ../../../../..: the Dispatch connection counts in its max_connections comment must match ServerConnections before and after adding the superuser reserve.
 
 import (
 	"os"
@@ -62,13 +63,20 @@ func TestLegionTestPGAllowsServerConnections(t *testing.T) {
 	}
 }
 
-// The listen queue Postgres asks for is twice the max_connections it starts with, and
-// legion-testpg's own comment states it as a number. It is held to the size the test above holds
-// the script to, so a change to ServerConnections or to the reserve fails here until that comment
-// is changed with it. docs/kubernetes.md names the queue as twice max_connections and states no
-// number, so this job's filter need not run on that page's every change.
+// Check the stated Dispatch connection counts and legion-testpg's listen queue, which Postgres
+// asks for at twice max_connections. docs/kubernetes.md names the queue without a number.
 func TestTheDocumentsStateTheTestServersListenQueue(t *testing.T) {
 	docnumbers.Check(t, filepath.Join("..", "..", "..", "..", ".."), []docnumbers.Stated{
+		{File: ".github/scripts/postgres-service-settings.sh", Pattern: `\(` + docnumbers.Number + ` \+ 3 = `,
+			Number: ServerConnections, Says: "the connections the Dispatch lanes need before the superuser reserve"},
+		{File: ".github/scripts/postgres-service-settings.sh", Pattern: ` \+ 3 = ` + docnumbers.Number + ` at this writing\)`,
+			Number: ServerConnections + postgresSuperuserReserve, Says: "the connections the Dispatch lanes need with the superuser reserve"},
+		{File: "packages/envoy/internal/dispatch/testlimits/testlimits.go", Pattern: `SuiteHeadroom = ` + docnumbers.Number + `\)`,
+			Number: ServerConnections, Says: "the connections a Dispatch test server needs before the superuser reserve"},
+		{File: "packages/envoy/internal/dispatch/testlimits/testlimits.go", Pattern: `reserved = ` + docnumbers.Number + `, under`,
+			Number: ServerConnections + postgresSuperuserReserve, Says: "the connections a Dispatch test server needs with the superuser reserve"},
+		{File: "packages/daemon/docker/legion-testpg", Pattern: `holds the sum \(` + docnumbers.Number + ` \+ 3\)`,
+			Number: ServerConnections, Says: "the connections the pod's test server needs before the superuser reserve"},
 		{File: "packages/daemon/docker/legion-testpg", Pattern: `2 x max_connections = ` + docnumbers.Number,
 			Number: 2 * (ServerConnections + postgresSuperuserReserve),
 			Says:   "the listen queue Postgres asks for, twice legion-testpg's max_connections"},

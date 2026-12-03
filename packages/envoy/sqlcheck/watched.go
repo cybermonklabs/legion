@@ -36,7 +36,7 @@ var runners = map[string]watchedArg{
 
 // Acquire and AcquireFunc don't take SQL. Calls on the *pgxpool.Conn they hand
 // out are checked in their own right, including calls inside the callback.
-// That includes SQL calls on the underlying connection reached via PgConn().
+// That includes SQL calls reached via PgConn() and StartPipeline().
 var watchedTypes = map[typeName]map[string]watchedArg{
 	{storePath, "Pool"}:       runners,
 	{storePath, "WriteBatch"}: {"Queue": {statementArg, 1}, "QueueBuilt": {statementArg, 1}},
@@ -53,6 +53,10 @@ var watchedTypes = map[typeName]map[string]watchedArg{
 		"CopyFrom":   {statementArg, 2},
 		"CopyTo":     {statementArg, 2},
 		"ExecBatch":  {batchArg, 1},
+	},
+	{pgconnPath, "Pipeline"}: {
+		"SendQueryParams": {statementArg, 0},
+		"SendPrepare":     {statementArg, 1},
 	},
 }
 

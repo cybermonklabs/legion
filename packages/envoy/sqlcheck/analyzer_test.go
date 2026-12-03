@@ -103,7 +103,7 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 	for _, id := range []typeName{
 		{storePath, "Pool"}, {storePath, "WriteBatch"}, {pgxPath, "Tx"}, {pgxPath, "Conn"},
 		{pgxPath, "Batch"}, {poolPath, "Pool"}, {poolPath, "Conn"},
-		{pgconnPath, "PgConn"}, {pgconnPath, "Batch"},
+		{pgconnPath, "PgConn"}, {pgconnPath, "Batch"}, {pgconnPath, "Pipeline"},
 	} {
 		if loaded[id.pkg] == nil {
 			t.Fatalf("package %s did not load", id.pkg)
@@ -126,20 +126,7 @@ func TestEverySQLMethodIsWatched(t *testing.T) {
 			sig := fn.Signature()
 			for j := range sig.Params().Len() {
 				p := sig.Params().At(j)
-				var want argumentKind
-				var takesSQL bool
-				switch {
-				case id.pkg == pgconnPath && qualifiedType(p.Type()) == (typeName{pgconnPath, "Batch"}):
-					want, takesSQL = batchArg, true
-				// These parameters are keys, names, or string data, not SQL.
-				case id.pkg == pgconnPath && (fn.Name() == "ParameterStatus" && p.Name() == "key" ||
-					fn.Name() == "Deallocate" && p.Name() == "name" ||
-					fn.Name() == "EscapeString" && p.Name() == "s" ||
-					fn.Name() == "ExecPrepared" && p.Name() == "stmtName"):
-					continue
-				default:
-					want, takesSQL = inventoryKind(id, fn.Name(), p)
-				}
+				want, takesSQL := inventoryKind(id, fn.Name(), p)
 				if !takesSQL {
 					continue
 				}
@@ -160,6 +147,8 @@ func inventoryKind(id typeName, method string, p *types.Var) (argumentKind, bool
 	switch qualifiedType(p.Type()) {
 	case typeName{pgxPath, "Identifier"}:
 		return identifierArg, true
+	case typeName{pgconnPath, "Batch"}:
+		return batchArg, id.pkg == pgconnPath
 	case typeName{pgxPath, "Batch"}:
 		return batchArg, true
 	}
@@ -167,12 +156,19 @@ func inventoryKind(id typeName, method string, p *types.Var) (argumentKind, bool
 		return 0, false
 	}
 	// The rest of the exported string parameters are SQL inputs. Skip only
-	// the known names of connections, types, prepared statements and labels.
+	// keys, names, labels and string data that are not SQL.
 	switch {
 	case id == (typeName{storePath, "Pool"}) && method == "Dedicated" && p.Name() == "applicationName",
 		id == (typeName{pgxPath, "Conn"}) && method == "LoadType" && p.Name() == "typeName",
 		id == (typeName{pgxPath, "Conn"}) && method == "Deallocate" && p.Name() == "name",
 		method == "Prepare" && p.Name() == "name",
+		id.pkg == pgconnPath && method == "ParameterStatus" && p.Name() == "key",
+		id.pkg == pgconnPath && method == "Deallocate" && p.Name() == "name",
+		id.pkg == pgconnPath && method == "EscapeString" && p.Name() == "s",
+		id.pkg == pgconnPath && method == "ExecPrepared" && p.Name() == "stmtName",
+		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendPrepare" && p.Name() == "name",
+		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendDeallocate" && p.Name() == "name",
+		id == (typeName{pgconnPath, "Pipeline"}) && method == "SendQueryPrepared" && p.Name() == "stmtName",
 		id == (typeName{storePath, "WriteBatch"}) && p.Name() == "what":
 		return 0, false
 	}

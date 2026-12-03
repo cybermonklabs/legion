@@ -269,15 +269,12 @@ func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission file
 						return err
 					}
 				}
-				if rel, ok := strings.CutPrefix(renames[name], envoyPath); ok {
-					oldGlob := pgxPathPrefix + rel
-					if _, exact := anchoredPGXPath(oldGlob); exact && before[oldGlob] > after[oldGlob] {
-						if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: %s moved from %s\n", glob, oldGlob); err != nil {
-							return err
-						}
-						delete(renames, name) // The old glob covers only one move.
-						continue
+				if oldGlob, ok := pgxGlob(renames[name]); ok && before[oldGlob] > after[oldGlob] {
+					if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: %s moved from %s\n", glob, oldGlob); err != nil {
+						return err
 					}
+					delete(renames, name) // The old glob covers only one move.
+					continue
 				}
 			}
 			if section == pgxBaseline && exact && isNonTestGo(name) && admission.files[name] && before[glob] == 0 && after[glob] == 1 {
