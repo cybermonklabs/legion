@@ -692,7 +692,7 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 	t.Run("control-no-fix-flag", func(t *testing.T) {
 		e := two
 		er := e.at()
-		er.exec(`update plan_tasks set fixes_ci = false where issue = $1`, e.key)
+		er.markRunFixesCI(e.key, false)
 		e.unitFails()
 		if fixes := e.fixes(); len(fixes) != 0 {
 			t.Fatalf("the fixes of %s with no fix flag = %+v, want none", e.key, fixes)

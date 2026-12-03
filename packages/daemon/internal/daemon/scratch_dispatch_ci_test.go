@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The fixture every whole-daemon test of a check a CI job proves runs on: the real Dispatch this
@@ -183,19 +184,7 @@ func (r *scratchCIRig) fileIssue() {
 // in the background once it connects: the daemon refuses to boot without it.
 func (r *scratchCIRig) awaitNotificationStream() {
 	r.t.Helper()
-	js, err := jetstream.New(testnats.Connect(r.t, r.natsURL))
-	if err != nil {
-		r.t.Fatalf("open JetStream on %s: %v", r.natsURL, err)
-	}
-	var last error
-	if !scratchCIPoll(scratchCIWithin, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, last = js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-		return last == nil
-	}) {
-		r.t.Fatalf("Dispatch made no ENVOY_NOTIFICATIONS stream on %s within %s: %v\n%s", r.natsURL, scratchCIWithin, last, r.dispatchLog())
-	}
+	awaitDispatchStream(r.t, r.natsURL, r.dispatch)
 }
 
 // boot starts the daemon on the rig's configuration over the fake runtime, which launches
@@ -291,7 +280,7 @@ func (r *scratchCIRig) awaitFirstState(head string, written time.Time) scratchCI
 	r.t.Helper()
 	var held scratchCIState
 	var ok bool
-	scratchCIPoll(time.Until(written.Add(scratchCIWithin)), func() bool {
+	testwait.Holds(testwait.Bounded(r.t, time.Until(written.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
 		held, ok = r.heldState(head)
 		return ok
 	})
@@ -388,7 +377,7 @@ func (r *scratchCIRig) deliveryAcked(seq uint64, from time.Time) (bool, string) 
 		r.t.Fatalf("open JetStream on %s: %v", r.natsURL, err)
 	}
 	last := "unread"
-	acked := scratchCIPoll(time.Until(from.Add(scratchCIWithin)), func() bool {
+	acked := testwait.Holds(testwait.Bounded(r.t, time.Until(from.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		consumer, err := js.PushConsumer(ctx, "ENVOY_NOTIFICATIONS", githubtest.DispatchDeliveryDurable)
@@ -412,7 +401,7 @@ func (r *scratchCIRig) deliveryAcked(seq uint64, from time.Time) (bool, string) 
 // read and whether it read one at all.
 func (r *scratchCIRig) failureWithin(head string, from time.Time) (held scratchCIState, found, failed bool) {
 	r.t.Helper()
-	scratchCIPoll(time.Until(from.Add(scratchCIWithin)), func() bool {
+	testwait.Holds(testwait.Bounded(r.t, time.Until(from.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
 		held, found = r.heldState(head)
 		return found && held.CICase == scratchCIFailure
 	})
@@ -493,19 +482,6 @@ func scratchCILast(lines []string, n int) []string {
 	return lines[max(0, len(lines)-n):]
 }
 
-// scratchCIPoll polls condition every 100 ms until it holds or within has passed, and reports
-// whether it held; it asks once even when within has passed already.
-func scratchCIPoll(within time.Duration, condition func() bool) bool {
-	for deadline := time.Now().Add(within); ; time.Sleep(100 * time.Millisecond) {
-		if condition() {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-	}
-}
-
 // TestTheScratchDispatchPublishesACIStateFromTheSettlement is the fixture's own proof: with
 // Dispatch's delivery settings and the head written and the daemon holding the check's first
 // state there, a run of the check's job concluded failure at the head and the listener's
@@ -584,7 +560,7 @@ func TestTheScratchDispatchPublishesACIStateFromTheSettlement(t *testing.T) {
 		var seen []string
 		var held scratchCIState
 		var found bool
-		scratchCIPoll(time.Until(written.Add(scratchCIWithin)), func() bool {
+		testwait.Holds(testwait.Bounded(t, time.Until(written.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
 			if held, found = r.heldState(head); found && !slices.Contains(seen, held.String()) {
 				seen = append(seen, held.String())
 			}

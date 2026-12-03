@@ -334,7 +334,7 @@ func TestAConflictBesideAFixIsAskedAtItsWay(t *testing.T) {
 	beside := func(t *testing.T, engine *Engine, green bool, end string) (*fixRig, *[]string) {
 		t.Helper()
 		var reads []string
-		engine.cfg.ReadMergeState = func(issue string) { reads = append(reads, issue) }
+		engine.cfg.ReadMergeState = func(issue string, _ bool) { reads = append(reads, issue) }
 		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady, TriggerTesterPassed)
 		r.fails(fixHead, "k-ci")
 		r.readJob(intake.FixJobRead{Name: "unit", URL: fixPage})

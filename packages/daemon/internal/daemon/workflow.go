@@ -389,7 +389,7 @@ type workflowRuntime struct {
 	// requests one query of a batch asks for, baseReadChunk when zero, which a test shortens.
 	mergeStates       *wakeSet[string]
 	mergeStateMu      sync.Mutex
-	mergeStateQueued  map[string]*record.PullRequest
+	mergeStateQueued  map[string]mergeStateRequest
 	mergeStateRunning map[string]*mergeStateRun
 	mergeStateRetry   time.Duration
 	baseWake          *wakeSet[string]

@@ -60,12 +60,15 @@ import (
 // again mergeStateLadderWait (mergeStateWait) later, or after GitHub's Retry-After when that is
 // longer. So a change to either number changes those reads too. mergeStateFollowWaits is the
 // longest wait between two reads after a climb, and the longest a climb waits to read again after
-// a read of the record that failed with nothing to hand to a base (climbMergeState), counted in
-// the ladder's waits: twenty half minutes, ten minutes.
+// a read of the record that failed for an issue with a fix of its task (climbMergeState), counted
+// in the ladder's waits: twenty half minutes, ten minutes. mergeStateRecordReadRetries is the most
+// retries a climb makes after failed reads of the record for an issue with a fix of its task
+// before it logs and gives up: eight retries (30 s, 1 m, 2 m, 4 m, 8 m, and three 10 m waits).
 const (
-	mergeStateLadderReads = 5
-	mergeStateLadderWait  = 30 * time.Second
-	mergeStateFollowWaits = 20
+	mergeStateLadderReads       = 5
+	mergeStateLadderWait        = 30 * time.Second
+	mergeStateFollowWaits       = 20
+	mergeStateRecordReadRetries = 8
 )
 
 // queueMergeState is what the workflow asks for when a fact of one pull request owes a read of
@@ -81,8 +84,8 @@ const (
 // fact of the same issue queued before the reader takes it is one ladder rather than two. A
 // runtime with no reader - the API-only daemon, and a test that drives the ladder itself - queues
 // nothing.
-func (w *workflowRuntime) queueMergeState(issue string) {
-	w.queueMergeStateFollow(issue, nil)
+func (w *workflowRuntime) queueMergeState(issue string, hasFix bool) {
+	w.queueMergeStateRequest(issue, nil, hasFix)
 }
 
 // queueMergeStateFollow records that issue is owed a ladder (mergeStateQueued) and wakes the
@@ -113,15 +116,31 @@ func (w *workflowRuntime) queueMergeState(issue string) {
 // the fact that asked for it can have moved the head off the one the follow would read. Of two
 // follows, the later one's pull request stands. A runtime with no reader records nothing.
 func (w *workflowRuntime) queueMergeStateFollow(issue string, follow *record.PullRequest) {
+	w.queueMergeStateRequest(issue, follow, false)
+}
+
+// mergeStateRequest is what an issue in mergeStateQueued asked for: follow is the pull request its
+// ladder hands to the reads of its base, or nil for a climb, and hasFix says whether the issue's
+// task has a fix (workflow's askMergeState, mergeForwardAfterFix; readIssuesAtStart), which scopes
+// a climb's bounded retries after a failed read of the record (climbMergeState).
+type mergeStateRequest struct {
+	follow *record.PullRequest
+	hasFix bool
+}
+
+func (w *workflowRuntime) queueMergeStateRequest(issue string, follow *record.PullRequest, hasFix bool) {
 	if w.mergeStates == nil || issue == "" {
 		return
 	}
 	w.mergeStateMu.Lock()
 	if w.mergeStateQueued == nil {
-		w.mergeStateQueued = map[string]*record.PullRequest{}
+		w.mergeStateQueued = map[string]mergeStateRequest{}
 	}
-	if queued, ok := w.mergeStateQueued[issue]; follow == nil || !ok || queued != nil {
-		w.mergeStateQueued[issue] = follow
+	if queued, ok := w.mergeStateQueued[issue]; follow == nil || !ok || queued.follow != nil {
+		w.mergeStateQueued[issue] = mergeStateRequest{follow: follow, hasFix: queued.hasFix || hasFix}
+	} else if hasFix {
+		queued.hasFix = true
+		w.mergeStateQueued[issue] = queued
 	}
 	w.mergeStateMu.Unlock()
 	w.mergeStates.add(issue)
@@ -156,42 +175,44 @@ func (w *workflowRuntime) readMergeStates(ctx context.Context) {
 		if w.mergeStateRunning == nil {
 			w.mergeStateRunning = map[string]*mergeStateRun{}
 		}
-		started := make(map[string]*record.PullRequest, len(issues))
+		started := make(map[string]mergeStateRequest, len(issues))
 		for _, issue := range issues {
-			follow, queued := w.mergeStateQueued[issue]
+			req, queued := w.mergeStateQueued[issue]
 			if !queued {
 				continue
 			}
 			delete(w.mergeStateQueued, issue)
 			if run, running := w.mergeStateRunning[issue]; running {
 				run.asked = true
+				run.hasFix = run.hasFix || req.hasFix
 				select {
 				case run.wake <- struct{}{}:
 				default:
 				}
 				continue
 			}
-			w.mergeStateRunning[issue] = &mergeStateRun{wake: make(chan struct{}, 1)}
-			started[issue] = follow
+			w.mergeStateRunning[issue] = &mergeStateRun{hasFix: req.hasFix, wake: make(chan struct{}, 1)}
+			started[issue] = req
 		}
 		w.mergeStateMu.Unlock()
 		for _, issue := range issues {
-			if follow, start := started[issue]; start {
-				go w.mergeStateLadder(store.ForConcurrentWorker(ctx), issue, follow)
+			if req, start := started[issue]; start {
+				go w.mergeStateLadder(store.ForConcurrentWorker(ctx), issue, req)
 			}
 		}
 	}
 }
 
 // mergeStateRun is one running ladder's bookkeeping (workflowRuntime.mergeStateRunning): asked is
-// whether a request for a read arrived since its climb began, and wake ends a climb's wait after a
-// failed read of the record for that request (climbWait). wake holds one signal at most:
-// readMergeStates sends it without blocking and mergeStateEnds drains it as it takes the request
-// up, both under mergeStateMu, so a request a climb answers leaves no signal behind to cut a later
-// wait short.
+// whether a request for a read arrived since its climb began, hasFix is whether the issue's task
+// has a fix for that next climb, and wake ends a climb's wait after a failed read of the record
+// for that request (climbWait). wake holds one signal at most: readMergeStates sends it without
+// blocking and mergeStateEnds drains it as it takes the request up, both under mergeStateMu, so a
+// request a climb answers leaves no signal behind to cut a later wait short.
 type mergeStateRun struct {
-	asked bool
-	wake  chan struct{}
+	asked  bool
+	hasFix bool
+	wake   chan struct{}
 }
 
 // mergeStateLadder runs issue's ladder: it climbs (climbMergeState) - or, when follow names a pull
@@ -199,15 +220,19 @@ type mergeStateRun struct {
 // request a climb ended on `unknown` for to its base's reads (followOnBase), and climbs again for
 // as long as something asked for another climb (mergeStateEnds); it leaves the issue unmarked as
 // running when it returns.
-func (w *workflowRuntime) mergeStateLadder(ctx context.Context, issue string, follow *record.PullRequest) {
+func (w *workflowRuntime) mergeStateLadder(ctx context.Context, issue string, req mergeStateRequest) {
+	follow := req.follow
+	hasFix := req.hasFix
 	for {
 		if follow == nil {
-			follow = w.climbMergeState(ctx, issue)
+			follow = w.climbMergeState(ctx, issue, hasFix)
 		}
 		if follow != nil {
 			w.followOnBase(issue, *follow)
 		}
-		if w.mergeStateEnds(ctx, issue) {
+		var end bool
+		end, hasFix = w.mergeStateEnds(ctx, issue)
+		if end {
 			return
 		}
 		follow = nil
@@ -219,19 +244,20 @@ func (w *workflowRuntime) mergeStateLadder(ctx context.Context, issue string, fo
 // read under the lock readMergeStates marks under, so a request made during the last read is
 // either marked before this reads it - and climbs - or lands after the mark is gone and starts a
 // ladder of its own.
-func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool {
+func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) (bool, bool) {
 	w.mergeStateMu.Lock()
 	defer w.mergeStateMu.Unlock()
 	if run := w.mergeStateRunning[issue]; run != nil && run.asked && ctx.Err() == nil {
+		hasFix := run.hasFix
 		run.asked = false
 		select {
 		case <-run.wake:
 		default:
 		}
-		return false
+		return false, hasFix
 	}
 	delete(w.mergeStateRunning, issue)
-	return true
+	return true, false
 }
 
 // climbMergeState reads GitHub's merge state for issue's pull request until GitHub answers with
@@ -260,18 +286,18 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool
 // event (dispatch://INFRA-4374 R4).
 //
 // The one case is a read of the record that fails before any `unknown` while no base's reads hold
-// the issue: there is no pull request to hand, and nobody else owes the head a read. The climb
-// keeps the read it owes and makes it again: it logs the failure and waits, the ladder's wait after
-// the first failure and twice the one before after each failure that follows it, up to
-// mergeStateFollowWaits of the ladder's waits (climbWait). A request for a read of the issue ends
-// the wait, before it or during it, and the climb answers nil, so the ladder climbs again at once
-// (mergeStateEnds): once the database is back, the read the request asked for is not held behind
-// the rest of a wait of up to mergeStateFollowWaits of the ladder's. ctx's end ends the wait and
-// the ladder. Such a failed read is none of the climb's mergeStateLadderReads reads. A climb that
-// ended on that failure left mergeStateEnds to take the issue off, and nothing read the head again
-// until another fact asked, so an answer GitHub had by then - the one an approval after a fix waits
-// on, a CONFLICTING one among them - reached nothing.
-//
+// the issue, for an issue with a fix of its task (hasFix): there is no pull request to hand, and
+// nobody else owes the head a read. The climb keeps the read it owes and makes it again up to
+// mergeStateRecordReadRetries times: it logs each failure and waits, the ladder's wait after the
+// first failure and twice the one before after each failure that follows it, up to
+// mergeStateFollowWaits of the ladder's waits (climbWait). After mergeStateRecordReadRetries
+// retries, the next failed read of the record logs that the retry bound was reached and ends the
+// climb with nil. A request for a read of the issue ends the wait, before it or during it, and the
+// climb answers nil, so the ladder climbs again at once (mergeStateEnds): once the database is
+// back, the read the request asked for is not held behind the rest of a wait of up to
+// mergeStateFollowWaits of the ladder's. ctx's end ends the wait and the ladder. Such a failed
+// read is none of the climb's mergeStateLadderReads reads. For an issue with no fix of its task,
+// a failed read of the record ends the climb with nil, since there is no pull request to hand.
 // The climb takes the issue out of its base's reads once: after its first read, when GitHub
 // answered and the record took the answer, or the record held no open pull request to read, and
 // only under the request the base held the issue under when the climb began (leaveBase). It does
@@ -280,10 +306,11 @@ func (w *workflowRuntime) mergeStateEnds(ctx context.Context, issue string) bool
 // (dispatch://INFRA-4374 R4). A request put in while the first read ran - a push to the base,
 // whose own read reads the head after that push, where the first read may have read it before -
 // stands.
-func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *record.PullRequest {
+func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string, hasFix bool) *record.PullRequest {
 	key, asked := w.heldUnder(issue)
 	var unknown *record.PullRequest
 	var backoff time.Duration
+	var recordFailures int
 	for read := 1; ; {
 		state, incomplete, pr, err := w.readMergeState(ctx, issue)
 		if err != nil {
@@ -301,16 +328,23 @@ func (w *workflowRuntime) climbMergeState(ctx context.Context, issue string) *re
 			// review 6049029052). A base that already holds it reads it on its own ladder.
 			handed := unknown
 			if handed == nil && key == "" {
-				if pr == nil {
-					// The record's read failed, so there is no pull request to hand, and no base
-					// reads the issue: the climb reads again after the wait.
-					backoff = min(max(2*backoff, w.mergeStateWait()), mergeStateFollowWaits*w.mergeStateWait())
-					w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record's read failed, and the read is made again after the wait",
-						"issue", issue, "read", read, "wait", backoff, "error", err)
-					if !w.climbWait(ctx, issue, backoff) {
-						return nil
+				if pr == nil && hasFix {
+					if recordFailures < mergeStateRecordReadRetries {
+						// The record's read failed for an issue with a fix of its task, so there
+						// is no pull request to hand and no base reads the issue: retry up to
+						// mergeStateRecordReadRetries times.
+						recordFailures++
+						backoff = min(max(2*backoff, w.mergeStateWait()), mergeStateFollowWaits*w.mergeStateWait())
+						w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record's read failed, and the read is made again after the wait",
+							"issue", issue, "read", read, "retry", recordFailures, "bound", mergeStateRecordReadRetries, "wait", backoff, "error", err)
+						if !w.climbWait(ctx, issue, backoff) {
+							return nil
+						}
+						continue
 					}
-					continue
+					w.log.Warn("read GitHub's merge state for an issue whose read was asked for; the record's read failed at the retry bound, and the record stands as it was until the next read",
+						"issue", issue, "read", read, "retries", recordFailures, "bound", mergeStateRecordReadRetries, "error", err)
+					return nil
 				}
 				handed = pr
 			}

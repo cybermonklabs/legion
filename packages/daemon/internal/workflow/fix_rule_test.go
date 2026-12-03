@@ -81,9 +81,19 @@ func newFixRig(t *testing.T, engine *Engine, words []string, moves ...TriggerKin
 // (check_states_move_test.go's TestATestingStepPassesWhenItsChecksPass).
 func markRunFixesCI(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
+	var marked bool
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MarkRunFixesCI(t.Context(), tx, key, generation)
+		records := record.NewStore()
+		if err := records.MarkRunFixesCI(t.Context(), tx, key, generation); err != nil {
+			return err
+		}
+		var err error
+		marked, err = records.RunFixesCI(t.Context(), tx, key, generation)
+		return err
 	})
+	if !marked {
+		t.Fatalf("mark %s at generation %d as one that takes a fix: RunFixesCI reads false after MarkRunFixesCI", key, generation)
+	}
 }
 
 // tested is the tester's completion of LEGION-208 at head, its test record naming serial as the
@@ -481,9 +491,7 @@ func TestAFailureInTheRetroGoesToTheMerger(t *testing.T) {
 func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 	t.Parallel()
 	r := reviewing(t)
-	if _, err := r.pool.Exec(t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`); err != nil {
-		t.Fatalf("write the task as the upgrade found it: %v", err)
-	}
+	r.releaseBefore()
 	r.fails(fixHead, "k-ci")
 	applyRefusingNothing(t, r.pool, r.engine, settledAt(fixHead, 1, "unit"))
 	assertStrings(t, "the fixes", r.fixes(), nil)
@@ -642,8 +650,12 @@ func (r *fixRig) assertEndHold(reason record.HoldReason) record.Issue {
 // every task it finds: it takes no fix.
 func (r *fixRig) releaseBefore() {
 	r.t.Helper()
-	if _, err := r.pool.Exec(r.t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`); err != nil {
+	tag, err := r.pool.Exec(r.t.Context(), `update plan_tasks set fixes_ci = false where issue = 'LEGION-208'`)
+	if err != nil {
 		r.t.Fatalf("write the task as the upgrade found it: %v", err)
+	}
+	if tag.RowsAffected() == 0 {
+		r.t.Fatalf("write the task as the upgrade found it: changed 0 rows")
 	}
 }
 

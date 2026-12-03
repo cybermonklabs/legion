@@ -741,6 +741,16 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Warn("outbox hook prompt finished undelivered; the issue's message names it", "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "message_posts_at", posts, "error", kept)
 		}
+	case record.BesideBranchesDelete:
+		notice, err := record.NewOutboxRow(row.Issue, besideBranchesDeleteRefusedNotice(row.Issue, value, cause), r.now().UTC())
+		if err != nil {
+			return err
+		}
+		follow = func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, notice) }
+		told = func() {
+			r.log.Error("outbox beside-branches delete refused and dropped; its architect is told",
+				"row", row.ID, "issue", row.Issue, "task", value.Task, "through", value.Through, "error", kept)
+		}
 	}
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		return store.Transact(ctx, r.pool, write)
@@ -797,6 +807,17 @@ func messagePostRefused(issue string, payload record.MessagePost, cause error) r
 	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("Dispatch refused the message Legion was posting on %s, so it is on no issue and the daemon will not post it again. The message is %d characters and begins %q. Dispatch answered: %s",
 			issue, utf8.RuneCountInString(payload.Body), refusedPreview(payload.Body), storetext.FarSideError(cause.Error()))}
+}
+
+// besideBranchesDeleteRefusedNotice is the architect's notice of a beside_branches_delete row
+// that ended refused for good (a non-rate-limited 403, a 422 whose branch still stands, or a
+// listed ref outside the fix's prefix) or at besideBranchesDeleteBound (finishRefused), naming the
+// issue, the task, the fixes through which branches were deleted, and the failure bounded as a far
+// side's error text is (storetext.FarSideError).
+func besideBranchesDeleteRefusedNotice(issue string, payload record.BesideBranchesDelete, cause error) record.Notice {
+	return record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("Legion could not delete the branches beside fix 1 through %d of task %s on %s, so the daemon will not try again: %s",
+			payload.Through, payload.Task, issue, storetext.FarSideError(cause.Error()))}
 }
 
 // refusedPreview is the first line of a body a notice quotes, cut to messageRefusedPreview.
@@ -1019,6 +1040,12 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// meets the same answer, and the finish posts the message on the issue that says so.
 		var undelivered *keptRoleMessageUndelivered
 		return errors.As(err, &undelivered)
+	case record.OutboxKindBesideBranchesDelete:
+		// A permanent refusal (a non-rate-limited 403, a 422 for a branch that still stands, or a
+		// listed ref outside the fix's prefix) or a transient failure past besideBranchesDeleteBound:
+		// finishRefused drops the row and tells the issue's architect.
+		var refused *besideBranchesDeleteRefused
+		return errors.As(err, &refused)
 	default:
 		return false
 	}
@@ -2485,6 +2512,27 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
+// besideBranchesDeleteBound is how long a beside_branches_delete row goes on retrying transient
+// failures, from the row's creation, before permanentRefusal ends the row and finishRefused tells
+// the issue's architect.
+const besideBranchesDeleteBound = 2 * time.Minute
+
+// besideBranchesDeleteRefused is a failure of beside_branches_delete that no retry repairs — a
+// non-rate-limited 403, a 422 whose branch still stands, or a listed ref outside the fix's
+// prefix — or a transient failure once the row has reached besideBranchesDeleteBound.
+type besideBranchesDeleteRefused struct{ err error }
+
+func (e *besideBranchesDeleteRefused) Error() string { return e.err.Error() }
+
+func (e *besideBranchesDeleteRefused) Unwrap() error { return e.err }
+
+// besideDeleteForbidden says whether err is a GitHub 403 that is not a rate limit (the App lost
+// access or the repository is archived), which a retry cannot change.
+func besideDeleteForbidden(err error) bool {
+	var answer *githubrest.Answer
+	return errors.As(err, &answer) && answer.Status == http.StatusForbidden && !answer.RateLimited
+}
+
 // besideBranchesDelete deletes on GitHub the branches beside the fixes of a task
 // (record.BesideBranchesDelete): those under claim.BesideFixPrefix of each fix from 1 to the row's
 // Through, the newest fix the task held when the row was queued. It never lists the whole task's
@@ -2496,36 +2544,45 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 // the read below alike. The list is GitHub's answer, and a delete removes whatever ref it
 // names, so each entry is checked before either request: an entry that is not a branch under the
 // prefix the list asked for, `refs/heads/` and the prefix, is refused with a Warn line naming its
-// ref, asks nothing of GitHub and fails the row. A deletion logs the branch and the commit it stood
-// at. GitHub answers 404 for a branch already gone, which finishes that branch as absent with a
-// line of its own; and 422 both for a branch that is gone and for one it refuses to delete, so a
-// 422 is read again by the branch's exact ref, and only that read's 404 finishes it as absent. A
-// branch still there, a refused entry, a read or a list that failed, and any other answer fail the
-// row, which keeps it on its backoff, and log no deletion; its replay lists each prefix again, so a
-// branch deleted meanwhile is not asked for twice.
+// ref, asks nothing of GitHub and fails permanently. A deletion logs the branch and the commit it
+// stood at. GitHub answers 404 for a branch already gone, which finishes that branch as absent
+// with a line of its own; and 422 both for a branch that is gone and for one it refuses to delete,
+// so a 422 is read again by the branch's exact ref, and only that read's 404 finishes it as
+// absent. A 422 whose ref still stands, a non-rate-limited 403, or a listed ref outside the
+// prefix is a refusal for good (besideBranchesDeleteRefused) that finishes the row and tells the
+// issue's architect (permanentRefusal, finishRefused). Transient failures retry on backoff while
+// the row is younger than besideBranchesDeleteBound; at or after that bound they end the row and
+// tell the architect too.
 func (r *outbox) besideBranchesDelete(ctx context.Context, row record.OutboxRow, payload record.BesideBranchesDelete) error {
+	finish := func(err error, permanent bool) error {
+		if permanent || r.now().UTC().Sub(row.CreatedAt) >= besideBranchesDeleteBound {
+			return &besideBranchesDeleteRefused{err: err}
+		}
+		return err
+	}
 	prefixes := make([]string, 0, payload.Through)
 	for fix := 1; fix <= payload.Through; fix++ {
 		prefix, err := claim.BesideFixPrefix(row.Issue, payload.Generation, payload.Task, fix)
 		if err != nil {
-			return fmt.Errorf("outbox row %d: %w", row.ID, err)
+			return finish(fmt.Errorf("outbox row %d: %w", row.ID, err), true)
 		}
 		prefixes = append(prefixes, prefix)
 	}
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
-		return err
+		return finish(err, false)
 	}
 	recorded, err := issue.Repository()
 	if err != nil {
-		return err
+		return finish(err, false)
 	}
 	ctx, cancel := context.WithTimeout(ctx, besideBranchesDeleteTimeout)
 	defer cancel()
 	repo := r.repositories.serving(recorded)
 	github, err := implementClient(ctx, r.tokens, r.githubAPI, repo)
 	if err != nil {
-		return fmt.Errorf("mint the implement App token for %s to delete the branches beside a fix of %s: %w", repo, row.Issue, err)
+		return finish(fmt.Errorf("mint the implement App token for %s to delete the branches beside a fix of %s: %w", repo, row.Issue, err),
+			besideDeleteForbidden(err))
 	}
 	type ref struct {
 		Ref    string `json:"ref"`
@@ -2533,20 +2590,25 @@ func (r *outbox) besideBranchesDelete(ctx context.Context, row record.OutboxRow,
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	var failed []error
+	var retryable, permanent []error
 	for i, prefix := range prefixes {
 		listed, err := githubrest.GetPages[ref](ctx, github, "/git/matching-refs/heads/"+prefix)
 		if err != nil {
-			failed = append(failed, fmt.Errorf("list the branches under %s of %s: %w", prefix, repo, err))
+			listErr := fmt.Errorf("list the branches under %s of %s: %w", prefix, repo, err)
+			if besideDeleteForbidden(err) {
+				permanent = append(permanent, listErr)
+			} else {
+				retryable = append(retryable, listErr)
+			}
 			continue
 		}
 		attributes := []any{"row", row.ID, "issue", row.Issue, "repo", repo.String(), "task", payload.Task, "fix", i + 1, "prefix", prefix}
 		for _, found := range listed {
 			if !strings.HasPrefix(found.Ref, "refs/heads/"+prefix) {
 				refused := fmt.Errorf("GitHub listed %s under %s, which is no branch under that prefix", found.Ref, prefix)
-				r.log.Warn("outbox refused a ref GitHub listed outside the branches beside a fix; it deletes nothing for it, and the row keeps it for its retry",
+				r.log.Warn("outbox refused a ref GitHub listed outside the branches beside a fix; it deletes nothing for it",
 					append(slices.Clone(attributes), "ref", found.Ref, "commit", found.Object.SHA)...)
-				failed = append(failed, refused)
+				permanent = append(permanent, refused)
 				continue
 			}
 			branch := strings.TrimPrefix(found.Ref, "refs/heads/")
@@ -2571,17 +2633,30 @@ func (r *outbox) besideBranchesDelete(ctx context.Context, row record.OutboxRow,
 				}
 				if read == nil {
 					deleted = fmt.Errorf("GitHub refused to delete %s, which still stands at %s: %w", branch, still.Object.SHA, deleted)
-				} else {
-					deleted = fmt.Errorf("GitHub answered the delete of %s 422, and the read of its ref failed: %w", branch, errors.Join(deleted, read))
+					r.log.Warn("outbox could not delete a branch beside a fix; GitHub refused it for good", append(at, "error", deleted)...)
+					permanent = append(permanent, deleted)
+					continue
 				}
+				if besideDeleteForbidden(read) {
+					deleted = fmt.Errorf("GitHub answered the delete of %s 422, and refused to read its ref: %w", branch, errors.Join(deleted, read))
+					r.log.Warn("outbox could not delete a branch beside a fix; GitHub refused it for good", append(at, "error", deleted)...)
+					permanent = append(permanent, deleted)
+					continue
+				}
+				deleted = fmt.Errorf("GitHub answered the delete of %s 422, and the read of its ref failed: %w", branch, errors.Join(deleted, read))
+			case besideDeleteForbidden(deleted):
+				r.log.Warn("outbox could not delete a branch beside a fix; GitHub refused it for good", append(at, "error", deleted)...)
+				permanent = append(permanent, deleted)
+				continue
 			}
 			r.log.Warn("outbox could not delete a branch beside a fix; the row keeps it for its retry", append(at, "error", deleted)...)
-			failed = append(failed, deleted)
+			retryable = append(retryable, deleted)
 		}
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("delete the branches beside fix 1 through %d of task %s of %s: %w", payload.Through, payload.Task, row.Issue,
-			errors.Join(failed...))
+	if len(retryable) > 0 || len(permanent) > 0 {
+		joined := fmt.Errorf("delete the branches beside fix 1 through %d of task %s of %s: %w", payload.Through, payload.Task, row.Issue,
+			errors.Join(append(retryable, permanent...)...))
+		return finish(joined, len(retryable) == 0)
 	}
 	return nil
 }

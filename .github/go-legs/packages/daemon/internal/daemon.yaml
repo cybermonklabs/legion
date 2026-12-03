@@ -493,7 +493,6 @@
   - TestReviewBodyA401IsRetriedWithAFreshToken  # 0.1 s
   - TestReviewBodyLeavesAnotherAuthorsReviewUnchanged  # 0.1 s
   - TestReviewBodyRestoresATruncatedReviewAppReview  # 0.1 s
-  - TestRunFieldsReadsTheCommitsAndTheCheckAfterTheWords
   - TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish  # 4.3 s
   - TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile  # 0.7 s
   - TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot  # 1.1 s
