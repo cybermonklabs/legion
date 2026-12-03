@@ -332,26 +332,18 @@ export function usePaneSelection({
 
   /**
    * From the column's width, while nothing is selected, the row the settling effect below is
-   * about to select (`settleBesideList`), read by the same rule: the row an address this list
-   * has not answered yet names, where the list holds it, else the first row the reader can see.
-   * The column draws it in the commit that draws the rows it is picked from, rather than in the
-   * commit after the effect has picked it, so the reads that row makes start in the same pass of
-   * effects as the list's own: a commit later they would start only after those, and could start
-   * after one of them had already answered. The effect still makes the pick, and writes it to the
-   * address as the column's own.
+   * about to select (`settleBesideList`), read from the column's one rule for its own pick
+   * (`columnDefaultRow`). The column draws it in the commit that draws the rows it is picked
+   * from, rather than in the commit after the effect has picked it, so the reads that row makes
+   * start in the same pass of effects as the list's own: a commit later they would start only
+   * after those, and could start after one of them had already answered. The effect still makes
+   * the pick, and writes it to the address as the column's own.
    */
   const columnPick = (visible: readonly PlacedRow[]): string | undefined => {
     if (!pane || !columns || !rowsReady || selectedId !== undefined) return undefined;
     // A back step `leaveView` started is under way, and the effect reads nothing until it lands.
     if (leaving.current === location.key) return undefined;
-    const named = filter.item;
-    if (
-      named !== shownItem.current &&
-      listedRows.current.some((placed) => rowId(placed.row) === named)
-    ) {
-      return named;
-    }
-    return visible[0] === undefined ? undefined : rowId(visible[0].row);
+    return columnDefaultRow(listedRows.current, visible, filter.item, shownItem.current);
   };
 
   const showing = (listed: readonly PlacedRow[]): InboxListRow | undefined => {
@@ -385,10 +377,9 @@ export function usePaneSelection({
    *  into a folded one: following the link is what they asked for. */
   const readAddress = (visible: readonly PlacedRow[]): AddressReading => {
     if (filter.item === shownItem.current) return "answered";
+    const id = addressedRow(listedRows.current, filter.item, shownItem.current);
     shownItem.current = filter.item;
-    const wanted = listedRows.current.find((placed) => rowId(placed.row) === filter.item);
-    if (wanted === undefined) return "unlisted";
-    const id = rowId(wanted.row);
+    if (id === undefined) return "unlisted";
     setSelectedId(id);
     if (!shown(visible, id)) openFoldedBand();
     return "listed";
@@ -397,8 +388,9 @@ export function usePaneSelection({
   /** From the column's width a row is always selected. An address the list cannot answer leaves
    *  the first visible row selected, as the column's own pick, and the address rewritten; a row
    *  that leaves hands the selection to where it was heading. Otherwise the selection is the
-   *  reader's, and the address follows it. Where nothing is selected, the row this selects is
-   *  the one `columnPick` has the column draw a commit sooner, so the two read one rule. */
+   *  reader's, and the address follows it. The column's own pick is the row its one rule
+   *  answers (`columnDefaultRow`), which `columnPick` reads too, to draw that row a commit
+   *  sooner. */
   const settleBesideList = (): void => {
     // Before the Inbox's read has landed there are no rows to read `?item=` against, so it is
     // left unread.
@@ -409,14 +401,14 @@ export function usePaneSelection({
     // Back onto an entry that names no row - the one a row opened below the column's width was
     // pushed over - is the reader's own way back: the column takes its first row by itself,
     // rather than writing back the row the Back left.
-    const top = visible[0];
+    const pick = columnDefaultRow(listedRows.current, visible, filter.item, shownItem.current);
     if (
       address === "unlisted" &&
       filter.item === undefined &&
       navigationType === "POP" &&
-      top !== undefined
+      pick !== undefined
     ) {
-      select(rowId(top.row), "column-default");
+      select(pick, "column-default");
       return;
     }
     if (shown(visible, selectedId)) {
@@ -434,7 +426,7 @@ export function usePaneSelection({
       select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
       return;
     }
-    select(top === undefined ? undefined : rowId(top.row), "column-default");
+    select(pick, "column-default");
   };
 
   /** Below the column's width the address is the selection: no `?item=` is the list, and a row
@@ -565,4 +557,33 @@ export function usePaneSelection({
 /** Whether the reader can see the row with this id among `visible`. */
 function shown(visible: readonly PlacedRow[], id: string | undefined): boolean {
   return visible.some((placed) => rowId(placed.row) === id);
+}
+
+/** The row the address names, as the column reads it: `item`, where the list has not answered
+ *  that address yet (`answered` is the `?item=` it answered last) and `listed`, every row it
+ *  holds, holds a row with that id; else undefined. */
+function addressedRow(
+  listed: readonly PlacedRow[],
+  item: string | undefined,
+  answered: string | undefined
+): string | undefined {
+  return item !== answered && listed.some((placed) => rowId(placed.row) === item)
+    ? item
+    : undefined;
+}
+
+/** The row the column selects by itself where nothing is selected: the row the address names
+ *  (`addressedRow`), else the first row the reader can see among `visible`, else none. The row
+ *  the column draws before it is selected (`columnPick`) and the row the settling effect selects
+ *  (`settleBesideList`) are both read from this, so the two cannot differ. */
+function columnDefaultRow(
+  listed: readonly PlacedRow[],
+  visible: readonly PlacedRow[],
+  item: string | undefined,
+  answered: string | undefined
+): string | undefined {
+  return (
+    addressedRow(listed, item, answered) ??
+    (visible[0] === undefined ? undefined : rowId(visible[0].row))
+  );
 }
