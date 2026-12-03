@@ -1737,9 +1737,10 @@ func TestHorizonALateCallerTakesTheNewestObservationThatEndedEvenOneItsCallerLef
 
 // A caller's cancellation never reaches the statements of the observation it started, on the
 // database itself: pgx answers a context that ends mid-statement by sending Postgres a
-// CancelRequest, and a backend aborting a cancelled observation crashed CI's PostgreSQL 18.6
-// server. Here the observation waits on the database, between its two reads, on an advisory lock
-// the test holds (pausedHorizonDB), while the caller that started it leaves and another caller
+// CancelRequest, and CI's PostgreSQL 18.6 server once crashed (PANIC: ERRORDATA_STACK_SIZE
+// exceeded) while a backend aborted a cancelled observation's markSQL. Here the observation
+// waits on the database, between its two reads, on an advisory lock the test holds
+// (pausedHorizonDB), while the caller that started it leaves and another caller
 // waits on it. The caller that left has its own cancellation at once; once the test lets the lock
 // go, the observation commits with its answer, which the other caller takes as observation 1. Had
 // the cancellation reached the statement, the observation would have failed and the other caller

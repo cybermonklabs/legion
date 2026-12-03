@@ -49,8 +49,8 @@ func (h *Horizon) observationBoundary() uint64 {
 // observation, which the callers still waiting and the later ones share, and the rest. A caller
 // whose ctx has already ended starts none. So no caller's cancellation reaches an observation's
 // statements. pgx answers a context that ends mid-statement by sending Postgres a CancelRequest,
-// and a backend aborting a cancelled observation's markSQL crashed CI's PostgreSQL 18.6 server
-// (PANIC: ERRORDATA_STACK_SIZE exceeded).
+// and CI's PostgreSQL 18.6 server once crashed (PANIC: ERRORDATA_STACK_SIZE exceeded) while a
+// backend aborted a cancelled observation's markSQL.
 //
 // Callers that read the count while one observation ran, or that wait out the same one, therefore
 // run at most one more between them, unless a Reset discards it, however the scheduler wakes

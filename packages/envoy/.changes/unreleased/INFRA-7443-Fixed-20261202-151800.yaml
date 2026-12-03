@@ -6,9 +6,9 @@ body: |-
   gets its own cancellation at once, and the readers still waiting, and the later ones, share the
   observation's answer. Before, the reader that started a shared observation ran it on its own
   request's context, so a request that ended sent PostgreSQL a cancel into the horizon's
-  statement, and PostgreSQL 18.6 crashed while it aborted such a cancelled statement
-  (`PANIC:  ERRORDATA_STACK_SIZE exceeded` after `ResourceOwnerEnlarge called after release
-  started`), which restarted every connection of the server: 53 tests of one CI run failed at once.
+  statement, and CI's PostgreSQL 18.6 once crashed (`PANIC:  ERRORDATA_STACK_SIZE exceeded`)
+  while it aborted such a cancelled statement. The crash's own fault is not yet known, and this
+  change removes that trigger.
 time: 2026-12-02T15:18:00Z
 custom:
     Issue: INFRA-7443
