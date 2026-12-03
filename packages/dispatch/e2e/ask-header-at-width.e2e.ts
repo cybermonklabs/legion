@@ -13,7 +13,6 @@ import {
   getAsk,
   patchIssue,
   requestApproval,
-  withOpenedAsk,
 } from "./api";
 import { drawnField, firstLine, lastLine, readAtHostWidth } from "./ask-header-reader";
 import {
@@ -22,13 +21,15 @@ import {
   ASK_BODY_WIDE,
   asker,
   CARD_BYLINE,
+  CARD_HEAD,
   planner,
   resetToPlanner,
   seedAnsweredBlock,
 } from "./ask-header-rows";
 import { documentEditor, marginCard } from "./editor";
-import { askCard, headControls, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, inboxPane } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
+import { issueSidebar } from "./issue-page";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
 
@@ -38,13 +39,15 @@ import { asUser } from "./users";
  * read through the same reader (`readHeader`, `e2e/ask-header-reader.ts`, which holds what every
  * header row of both files reads with and no row) a sweep reads each of its widths with: the Inbox
  * card at 1280 px, the margin card beside a 1280 px document, the Inbox card on an iPhone 13, a
- * closed issue's answered block at 1280, 1024, 768 and 390 px, and the same block in the Inbox's
- * narrowest reading pane. Each holds there the seven assertions that file's head names, and what
+ * closed issue's answered block at 1280, 1024, 768 and 390 px, and that block's own card in the
+ * Inbox's narrowest reading pane, where the pane draws the ask as the one card and the block's
+ * header is no part of it. Each holds there the seven assertions that file's head names, and what
  * that width draws: the layout the row's width picks, the line each part stands on, and the
  * block's height against `main`'s. The one row that reads no header, "on a phone the empty
  * Request changes reason box and the empty answer box are each two of their lines tall", reads
- * the content height of the empty reason box and of the empty answer box on an iPhone 13, against
- * two of each box's lines. What the rows of both files share is `e2e/ask-header-rows.ts`'s.
+ * the content height of the empty reason box, which the issue page's sidebar opens, and of the
+ * empty answer box in the Inbox, on an iPhone 13, against two of each box's lines. What the rows
+ * of both files share is `e2e/ask-header-rows.ts`'s.
  */
 
 test.beforeEach(resetToPlanner);
@@ -188,7 +191,7 @@ test("a read-only decision block's header is one wrapping row where its line fit
   }
 });
 
-test("a closed issue's answered block in the narrowest reading pane draws its time clear of its copy control, and the control inside its header", async ({
+test("a closed issue's answered block in the narrowest reading pane draws its card's head and byline whole, with the copy control inside the head", async ({
   browser,
 }) => {
   const { blockAsk, issue } = await seedAnsweredBlock();
@@ -222,15 +225,18 @@ test("a closed issue's answered block in the narrowest reading pane draws its ti
     const widest = await divider.getAttribute("aria-valuemax");
     if (widest === null) throw new Error("the pane divider says no widest list width");
     await expect(divider).toHaveAttribute("aria-valuenow", widest);
-    const header = inboxPane(page).locator(
-      '[data-dispatch-ask-block="decide"] header[data-ask-header]'
-    );
-    await expect(header.locator("[data-dispatch-ask-answered]")).toBeVisible();
-    await expect
-      .poll(() => blockLayout(header), {
-        message: "the block header in the narrowest reading pane",
-      })
-      .toMatchObject(BLOCK_HEADER_ROWS);
+    // The pane draws the block's ask as the one card (`inbox/ReadingPane.tsx`): its frame head
+    // carries the kind, the state and the "⋯" menu that holds the copy control, and the byline
+    // under it who asked and when (the design's Part 2, 9.2 rows 1 to 4). The block's own
+    // header, which drew all of that on `main`, is no part of the pane's card. The narrowest
+    // pane is where a header had to draw the time over the copy control and push the control
+    // past its own edge; the seven checks of each row say neither happens.
+    const card = inboxPane(page).locator(`[data-ask-card="${blockAsk.id}"]`);
+    const head = await readAtHostWidth(card.locator("[data-ask-card-head]").first(), CARD_HEAD);
+    expect(head.failures, "the card's head in the narrowest reading pane").toEqual([]);
+    const byline = await cardLine(card);
+    expect(byline.failures, "the card's byline in the narrowest reading pane").toEqual([]);
+    await copyControlInMenu(card, "the copy control stands in the head's menu");
   } finally {
     await alice.close();
   }
@@ -436,7 +442,8 @@ test("on a phone the empty Request changes reason box and the empty answer box a
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
-  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, asker));
+  // The request the sidebar's Review group draws Approve and Request changes for.
+  await requestApproval(issue.primary_artifact_id, {}, asker);
   const question = await createAsk(
     issue.key,
     { question: "Does a cold start replay the ledger?" },
@@ -447,8 +454,14 @@ test("on a phone the empty Request changes reason box and the empty answer box a
     const page = await alice.newPage();
     await page.goto("/");
     const answer = await textBox((await askCard(page, question.id)).locator("[data-ask-answer]"));
-    await selectRow(page, requested.ask.id);
-    await (await headControls(page))
+    // The Request changes dialog is the issue page's now: its Approve and Request changes stand
+    // in the sidebar's Review group (the design's Part 2, 11.2), where the header drew them, and
+    // the card in the Inbox answers an open request with its own two controls and no dialog
+    // (`ask-body/AskBody.tsx`'s `approvalActions`). Below 761 px the groups stand after the body
+    // and nothing folds them away.
+    await page.goto(`/issues/${issue.key}`);
+    await issueSidebar(page)
+      .locator('[data-sidebar-group="Review"]')
       .getByRole("button", { exact: true, name: "Request changes" })
       .click();
     const reason = await textBox(

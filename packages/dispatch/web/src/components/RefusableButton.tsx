@@ -150,7 +150,10 @@ export function RefusableButton({
         {busy ?? children}
       </button>
       {refusal === null || refusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownReasonId}>
+        // The reason is the page speaking, wherever the button's own words come from (R21):
+        // a screen reader reads it after the label, and Dashboard's rows read every text it
+        // draws (`e2e/issue-page-dashboard.e2e.ts`).
+        <span className="sr-only" id={ownReasonId} {...page?.pageChrome}>
           {refusal}
         </span>
       )}

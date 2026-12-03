@@ -790,9 +790,17 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
     }
     const lastTurn = turn(page, "Phone turn 9");
     await lastTurn.hover();
-    const pinBox = await lastTurn.getByRole("button", { name: "Pin" }).boundingBox();
-    expect(pinBox).not.toBeNull();
-    expect(pinBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+    // Pin is one of the design language's controls (`components/PinButton.tsx`): 36 px on a
+    // phone, with its 44 px press square as an `::after` centred on the box, so the target is
+    // that square, as it is for every control measured above.
+    const pinTarget = await lastTurn
+      .getByRole("button", { name: "Pin" })
+      .evaluate((pin) =>
+        pin.matches(".ds-control")
+          ? Number.parseFloat(getComputedStyle(pin, "::after").height)
+          : pin.getBoundingClientRect().height
+      );
+    expect(pinTarget, "Pin is a touch target").toBeGreaterThanOrEqual(44);
 
     const message = page.getByRole("textbox", { name: "Comment" });
     await message.focus();

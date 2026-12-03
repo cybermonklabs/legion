@@ -1547,12 +1547,17 @@ export class ViewportAnchor extends Component<
    *  states where this anchor keeps a place in a box and the rule applies to that row
    *  (`keptOnlyInView`; `view` where the rule put another row in its stead, and null where no row
    *  is in view), so a commit never moves the box for such a row while the reader cannot see it.
-   *  Layout reads. The box that scrolls is `scroller`'s element while the host gave one and it
-   *  holds one, else the page, and `componentDidUpdate` moves whichever this read. */
+   *  Layout reads, and only where a row is named and that rule applies to it: a commit that
+   *  anchors to nothing reads nothing, so a scroll alone, which commits the virtualizer's own
+   *  range on every event, measures no box of the host's (`project/IssuesTable.test.tsx`, "a
+   *  scroll alone does no layout reads for the table's own box"). The box that scrolls is
+   *  `scroller`'s element while the host gave one and it holds one, else the page, and
+   *  `componentDidUpdate` moves whichever this read. */
   current(): (AnchorRow & { row: HTMLElement }) | null {
     const named = this.named();
+    if (named === null || !this.keptOnlyInView(named.via)) return named;
     const box = this.boxView();
-    if (named === null || box === null || !this.keptOnlyInView(named.via)) return named;
+    if (box === null) return named;
     const row = this.rowToKeep(named.row, box);
     if (row === named.row) return named;
     return row === null ? null : { id: this.idOf(row), row, via: "view" };

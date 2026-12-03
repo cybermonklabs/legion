@@ -57,7 +57,7 @@ import {
 } from "./ask-header-rows";
 import { expectRootFont, LARGE_FONT, setDefaultFont, XL } from "./default-font";
 import { documentEditor, indexedBlockAsk, marginCard, setSheet } from "./editor";
-import { askCard, inboxPane, inboxRow, readingView } from "./inbox-pane";
+import { askCard } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
 import { marginResizeHandle } from "./issue-page";
 import { sql } from "./psql";
@@ -920,11 +920,14 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
       "a closed issue's answered block"
     );
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
-    // The record draws no badge of its own beside the state: the block's own header names it
-    // (CR-3; the design's Part 2, 9.2 row 1).
-    await expect(
-      resolvedBlock.locator("header[data-ask-header] [data-ask-state-label]")
-    ).toHaveText("Resolved");
+    // The record draws no badge of its own beside the state: it says in words how the question
+    // closed - "Withdrawn when ‹who› closed the issue" for an ask the close withdrew
+    // (`refs/AgentName.tsx`'s `resolutionFrame`) - and the block's frame over it draws no state
+    // label, since the card under it carries the provenance (CR-3; the design's Part 2, 9.2
+    // row 1).
+    await expect(resolvedBlock.locator("article [data-ask-body]").first()).toContainText(
+      /Withdrawn when .+ closed the issue/
+    );
     await holds(
       resolvedBlock.locator("header[data-ask-header]"),
       CARDED_BLOCK,
@@ -1345,7 +1348,9 @@ test("in German the margin card's byline, as the reader narrows its column to 28
     const handle = marginResizeHandle(page);
     await expect(handle).toHaveAttribute("aria-valuenow", String(DEFAULT_MARGIN_WIDTH));
     const byline = marginCard(page, agent.id).locator("[data-ask-byline]").first();
-    await expect(byline.locator("time")).toContainText("vor 23 Std.");
+    // The card says the age in words everywhere, so the byline's time draws its long German
+    // form here, not the short one the margin's own line used to carry.
+    await expect(byline.locator("time")).toContainText("vor 23 Stunden");
     for (let column = DEFAULT_MARGIN_WIDTH; ; ) {
       const reading = await readAtHostWidth(byline, CARD_BYLINE);
       const what = `the margin card in German, at a ${column} px column`;
@@ -1405,24 +1410,6 @@ async function holdsCardAt(host: Locator, widths: readonly number[], what: strin
   );
 }
 
-/** The question's card under the Inbox's reading column at `LARGE_FONT`: the Inbox lists short
- *  rows there and reads the row a reader opens in place of the list, so this opens
- *  the row's reading view, from the list, and answers the card the view draws. `askCard` reads
- *  which of the two the page draws off the viewport's width against the 16 px default's
- *  1280 px (`READING_PANE_WIDTH`), where the column stands from `XL * LARGE_FONT` px here. */
-async function cardInReadingView(page: Page, askId: string): Promise<Locator> {
-  const view = readingView(page);
-  // A reading view stands open only where an earlier call opened it and waited until it was
-  // visible, so one count says whether this page has one to close first.
-  if ((await view.count()) > 0) {
-    await view.getByRole("button", { exact: true, name: "Back to the Inbox list" }).click();
-    await expect(view).toHaveCount(0);
-  }
-  await inboxRow(page, askId).locator("time").first().click();
-  await expect(view.and(page.locator(`[data-inbox-reading-row="${askId}"]`))).toBeVisible();
-  return inboxPane(page).getByTestId(`ask-${askId}`);
-}
-
 // SLOW(>=2s): six asks seeded, then on each side of `xl` the Inbox, the Conversation and the
 // issue page each loaded once, and eleven cards read at eight widths each.
 test("at a 20 px default font the cards' and records' heads and bylines hold their layout just under and at each width it switches at, on both sides of xl", async ({
@@ -1446,10 +1433,10 @@ test("at a 20 px default font the cards' and records' heads and bylines hold the
         ["waiting on you", yours],
         ["an agent's turn", theirs],
       ] as const) {
-        // The Inbox's reading column shows from `xl` (`READING_PANE_QUERY`), where `askCard`
-        // selects the row and reads its card there. Under it the Inbox reads the row a reader
-        // opens in place of the list, and the card is that view's (`cardInReadingView`).
-        const host = compact ? await cardInReadingView(page, ask.id) : await askCard(page, ask.id);
+        // The Inbox draws its list and its reading column from `SPLIT_WIDTH`
+        // (`INBOX_PHONE_VIEWPORT_QUERY`, 1024 px, which no default font moves), so both sides
+        // of `xl` here are that column, and `askCard` selects the row and reads its card there.
+        const host = await askCard(page, ask.id);
         await holdsCardAt(host, widths, `the Inbox card, ${state}, ${at}`);
       }
 

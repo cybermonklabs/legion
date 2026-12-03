@@ -193,8 +193,19 @@ function setScrollY(value: number): void {
 
 /** The geometry `ViewportAnchor` reads, faked as `ViewportAnchor.test.tsx` fakes it: every entry
  *  is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page scrolls through them
- *  with `window.scrollY`. Anything that is not an entry measures as the list's own box. */
+ *  with `window.scrollY`. Anything that is not an entry measures as the list's own box.
+ *
+ *  The page is also the box the history's anchor keeps a place in (`IssueHistory.tsx`'s
+ *  `ownsScrollAnchoring`: the sidebar holds the history in the page's own flow, the design's
+ *  Part 2, 11.2), and the band it places content in is the page's scrollport
+ *  (`doc/readers-place.ts`'s `placingPort`, `document.documentElement.clientHeight`). happy-dom
+ *  reports 0 there where a browser reports the window's height, and a band of no height holds
+ *  no entry in view, so the fixture answers the window's height, as the browser does. */
 function installRowLayout(): { restore: () => void } {
+  Object.defineProperty(document.documentElement, "clientHeight", {
+    configurable: true,
+    get: () => window.innerHeight,
+  });
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -228,6 +239,7 @@ function installRowLayout(): { restore: () => void } {
       rect.mockRestore();
       point.mockRestore();
       window.scrollBy = originalScrollBy;
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
     },
   };
 }
@@ -4845,6 +4857,13 @@ describe("the history is the issue's one timeline", () => {
       </MemoryRouter>
     );
     try {
+      // The sidebar's History group draws the three newest events and "Show the history", which
+      // draws the whole list in their place (the design's Part 2, 11.2), so the runs are read
+      // once that control has been pressed, as every reader of the whole log presses it
+      // (`e2e/issue-page.ts`'s `showWholeHistory`).
+      await userEvent.click(
+        await screen.findByRole("button", { name: CONTROL_LABELS.show_history })
+      );
       await waitFor(() => expect(drawnRuns()).toHaveLength(4));
       expect(screen.queryByTestId("issue-steps")).toBeNull();
       expect(screen.queryByRole("region", { name: "Steps" })).toBeNull();

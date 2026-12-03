@@ -136,8 +136,12 @@ async function headerFacts(place: Locator): Promise<Record<string, string | unde
           .map((word) => word.innerText.trim())
       );
     held.copy = joined(heads.map((head) => head.dataset.askCopy));
-    // The kind by its own value, not by the glyph and the word the head draws beside it.
-    held.kind = joined(heads.map((head) => head.dataset.askKind));
+    // The kind by its own value, not by the glyph and the word the head draws beside it. The
+    // head carries the value on the part that draws it (`inbox/AskFrameHead.tsx`), inside the
+    // head's own element.
+    held.kind = joined(
+      heads.map((head) => head.querySelector<HTMLElement>("[data-ask-kind]")?.dataset.askKind)
+    );
     held.state = wordsOf(heads, "[data-ask-urgency], [data-ask-state]");
     held.asker = wordsOf(bylines, "[data-one-line-name]");
     const times = bylines.flatMap((byline) => {

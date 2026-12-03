@@ -222,11 +222,18 @@ export function ApprovalState({
           {APPROVAL_REQUEST_WORDS.moved.chip}
         </span>
       ) : artifact === undefined ? null : (
-        <ApprovalChip
-          artifact={artifact}
-          showActions={ask.state !== "open" || (readWhole && !awaitsReview(documents))}
-          variant="header"
-        />
+        // The one approval control draws its own words, not the page's - its chip says
+        // "Awaiting approval of spec.md v2", the document and its version among them - so it is
+        // marked as a hosted control, as the Dashboard's stale approval marks it
+        // (`dashboard/WaitingList.tsx`'s `StaleItem`, R21); `contents` keeps the chip this
+        // line's item.
+        <div className="contents" {...page?.authorText}>
+          <ApprovalChip
+            artifact={artifact}
+            showActions={ask.state !== "open" || (readWhole && !awaitsReview(documents))}
+            variant="header"
+          />
+        </div>
       )}
       {moved ? (
         <p

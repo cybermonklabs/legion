@@ -746,9 +746,12 @@ export function AskBody({
             />
           </span>
         )}
-        <span className="whitespace-nowrap">
+        {/* The dot and "asked" are the page speaking, and the run holds nothing of an
+            author's, so the mark stands on the run itself (R21; `ask-text.tsx`'s `ownPart`
+            says why a dot takes no mark of its own). */}
+        <span className="whitespace-nowrap" {...marks?.pageChrome}>
           {displayedAsk.author.id === "" ? null : " · "}
-          {ownWords(marks, `${ASK_LINE_WORDS.asked} `)}
+          {`${ASK_LINE_WORDS.asked} `}
         </span>
         <Timestamp at={displayedAsk.created_at} className="min-w-fit" />
       </span>
