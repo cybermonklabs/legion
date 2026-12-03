@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -40,8 +41,9 @@ func TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo(t *t
 		t.Fatalf("the owner's stop of a was refused: %+v", result.Refusal)
 	}
 	held := issueOf(t, pool, engine, root.Key)
-	if held.Phase != phase.Held || held.Hold == nil || *held.Hold != (record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}) || held.Status != "in_progress" {
-		t.Fatalf("%s after the stop stands in %s (hold %+v) with status %q, want held from implementing for the stopped task, keeping in_progress", root.Key, held.Phase, held.Hold, held.Status)
+	if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) || held.Status != "in_progress" {
+		t.Fatalf("%s after the stop stands in %s (hold %+v) with status %q, want held from implementing for the stopped task since the engine's %s, keeping in_progress",
+			root.Key, held.Phase, held.Hold, held.Status, engine.now())
 	}
 	statuses := len(statusWrites(t, pool, root.Key))
 
