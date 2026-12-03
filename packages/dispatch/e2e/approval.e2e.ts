@@ -1288,7 +1288,7 @@ test("the five approval states of an issue", async ({ browser }) => {
   const againRequest = withOpenedAsk(await requestApproval(again.spec, {}, session));
   // The seventh: an approved spec and an unapproved Verification document under one request.
   const shared = await issueWithThread("STATES", "An approved spec beside its checks");
-  await verificationOf(shared.issue.key);
+  const { version: sharedVerificationVersion } = await verificationOf(shared.issue.key);
   await approve(shared.spec);
   const sharedRequest = withOpenedAsk(
     await requestApproval(shared.spec, { include_verification: true }, session)
@@ -1330,8 +1330,8 @@ test("the five approval states of an issue", async ({ browser }) => {
       await expectGateLines(page, [["spec", "Spec", state]]);
     }
 
-    // The open request's row: the head keeps Approve and Request changes, and its one gate line
-    // is the document's own chip, so it draws one approval area.
+    // The open request's row keeps both controls. Its one gate line uses the document's chip
+    // instead of a second status pill.
     let head = await askControls(page, request.ask.id);
     await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(head.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
@@ -1339,7 +1339,7 @@ test("the five approval states of an issue", async ({ browser }) => {
     await expect(head.getByRole("button", { name: /^Awaiting approval/ })).toHaveCount(1);
     await expect(head.locator("[data-inbox-approval-state]")).toHaveCount(0);
 
-    // The sixth issue: under its request again, with the same controls and one approval area.
+    // The sixth issue: under its request again, with the same controls and one gate line.
     await expect(markOf(page, again.row)).toHaveText("Awaiting approval");
     head = await askControls(page, againRequest.ask.id);
     await expect(head.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
@@ -1362,12 +1362,20 @@ test("the five approval states of an issue", async ({ browser }) => {
     await selectRow(page, again.row);
     await expectGateLines(page, [["spec", "Spec", `Approved v${latest}`]]);
 
-    // The seventh issue: its spec stands approved, so the head draws no Approve, and beside the
-    // gate line the approval the request follows.
+    // The seventh issue: the Spec gate is approved, but the request's Verification still waits.
     head = await askControls(page, sharedRequest.ask.id);
-    await expect(head.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(0);
-    await expect(paneLine(page, "spec")).toContainText("Approved at version 1");
-    await expect(paneLine(page, "spec").getByRole("button", { name: "Show diff" })).toBeVisible();
+    const specLine = paneLine(page, "spec");
+    await expect(specLine.getByText("Spec", { exact: true })).toBeVisible();
+    await expect(specLine.getByRole("button", { exact: true, name: "Approved v1" })).toBeVisible();
+    await expect(
+      head.getByRole("list", { name: "Documents of this request" }).getByRole("listitem")
+    ).toHaveText([
+      "spec.md v1 · Approved",
+      `verification.md v${sharedVerificationVersion.number} · Awaiting approval`,
+    ]);
+    const approveRequest = head.getByRole("button", { exact: true, name: "Approve" });
+    await expect(approveRequest).toBeVisible();
+    await expect(approveRequest).toBeEnabled();
 
     // The eighth issue: the mark is the state alone, and the pane line the issue page's text.
     await expect(markOf(page, both.row)).toHaveText("Awaiting approval");
