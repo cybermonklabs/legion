@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Dispatch marks a merged pull request deployed by the first deploy of its repository whose commit
+  holds its merge commit, for a pull request of any repository that has deploys, whatever the times
+  of the merge and the deploys. The delivery reconcile's new attribution step stores that deploy in
+  `pull_request_deploys` (at most 200 pull requests and 100 GitHub calls a pass), and every reader
+  (the delivery timeline and measures, the waiting line and `issue.deployed`) reads the stored row;
+  before, the first deploy run GitHub created after the merge shipped it. A pull request merged
+  before the release reads `waiting` until the step reaches it. A deploy write now takes the lock
+  of its repository and program alone and no issue-owner lock; a worker appends its
+  `deploy.recorded` events after the commit, 50 issues to a transaction. `POST /api/v1/deploys`
+  and `POST /api/v2/deploys` take an optional `generation`, `image_digest` and
+  `config_fingerprint`: a deploy with a generation is keyed by repository, program and generation,
+  so a config-only roll records a new deploy and opens a new observation window. One type holds
+  GitHub's 11 conclusions with one class each; the measures now count `startup_failure`,
+  `action_required` and `stale` as failures, as the results read does. The intake applies each
+  effect of a GitHub delivery once, keyed by its delivery id, for seven days.
+time: 2026-12-03T08:55:03Z
+custom:
+    Issue: deploy-attribution-by-ancestry

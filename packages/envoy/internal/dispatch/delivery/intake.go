@@ -503,7 +503,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		envelope = &decoded
 	}
-	handled, err := in.route(ctx, in.settings.Load(), envelope.Payload)
+	// Each effect the handlers write is written once for the GitHub delivery the envelope carries
+	// (appliedOnce), however often NATS or the redelivery sweep hands the envelope back.
+	handled, err := in.route(withDeliveryID(ctx, envelope.SourceEventID), in.settings.Load(), envelope.Payload)
 	switch {
 	case errors.Is(err, errMalformedPayload):
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)

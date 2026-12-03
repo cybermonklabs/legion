@@ -2,9 +2,13 @@ package githubapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -200,5 +204,60 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 				}
 			})
 		}
+	}
+}
+
+// TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
+// pull request's merge commit, read from GitHub's compare of the two (dispatch://INFRA-7389, R2).
+// Over the four answers GitHub gave for cybermonklabs/legion (testdata/compare-*.json, each
+// captured as page 2 of one commit), behind and identical hold the merge, ahead and diverged do
+// not, and every request asks for page 2 with one commit, so no answer carries page 1's files.
+func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		held    bool
+	}{
+		{"compare-behind.json", true},
+		{"compare-identical.json", true},
+		{"compare-ahead.json", false},
+		{"compare-diverged.json", false},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			answer, err := os.ReadFile(filepath.Join("testdata", tc.fixture))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var captured struct {
+				URL        string `json:"url"`
+				Status     string `json:"status"`
+				BaseCommit struct {
+					SHA string `json:"sha"`
+				} `json:"base_commit"`
+			}
+			if err := json.Unmarshal(answer, &captured); err != nil {
+				t.Fatal(err)
+			}
+			base, head, found := strings.Cut(captured.URL[strings.LastIndex(captured.URL, "/")+1:], "...")
+			if !found || base != captured.BaseCommit.SHA {
+				t.Fatalf("the fixture compares %q, want base...head", captured.URL)
+			}
+			var mu sync.Mutex
+			var asked []url.Values
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				asked = append(asked, r.URL.Query())
+				mu.Unlock()
+				_, _ = w.Write(answer)
+			})
+			held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "cybermonklabs", "legion", base, head)
+			if err != nil || held != tc.held {
+				t.Fatalf("CommitOnBranch over %s (status %s) = %v, %v; want %v", tc.fixture, captured.Status, held, err, tc.held)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(asked) != 1 || asked[0].Get("page") != "2" || asked[0].Get("per_page") != "1" {
+				t.Fatalf("GitHub was asked %v, want one request for page 2 of one commit", asked)
+			}
+		})
 	}
 }

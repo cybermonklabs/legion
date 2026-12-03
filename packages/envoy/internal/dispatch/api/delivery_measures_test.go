@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,8 +76,10 @@ type measuresFixture struct {
 const measuresFixtureWindow = "from=2026-08-30T00:00:00Z&to=2026-09-27T20:00:00Z"
 
 // seedMeasuresFixture writes the fixture's settings, issues, pull requests, runs and jobs through
-// the same store calls intake and reconcile use, so Dispatch derives each PR's deploy from the
-// stored rows (containment.go FirstShippingApply) as it does in production.
+// the same store calls intake and reconcile use, and then each production apply's deploy and each
+// pull request's attribution to the first deploy created after its merge, which is the deploy that
+// holds it on the fixture's linear history (deliverytest.ShipAsALinearHistory), so Dispatch reads
+// each PR's deploy from the stored rows as it does in production.
 func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 	t.Helper()
 	ctx := t.Context()
@@ -165,6 +168,7 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 			t.Fatalf("seed jobs of run %d: %v", run.RunID, err)
 		}
 	}
+	deliverytest.ShipAsALinearHistory(t, pool)
 	return fixture
 }
 

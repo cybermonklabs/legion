@@ -170,7 +170,7 @@ func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
 			if !slices.Equal(got, wantWindow) {
 				t.Errorf("%s, ListPullRequestsInWindow under a %s = %q, want %q", when, plan, got, wantWindow)
 			}
-			waiting, err := ListPullRequestsWaitingAt(ctx, planned, "acme/widgets", Production{JobNames: []string{"widgets-release / widgets-release"}}, at)
+			waiting, err := ListPullRequestsWaitingAt(ctx, planned, "acme/widgets", at)
 			if err != nil {
 				t.Fatalf("ListPullRequestsWaitingAt: %v", err)
 			}

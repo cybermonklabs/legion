@@ -304,6 +304,9 @@ type deliveryPopulation struct {
 	windowRuns    []delivery.DeliveryRun
 	windowJobs    map[int64][]delivery.DeliveryRunJob
 	windowShipped map[int64]int
+	// deployedRepos is every repository that has a deploy (delivery.ReadDeployedRepositories): a
+	// pull request of one is tracked, waiting until a deploy is attributed to it.
+	deployedRepos map[string]bool
 	unownedP0     []delivery.UnownedIssue
 	groups        []delivery.SessionGroup
 	// titles, issues and components are the session titles, the facts of the issues the pull
@@ -386,7 +389,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	// (store.ForConcurrentRead): on the request's shared mark one read's open cursor would refuse
 	// the rest. The run jobs depend on the runs, so they follow the runs within the runs' own read.
 	//
-	// A timeline request therefore holds up to seven of the shared pool's connections
+	// A timeline request therefore holds up to eight of the shared pool's connections
 	// (store.sharedPoolSize) for the length of its longest read, where it held one at a time (the
 	// window's pull requests beside its runs, and its runs' two reads of jobs, run side by side
 	// within their own read). That is fine because none of them holds a lock or opens a
@@ -418,6 +421,10 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 			return err
 		},
 		func(ctx context.Context) (err error) {
+			pop.deployedRepos, err = delivery.ReadDeployedRepositories(ctx, pool)
+			return err
+		},
+		func(ctx context.Context) (err error) {
 			pop.groups, err = delivery.ListSessionGroups(ctx, pool)
 			return err
 		},
@@ -433,7 +440,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		// The deploy repository's pull requests still waiting at `from`, so the waiting line
 		// starts the window at their count rather than at zero.
 		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, settings.Production(), from)
+			pop.waiting, err = delivery.ListPullRequestsWaitingAt(ctx, pool, settings.DeployRepo, from)
 			return err
 		})
 	}
@@ -442,7 +449,7 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	}
 	if withMeasures {
 		pop.windowRuns, pop.windowJobs = deploys.Started.Runs, deploys.Started.Jobs
-		shipped := deploys.ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: pop.applyRuns, ApplyJobs: pop.jobsByRun}, settings)
+		shipped := deploys.ShippedBy(delivery.MergedRows{PullRequests: pop.prs, ApplyRuns: pop.applyRuns, ApplyJobs: pop.jobsByRun})
 		pop.windowShipped = make(map[int64]int, len(shipped))
 		for runID, prs := range shipped {
 			pop.windowShipped[runID] = len(prs)
@@ -497,13 +504,12 @@ func deliveryIssueProjects(issues map[string]deliveryIssue) []string {
 	return projects
 }
 
-// derive computes, from the population alone, each pull request's deploy from the deploy runs'
-// applies, its issue's facts, its Parent agent and its facet values, the waiting rows, and the
-// labels and selection the timeline reads beside them. The issue titles and components are those
-// of the issues the population's pull requests name, so a narrowed population derives what a fresh
-// read of its window would.
+// derive computes, from the population alone, each pull request's deploy (the deploy attributed to
+// it, delivery.DeliveryPullRequest.Deploy), its issue's facts, its Parent agent and its facet
+// values, the waiting rows, and the labels and selection the timeline reads beside them. The issue
+// titles and components are those of the issues the population's pull requests name, so a
+// narrowed population derives what a fresh read of its window would.
 func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryDerived {
-	applies := delivery.ProductionApplies(p.applyRuns, p.jobsByRun, settings.Production()).Applies
 	parentAgents := delivery.NewParentAgents(p.groups, p.titles)
 	sessionTitles := map[string]string{}
 	sessionPRCounts := map[string]int{}
@@ -567,14 +573,13 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	rows := make([]deliveryRow, 0, len(p.prs))
 	shipped := map[int64][]delivery.DeliveryShippedPRView{}
 	for _, pr := range p.prs {
-		apply := delivery.ContainingRun(pr, settings.DeployRepo, applies)
 		var deployRun *int64
 		var deployedAt *time.Time
-		if apply != nil {
-			runID, completedAt := apply.RunID, apply.CompletedAt
-			deployRun, deployedAt = &runID, &completedAt
+		if pr.Deploy != nil {
+			at := pr.Deploy.DeployedAt
+			deployRun, deployedAt = pr.Deploy.RunID, &at
 		}
-		view := viewOf(pr, delivery.ComputeDeployedStatus(pr, settings.DeployRepo, apply), deployRun, deployedAt)
+		view := viewOf(pr, delivery.ComputeDeployedStatus(pr, settings.DeployRepo, p.deployedRepos), deployRun, deployedAt)
 		if deployRun != nil {
 			shipped[*deployRun] = append(shipped[*deployRun], delivery.DeliveryShippedPRView{ID: view.ID, Title: view.Title})
 		}
@@ -584,7 +589,7 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 	waitingRows := make([]deliveryWaitingRow, 0, len(p.waiting))
 	for _, pr := range p.waiting {
 		status := delivery.DeployedStatusWaiting
-		if pr.DeployRun != nil {
+		if pr.DeployedAt != nil {
 			status = delivery.DeployedStatusDeployed
 		}
 		waitingRows = append(waitingRows, deliveryWaitingRow{
@@ -616,11 +621,9 @@ func (p deliveryPopulation) derive(settings delivery.DeliverySettings) deliveryD
 // before from' leaves them. A run started before from', or one GitHub created before from', leaves
 // the lists that filter on that time. The maps keep only the keys the remaining rows and runs name
 // (derive reads them by those keys). This is ListPullRequestsWaitingAt's rule: a pull request
-// shipped by from' exactly when its ship time (the earliest successful production job of a run
-// created after its merge) is before from'. A leaving row's ship is read from the runs read here,
-// which hold every run created after its merge that can ship it first (delivery.ReadWindowRows),
-// since it merged at or after the start they were read from. The window's end moves with from',
-// past the read's end: a preset's read ends at the present, so nothing stored lies past it.
+// shipped by from' exactly when the deploy attributed to it (delivery.DeliveryPullRequest.Deploy)
+// was deployed before from'. The window's end moves with from', past the read's end: a preset's
+// read ends at the present, so nothing stored lies past it.
 func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from time.Time) deliveryPopulation {
 	narrowed := p
 	narrowed.prs = make([]delivery.DeliveryPullRequest, 0, len(p.prs))
@@ -643,18 +646,17 @@ func (p deliveryPopulation) narrowedTo(settings delivery.DeliverySettings, from 
 			narrowed.waiting = append(narrowed.waiting, waiting)
 		}
 	}
-	applies := delivery.ProductionApplies(p.applyRuns, p.jobsByRun, settings.Production()).Applies
 	for _, pr := range left {
 		if pr.Repo != settings.DeployRepo {
 			continue
 		}
 		waiting := delivery.WaitingPullRequest{DeliveryPullRequest: pr}
-		if apply := delivery.ContainingRun(pr, settings.DeployRepo, applies); apply != nil {
-			if apply.CompletedAt.Before(from) {
+		if deploy := pr.Deploy; deploy != nil {
+			if deploy.DeployedAt.Before(from) {
 				continue
 			}
-			runID, completedAt := apply.RunID, apply.CompletedAt
-			waiting.DeployRun, waiting.DeployedAt = &runID, &completedAt
+			deployedAt := deploy.DeployedAt
+			waiting.DeployRun, waiting.DeployedAt = deploy.RunID, &deployedAt
 		}
 		narrowed.waiting = append(narrowed.waiting, waiting)
 	}

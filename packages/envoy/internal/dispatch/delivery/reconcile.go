@@ -50,8 +50,11 @@ type Reconcile struct {
 	github     *githubapp.Client
 	events     *events.Broker
 	attributor *Attributor
-	atStart    bool
-	interval   time.Duration
+	// branches answers whether a deploy's commit holds a merge, from commit_holds or GitHub
+	// (reconcileDeployAttribution).
+	branches *Branches
+	atStart  bool
+	interval time.Duration
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
 	// goes through it, and nil records nothing.
 	gitHubReads githubreads.Recorder
@@ -60,7 +63,7 @@ type Reconcile struct {
 // NewReconcile builds a Reconcile, which attributes pull requests and keys their head rows with
 // attributor, the Attributor of the rename pairs the process read at boot.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
-	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor}
+	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}}
 }
 
 // FirstPassAtStart makes Run run one pass as it starts, before its jittered ticks, for an
@@ -292,16 +295,23 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
+	// The production deploys this pass's runs reached, then the attribution of merged pull
+	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
+	// so a deploy recorded here can be attributed in the same pass.
+	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+		record("record production deploys", err)
+	}
+	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
 	// Last, over everything this pass stored and what intake stored since the previous one: the
-	// issue.deployed of every pull request whose shipping run is now known. Its failure is the
+	// issue.deployed of every pull request whose deploy is now attributed. Its failure is the
 	// pass's, so last_error names it, and the rows it did not reach wait for the next pass.
 	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
 		record("record issue.deployed events", err)
 	} else if written > 0 {
 		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
 	}
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
-		record("record production deploys", err)
+	if _, err := PruneAppliedDeliveries(ctx, r.pool, time.Now().Add(-AppliedDeliveriesKept)); err != nil {
+		record("prune the applied deliveries", err)
 	}
 
 	if len(failures) > 0 {

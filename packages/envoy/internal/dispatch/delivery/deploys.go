@@ -174,6 +174,9 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
 		return 0, err
 	}
+	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
+		return 0, err
+	}
 	var boot bool
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
 		return 0, err

@@ -14,15 +14,16 @@
 // unnests its columns as arrays. Inserting eighty thousand jobs one statement per row takes
 // minutes against a real Postgres database.
 //
-// Containment (delivery/containment.go) ships a pull request of the deploy repository with the
-// earliest-completing successful production job of a deploy run on main that GitHub created after
-// the merge. It reads the merge time, the run's creation time and the run's jobs, and no commit,
-// head or ancestry row, so the history writes none: the runs' creation times alone decide which
-// deploy ships which pull request. Deploy runs are created about twenty times a day, so most
+// Each deploy run's production apply is a deploy, and a pull request of the deploy repository is
+// attributed (pull_request_deploys) to the first deploy whose commit holds its merge. The history
+// writes no commit, head or ancestry row: its main is linear, so the deploy that holds a merge is
+// the earliest-completing successful production job of a deploy run on main that GitHub created
+// after the merge, and the history writes that attribution, as the reconcile's attribution step
+// would store it (judge, writeDeploys). Deploy runs are created about twenty times a day, so most
 // merged pull requests ship within an hour or two, and many deploys ship none. In the last
 // outageSpan of the history every production job fails, so the pull requests merged then are
 // still waiting at its end. A pull request of the other two repositories is never tracked by a
-// deploy (ComputeDeployedStatus), as in production.
+// deploy (ComputeDeployedStatus), as in production, since neither has a deploy.
 //
 // One database holds one such history: delivery_settings is a single row, so a second Write
 // replaces the first one's settings.
@@ -199,10 +200,14 @@ type Fixture struct {
 	Runs []delivery.DeliveryRun
 	Jobs map[int64][]delivery.DeliveryRunJob
 	// Applies is every deploy run's production apply (delivery.ProductionApplies over the deploy
-	// runs on main); Deployed and Waiting are the deploy repository's pull requests a deploy
-	// shipped by To and those still waiting at it (delivery.ContainingRun); ShippedNone is the
-	// applies that shipped no pull request.
+	// runs on main), each written as a deploy of the deploy repository. Shipped is the apply's run
+	// each deploy repository pull request is attributed to (pull_request_deploys), by its index
+	// in PullRequests: the history's main is linear, so the deploys whose commits hold a merge are
+	// those of the runs GitHub created after it, and the first of them, by completion, ships it.
+	// Deployed and Waiting are the deploy repository's pull requests a deploy shipped by To and
+	// those still waiting at it; ShippedNone is the applies that shipped no pull request.
 	Applies                        []delivery.Apply
+	Shipped                        map[int]int64
 	Deployed, Waiting, ShippedNone int
 }
 
@@ -271,7 +276,6 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 	if err := s.write(ctx, pool); err != nil {
 		return Fixture{}, err
 	}
-	s.judge()
 	return s.fixture, nil
 }
 
@@ -658,17 +662,23 @@ func (s *seeding) judge() {
 		}
 	}
 	s.fixture.Applies = delivery.ProductionApplies(deploys, s.fixture.Jobs, s.fixture.Settings.Production()).Applies
+	s.fixture.Shipped = map[int]int64{}
 	shipped := map[int64]int{}
-	for _, pr := range s.fixture.PullRequests {
+	for i, pr := range s.fixture.PullRequests {
 		if pr.Repo != s.fixture.DeployRepo {
 			continue
 		}
-		if apply := delivery.ContainingRun(pr, s.fixture.DeployRepo, s.fixture.Applies); apply != nil {
-			s.fixture.Deployed++
-			shipped[apply.RunID]++
+		// The applies are in completion order (delivery.ProductionApplies), so the first created
+		// after the merge is the first deploy of this linear history whose commit holds it.
+		holder := slices.IndexFunc(s.fixture.Applies, func(apply delivery.Apply) bool { return apply.CreatedAt.After(*pr.MergedAt) })
+		if holder < 0 {
+			s.fixture.Waiting++
 			continue
 		}
-		s.fixture.Waiting++
+		run := s.fixture.Applies[holder].RunID
+		s.fixture.Shipped[i] = run
+		s.fixture.Deployed++
+		shipped[run]++
 	}
 	for _, apply := range s.fixture.Applies {
 		if shipped[apply.RunID] == 0 {
@@ -830,12 +840,54 @@ func (s *seeding) writeRuns(exec func(what, statement string, args ...any) error
 		branches, events, complete); err != nil {
 		return err
 	}
-	return exec("jobs", `
+	if err := exec("jobs", `
 		insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
 		select $1, run, name, started, completed, conclusion
 		from unnest($2::bigint[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[])
 			as seeded(run, name, started, completed, conclusion)`,
-		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions)
+		s.fixture.DeployRepo, jobRuns, jobNames, jobStarted, jobCompleted, jobConclusions); err != nil {
+		return err
+	}
+	// The deploys and their attribution are the judged history's (judge), which reads the pull
+	// requests in the merge order writePullRequests leaves them in.
+	s.judge()
+	return s.writeDeploys(exec)
+}
+
+// writeDeploys writes each apply as the deploy the delivery timeline records of it, announced
+// already, and each deploy repository pull request's deploy (Fixture.Shipped).
+func (s *seeding) writeDeploys(exec func(what, statement string, args ...any) error) error {
+	heads := make(map[int64]string, len(s.fixture.Runs))
+	for _, run := range s.fixture.Runs {
+		heads[run.RunID] = run.HeadSHA
+	}
+	runs, shas, at := make([]int64, len(s.fixture.Applies)), make([]string, len(s.fixture.Applies)), make([]time.Time, len(s.fixture.Applies))
+	for i, apply := range s.fixture.Applies {
+		runs[i], shas[i], at[i] = apply.RunID, heads[apply.RunID], apply.CompletedAt
+	}
+	actor := fmt.Sprintf(`{"kind":%q,"id":%q}`, delivery.DeployedEventActor.Kind, delivery.DeployedEventActor.ID)
+	if err := exec("deploys", `
+		insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
+		select lower($1), 'delivery', sha, at, 'delivery_run', run, '', $5::jsonb, at, at
+		from unnest($2::bigint[], $3::text[], $4::timestamptz[]) with ordinality as seeded(run, sha, at, i)
+		order by seeded.i`,
+		s.fixture.DeployRepo, runs, shas, at, actor); err != nil {
+		return err
+	}
+	var numbers []int32
+	var merges []string
+	var shippedBy []int64
+	for i, pr := range s.fixture.PullRequests {
+		if run, shipped := s.fixture.Shipped[i]; shipped {
+			numbers, merges, shippedBy = append(numbers, int32(pr.Number)), append(merges, *pr.MergeCommitSHA), append(shippedBy, run)
+		}
+	}
+	return exec("deploys of the pull requests", `
+		insert into pull_request_deploys (repo, number, merge_sha, deploy_id)
+		select lower($1), seeded.number, seeded.merge, d.id
+		from unnest($2::int[], $3::text[], $4::bigint[]) as seeded(number, merge, run)
+		join deploys d on d.source = 'delivery_run' and d.run_id = seeded.run`,
+		s.fixture.DeployRepo, numbers, merges, shippedBy)
 }
 
 func maxTime(a, b time.Time) time.Time {

@@ -14,8 +14,9 @@ import (
 // fixtureFile is testdata/dora-fixture.json: the prototype's web/fixtures/dataset.json with its
 // names replaced, carrying two expectation sets per PR and run. expected.prototype is the deploy
 // the prototype's fixture states (its own dora.test.ts inputs); expected.stored is the deploy the
-// prototype's containment derives from the fixture's runs, which is what Dispatch derives from the
-// stored rows (containment.go FirstShippingApply).
+// prototype's containment derives from the fixture's runs, the first created after the merge,
+// which is the deploy whose commit holds the merge on the fixture's linear history and so the one
+// Dispatch's attribution stores (delivery's pull_request_deploys).
 type fixtureFile struct {
 	Window struct {
 		From time.Time `json:"from"`

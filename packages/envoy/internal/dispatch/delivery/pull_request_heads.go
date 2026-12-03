@@ -283,7 +283,7 @@ func markHeadNotStored(err error) error {
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
-	if !seedsBranch && !records {
+	if !seedsBranch && !records && deliveryIDOf(ctx) == "" {
 		_, err := upsertHeadRow(ctx, pool, head)
 		return err
 	}
@@ -292,6 +292,13 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	// A delivery seen again writes the head, its event and its branch commit no second time.
+	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+		if err != nil {
+			return fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		}
+		return nil
+	}
 	var left *string
 	if records {
 		if left, err = headIssueBefore(ctx, tx, head.Repo, head.Number); err != nil {
@@ -304,6 +311,9 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	}
 	var moved []model.Event
 	if records && applied && !sameText(left, head.IssueKey) {
+		if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
+			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
+		}
 		if moved, err = appendAttributionChange(ctx, tx, broker, head, left); err != nil {
 			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}

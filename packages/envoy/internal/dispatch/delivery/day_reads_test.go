@@ -97,7 +97,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: ReadMergedRows: %v", day, err)
 				}
-				if gotShipped, wantShipped := shippedIDs(got.Deploys[i].ShippedBy(merged, settings)), shippedIDs(want.ShippedBy(merged, settings)); !reflect.DeepEqual(gotShipped, wantShipped) {
+				if gotShipped, wantShipped := shippedIDs(got.Deploys[i].ShippedBy(merged)), shippedIDs(want.ShippedBy(merged)); !reflect.DeepEqual(gotShipped, wantShipped) {
 					t.Errorf("%s: the day's deploys ship %v, want %v", day, gotShipped, wantShipped)
 				}
 			}
@@ -107,8 +107,7 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ReadDaysDeploys with applies: %v", err)
 			}
-			truth := readWindowTruth(t, ctx, pool, production)
-			shipped := 0
+			applied := 0
 			for _, day := range days {
 				part, err := got.Applies.Since(day)
 				if err != nil {
@@ -120,22 +119,27 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				}
 				applies := ProductionApplies(part.Runs, part.Jobs, production).Applies
 				wantApplies := ProductionApplies(whole.Runs, whole.Jobs, production).Applies
-				to := day.AddDate(0, 0, 1)
-				for _, pr := range truth.prs {
-					if !pr.MergedAt.Before(to) {
-						continue
-					}
-					want := ContainingRun(pr, settings.DeployRepo, wantApplies)
-					if want != nil {
-						shipped++
-					}
-					if got := ContainingRun(pr, settings.DeployRepo, applies); !reflect.DeepEqual(got, want) {
-						t.Errorf("%s: %s#%d ships first with %+v, want %+v from the full apply read", day, pr.Repo, pr.Number, got, want)
+				// The days' read bounds its runs past the last day (applyRunsCreated), so a day's
+				// part holds every apply the full read holds of the runs created by the day's end.
+				var wantByEnd []Apply
+				for _, apply := range wantApplies {
+					if !apply.CreatedAt.After(day.AddDate(0, 0, 1)) {
+						wantByEnd = append(wantByEnd, apply)
 					}
 				}
+				var gotByEnd []Apply
+				for _, apply := range applies {
+					if !apply.CreatedAt.After(day.AddDate(0, 0, 1)) {
+						gotByEnd = append(gotByEnd, apply)
+					}
+				}
+				if !reflect.DeepEqual(gotByEnd, wantByEnd) {
+					t.Errorf("%s: the day's applies created by its end are %+v, want %+v from the full apply read", day, gotByEnd, wantByEnd)
+				}
+				applied += len(wantByEnd)
 			}
-			if shipped == 0 {
-				t.Fatal("the fixture has no pull request that ships in the apply reads")
+			if applied == 0 {
+				t.Fatal("the fixture has no production apply in the apply reads")
 			}
 		}},
 		{"ReadApplyRows and Since", func(t *testing.T) {

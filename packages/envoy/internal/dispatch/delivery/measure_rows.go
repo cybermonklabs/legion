@@ -441,20 +441,14 @@ func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from t
 	return deploys, nil
 }
 
-// ShippedBy is, for each of d.Applies that ships a pull request, the pull requests it ships first
-// (ContainingRun over the apply runs of window and of d.Earlier), whenever they merged: those of
-// window (ReadMergedRows or ReadWindowRows of d's window) and those merged before it, of
-// d.Earlier, each list in that order. A deploy is one with pull requests when it ships one,
-// whenever the pull request merged (dispatch://INFRA-2916): the deploy-frequency measure's
+// ShippedBy is, for each of d.Applies that ships a pull request, the pull requests attributed to
+// its deploy (DeliveryPullRequest.Deploy, the first deploy whose commit holds the merge), whenever
+// they merged: those of window (ReadMergedRows or ReadWindowRows of d's window) and those merged
+// before it, of d.Earlier, each list in that order. A deploy is one with pull requests when it ships
+// one, whenever the pull request merged (dispatch://INFRA-2916): the deploy-frequency measure's
 // with_prs (measures.Run.ShippedPRs) uses this rule on the delivery routes.
 // The pointers are into window's and d.Earlier's lists.
-func (d Deploys) ShippedBy(window MergedRows, settings DeliverySettings) map[int64][]*DeliveryPullRequest {
-	production := settings.Production()
-	// The two listings hold no run in common (Earlier's were created before the window, window's
-	// in it or after), and a run's verdict reads its own jobs alone, so their deploys are the
-	// deploys of the two together.
-	applies := append(ProductionApplies(d.Earlier.ApplyRuns, d.Earlier.ApplyJobs, production).Applies,
-		ProductionApplies(window.ApplyRuns, window.ApplyJobs, production).Applies...)
+func (d Deploys) ShippedBy(window MergedRows) map[int64][]*DeliveryPullRequest {
 	deploys := make(map[int64]bool, len(d.Applies))
 	for _, apply := range d.Applies {
 		deploys[apply.RunID] = true
@@ -462,8 +456,8 @@ func (d Deploys) ShippedBy(window MergedRows, settings DeliverySettings) map[int
 	shipped := map[int64][]*DeliveryPullRequest{}
 	for _, prs := range [][]DeliveryPullRequest{window.PullRequests, d.Earlier.PullRequests} {
 		for i := range prs {
-			if apply := ContainingRun(prs[i], settings.DeployRepo, applies); apply != nil && deploys[apply.RunID] {
-				shipped[apply.RunID] = append(shipped[apply.RunID], &prs[i])
+			if deploy := prs[i].Deploy; deploy != nil && deploy.RunID != nil && deploys[*deploy.RunID] {
+				shipped[*deploy.RunID] = append(shipped[*deploy.RunID], &prs[i])
 			}
 		}
 	}
@@ -631,11 +625,11 @@ func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.T
 		return listed, refused, nil
 	}
 	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, d.i
+		select `+PullRequestColumns+`, p.ship_deploy, p.ship_run, p.ship_at, d.i
 		from unnest($1::timestamptz[], $2::timestamptz[]) with ordinality as d(from_at, to_at, i)
 		cross join lateral (
-			select `+PullRequestColumns+`
-			from delivery_pull_requests
+			select `+PullRequestColumns+`, `+pullRequestShipColumns+`
+			from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
 			where merged_at >= d.from_at and merged_at < d.to_at and ($4 = '' or repo = $4)
 			limit $3
 		) p
@@ -647,7 +641,7 @@ func listPullRequestsInWindows(ctx context.Context, q Querier, from, to []time.T
 	defer rows.Close()
 	for rows.Next() {
 		var window int
-		pr, err := scanPullRequest(rows, &window)
+		pr, err := scanShippedPullRequest(rows, &window)
 		if err != nil {
 			return nil, nil, err
 		}

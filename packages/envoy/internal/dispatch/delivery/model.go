@@ -128,6 +128,9 @@ type DeliveryPullRequest struct {
 	UnfetchableReason *string            `json:"unfetchable_reason"`
 	UpdatedAt         time.Time          `json:"updated_at"`
 	Attribution       *AttributionInputs `json:"-"`
+	// Deploy is the deploy that shipped it (pull_request_deploys), nil while none is attributed:
+	// filled by the reads of pull requests a reader of a deploy reads (pullRequestShipJoin).
+	Deploy *PullRequestDeploy `json:"-"`
 }
 
 // DeliveryRunKind distinguishes a deploy-workflow run (on pushes to the configured repository's
@@ -234,8 +237,8 @@ type DeliveryRun struct {
 	Event        *string                `json:"event"`
 }
 
-// Created is when GitHub created the run, which decides the pull requests it can ship
-// (FirstShippingApply). A row the reconcile's created_at backfill has not reached (CreatedAt nil:
+// Created is when GitHub created the run, which bounds the runs a window reads (windowApplyRunsCreated,
+// latestShipBefore). A row the reconcile's created_at backfill has not reached (CreatedAt nil:
 // stored before the column, and older than the backfill's 28 days or not filled yet) reads
 // StartedAt instead, which equals the creation time except on a re-run, whose start is the
 // re-run's. runCreatedAt (store.go) is the same rule in SQL.
@@ -344,8 +347,8 @@ type DeliveryShippedPRView struct {
 // FailedJobs is in compareRunJobs' order (by start, a job that never started last, then by name in
 // byte order), and RootFailingJob is the earliest-finishing failed job that isn't a summary/guard
 // job, falling back to the earliest failed job overall, ties by name. PRs
-// is every population pull request in the window the run shipped first (FirstShippingApply, the
-// lower run id of two deploys completing together), whatever facets the request names, by merge
+// is every population pull request in the window attributed to the run's deploy, the first deploy
+// whose commit holds its merge (pull_request_deploys), whatever facets the request names, by merge
 // time then id in byte order, and is always a slice, never nil, so it serializes as `[]` for a run
 // that shipped none.
 type DeliveryRunView struct {

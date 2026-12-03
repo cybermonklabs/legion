@@ -8,6 +8,26 @@ The Delivery page's record of pull requests, workflow runs and deploys, kept fro
 
 The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
 
+A merged pull request is deployed by the first deploy of its repository whose commit holds its merge commit, whatever the times, for a pull request of any repository that has deploys (`deploy_attribution.go`).
+The reconcile's attribution step (`Reconcile.reconcileDeployAttribution`) stores that deploy in `pull_request_deploys`, one row for each pull request, never updated or deleted, so a rollback ships nothing again.
+A pass reads at most 200 pull requests, oldest merge first, and spends at most 100 GitHub calls: it asks `Branches.CommitHolds` about each deploy recorded at or after the merge, oldest first, until one holds it.
+`CommitHolds` answers from `commit_holds` first, else from `githubapp.Client.CommitOnBranch`, which reads page 2 of GitHub's compare with one commit and decodes only `status`.
+An unknown answer (a rate limit, an unreadable repository, a 5xx) leaves the pull request listed for the next pass.
+Every reader of a pull request's deploy (the timeline's pull requests and deploy runs, `Deploys.ShippedBy`, the measures, the SQL waiting line and `RecordDeployedEvents`) joins the stored row (`pullRequestShipJoin`), and none decides by time.
+A repository that has a row in `deploys` is tracked (`ComputeDeployedStatus`), and its pull request with no row waits.
+
+A deploy write (`RecordDeploy` from the deploy routes, `RecordProductionDeploys` from the intake and the reconcile) takes the advisory lock of its repository and program alone, inserts the row and commits; it takes no issue-owner lock.
+A deploy of a new build owes its `deploy.recorded` events (`fanned_out_at` null), and the write wakes the fan-out worker (`RunDeployFanOut`, `dispatch_deploy_fan_out`), which also scans each minute.
+The worker announces one deploy at a time, oldest first, under `for no key update skip locked`, so two processes never take one deploy: each transaction reads the next 50 open issues with a live production or graph result after its cursor, filtered by repository in SQL, takes their owner locks, appends the events and moves the cursor.
+A deploy carries an optional `generation`, `image_digest` and `config_fingerprint`.
+With a generation, the deploy is keyed by its repository, program and generation: the same generation again records nothing, one below the program's newest is `DeployNotNewest`, and any other is a new deploy whatever its commit, so a config-only roll opens a new observation window.
+
+`githubapp.Conclusion` holds the 11 conclusions GitHub documents for a check run, a check suite, a job and a workflow run, each with one class (pass, fail, no result, cancelled or not completed); the intake, the measures and the results read class a conclusion by it.
+
+A GitHub delivery can reach the intake more than once.
+`applied_deliveries` records each effect a delivery applied, keyed by GitHub's delivery id (the envelope's `SourceEventID`) and the effect's name, in the effect's own transaction (`claimEffect`, `appliedOnce`): a delivery seen again writes none of the effects it applied, and a failed apply records nothing.
+The reconcile deletes the records older than seven days (`PruneAppliedDeliveries`).
+
 `Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
 It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
 Each table notifies `dispatch_merge_window` only when a statement changes a row.

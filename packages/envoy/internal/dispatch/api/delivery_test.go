@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -109,6 +110,8 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("seed run job: %v", err)
 	}
+	// The run's deploy holds #1's merge and not #2's, as the attribution step stores it.
+	deliverytest.ShipAsALinearHistory(t, pool)
 
 	from := merged.Add(-time.Hour).Format(time.RFC3339)
 	to := merged.Add(24 * time.Hour).Format(time.RFC3339)
@@ -234,7 +237,8 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if len(applies) != 1 || applies[0].RunID != run.RunID || !applies[0].CompletedAt.Equal(appliedAt) {
 		t.Fatalf("containment applies = %+v, want run %d at %s", applies, run.RunID, appliedAt)
 	}
-	waiting, err := delivery.ListPullRequestsWaitingAt(ctx, pool, run.Repo, production, stoodDownAt.Add(30*time.Minute))
+	deliverytest.ShipAsALinearHistory(t, pool)
+	waiting, err := delivery.ListPullRequestsWaitingAt(ctx, pool, run.Repo, stoodDownAt.Add(30*time.Minute))
 	if err != nil {
 		t.Fatalf("list waiting pull requests: %v", err)
 	}
@@ -312,6 +316,7 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 			t.Fatalf("seed run %d's job: %v", run.id, err)
 		}
 	}
+	deliverytest.ShipAsALinearHistory(t, pool)
 
 	window := "from=" + from.Format(time.RFC3339) + "&to=" + from.Add(day).Format(time.RFC3339)
 	body := getDeliveryTimeline(t, handler, window)
@@ -348,11 +353,12 @@ func waitingEqual(got, want []delivery.DeliveryWaitingPRView) bool {
 // through the stored rows and the timeline's own read: a repository that merges through GitHub's
 // merge queue writes the merge commit before GitHub records the merge, so run 700, the push of #1's
 // merge commit, has a head commit timed 20 minutes before #1's merged_at and was created a minute
-// after it. Run 701, a later push, has its head after the merge. #1 ships with run 700: crediting
-// a deploy by its head commit's time instead hands #1 to run 701, 40 minutes later. Run 699, a
-// re-run whose start moved past #1's merge, was created before it and ships nothing of it. The
-// window starts after run 700's head commit and before its creation, so the run read must select
-// by creation to hold the run that shipped #1 at all.
+// after it. Run 701, a later push, has its head after the merge. Run 699, a re-run whose start
+// moved past #1's merge, was created before it and holds nothing of it. Run 700's commit is the
+// first to hold #1's merge, so the attribution step stores #1 as shipped by run 700's deploy
+// (deliverytest.ShipAsALinearHistory stands for it here), which the view and the lead time read.
+// The window starts after run 700's head commit and before its creation, so the run read must
+// select by creation to hold the run that shipped #1 at all.
 func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -395,6 +401,7 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 			t.Fatalf("seed run %d's job: %v", run.id, err)
 		}
 	}
+	deliverytest.ShipAsALinearHistory(t, pool)
 
 	window := "from=" + merged.Add(-10*time.Minute).Format(time.RFC3339) + "&to=" + merged.Add(24*time.Hour).Format(time.RFC3339)
 	body := getDeliveryTimeline(t, handler, window)
