@@ -49,25 +49,32 @@ func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 	if len(wantCalls) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a step record; this test proves nothing", full)
 	}
+	// A caller below deploymentRolesContract is served no worker of a role of the deployment
+	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds, and every pod a
+	// row places is below that contract.
+	_, olderViews := stepsServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
 		name   string
 		remote string
 		claims []supervise.Claim
 		stall  bool
+		// roles is whether the caller is served this daemon's own body, the workers of the roles
+		// of the deployment among it.
+		roles bool
 	}{
 		{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract - 1)},
 		{name: "a pod below PodUpdateContract, below every one of them", remote: statePodAddr + ":41000", claims: podClaims(supervise.PodUpdateContract - 1)},
 		{name: "the same pod asking over IPv6", remote: "[::ffff:" + statePodAddr + "]:41000", claims: podClaims(stallRecordContract - 1)},
 		{name: "a pod at stallRecordContract", remote: statePodAddr + ":41000", claims: podClaims(stallRecordContract), stall: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), stall: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(stallRecordContract - 1), stall: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), stall: true, roles: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(stallRecordContract - 1), stall: true, roles: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 			calls, views := stepsServed(t, body)
-			if views != wantViews {
-				t.Fatalf("the state %s carries %d claim views, want the fixture's %d", body, views, wantViews)
+			if want := map[bool]int{true: wantViews, false: olderViews}[tc.roles]; views != want {
+				t.Fatalf("the state %s carries %d claim views, want %d", body, views, want)
 			}
 			if !tc.stall {
 				if len(calls) > 0 {
