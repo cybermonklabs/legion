@@ -1015,12 +1015,13 @@ seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 # seed_database_url: the database the seed builds, reached directly, not through the latency proxy.
 seed_database_url() { printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$(port postgres)"; }
 
-# seed_step NAME: one step of the seed's writes, whose order is common.sh's seed_writes.
+# seed_step NAME [SECONDS]: one step of the seed's writes, whose order is common.sh's seed_writes.
 seed_step() {
   case $1 in
     start-dispatch)
-      # Its boot migrates the database the seed builds.
-      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
+      # Its boot migrates the database the seed builds; SECONDS (default 120) bounds the wait for
+      # /healthz, which the boot after the ten-times corpus takes longer for (corpus_boot_seconds).
+      LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log" "" "" "${2:-120}"
       ;;
     seed)
       note "seeding through Dispatch (14 to 27 min on 2 vCPU); log $LOGS/seed.log"

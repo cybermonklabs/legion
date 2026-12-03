@@ -48,13 +48,16 @@ spec:
   backoffLimit: 2                # a lost node starts the run again from nothing; two more tries bound the cost
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
-  # [placeholder] 6 h. Estimated: cmd/dispatch-seed --scale 1 about 80 min
-  # (cmd/dispatch/README.md, "A large test database"); loadgen seed 14 to 27 min and seed-refs
-  # about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's vacuum,
-  # the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min window, grace
-  # and tables: about 3.3 h, which the Spot class's 4 h for a pod that cannot resume leaves too
-  # little room for, so the run is on the on-demand class (references/sizing.md, "Which class").
-  activeDeadlineSeconds: 21600
+  # 12 h. Measured: cmd/dispatch-seed --scale 1 took 3 h 24 min at the base on this Job's 12 CPUs
+  # (Job infra-7293-lists-blgbp, 2026-12-03; cmd/dispatch/README.md, "A large test database",
+  # estimates 80 min), and the first boot on the corpus had not reported /healthz after 120 s, so
+  # it now waits up to LOADTEST_CORPUS_BOOT_SECONDS (3 h by default, common.sh). Estimated: loadgen
+  # seed 14 to 27 min and seed-refs about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the
+  # list seed, seed-finish's vacuum, the builds and the reset's copy of the template; the step's
+  # 5 min warm-up, 30 min window, grace and tables. The pod cannot resume, so the run is on the
+  # on-demand class with no runtimeClassName, which admits up to 24 h
+  # (cluster-grants jobLimits onDemandRuncMaxRunSeconds; references/sizing.md, "Which class").
+  activeDeadlineSeconds: 43200
   # A verdict (3: a route failed the read limits, which the base run's agents lists must) and a
   # harness failure lists-run.sh read from its tools' text (4) end the Job: neither changes on a
   # rerun. A reclaim, and any other exit, counts against backoffLimit (references/sizing.md,
@@ -89,7 +92,7 @@ spec:
         runAsGroup: 1000
         runAsNonRoot: true
         fsGroup: 1000
-      activeDeadlineSeconds: 21600   # equal to the Job's
+      activeDeadlineSeconds: 43200   # equal to the Job's
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: default   # on demand: a run that cannot resume and may pass 4 h (references/sizing.md, "Which class")

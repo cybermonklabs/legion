@@ -1102,27 +1102,45 @@ run_dispatch_seed() {
 # dispatch-seed, Dispatch stops, cmd/dispatch-seed fills the database from the build's own tree
 # (run_dispatch_seed) with no server's loops writing beside it (cmd/dispatch-seed's Seed: "rather
 # than by booting a server, whose loops would write to the data set it is building"), and Dispatch
-# starts again; then the stack's own seed through the API (loadgen seed), its references
-# (loadgen seed-refs), with CORPUS the list seed and the people's tokens (loadgen seed-lists), and
-# last loadgen seed-finish, which waits for the outbox and the block index and installs the commit
-# recorder; then Dispatch stops. Each step but the corpus's is seed_step NAME, which stack.sh
-# defines (a test defines its own), and so is seed_database_url, the URL of that database.
+# starts again, waiting up to LOADTEST_CORPUS_BOOT_SECONDS (corpus_boot_seconds) for /healthz,
+# since its first boot on the corpus runs the boot passes the seed does not settle
+# (cmd/dispatch/README.md, "A large test database"); then the stack's own seed through the API
+# (loadgen seed), its references (loadgen seed-refs), with CORPUS the list seed and the people's
+# tokens (loadgen seed-lists), and last loadgen seed-finish, which waits for the outbox and the
+# block index and installs the commit recorder; then Dispatch stops. Each step but the corpus's is
+# seed_step NAME [SECONDS], which stack.sh defines (a test defines its own), and so is
+# seed_database_url, the URL of that database.
 seed_writes() {
-  local corpus=$1 tree
+  local corpus=$1 tree boot
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    boot=$(corpus_boot_seconds) || exit 1
     seed_step stop-dispatch
     note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
-    seed_step start-dispatch
+    seed_step start-dispatch "$boot"
   fi
   seed_step seed
   seed_step seed-refs
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
   seed_step seed-finish
   seed_step stop-dispatch
+}
+
+# corpus_boot_seconds: how long the boot after the ten-times corpus may take to report /healthz
+# ok, LOADTEST_CORPUS_BOOT_SECONDS or 10,800 (3 h), a whole number of seconds from 1 to 86,400.
+# The base build's first boot on the corpus ran the decisions step's first phase over its 80,000
+# asks and had not reported ok after 120 s, the wait every other boot of the stack takes
+# (Job infra-7293-lists-blgbp, 2026-12-03); the passes it runs grow with the corpus, not with the
+# stack, so the wait is the corpus's own, and a boot that exits ends the wait at once (wait_for).
+corpus_boot_seconds() {
+  local seconds=${LOADTEST_CORPUS_BOOT_SECONDS:-10800}
+  if ! [[ $seconds =~ ^[1-9][0-9]{0,4}$ ]] || ((seconds > 86400)); then
+    die "LOADTEST_CORPUS_BOOT_SECONDS must be a whole number of seconds from 1 to 86400, not '$seconds'"
+  fi
+  printf '%s\n' "$seconds"
 }
 
 # ---- the replay's inputs ------------------------------------------------------------------------------

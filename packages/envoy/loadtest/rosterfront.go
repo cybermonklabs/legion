@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // rosterFrontFixture is the stack's own listener's answer to GET /v1/sessions?include=unresponsive
@@ -119,7 +120,7 @@ func syntheticSessions(fixture []listenerwire.SessionInfo, n int, now time.Time)
 }
 
 func (f *rosterFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && r.URL.Path == "/v1/sessions" {
+	if r.Method == http.MethodGet && r.URL.Path == listenerclient.SessionsRoute {
 		f.sessions(w, r)
 		return
 	}

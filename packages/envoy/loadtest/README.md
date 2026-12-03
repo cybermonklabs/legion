@@ -992,7 +992,11 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    the template holds exactly the selected build's migrations, at the base commit and at the head
    alike, and the seed command is that commit's own. Its output goes to
    `$LOADTEST_ROOT/logs/dispatch-seed-corpus.log` and to stderr, so a Job's log keeps it too.
-3. Dispatch starts again; `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
+3. Dispatch starts again and waits up to `LOADTEST_CORPUS_BOOT_SECONDS` (default 10,800, at most
+   86,400, refused out of bounds before step 2) for `/healthz`: its first boot on the corpus runs
+   the boot passes the seed does not settle (`cmd/dispatch/README.md`, "A large test database"),
+   which the base build had not finished in the 120 s every other boot waits. Then
+   `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
    `seed.json` is theirs and every write kind of the default mix has its targets.
 4. `loadgen seed-lists` (log `$LOADTEST_ROOT/logs/seed-lists.log`): the list seed
    (`internal/dispatch/store/storetest/listseed`, the one body the page tests seed) by SQL, over a
