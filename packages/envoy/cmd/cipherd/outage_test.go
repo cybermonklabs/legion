@@ -117,7 +117,6 @@ func TestABrokerOutageLongerThanALease(t *testing.T) {
 		"BROKER_SERVICES=" + service + "=" + podAccount,
 		"BROKER_LEASE_TEST_SECONDS=" + strconv.Itoa(int(lease/time.Second)),
 		"BROKER_SWEEP_SECONDS=" + strconv.Itoa(int(sweep/time.Second)),
-		"BROKER_DRAIN_SECONDS=0",
 	}
 	serve := func() *brokerProcess {
 		t.Helper()

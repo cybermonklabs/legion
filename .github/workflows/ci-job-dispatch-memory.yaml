@@ -13,7 +13,7 @@ name: CI job dispatch-memory
 #
 # Each job runs every one of its steps wherever it runs. dispatch-memory runs the memory tests of
 # the Dispatch server, a slow suite: its `dispatch_memory` output is held back on a pull request
-# without the label full-ci or lane:dispatch_memory, so it runs in the merge queue
+# without the label lane:dispatch_memory, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 # dispatch-memory-group runs the one memory-group test, which takes minutes, so a pull request
 # runs it wherever its paths select it (.github/ci-notes/ci.md#the-memory-group-test).
