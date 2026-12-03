@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -76,9 +77,12 @@ type roomRendering struct {
 	cursor *roomCursor
 
 	// rendering is the room's markdown, layout and block offsets as its last commit left them
-	// (replicaRendering), nil while its state does not render, after a panic of the note, and
+	// (layoutRendering), nil while its state does not render, after a panic of the note, and
 	// before the load gives it one. It is replaced whole, never written in place.
-	rendering *replicaRendering
+	rendering *layoutRendering
+	// fragment is the live document root resolved during load (keepRendering), before any reader
+	// needs to take a view.
+	fragment *crdt.YXmlFragment
 	// blocks are the fragment's top-level children as of rendering, in order, each with its block
 	// id and the ask ids its tree holds (roomBlock). While rendering is not nil, every block's ask
 	// ids are exact.
@@ -143,36 +147,46 @@ func (v schemaVerdict) String() string {
 	return "unknown"
 }
 
+// residentRoom is room's resident document and rendering state, or nils when no room is resident
+// or its load listed no rendering state.
+func (s *Service) residentRoom(room string) (*crdt.Doc, *roomRendering) {
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return nil, nil
+	}
+	rendering := s.renderingOf(live)
+	if rendering == nil {
+		return live, nil
+	}
+	return live, rendering
+}
+
 // residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
 // without a resident rendering state has verdictUnknown.
 func (s *Service) residentVerdict(room string) schemaVerdict {
-	live := s.srv.GetDoc(room)
-	if live == nil {
-		return verdictUnknown
-	}
-	rendering := s.renderingOf(live)
+	_, rendering := s.residentRoom(room)
 	if rendering == nil {
 		return verdictUnknown
 	}
 	return schemaVerdict(rendering.verdict.Load())
 }
 
-// replicaRendering is the markdown, layout and block offsets of one immutable rendering of a
+// layoutRendering is the markdown, layout and block offsets of one immutable rendering of a
 // room's document: the load's, a published live write's, a splice's or a whole render's. Its
-// offsets are never nil (replicaRenderingWith), so a resident read takes them as they are.
-type replicaRendering struct {
+// offsets are never nil (layoutRenderingWith), so a resident read takes them as they are.
+type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
 }
 
-// replicaRenderingWith packages one rendering. A rendering that identified no blocks holds an
+// layoutRenderingWith packages one rendering. A rendering that identified no blocks holds an
 // empty, not a nil, slice of offsets.
-func replicaRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *replicaRendering {
+func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
 	if offsets == nil {
 		offsets = []pmdoc.BlockOffset{}
 	}
-	return &replicaRendering{markdown: markdown, offsets: offsets, layout: layout}
+	return &layoutRendering{markdown: markdown, offsets: offsets, layout: layout}
 }
 
 // renderPathCounts counts how readers, the commit notes and writes obtained their renderings. All
@@ -206,102 +220,59 @@ type renderPathCounts struct {
 
 // maxTouchedBlocks is the most top-level blocks one commit may change, insert or delete and still
 // be spliced into the room's rendering block by block (pmdoc.Layout.Splice): a commit past it is
-// rendered whole. noteChangedTypes records no more than it.
+// rendered whole.
 const maxTouchedBlocks = 64
 
-// touchedBlocks is what a transaction touched under a document fragment, as noteChangedTypes
-// records it: blocks lists the top-level blocks it changed something in, each once, and whole says
-// that it changed the fragment itself, touched more blocks than blocks holds (maxTouchedBlocks),
-// or changed something no walk could place in a block.
-type touchedBlocks struct {
-	blocks []crdt.SharedType
-	whole  bool
-}
+// maxMemoizedTopTypes is the most entries noteScratch.tops keeps between commits: a commit that
+// climbs a deep chain drops the map on clear instead of leaving it on the room.
+const maxMemoizedTopTypes = 256
 
-// touch records block, a top-level block of the fragment, as changed by the update, unless the
-// update is already rendered whole; a block past maxTouchedBlocks renders it whole.
-func (t *touchedBlocks) touch(block crdt.SharedType) {
-	if t.whole || slices.Contains(t.blocks, block) {
-		return
-	}
-	if len(t.blocks) == maxTouchedBlocks {
-		t.whole = true
-		return
-	}
-	t.blocks = append(t.blocks, block)
-}
-
-// reset forgets what the last update touched, dropping its references to the blocks and keeping
-// the list's array for the next update.
-func (t *touchedBlocks) reset() {
-	clear(t.blocks)
-	t.blocks, t.whole = t.blocks[:0], false
-}
-
-// noteChangedTypes records into what txn, a transaction of fragment's document, changed under
-// fragment: each type ygo says txn changed (crdt.Transaction.ChangedTypes) is fragment itself, so
-// the update is rendered whole, or sits in a top-level block, the type just below fragment on its
-// Parent chain, which it records as touched; a chain that ends at another root type is outside
-// what the rendering reads, and touches nothing. A type more than pmdoc.MaxTreeDepth levels down
-// stands deeper than any node a document in the schema holds, so the walk up from it stops there
-// and the update is rendered whole: each walk costs at most the schema's depth, however deep a
-// peer nested the types it changed. The commit note records the blocks a commit touched by its own
-// walk, with no cap (note).
-func noteChangedTypes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, into *touchedBlocks) {
-	if into.whole {
-		return
-	}
-	root := crdt.SharedType(fragment)
-	for _, changed := range txn.ChangedTypes() {
-		block, whole := fragmentChange(root, changed)
-		if whole {
-			into.whole = true
-			return
-		}
-		if block == nil {
-			continue
-		}
-		into.touch(block)
-		if into.whole {
-			return
-		}
-	}
-}
-
-// fragmentChange is the top-level block a changed type belongs to, or nil for another root.
-// whole means the fragment itself changed or the parent chain exceeded the schema's depth.
-func fragmentChange(root, changed crdt.SharedType) (block crdt.SharedType, whole bool) {
-	if changed == root {
-		return nil, true
-	}
-	block, parent := changed, changed.Parent()
-	for level := 1; parent != nil && parent != root; level++ {
-		if level == pmdoc.MaxTreeDepth {
-			return nil, true
-		}
-		block, parent = parent, parent.Parent()
-	}
-	if parent == nil {
-		return nil, false
-	}
-	return block, false
+// topBlockResult is the memoized answer of noteScratch.topLevelBlock for one visited type.
+type topBlockResult struct {
+	block crdt.SharedType
+	under bool
 }
 
 // topLevelBlock is the top-level block of root, a document fragment, that changed, a type a
 // commit changed, lies in, with no bound on how deep it lies: nil with under true for root itself,
-// and under false for a type of another root.
-func topLevelBlock(root, changed crdt.SharedType) (block crdt.SharedType, under bool) {
+// and under false for a type of another root. It memoizes every type it visits in s.tops for the
+// duration of one note, so a deep chain of changed types costs linear rather than quadratic steps.
+func (s *noteScratch) topLevelBlock(root, changed crdt.SharedType) (block crdt.SharedType, under bool) {
 	if changed == root {
 		return nil, true
 	}
-	block, parent := changed, changed.Parent()
-	for parent != nil && parent != root {
-		block, parent = parent, parent.Parent()
+	if hit, ok := s.tops[changed]; ok {
+		return hit.block, hit.under
 	}
-	if parent == nil {
-		return nil, false
+	path := s.path[:0]
+	cur := changed
+	var result topBlockResult
+	for {
+		if hit, ok := s.tops[cur]; ok {
+			result = hit
+			break
+		}
+		path = append(path, cur)
+		parent := cur.Parent()
+		if parent == nil {
+			result = topBlockResult{under: false}
+			break
+		}
+		if parent == root {
+			result = topBlockResult{block: cur, under: true}
+			break
+		}
+		cur = parent
 	}
-	return block, true
+	if s.tops == nil {
+		s.tops = make(map[crdt.SharedType]topBlockResult)
+	}
+	for _, node := range path {
+		s.tops[node] = result
+	}
+	clear(path)
+	s.path = path[:0]
+	return result.block, result.under
 }
 
 // drainClassifier records update, which the room's log handed over at commit position seq (0 for
@@ -413,21 +384,32 @@ type takenRendering struct {
 // index, the runs a splice reads, and a spare list of blocks. Each is cleared when the note
 // returns, so it holds no reference to a block between commits.
 type noteScratch struct {
-	changed map[crdt.SharedType]struct{}
-	index   map[crdt.SharedType]int
-	reread  []int
-	nodes   []*pmdoc.Node
-	runs    []pmdoc.BlockRun
-	spare   []roomBlock
+	changed     map[crdt.SharedType]struct{}
+	tops        map[crdt.SharedType]topBlockResult
+	path        []crdt.SharedType
+	index       map[crdt.SharedType]int
+	reread      []int
+	droppedAsks bool
+	nodes       []*pmdoc.Node
+	runs        []pmdoc.BlockRun
+	spare       []roomBlock
 }
 
-// clear drops every reference the scratch holds, keeping its storage.
+// clear drops every reference the scratch holds, keeping its storage unless tops grew past
+// maxMemoizedTopTypes.
 func (s *noteScratch) clear() {
 	clear(s.changed)
+	if len(s.tops) > maxMemoizedTopTypes {
+		s.tops = nil
+	} else {
+		clear(s.tops)
+	}
+	clear(s.path)
 	clear(s.index)
 	clear(s.nodes)
 	clear(s.spare)
-	s.reread, s.nodes, s.runs, s.spare = s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
+	s.droppedAsks = false
+	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
 }
 
 // commitHooks are the service's test hooks of the rooms' commit notes, deliveries and queued
@@ -444,7 +426,7 @@ type commitHooks struct {
 	afterClassDelivered atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
 	// afterClassQueued runs in queueUpdateClass, under the room state's lock, with the class it
 	// queues.
-	afterClassQueued atomic.Pointer[func(room string, cursor any, seq uint64, contentChanged, stored bool)]
+	afterClassQueued atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
 	// afterForkPointPosition runs inside forkPoint's live-document read, after it has read the
 	// commit position and before it copies the document.
 	afterForkPointPosition atomic.Pointer[func(room string)]
@@ -472,7 +454,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	r.seq++
 	note := &commitNote{seq: r.seq}
 	moved := false
-	fragment := r.resident.fragment
+	fragment := r.fragment
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if !moved {
@@ -480,17 +462,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			}
 			r.rendering, r.asks = nil, nil
 			r.verdict.Store(int32(verdictUnknown))
-			if fragment != nil {
-				var blocks []roomBlock
-				fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
-					node, _ := child.(crdt.SharedType)
-					blocks = append(blocks, roomBlock{node: node, id: blockIDOf(view, node)})
-					return true
-				})
-				r.blocks = blocks
-			} else {
-				r.blocks = nil
-			}
+			r.blocks = appendChildBlocks(nil, view, fragment)
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
@@ -505,7 +477,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 	changed := r.scratch.changed
 	fragmentChanged, inFragment := false, false
 	for _, kind := range view.ChangedTypes() {
-		block, under := topLevelBlock(root, kind)
+		block, under := r.scratch.topLevelBlock(root, kind)
 		switch {
 		case !under:
 		case block == nil:
@@ -592,6 +564,12 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				scratch.reread = append(scratch.reread, index)
 			}
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, edit, 1)
+			if hits == len(changed) {
+				if rest := len(old) - index - 1; rest > 0 {
+					scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockKept, rest)
+				}
+				break
+			}
 		}
 		return old, hits != len(changed)
 	}
@@ -609,7 +587,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
 			if len(old[taken].asks) > 0 {
 				// Its ask ids leave the room's set, which is made again (rereadAsks).
-				scratch.reread = append(scratch.reread, -1)
+				scratch.droppedAsks = true
 			}
 		}
 	}
@@ -647,17 +625,22 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 	return next, stale
 }
 
+// appendChildBlocks appends fragment's top-level children as roomBlocks, with their block ids read
+// through view and no ask ids, to dst.
+func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
+	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+		node, _ := child.(crdt.SharedType)
+		dst = append(dst, roomBlock{node: node, id: blockIDOf(view, node)})
+		return true
+	})
+	return dst
+}
+
 // childBlocks is the fragment's children as blocks, with their ids and no ask ids, in the
 // scratch's spare: what a whole render after a commit that left blocks stale starts from.
 func (r *roomRendering) childBlocks(view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
-	blocks := r.scratch.spare[:0]
-	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
-		node, _ := child.(crdt.SharedType)
-		blocks = append(blocks, roomBlock{node: node, id: blockIDOf(view, node)})
-		return true
-	})
-	r.scratch.spare = blocks
-	return blocks
+	r.scratch.spare = appendChildBlocks(r.scratch.spare[:0], view, fragment)
+	return r.scratch.spare
 }
 
 // blockIDOf is node's block id, read through view: its pmdoc.BlockIDAttr attribute, "" for a block
@@ -706,6 +689,17 @@ func askIDsOf(tree *pmdoc.Node) []string {
 	return ids
 }
 
+// askUnion is the union of blocks' ask block ids.
+func askUnion(blocks []roomBlock) map[string]struct{} {
+	union := make(map[string]struct{})
+	for _, block := range blocks {
+		for _, id := range block.asks {
+			union[id] = struct{}{}
+		}
+	}
+	return union
+}
+
 // rereadAsks reads again, through view, the ask ids of each changed and inserted block the commit
 // left (touch's reread) - whatever the markdown did, since an id can change while the markdown
 // does not (the renderer writes U+0000 in a block id as U+FFFD) - and makes the room's set: its
@@ -714,7 +708,7 @@ func askIDsOf(tree *pmdoc.Node) []string {
 // no block's ask ids (asks is nil), so every block's are read. It reports false where a block does
 // not read, which only a whole render answers.
 func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) bool {
-	again := false
+	again := r.scratch.droppedAsks
 	reread := func(index int) bool {
 		tree, err := r.readBlock(view, blocks, index)
 		if err != nil {
@@ -736,9 +730,7 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 		}
 	} else {
 		for _, index := range r.scratch.reread {
-			if index < 0 {
-				again = true
-			} else if !reread(index) {
+			if !reread(index) {
 				return false
 			}
 		}
@@ -746,20 +738,14 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 	if !again {
 		return true
 	}
-	union := make(map[string]struct{})
-	for _, block := range blocks {
-		for _, id := range block.asks {
-			union[id] = struct{}{}
-		}
-	}
-	r.asks = union
+	r.asks = askUnion(blocks)
 	return true
 }
 
 // takenPublish is the rendering a published live write's commit takes in place of one of its own
 // (publishedOn), with the write's fork read.
 type takenPublish struct {
-	rendering *replicaRendering
+	rendering *layoutRendering
 	mark      forkReadMark
 }
 
@@ -817,7 +803,7 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 // take makes rendering, a rendering inside the schema of the state the commit left, the room's, and
 // records on note whether the markdown changed and the room's ask set. A rendering whose markdown
 // equals the one before keeps that string, so the room holds one.
-func (r *roomRendering) take(note *commitNote, before, rendering *replicaRendering) {
+func (r *roomRendering) take(note *commitNote, before, rendering *layoutRendering) {
 	if before != nil && before != rendering && before.markdown == rendering.markdown {
 		kept := *rendering
 		kept.markdown = before.markdown
@@ -832,7 +818,7 @@ func (r *roomRendering) take(note *commitNote, before, rendering *replicaRenderi
 // splice is the room's rendering after the commit, spliced from before (pmdoc.Layout.Splice) with
 // the runs touch left, each block Splice reads read through view, or nil where a child is not an
 // element or a guard of Splice declines.
-func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *replicaRendering) *replicaRendering {
+func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before *layoutRendering) *layoutRendering {
 	for _, block := range blocks {
 		if _, element := block.node.(*crdt.YXmlElement); !element {
 			return nil
@@ -848,7 +834,7 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	if !ok {
 		return nil
 	}
-	return replicaRenderingWith(markdown, offsets, layout)
+	return layoutRenderingWith(markdown, offsets, layout)
 }
 
 // renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole
@@ -857,14 +843,14 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 // block's are made again; or, for a state that does not render, a content change with no ask
 // blocks known and the verdict its error gives (verdictOf), which drops the room's rendering, so
 // the commits after it render whole until one renders.
-func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *replicaRendering) {
+func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
 	r.paths.noteRendered.Add(1)
 	tree, err := pmdoc.ReadInView(view, fragment)
-	var rendering *replicaRendering
+	var rendering *layoutRendering
 	if err != nil {
 		err = documentSchemaError(err)
 	} else {
-		rendering, err = replicaRenderingOf(tree)
+		rendering, err = layoutRenderingOf(tree)
 	}
 	if err != nil {
 		switch {
@@ -896,7 +882,6 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 			break
 		}
 	}
-	union := make(map[string]struct{})
 	for index := range blocks {
 		var asks []string
 		if byChild {
@@ -907,11 +892,8 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 			}
 		}
 		blocks[index].asks = asks
-		for _, id := range asks {
-			union[id] = struct{}{}
-		}
 	}
-	return union
+	return askUnion(blocks)
 }
 
 // finish brings the rendering state to the commit: the blocks it left, which replace the room's
@@ -963,35 +945,32 @@ type drainedOutcome struct {
 	local   bool
 }
 
-// observe is a drainer's turn with the room's log: it waits for deliver and delivers every entry
-// the log holds (takeEntries). It reports whether any entry it delivered is one the room's
-// settlement follows, whether any changed the content, and whether any was made on this process.
-func (r *roomRendering) observe() (settles, changed, local bool) {
-	r.deliver.Lock()
-	defer r.deliver.Unlock()
-	_, entries := r.log.Drain()
-	got, _ := r.takeEntries(entries, 0, false)
-	return got.settles, got.changed, got.local
-}
-
-// observeWithBase runs observe and also reports whether the drain handed over a log base
-// (RoomLogHoldsBaseForTest).
-func (r *roomRendering) observeWithBase() (hasBase, settles, changed, local bool) {
+// drain waits for deliver, drains the room's update log and delivers every entry it holds
+// (takeEntries). It reports whether the drain handed over a log base and splits the settlement
+// outcomes between entries at or before through and entries past it: through == math.MaxUint64
+// sends every entry to before.
+func (r *roomRendering) drain(through uint64) (hasBase bool, before, after drainedOutcome) {
 	r.deliver.Lock()
 	defer r.deliver.Unlock()
 	base, entries := r.log.Drain()
-	got, _ := r.takeEntries(entries, 0, false)
-	return base != nil, got.settles, got.changed, got.local
+	before, after = r.takeEntries(entries, through)
+	return base != nil, before, after
 }
 
-// drainAtPoint drains the room's log under deliver and splits the settlement outcomes between
-// entries at or before through (the read point's position) and entries past it, which the read
-// point's caller arms as those commits' own observers would (armDrainedSettle).
-func (r *roomRendering) drainAtPoint(through uint64) (before, after drainedOutcome) {
-	r.deliver.Lock()
-	defer r.deliver.Unlock()
-	_, entries := r.log.Drain()
-	return r.takeEntries(entries, through, true)
+// observe is a drainer's turn with the room's log: it delivers every entry the log holds and
+// answers their settlement outcome.
+func (r *roomRendering) observe() drainedOutcome {
+	_, got, _ := r.drain(math.MaxUint64)
+	return got
+}
+
+// position is the room's commit position (seq), read inside one read of live.
+func (r *roomRendering) position(live *crdt.Doc) uint64 {
+	var seq uint64
+	live.View(func(*crdt.ApplyView) {
+		seq = r.seq
+	})
+	return seq
 }
 
 // dropLogBase records the update log's initial base with one empty transaction on live and drains
@@ -1013,9 +992,9 @@ func (r *roomRendering) dropLogBase(live *crdt.Doc) {
 // room's state, so it takes no position and no class, and only its parked bytes are queued for
 // the store (classifyDrained). An entry with no note and an update is no commit ygo leaves
 // unnoted: it is delivered as a content change with no ask blocks known, at the next position,
-// and logged. Where splitBySeq is true, outcomes of entries with seq > split accumulate into
-// after rather than through. The caller holds deliver.
-func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64, splitBySeq bool) (through, after drainedOutcome) {
+// and logged. Outcomes of entries with seq > split accumulate into after rather than through;
+// split == math.MaxUint64 sends every entry to through. The caller holds deliver.
+func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (through, after drainedOutcome) {
 	for _, entry := range entries {
 		note, _ := entry.Note.(*commitNote)
 		var seq uint64
@@ -1045,7 +1024,7 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64, s
 		}
 		settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 		target := &through
-		if splitBySeq && seq > split {
+		if seq > split {
 			target = &after
 		}
 		target.settles = target.settles || settled
@@ -1055,11 +1034,11 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64, s
 	return through, after
 }
 
-// replicaRead is what a read of the room at an exact commit position (atPoint) knows of the state
+// pointRead is what a read of the room at an exact commit position (atPoint) knows of the state
 // it copied beyond the state itself: mark, the room instance and that position (forkReadMark), and
 // markdown, the room's rendering of that very state, nil where nothing vouches for one. A live
 // write's fork read keeps both (warmFork).
-type replicaRead struct {
+type pointRead struct {
 	mark     forkReadMark
 	markdown *string
 }
@@ -1074,10 +1053,9 @@ type replicaRead struct {
 // with the ask ids each holds, from live's fragment and tree. The caller arms the note last
 // (arm). The weak listing lets reads reach only the rendering state of the document they hold, and
 // live holds the note and the observers, so the state is collected with the room.
-func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *replicaRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
-	rendering := &roomRendering{room: room, log: log, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering.resident.fragment = fragment
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	verdict := verdictUnknown
 	switch {
@@ -1088,12 +1066,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 	}
 	rendering.verdict.Store(int32(verdict))
 	live.View(func(view *crdt.ApplyView) {
-		var blocks []roomBlock
-		fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
-			node, _ := child.(crdt.SharedType)
-			blocks = append(blocks, roomBlock{node: node, id: blockIDOf(view, node)})
-			return true
-		})
+		blocks := appendChildBlocks(nil, view, fragment)
 		rendering.blocks = blocks
 		if loaded != nil {
 			rendering.asks = asksOfTree(view, blocks, tree)
@@ -1113,8 +1086,8 @@ func (r *roomRendering) arm(live *crdt.Doc) {
 // no document lock), or live.GetXmlFragment for a document with no rendering state. The caller
 // must not hold live's document lock.
 func (s *Service) fragmentOf(live *crdt.Doc) *crdt.YXmlFragment {
-	if rendering := s.renderingOf(live); rendering != nil && rendering.resident.fragment != nil {
-		return rendering.resident.fragment
+	if rendering := s.renderingOf(live); rendering != nil {
+		return rendering.fragment
 	}
 	return live.GetXmlFragment(fragmentName)
 }
@@ -1143,10 +1116,23 @@ func (s *Service) renderingOf(live *crdt.Doc) *roomRendering {
 	return nil
 }
 
+// validOwnedTree validates snapshot, an owned tree read from a live document (pmdoc.ReadOwnedInView),
+// or wraps readErr with documentSchemaError when the read failed.
+func validOwnedTree(snapshot *pmdoc.Node, readErr error) (pmdoc.ValidDocument, error) {
+	if readErr != nil {
+		return pmdoc.ValidDocument{}, documentSchemaError(readErr)
+	}
+	valid, err := pmdoc.ValidateReadDocument(snapshot)
+	if err != nil {
+		return pmdoc.ValidDocument{}, documentSchemaError(err)
+	}
+	return valid, nil
+}
+
 // liveTree is the tree-only read of a resident document: it reads an owned tree inside one
 // live-document read (readLive, pmdoc.ReadOwnedInView) and validates it once the read returns
-// (pmdoc.ValidateReadDocument, documentSchemaError), so a room outside the schema answers
-// OutsideSchemaError and one holding an element this build cannot read answers ErrDocNewerContent.
+// (validOwnedTree), so a room outside the schema answers OutsideSchemaError and one holding an
+// element this build cannot read answers ErrDocNewerContent.
 func (s *Service) liveTree(_ string, live *crdt.Doc) (*pmdoc.Node, error) {
 	var snapshot *pmdoc.Node
 	var readErr error
@@ -1155,12 +1141,9 @@ func (s *Service) liveTree(_ string, live *crdt.Doc) (*pmdoc.Node, error) {
 	}); err != nil {
 		return nil, err
 	}
-	if readErr == nil {
-		valid, err := pmdoc.ValidateReadDocument(snapshot)
-		if err == nil {
-			return valid.Node(), nil
-		}
-		readErr = err
+	valid, err := validOwnedTree(snapshot, readErr)
+	if err != nil {
+		return nil, err
 	}
-	return nil, documentSchemaError(readErr)
+	return valid.Node(), nil
 }

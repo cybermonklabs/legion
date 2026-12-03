@@ -25,7 +25,7 @@ import (
 )
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
-// tree it read from that state, and the rendering it made of that tree (replicaRendering: the
+// tree it read from that state, and the rendering it made of that tree (layoutRendering: the
 // markdown, its block offsets and its pmdoc.Layout). The two travel together from the check to the
 // room's load, which takes them in place of reading and rendering the room again
 // (onLoadDocument), so they are one value at every hop between (preloadedDocument, roomLoad,
@@ -34,7 +34,7 @@ import (
 // one of them nil.
 type admissionRendering struct {
 	tree      *pmdoc.Node
-	rendering *replicaRendering
+	rendering *layoutRendering
 }
 
 // preloadedDocument is the durable state a document socket's admission check decoded, kept for the
@@ -460,7 +460,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = replicaRenderingOf(tree)
+		rendered.rendering, renderErr = layoutRenderingOf(tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}

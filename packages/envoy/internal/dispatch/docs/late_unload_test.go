@@ -102,11 +102,11 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	r := unloadAcrossAReloadOnClock(t, fake)
 	settlementRoom, letSettle := r.holdLateSettlementInItsRoom()
-	forkedFrom := make(chan *crdt.Doc, 1)
+	forkedFrom := make(chan *roomCursor, 1)
 	r.service.beforePublish = func(write *liveWrite) {
 		if write.artifactID == r.room {
 			select {
-			case forkedFrom <- write.forkedFrom.Value():
+			case forkedFrom <- write.point.cursor:
 			default:
 			}
 		}
@@ -114,10 +114,11 @@ func TestARoomALateSettlementLoadedStaysForAWriterThatTookItUp(t *testing.T) {
 	if _, err := joinedReplaceText(r.service, r.room, "A write that takes the settlement's room up.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("write while the late settlement holds its room: %v", err)
 	}
+	wantCursor := r.service.cursorOf(settlementRoom)
 	select {
 	case from := <-forkedFrom:
-		if from != settlementRoom {
-			t.Fatalf("the write forked from room %p, want the room the late settlement loaded (%p); nothing here is tested", from, settlementRoom)
+		if from == nil || from != wantCursor {
+			t.Fatalf("the write forked from room cursor %p, want the room the late settlement loaded (%p); nothing here is tested", from, wantCursor)
 		}
 	default:
 		t.Fatal("the write published nothing, so nothing here is tested")
@@ -495,13 +496,13 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 	}
 	type publish struct {
 		cold             bool
-		forkedFrom, held *crdt.Doc
+		forkedFrom, held *roomCursor
 	}
 	publishes := make(chan publish, 1)
 	r.service.beforePublish = func(write *liveWrite) {
 		if write.artifactID == r.room {
 			select {
-			case publishes <- publish{cold: write.cold, forkedFrom: write.forkedFrom.Value(), held: r.service.srv.GetDoc(r.room)}:
+			case publishes <- publish{cold: write.cold, forkedFrom: write.point.cursor, held: r.service.cursorOf(r.service.srv.GetDoc(r.room))}:
 			default:
 			}
 		}
@@ -554,7 +555,7 @@ func TestAWriterOpeningAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway(t 
 	select {
 	case got := <-publishes:
 		if !got.cold && (got.forkedFrom == nil || got.held != got.forkedFrom) {
-			t.Errorf("the write forked from room %p and found room %p under the name to publish into, want the room it forked from: the retirement closed the room under the writer holding it", got.forkedFrom, got.held)
+			t.Errorf("the write forked from room cursor %p and found room cursor %p under the name to publish into, want the room it forked from: the retirement closed the room under the writer holding it", got.forkedFrom, got.held)
 		}
 	default:
 		t.Fatal("the write that opened as the room retired published nothing, so nothing here is tested")

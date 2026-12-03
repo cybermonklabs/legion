@@ -15,13 +15,12 @@ import (
 // or the room's deliver. rendering is the room's rendering of generation, which the note sets
 // once it has made that commit's rendering, and the load at generation 0 (keepRendering): a read
 // inside the live document's View then sees the generation and the rendering of one commit.
-// fragment is the live root resolved during load, before any reader needs to take a view.
+// residentRendering holds the live room's cached read entry by fragment generation.
 type residentRendering struct {
-	fragment   *crdt.YXmlFragment
 	mu         sync.Mutex
 	generation uint64
 	entry      *documentRead
-	rendering  *replicaRendering
+	rendering  *layoutRendering
 	flight     *residentReadFlight
 }
 
@@ -74,14 +73,14 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 	}()
 
 	var snapshot *pmdoc.Node
-	var rendered *replicaRendering
+	var rendered *layoutRendering
 	live.View(func(view *crdt.ApplyView) {
 		cache.mu.Lock()
 		read, flight = cache.entry, cache.flight
 		if read != nil {
 			cache.mu.Unlock()
 			if wantAskTree && read.holdsAsk {
-				snapshot, err = pmdoc.ReadOwnedInView(view, cache.fragment)
+				snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 			}
 			return
 		}
@@ -94,18 +93,15 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 		rendered = cache.rendering
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
-		snapshot, err = pmdoc.ReadOwnedInView(view, cache.fragment)
+		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 	})
 	if read != nil {
 		if !wantAskTree || !read.holdsAsk {
 			return read, nil, nil
 		}
-		var valid pmdoc.ValidDocument
-		if err == nil {
-			valid, err = pmdoc.ValidateReadDocument(snapshot)
-		}
-		if err != nil {
-			return nil, nil, documentSchemaError(err)
+		valid, validErr := validOwnedTree(snapshot, err)
+		if validErr != nil {
+			return nil, nil, validErr
 		}
 		return read, valid.Node(), nil
 	}
@@ -129,14 +125,11 @@ func (r *roomRendering) residentRead(ctx context.Context, live *crdt.Doc, wantAs
 			(*hook)(r.room)
 		}
 	}
-	var valid pmdoc.ValidDocument
-	if err == nil {
-		valid, err = pmdoc.ValidateReadDocument(snapshot)
+	valid, validErr := validOwnedTree(snapshot, err)
+	if validErr != nil {
+		return nil, nil, validErr
 	}
-	if err != nil {
-		return nil, nil, documentSchemaError(err)
-	}
-	read, err = assembleDocumentRead(valid, rendered, false)
+	read, err = assembleDocumentRead(valid, rendered)
 	if err != nil {
 		flightTree = valid.Node()
 		return nil, flightTree, nil

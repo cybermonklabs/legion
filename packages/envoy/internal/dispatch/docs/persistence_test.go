@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -160,11 +159,6 @@ func withoutEnvKeys(env []string, keys ...string) []string {
 	return filtered
 }
 
-func sha256Hex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
-
 // runHeapPeerChild runs a standalone Yjs websocket client driven by JSON lines on stdin/stdout,
 // configured by heapPeerURLEnv, heapPeerRoomEnv and heapPeerUserEnv.
 func runHeapPeerChild() int {
@@ -223,8 +217,7 @@ func runHeapPeerChild() int {
 				return fail("peer already connected")
 			}
 			const connectTimeout = 2 * time.Minute
-			wsURL := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + artifactID +
-				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+			wsURL := socketURL(serverURL, artifactID)
 			ctx, cancel := context.WithTimeout(context.Background(), connectTimeout)
 			connected, dialErr := docstest.DialContext(ctx, wsURL, http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
 			cancel()
@@ -282,7 +275,7 @@ func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string, within time.D
 	asked := true
 	for {
 		rendered := peerMarkdown(peer)
-		if sha256Hex(rendered) == wantSHA256 {
+		if writeCorpusSha256(rendered) == wantSHA256 {
 			return nil
 		}
 		if !asked {
@@ -296,13 +289,13 @@ func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string, within time.D
 			asked = false
 		case <-peer.Ended:
 			rendered = peerMarkdown(peer)
-			if sha256Hex(rendered) == wantSHA256 {
+			if writeCorpusSha256(rendered) == wantSHA256 {
 				return nil
 			}
-			return fmt.Errorf("peer connection closed before expected text arrived (got %d bytes, sha256 %s, want %s)", len(rendered), sha256Hex(rendered), wantSHA256)
+			return fmt.Errorf("peer connection closed before expected text arrived (got %d bytes, sha256 %s, want %s)", len(rendered), writeCorpusSha256(rendered), wantSHA256)
 		case <-deadline.C:
 			rendered = peerMarkdown(peer)
-			return fmt.Errorf("peer text did not match within %v (got %d bytes, sha256 %s, want %s)", within, len(rendered), sha256Hex(rendered), wantSHA256)
+			return fmt.Errorf("peer text did not match within %v (got %d bytes, sha256 %s, want %s)", within, len(rendered), writeCorpusSha256(rendered), wantSHA256)
 		}
 	}
 }

@@ -26,7 +26,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 		name := fmt.Sprintf("%dKiB", size>>10)
 		service := &Service{}
 		b.Run(name+"/state", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				var state []byte
@@ -41,7 +41,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 			}
 		})
 		b.Run(name+"/tree", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				if _, _, _, err := service.treePoint("bench", live); err != nil {
@@ -50,7 +50,7 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 			}
 		})
 		b.Run(name+"/lock/state", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				live.View(func(view *crdt.ApplyView) {
@@ -59,8 +59,8 @@ func BenchmarkSettlementTreeRead(b *testing.B) {
 			}
 		})
 		b.Run(name+"/lock/tree", func(b *testing.B) {
-			rendering := benchmarkRendering(b, service, live)
-			fragment := rendering.resident.fragment
+			rendering := benchmarkRendering(b, service, "bench", live)
+			fragment := rendering.fragment
 			b.ReportAllocs()
 			for b.Loop() {
 				var err error

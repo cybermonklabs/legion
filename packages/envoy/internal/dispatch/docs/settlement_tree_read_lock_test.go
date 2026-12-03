@@ -20,11 +20,7 @@ func TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(live, newProofHistory(t, 1).write("## Heading\n\nThe paragraph the room types into.\n"), nil); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
-	log := live.OpenUpdateLog()
-	defer log.Close()
-	rendering := service.keepRendering("room", live, log, nil, nil, nil)
-	rendering.dropLogBase(live)
-	rendering.arm(live)
+	rendering := benchmarkRendering(t, service, "room", live)
 	typeIntoLastParagraph(t, live, "first ")
 	rendering.observe()
 

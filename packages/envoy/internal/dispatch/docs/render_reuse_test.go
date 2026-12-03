@@ -26,6 +26,7 @@ import (
 
 // The tests here hold the reuse of renderings (the room's commit note, roomRendering.note;
 // warmFork's forkMarkdown; applyLive's before-rendering) to what rendering would have answered.
+// Every expected value comes from a render of its own, never from the code under test: a shadow of
 // each room (renderShadow) opens a second update log on the room's document, applies the logged
 // base and every logged update in commit order to a copy of its own, and renders that copy after
 // each one. Each case also asserts the exact number of times each rendering path ran
@@ -242,12 +243,6 @@ func renderingMarkdown(live *crdt.Doc, rendering *roomRendering) (markdown *stri
 		}
 	})
 	return markdown
-}
-
-// commitPositionOf is live's room's commit position, read inside one read of live.
-func commitPositionOf(live *crdt.Doc, rendering *roomRendering) (seq uint64) {
-	live.View(func(*crdt.ApplyView) { seq = rendering.seq })
-	return seq
 }
 
 func describeRendering(markdown *string) string {
@@ -754,7 +749,7 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
 	rendering := service.renderingOf(live)
-	if rendering == nil || commitPositionOf(live, rendering) != 1 {
+	if rendering == nil || rendering.position(live) != 1 {
 		t.Fatal("the warm-up edit left no rendering state at the room's first commit")
 	}
 	sh.check(t)
@@ -1056,8 +1051,8 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			if rendering.cursor == service.cursorOf(live) {
 				t.Error("the reloaded room is the room instance the write's fork read")
 			}
-			if afterCommit && commitPositionOf(live, roomRender) != rendering.seq {
-				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", commitPositionOf(live, roomRender), rendering.seq)
+			if afterCommit && roomRender.position(live) != rendering.seq {
+				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
 			}
 			ledger.publish()
 			sh.check(t)
@@ -1537,13 +1532,9 @@ func shadowHoldsTheRoom(t *testing.T, sh *renderShadow, live *crdt.Doc, renderin
 // waitForDrainedLog waits until rendering's update log holds no undelivered commits.
 func waitForDrainedLog(t *testing.T, rendering *roomRendering) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for rendering.log.Pending() > 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("the room never delivered its latest commit")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitFor(t, 0, "the room never delivered its latest commit", func() bool {
+		return rendering.log.Pending() == 0
+	})
 }
 
 // storedClassOf is the content_changed the room's persistence stored for update, the very bytes
@@ -1837,7 +1828,7 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *room
 	if rendering == nil {
 		t.Fatal("the loaded room has no rendering state")
 	}
-	if commitPositionOf(service.srv.GetDoc(artifactID), rendering) != 0 {
+	if rendering.position(service.srv.GetDoc(artifactID)) != 0 {
 		t.Fatal("the room committed during its load")
 	}
 	return rendering

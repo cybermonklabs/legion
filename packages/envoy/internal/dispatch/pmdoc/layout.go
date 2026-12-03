@@ -436,13 +436,15 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	if !ok {
 		return nil, nil
 	}
+	next := newLayout(blocks)
+	next.spanCells = l.spanCells
 	s := &splicer{
 		l:        l,
 		markdown: markdown,
 		offsets:  offsets,
 		read:     read,
 		r:        &renderer{footnoteLabels: labels, spanBudget: maxSpanCells - l.spanCells},
-		next:     &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), spanCells: l.spanCells, incremental: true},
+		next:     next,
 	}
 	s.r.b.Grow(len(markdown) + len(markdown)/16)
 	if len(offsets) > 0 {

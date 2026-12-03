@@ -1790,7 +1790,7 @@ func keptAndFreshRendering(t *testing.T, service *Service, artifactID string) (k
 		if rendering.rendering != nil {
 			kept, held = rendering.rendering.markdown, true
 		}
-		tree, err := pmdoc.ReadInView(view, rendering.resident.fragment)
+		tree, err := pmdoc.ReadInView(view, rendering.fragment)
 		if err != nil {
 			renderErr = err
 			return

@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -224,10 +223,8 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 		minted++
 		return fmt.Sprintf("inserted-%d", minted)
 	}
-	type tally struct{ trials, spliced int }
-	byKind := map[string]*tally{}
+	tally := newSpliceTally()
 	declined := map[string]int{}
-	documents := 0
 	for _, corpus := range corpusMarkdown(t) {
 		doc, err := Parse(corpus.markdown)
 		if err != nil {
@@ -237,18 +234,12 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", corpus.name, err)
 		}
-		documents++
+		tally.documents++
 		for _, change := range blockChangesOf(t, doc, mint) {
 			name := corpus.name + ": " + change.name
 			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, change.next, change.runs)
-			counts := byKind[change.kind]
-			if counts == nil {
-				counts = &tally{}
-				byKind[change.kind] = counts
-			}
-			counts.trials++
+			tally.count(change.kind, false, ok)
 			if ok {
-				counts.spliced++
 				continue
 			}
 			guard := spliceGuardOf(doc, layout, change)
@@ -259,18 +250,10 @@ func TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender(t *testing.T) {
 			declined[guard]++
 		}
 	}
-	kinds := make([]string, 0, len(byKind))
-	for kind := range byKind {
-		kinds = append(kinds, kind)
-	}
-	slices.Sort(kinds)
-	var report strings.Builder
-	for _, kind := range kinds {
-		fmt.Fprintf(&report, " %s %d/%d;", kind, byKind[kind].spliced, byKind[kind].trials)
-	}
-	t.Logf("%d documents; spliced by change:%s declined by guard: %v", documents, report.String(), declined)
+	tally.log(t, "inserted and deleted")
+	t.Logf("declined by guard: %v", declined)
 	for _, kind := range []string{"changed", "inserted", "deleted", "moved", "all three"} {
-		if counts := byKind[kind]; counts == nil || counts.spliced == 0 {
+		if counts := tally.byKind[kind]; counts[1] == 0 {
 			t.Errorf("no change of kind %q spliced: %+v", kind, counts)
 		}
 	}

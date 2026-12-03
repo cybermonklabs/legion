@@ -23,10 +23,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -154,26 +152,13 @@ func compareAskedText(t *testing.T, row string, call askedTextCall, answer Asked
 // answerAskOfBlock answers the ask that indexes blockID of artifactID through the one writer of an
 // ask's answer state (asks.Settle), on its node and its row and nowhere in its document, in a
 // transaction of its own, as the answer route writes an answer state.
-func answerAskOfBlock(t *testing.T, database *store.Store, artifactID, blockID string, answer model.AskAnswer) {
+func answerAskOfBlock(t *testing.T, service *Service, artifactID, blockID string, answer model.AskAnswer) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the answer's write: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	var askID string
-	if err := tx.QueryRow(ctx, `select id::text from asks where block_artifact_id = $1 and block_id = $2`, artifactID, blockID).Scan(&askID); err != nil {
+	if err := service.store.Pool.QueryRow(context.Background(), `select id::text from asks where block_artifact_id = $1 and block_id = $2`, artifactID, blockID).Scan(&askID); err != nil {
 		t.Fatalf("read the ask of block %s: %v", blockID, err)
 	}
-	change := asks.Answered(answer)
-	change.Who, change.At = model.Actor{Kind: "user", ID: answer.User}, answer.At
-	if _, err := asks.Settle(ctx, tx, askID, change); err != nil {
-		t.Fatalf("answer the ask of block %s: %v", blockID, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the answer: %v", err)
-	}
+	answerAskOnItsNode(t, service, askID, answer)
 }
 
 // askedTextAgentEdit replaces find with with in artifactID as an agent's write, and waits until
@@ -185,15 +170,7 @@ func askedTextAgentEdit(t *testing.T, service *Service, artifactID, find, with s
 		model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
 		t.Fatalf("the agent's edit of %q: %v", find, err)
 	}
-	awaitRoomDurable(t, service, artifactID)
-}
-
-// awaitRoomDurable waits until every live update of artifactID's room has reached its persistence
-// and landed.
-func awaitRoomDurable(t *testing.T, service *Service, artifactID string) {
-	t.Helper()
-	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
-	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
+	waitForLandedAppends(t, service, artifactID)
 }
 
 // askOpenersHolding is the ids of the ask blocks whose opening line in markdown holds the attribute
@@ -288,7 +265,7 @@ func (room askedTextRoom) run(t *testing.T) {
 		t.Fatalf("load the room: %v", err)
 	}
 	settleCurrentGeneration(t, service, artifactID)
-	answerAskOfBlock(t, database, artifactID, askedTextAnsweredBlock, askedTextAnswer())
+	answerAskOfBlock(t, service, artifactID, askedTextAnsweredBlock, askedTextAnswer())
 	if room.twoBuilds {
 		settleCurrentGeneration(t, service, artifactID)
 	}
@@ -332,8 +309,7 @@ func (room askedTextRoom) read(t *testing.T, service, cold *Service, artifactID,
 			if service.srv.GetDoc(artifactID) == nil {
 				t.Fatal("the room is not resident although its service holds its rooms")
 			}
-			builds := residentReadBuildsMethod(t, service)
-			before := builds()
+			before := service.ResidentReadBuildsForTest()
 			for _, call := range askedTextCalls {
 				answer, err := call.read(ctx, service, artifactID)
 				if err != nil {
@@ -346,7 +322,7 @@ func (room askedTextRoom) read(t *testing.T, service, cold *Service, artifactID,
 			}
 			// The reads are the resident room's: they built its resident entry, which the head
 			// only assertion below reads.
-			if built := builds() - before; built < 1 {
+			if built := service.ResidentReadBuildsForTest() - before; built < 1 {
 				t.Errorf("the reads built %d resident entries, want the room's resident read to have built one", built)
 			}
 		})
@@ -377,17 +353,4 @@ func (room askedTextRoom) read(t *testing.T, service, cold *Service, artifactID,
 		t.Fatalf("row %s: the resident room answered no text", row)
 	}
 	return withBlocks
-}
-
-func residentReadBuildsMethod(t *testing.T, service *Service) func() int64 {
-	t.Helper()
-	method := reflect.ValueOf(service).MethodByName("ResidentReadBuildsForTest")
-	if !method.IsValid() {
-		t.Fatalf("ResidentReadBuildsForTest: no such method on *Service")
-	}
-	read, ok := method.Interface().(func() int64)
-	if !ok {
-		t.Fatalf("ResidentReadBuildsForTest has type %v, want func() int64", method.Type())
-	}
-	return read
 }

@@ -422,14 +422,14 @@ func documentRenderingWithLayout(tree *pmdoc.Node) (string, []pmdoc.BlockOffset,
 	return markdown, offsets, layout, documentSchemaError(err)
 }
 
-// replicaRenderingOf is tree's markdown, block offsets and layout from the same whole render.
+// layoutRenderingOf is tree's markdown, block offsets and layout from the same whole render.
 // A tree that does not render has no rendering and returns the document's rendering error.
-func replicaRenderingOf(tree *pmdoc.Node) (*replicaRendering, error) {
+func layoutRenderingOf(tree *pmdoc.Node) (*layoutRendering, error) {
 	markdown, offsets, layout, err := documentRenderingWithLayout(tree)
 	if err != nil {
 		return nil, err
 	}
-	return replicaRenderingWith(markdown, offsets, layout), nil
+	return layoutRenderingWith(markdown, offsets, layout), nil
 }
 
 // documentRenderingValidWithLayout is documentRenderingWithLayout of a tree readForkTree already

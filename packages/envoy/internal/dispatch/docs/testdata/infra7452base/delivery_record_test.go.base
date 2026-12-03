@@ -1,17 +1,13 @@
-//go:build infra7452base
-
 package docs
 
 // The class recorder of the commit classification tests (commit_classification_test.go) for a run
-// of the head's tests on the base tree (-tags infra7452base). It has the API of
-// delivery_record_test.go, the default: it wraps the room's drainClassifier, which the base's
-// replica calls for every entry its drain takes, so it runs on a tree that has no commit note of
-// its own and gives a replay a position as the base does (replayTakesAPosition).
+// of the head's shared tests on the base tree: copied over delivery_record_test.go in the base
+// tree. It has the API of the head's delivery_record_test.go: it wraps the room's drainClassifier,
+// which the base's replica calls for every entry its drain takes, so it runs on a tree that has no
+// commit note of its own and gives a replay a position as the base does (replayTakesAPosition).
 
 import (
 	"context"
-	"slices"
-	"sync"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
@@ -23,57 +19,6 @@ import (
 // commits nothing of the document's state (streamEntry.replay) - a commit position. The base's
 // replica moves its seq for every entry it takes, a replay included (renderedReplica.takeLocked).
 const replayTakesAPosition = true
-
-// queuedClassFlags is the class one delivery queued, as the head's queue hook reports it
-// (OnClassQueuedForTest): whether it changed the content, and whether it was queued already stored.
-type queuedClassFlags struct{ contentChanged, stored bool }
-
-// deliveredClass is one delivery, copied at the moment it happened.
-type deliveredClass struct {
-	// instance is the room instance's *roomCursor.
-	instance any
-	// seq is the delivery's commit position by this tree's rule (replayTakesAPosition); 0 for the
-	// delivery of a replay that takes no position.
-	seq uint64
-	// logged is the delivered entry: Update, Parked and Origin copied (the byte slices cloned), and
-	// Note as the log held it.
-	logged crdt.LoggedUpdate
-	// contentChanged is the queued class's where the head queued one, and otherwise the
-	// classifier's argument; at the base always the classifier's argument.
-	contentChanged bool
-	// asks are the sorted ask block ids of the state the commit left. At the base they are the
-	// classifier's asks when the commit changed the markdown, and otherwise askBlockIDs over the
-	// replica's own document, read under the replica's lock.
-	asks []string
-	// verdict is the commit's schema verdict: "inside", "outside" or "unknown".
-	verdict string
-	// queued is the class the delivery queued, at the head (OnClassQueuedForTest); nil at the base.
-	queued *queuedClassFlags
-	// note is the commit note's JSON at the head; nil at the base and for a replay.
-	note []byte
-}
-
-// recordedLoad is one room instance's load as the wrapper of service.srv.OnLoadDocument saw it.
-type recordedLoad struct {
-	// instance is the room instance's *roomCursor.
-	instance any
-	// state is the room's document, encoded once the wrapped load returned.
-	state []byte
-	// bootstrap are the entries of an update log the wrapper opened before the wrapped load and
-	// closed once it returned: the commits the load made inside itself.
-	bootstrap []crdt.LoggedUpdate
-	// stream is the test's own update log, opened on the document once the wrapped load returned,
-	// which the test drains itself (commitStream).
-	stream *crdt.UpdateLog
-}
-
-// deliveryRecord is what recordDeliveries saw, guarded by mu: each delivery in delivery order, and
-// each load of the room in load order.
-type deliveryRecord struct {
-	mu        sync.Mutex
-	delivered []deliveredClass
-	loaded    []recordedLoad
-}
 
 // recordDeliveries records every delivery of artifactID's rooms on service from now on, and each of
 // their loads, by wrapping service.srv.OnLoadDocument as recordClasses does
@@ -153,25 +98,4 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 		}
 	})
 	return record
-}
-
-// deliver records one delivery.
-func (r *deliveryRecord) deliver(delivered deliveredClass) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.delivered = append(r.delivered, delivered)
-}
-
-// deliveries is a copy of every delivery recorded so far, in delivery order.
-func (r *deliveryRecord) deliveries() []deliveredClass {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.delivered)
-}
-
-// loads is every load of the room recorded so far, in load order.
-func (r *deliveryRecord) loads() []recordedLoad {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return slices.Clone(r.loaded)
 }

@@ -19,6 +19,7 @@ import (
 // These tests hold the fork read to a decode of the read point's state (Service.readPoint,
 // buildFork) on the same room at the same moment: the same document, the same commit position,
 // the same read metadata, and the same update for the same write made on each.
+
 // forkWriteClient is the client id both forks of a comparison are built with, as a write's fork
 // is built with its transaction's (liveWrite.clientID): the two forks author the same items, so
 // the update each makes for the same write is comparable byte for byte. No corpus document is
@@ -207,11 +208,7 @@ func TestAClonedForkAndItsRoomAreIndependent(t *testing.T) {
 	if err := crdt.ApplyUpdateV1(live, newProofHistory(t, 1).write("## Heading\n\nThe paragraph a fork writes into.\n"), nil); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
-	log := live.OpenUpdateLog()
-	defer log.Close()
-	rendering := service.keepRendering("room", live, log, nil, nil, nil)
-	rendering.dropLogBase(live)
-	rendering.arm(live)
+	rendering := benchmarkRendering(t, service, "room", live)
 	typeIntoLastParagraph(t, live, "first ")
 	rendering.observe()
 
@@ -277,11 +274,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	if live == nil {
 		t.Fatal("the server holds no room to fork")
 	}
-	log := live.OpenUpdateLog()
-	defer log.Close()
-	rendering := service.keepRendering("room", live, log, nil, nil, nil)
-	rendering.dropLogBase(live)
-	rendering.arm(live)
+	rendering := benchmarkRendering(t, service, "room", live)
 	typeIntoLastParagraph(t, live, "first ")
 	rendering.observe()
 

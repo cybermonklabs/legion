@@ -22,7 +22,7 @@ func BenchmarkWriteFork(b *testing.B) {
 		service := &Service{}
 		options := forkOptions(forkWriteClient)
 		b.Run(name+"/state", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				var state []byte
@@ -37,7 +37,7 @@ func BenchmarkWriteFork(b *testing.B) {
 			}
 		})
 		b.Run(name+"/clone", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				var fork *crdt.Doc
@@ -52,7 +52,7 @@ func BenchmarkWriteFork(b *testing.B) {
 			}
 		})
 		b.Run(name+"/lock/state", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				live.View(func(view *crdt.ApplyView) {
@@ -61,7 +61,7 @@ func BenchmarkWriteFork(b *testing.B) {
 			}
 		})
 		b.Run(name+"/lock/clone", func(b *testing.B) {
-			benchmarkRendering(b, service, live)
+			benchmarkRendering(b, service, "bench", live)
 			b.ReportAllocs()
 			for b.Loop() {
 				live.View(func(view *crdt.ApplyView) {

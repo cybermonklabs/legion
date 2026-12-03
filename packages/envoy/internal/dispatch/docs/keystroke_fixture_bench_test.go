@@ -103,14 +103,20 @@ func BenchmarkKeystrokeOnTheFixtureBesideReads(b *testing.B) {
 					}, func() error {
 						return reader.read(room.service, room.artifactID)
 					})
-					slices.Sort(latencies)
-					for _, percentile := range []int{50, 90, 99, 100} {
-						at := min(len(latencies)*percentile/100, len(latencies)-1)
-						b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
-					}
+					reportLatencyPercentiles(b, latencies)
 				}
 			})
 		}
+	}
+}
+
+// reportLatencyPercentiles sorts latencies and reports p50, p90, p99 and p100 in milliseconds on b.
+func reportLatencyPercentiles(b *testing.B, latencies []time.Duration) {
+	b.Helper()
+	slices.Sort(latencies)
+	for _, percentile := range []int{50, 90, 99, 100} {
+		at := min(len(latencies)*percentile/100, len(latencies)-1)
+		b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
 	}
 }
 

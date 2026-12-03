@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	gws "github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -11,7 +12,6 @@ import (
 	"weak"
 
 	"github.com/reearth/ygo/persistence"
-
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -37,30 +37,26 @@ func offeredRendering(t *testing.T, service *Service, room string) (treeHeld, re
 	return func() bool { return tree.Value() != nil }, func() bool { return rendering.Value() != nil }
 }
 
-// A cold socket whose preload the room's load swept - offered while the load ran, after the load
-// had looked for one (TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad) - holds neither the
-// tree its admission read nor the rendering it made of it while it stays open
-// (dispatch://INFRA-7452's plan, section 5 and H17): the sweep empties the preload as takePreload
-// empties the one it takes, so the socket's withdraw closure, which the socket runs only when it
-// ends, holds an empty value. The load is held inside its own read of the store
-// (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing; the test takes
-// weak pointers to the offer's tree and rendering while the offer is stored, lets the load finish,
-// keeps the socket open, and after two collections both are gone.
-func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC) to see the swept
-	// offer's tree and rendering go.
+// heldLoadWithOfferedPreload starts a room load held inside its store read (after takePreload has
+// found nothing), dials a cold socket until that socket has offered its preload, and returns the
+// service, room id, and a finish function that releases the load, waits for the room to load and
+// the cold socket to sync, and returns the open socket connection.
+func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID string, finish func() *gws.Conn) {
+	t.Helper()
 	database := storetest.Open(t)
-	artifactID := createDocuments(t, database, 1)[0]
+	artifactID = createDocuments(t, database, 1)[0]
 	reading, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
 	letLoad := func() { releaseOnce.Do(func() { close(release) }) }
 	testcleanup.Add(t, letLoad)
+	// The load holds inside its own read of the store, once that read has returned and before
+	// Load hands it back, which is where LoadDoc makes it: after takePreload has found nothing.
 	store := &insideFirstLoadStore{VersionedStore: NewPgVersioned(database), room: artifactID, during: func() {
 		close(reading)
 		<-release
 	}}
 	store.armed.Store(true)
-	service := New(Deps{
+	service = New(Deps{
 		Store:       database,
 		Persistence: store,
 		Events:      events.NewBroker(),
@@ -97,21 +93,42 @@ func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
 	case <-time.After(roomWait(t)):
 		t.Fatal("the cold socket never offered its read while the room loaded, so nothing here is tested")
 	}
+	finish = func() *gws.Conn {
+		t.Helper()
+		letLoad()
+		if err := <-loaded; err != nil {
+			t.Fatalf("load the room: %v", err)
+		}
+		socket := <-cold
+		if socket.err != nil {
+			t.Fatalf("the cold socket was refused (%v), want it admitted to the resident room", socket.err)
+		}
+		testcleanup.Add(t, func() { _ = socket.connection.Close() })
+		_ = socket.connection.SetReadDeadline(time.Now().Add(roomWait(t)))
+		if _, message, err := socket.connection.ReadMessage(); err != nil {
+			t.Fatalf("the cold socket's first frame = %q (%v), want the room's sync", message, err)
+		}
+		return socket.connection
+	}
+	return service, artifactID, finish
+}
+
+// A cold socket whose preload the room's load swept - offered while the load ran, after the load
+// had looked for one (TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad) - holds neither the
+// tree its admission read nor the rendering it made of it while it stays open
+// (dispatch://INFRA-7452's plan, section 5 and H17): the sweep empties the preload as takePreload
+// empties the one it takes, so the socket's withdraw closure, which the socket runs only when it
+// ends, holds an empty value. The load is held inside its own read of the store
+// (insideFirstLoadStore), which LoadDoc makes once takePreload has found nothing; the test takes
+// weak pointers to the offer's tree and rendering while the offer is stored, lets the load finish,
+// keeps the socket open, and after two collections both are gone.
+func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC) to see the swept
+	// offer's tree and rendering go.
+	service, artifactID, finish := heldLoadWithOfferedPreload(t)
 	treeHeld, renderingHeld := offeredRendering(t, service, artifactID)
 
-	letLoad()
-	if err := <-loaded; err != nil {
-		t.Fatalf("load the room: %v", err)
-	}
-	socket := <-cold
-	if socket.err != nil {
-		t.Fatalf("the cold socket was refused (%v), want it admitted to the resident room", socket.err)
-	}
-	testcleanup.Add(t, func() { _ = socket.connection.Close() })
-	_ = socket.connection.SetReadDeadline(time.Now().Add(roomWait(t)))
-	if _, message, err := socket.connection.ReadMessage(); err != nil {
-		t.Fatalf("the cold socket's first frame = %q (%v), want the room's sync", message, err)
-	}
+	conn := finish()
 	if _, kept := service.preloads.Load(artifactID); kept {
 		t.Fatal("the offer is still stored after the room's load, so the load did not sweep it and nothing here is tested")
 	}
@@ -125,5 +142,5 @@ func TestASweptPreloadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
 		t.Error("the rendering the swept socket's admission made is still held while the socket stays open, want it released at the sweep")
 	}
 	// The socket stays open through the collections: what it holds is what is measured.
-	runtime.KeepAlive(socket.connection)
+	runtime.KeepAlive(conn)
 }

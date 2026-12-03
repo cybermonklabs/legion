@@ -82,13 +82,15 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 		t.Errorf("the overtaken read answered the target as [%d:%d] %q, want the version it read: [%d:%d] %q",
 			block.From, block.To, block.Token, readVersion.offset.From, readVersion.offset.To, readVersion.blockToken)
 	}
-	if rendering := service.renderingOf(peer.room()); rendering != nil {
-		rendering.resident.mu.Lock()
-		left := rendering.resident.entry
-		rendering.resident.mu.Unlock()
-		if left != nil {
-			t.Error("the overtaken build left a resident entry in the room")
-		}
+	rendering := service.renderingOf(peer.room())
+	if rendering == nil {
+		t.Fatal("the resident room keeps no rendering state")
+	}
+	rendering.resident.mu.Lock()
+	left := rendering.resident.entry
+	rendering.resident.mu.Unlock()
+	if left != nil {
+		t.Error("the overtaken build left a resident entry in the room")
 	}
 	// Every later read answers the overtaking commit's version, though its observer is still held.
 	overtakingVersion.check(t, service, id)

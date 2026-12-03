@@ -55,11 +55,7 @@ func driveCorpusRooms(t *testing.T, compare func(t *testing.T, at corpusRoom)) (
 			if err := crdt.ApplyUpdateV1(live, update, nil); err != nil {
 				t.Fatalf("load %s into a room: %v", name, err)
 			}
-			log := live.OpenUpdateLog()
-			defer log.Close()
-			rendering := service.keepRendering(name, live, log, nil, nil, nil)
-			rendering.dropLogBase(live)
-			rendering.arm(live)
+			rendering := benchmarkRendering(t, service, name, live)
 
 			compare(t, corpusRoom{service, rendering, name, live, name + ": a room with no transaction"})
 			comparisons++

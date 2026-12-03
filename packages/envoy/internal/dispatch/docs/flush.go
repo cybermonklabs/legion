@@ -45,9 +45,9 @@ type roomPoint struct {
 // A document whose load listed no rendering state is read under View at position 0 with nothing
 // known of it beyond the state. The caller holds no state lock and is not inside a Yjs transaction
 // on live.
-func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint, view *crdt.ApplyView)) (point roomPoint, read replicaRead, settles bool, err error) {
+func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint, view *crdt.ApplyView)) (point roomPoint, read pointRead, settles bool, err error) {
 	if live == nil {
-		return roomPoint{}, replicaRead{}, false, errDocUnloaded
+		return roomPoint{}, pointRead{}, false, errDocUnloaded
 	}
 	point = roomPoint{cursor: s.cursorOf(live)}
 	rendering := s.renderingOf(live)
@@ -55,11 +55,11 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 		live.View(func(view *crdt.ApplyView) {
 			take(point, view)
 		})
-		return point, replicaRead{}, false, nil
+		return point, pointRead{}, false, nil
 	}
 	live.View(func(view *crdt.ApplyView) {
 		point.seq = rendering.seq
-		read.mark = forkReadMark{cursor: rendering.cursor, seq: point.seq}
+		read.mark = forkReadMark{roomPoint: point}
 		if rendering.rendering != nil {
 			read.markdown = &rendering.rendering.markdown
 		}
@@ -68,17 +68,17 @@ func (s *Service) atPoint(room string, live *crdt.Doc, take func(point roomPoint
 	if hook := s.commitHooks.beforeReadPointDrain.Load(); hook != nil {
 		(*hook)(room)
 	}
-	before, after := rendering.drainAtPoint(point.seq)
-	s.armDrainedSettle(room, after.settles, after.changed, after.local)
+	_, before, after := rendering.drain(point.seq)
+	s.armDrainedSettle(room, after)
 	return point, read, before.settles, nil
 }
 
 // readPoint is live, the room document resident for room, as of an exact commit position: its
 // state encoded inside one live-document read (ApplyView.EncodeStateAsUpdateV1), the position it
 // holds every update through, and what the room knows of that state beyond the state itself
-// (atPoint, replicaRead). The updates the drain delivered arm the room's settlement, as their
+// (atPoint, pointRead). The updates the drain delivered arm the room's settlement, as their
 // update observers would have.
-func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, replicaRead, error) {
+func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, pointRead, error) {
 	var encoded []byte
 	point, read, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
 		encoded = view.EncodeStateAsUpdateV1()
@@ -87,7 +87,7 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, rep
 		s.scheduleSettle(room)
 	}
 	if err != nil {
-		return nil, roomPoint{}, replicaRead{}, err
+		return nil, roomPoint{}, pointRead{}, err
 	}
 	return encoded, point, read, nil
 }
@@ -95,7 +95,7 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, rep
 // forkPoint is live, the room document resident for room, forked for a write whose items client
 // authors (warmFork, rebuildFork): live cloned inside one live-document read (ApplyView.Clone) at
 // an exact commit position, with that position and what the room knows of the state it cloned
-// (atPoint, replicaRead), whose mark it completes with whether the room held a pending delete
+// (atPoint, pointRead), whose mark it completes with whether the room held a pending delete
 // range there (forkReadMark.noPendingDeletes), read on the private fork itself once it is made:
 // the fork carries the room's pending queue, so that read takes no lock of the room's. The drain,
 // what it delivers and what it arms are the read point's.
@@ -107,7 +107,7 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, rep
 // at, when it is not nil, is the point the room must still stand at (rebuildFork): a read that
 // finds the room at another point copies nothing and answers errForkReleased. The caller holds no
 // state lock and is not inside a Yjs transaction on live.
-func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, replicaRead, error) {
+func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, pointRead, error) {
 	var fork *crdt.Doc
 	point, read, settles, err := s.atPoint(room, live, func(point roomPoint, view *crdt.ApplyView) {
 		if at != nil && *at != point {
@@ -123,9 +123,9 @@ func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, a
 	}
 	switch {
 	case err != nil:
-		return nil, roomPoint{}, replicaRead{}, err
+		return nil, roomPoint{}, pointRead{}, err
 	case at != nil && *at != point:
-		return nil, roomPoint{}, replicaRead{}, errForkReleased
+		return nil, roomPoint{}, pointRead{}, errForkReleased
 	}
 	read.mark.noPendingDeletes = fork.PendingStats().DeleteRanges == 0
 	return fork, point, read, nil
@@ -156,14 +156,11 @@ func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint
 	if err != nil {
 		return nil, roomPoint{}, settles, err
 	}
-	if readErr == nil {
-		valid, err := pmdoc.ValidateReadDocument(snapshot)
-		if err == nil {
-			return valid.Node(), point, settles, nil
-		}
-		readErr = err
+	valid, validErr := validOwnedTree(snapshot, readErr)
+	if validErr != nil {
+		return nil, point, settles, validErr
 	}
-	return nil, point, settles, documentSchemaError(readErr)
+	return valid.Node(), point, settles, nil
 }
 
 // stateTree is the tree of state, a room's state as a read point copied it (readPoint): a
@@ -191,12 +188,8 @@ func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) b
 	if rendering == nil {
 		return true
 	}
-	var seq uint64
-	live.View(func(*crdt.ApplyView) {
-		seq = rendering.seq
-	})
-	settles, changed, local := rendering.observe()
-	s.armDrainedSettle(room, settles, changed, local)
+	seq := rendering.position(live)
+	s.deliverRoom(room, rendering)
 	return seq != point.seq
 }
 

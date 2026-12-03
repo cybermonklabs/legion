@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -74,19 +73,16 @@ type liveWrite struct {
 	// gates each append of the write (heldThrough), and seq, the room's updates the fork holds,
 	// which the write stores ahead of its own (Ledger.flushThrough). The fork never takes in what the
 	// room commits after that read (forkLive). A cold fork has the zero point: no room behind it,
-	// no update to store, and no cursor to gate its appends (coldFork, appendingCursor).
-	// forkedFrom is the room document that read found, held weakly: a write open across a room's
-	// eviction must not be what keeps its document resident past it. forkSeq
+	// no update to store, and no cursor to gate its appends (coldFork, appendingCursor). forkSeq
 	// is the room's credit sequence just before the read: each in-flight credit observed by then
 	// is for a change the fork holds. forkHold is which durable updates that room instance held
 	// (roomHold). A version of the write takes out the credits through forkSeq (captureAuthors),
 	// an upload's both (uploadCapture). cold says fork was built from the stored document
 	// (coldFork).
-	point      roomPoint
-	forkedFrom weak.Pointer[crdt.Doc]
-	forkSeq    uint64
-	forkHold   *roomHold
-	cold       bool
+	point    roomPoint
+	forkSeq  uint64
+	forkHold *roomHold
+	cold     bool
 	// rebuilt says the transaction replaced the document's stored history (rebuildUpload,
 	// reseatRebuilt), whose fresh history is updates from rebuiltAt on: the store this
 	// transaction reads still holds the replaced history until it commits, so a fork built again
@@ -194,8 +190,7 @@ type liveWrite struct {
 // mark, a cold fork's, vouches for nothing. The room's commit note takes a write's rendering only
 // against a mark of its own instance (roomRendering.publishedOn).
 type forkReadMark struct {
-	cursor           *roomCursor
-	seq              uint64
+	roomPoint
 	noPendingDeletes bool
 }
 
@@ -225,7 +220,7 @@ type liveWriteOrigin struct {
 
 // publishedRendering is one operation's rendering of the fork it left, kept for the room's commit
 // note (roomRendering.publishedOn): rendered, the markdown, block offsets and layout of the same
-// render (replicaRendering), nil for a cold operation and for a margin write (applyMargin); the
+// render (layoutRendering), nil for a cold operation and for a margin write (applyMargin); the
 // embedded forkReadMark, what the operation's own fork read found of the room; and forkVector, the
 // fork's state vector once the operation ran on it. The note takes the rendering only where the
 // room's state after the commit is the fork's, which the mark and the vector prove. The zero value,
@@ -233,7 +228,7 @@ type liveWriteOrigin struct {
 // state went into it.
 type publishedRendering struct {
 	forkReadMark
-	rendered   *replicaRendering
+	rendered   *layoutRendering
 	forkVector crdt.StateVector
 }
 
@@ -572,7 +567,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 // own. The fork is cloned from live inside one live-document read (ApplyView.Clone), built with
 // the same options a decode builds (forkOptions).
 //
-// It records on write what that read found of the room (replicaRead): the room instance, the
+// It records on write what that read found of the room (pointRead): the room instance, the
 // position it copied and whether the room held a pending delete range there (forkRead), and the
 // room's rendering of that very state as the fork's (forkMarkdown), nil where nothing vouches for
 // one - the room holds no rendering. Both are read inside the same live-document read as the
@@ -605,7 +600,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 		hold, point.cursor = &instance.hold, &instance.cursor
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Make(live), read.mark, read.markdown
+	write.forkRead, write.forkMarkdown = read.mark, read.markdown
 	return fork, nil
 }
 
@@ -665,7 +660,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	// A cold fork was read from the store, with no room behind it, so nothing vouches for its
 	// rendering and no room's state went into it: its operations' renderings are never taken
 	// (publishedRendering).
-	write.forkedFrom, write.forkRead, write.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
+	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
 	return fork, nil
 }
@@ -686,7 +681,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkedFrom, w.forkRead, w.forkMarkdown = weak.Pointer[crdt.Doc]{}, forkReadMark{}, nil
+	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	return fork, nil
 }
@@ -694,17 +689,16 @@ func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
 // forkOptions is what a write's fork of a document is built with: client, whose items the
 // fork's own writes are, and the options every copy of a room's document takes
 // (newDocumentCopy). The two ways a fork is built take this one list, so they cannot drift: the
-// decode of a read point's state (buildFork) and the clone of the room's read copy a warm fork
+// decode of a stored state (buildFork) and the clone of the live room inside a View a warm fork
 // takes instead (Service.forkPoint), which must be the document that decode builds.
 func forkOptions(client crdt.ClientID) []crdt.DocOption {
 	return documentCopyOptions(maxUpdateItems, crdt.WithClientID(client))
 }
 
 // buildFork is a write's fork of state, an encoded document state, whose items client authors:
-// the stored history a cold write read (coldFork, rebuildFork) or the state of the room a warm
-// one encodes where its read copy holds no state (warmFork, which clones the copy itself
-// where it does, Service.forkPoint). It decodes through decodeStoredState, so a refusal of a
-// stored history reads as a room's load of the same history would log it.
+// the stored history a cold write read (coldFork, rebuildFork) or the seed a rebuild wrote
+// (reseatRebuilt). It decodes through decodeStoredState, so a refusal of a stored history reads
+// as a room's load of the same history would log it.
 func buildFork(client crdt.ClientID, state []byte) (*crdt.Doc, error) {
 	fork := crdt.New(forkOptions(client)...)
 	if len(state) == 0 {

@@ -9,14 +9,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"weak"
@@ -72,8 +70,7 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	service.srv.RoomIdleTimeout = time.Hour
-	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, httpServer.Close)
+	httpServer := newTestServer(t, service)
 
 	proseMD := heapFixtureMarkdown(t)
 	askMD := heapAskFixtureMarkdown(t, proseMD)
@@ -139,19 +136,19 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	}
 
 	proseFigures := map[int]int64{
-		1: minInt64(proseDeltas[1]),
-		2: minInt64(proseDeltas[2]),
-		3: minInt64(proseDeltas[3]),
-		4: minInt64(proseDeltas[4]),
+		1: slices.Min(proseDeltas[1]),
+		2: slices.Min(proseDeltas[2]),
+		3: slices.Min(proseDeltas[3]),
+		4: slices.Min(proseDeltas[4]),
 	}
 	for _, arm := range []int{1, 2, 3, 4} {
 		t.Logf("room-heap: figure tree=%s fixture=prose arm=%d bytes=%d", treeCommit, arm, proseFigures[arm])
 	}
 
 	askFigures := map[int]int64{
-		2: minInt64(askDeltas[2]),
-		3: minInt64(askDeltas[3]),
-		4: minInt64(askDeltas[4]),
+		2: slices.Min(askDeltas[2]),
+		3: slices.Min(askDeltas[3]),
+		4: slices.Min(askDeltas[4]),
 	}
 	for _, arm := range []int{2, 3, 4} {
 		t.Logf("room-heap: figure tree=%s fixture=ask arm=%d bytes=%d", treeCommit, arm, askFigures[arm])
@@ -173,11 +170,7 @@ func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 	database := storetest.Open(t)
 	service := newTestServiceOn(t, database)
 	service.srv.RoomIdleTimeout = time.Hour
-	httpServer := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
-	testcleanup.Add(t, httpServer.Close)
-
-	builds := residentReadBuildsMethod(t, service)
-
+	httpServer := newTestServer(t, service)
 	markdown := heapFixtureMarkdown(t)
 	fixture, docID, _ := prepareHeapFixture(t, service, 1, markdown)
 
@@ -189,31 +182,18 @@ func TestABlocksReadInstallsAndReusesTheResidentEntry(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	before := builds()
-	blocks, err := service.Blocks(ctx, docID)
-	if err != nil {
-		t.Fatalf("first Blocks read on %s: %v", docID, err)
-	}
-	if len(blocks) == 0 {
-		t.Fatalf("first Blocks read on %s returned no blocks", docID)
-	}
-	afterFirst := builds()
+	before := service.ResidentReadBuildsForTest()
+	checkBlocksRead(t, service, docID)
+	afterFirst := service.ResidentReadBuildsForTest()
 	if afterFirst != before+1 {
 		t.Errorf("ResidentReadBuildsForTest after first Blocks = %d (before %d), want %d", afterFirst, before, before+1)
 	}
 
-	blocks, err = service.Blocks(ctx, docID)
-	if err != nil {
-		t.Fatalf("second Blocks read on %s: %v", docID, err)
-	}
-	if len(blocks) == 0 {
-		t.Fatalf("second Blocks read on %s returned no blocks", docID)
-	}
-	afterSecond := builds()
+	checkBlocksRead(t, service, docID)
+	afterSecond := service.ResidentReadBuildsForTest()
 	if afterSecond != afterFirst {
 		t.Errorf("ResidentReadBuildsForTest after second Blocks = %d (after first %d), want no second build", afterSecond, afterFirst)
 	}
-
 	if service.srv.GetDoc(docID) == nil {
 		t.Errorf("document %s is no longer resident after both Blocks reads", docID)
 	}
@@ -253,7 +233,7 @@ func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdow
 	return preparedHeapFixture{
 		state:     loaded.Update,
 		canonical: canonical,
-		sha256:    sha256Hex(canonical),
+		sha256:    writeCorpusSha256(canonical),
 	}, docID, weakDoc
 }
 
@@ -495,16 +475,6 @@ func logHeapDelta(t *testing.T, treeCommit, fixture string, arm, trial int, delt
 	t.Logf("room-heap: tree=%s fixture=%s arm=%d trial=%d delta=%d", treeCommit, fixture, arm, trial, delta)
 }
 
-func minInt64(values []int64) int64 {
-	best := values[0]
-	for _, v := range values[1:] {
-		if v < best {
-			best = v
-		}
-	}
-	return best
-}
-
 func assertHeapRatio(t *testing.T, treeCommit, fixture string, numArm int, num int64, denArm int, den int64) {
 	t.Helper()
 	if den <= 0 {
@@ -519,28 +489,11 @@ func assertHeapRatio(t *testing.T, treeCommit, fixture string, numArm int, num i
 	}
 }
 
-type lockedBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *lockedBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *lockedBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
-
 type heapPeerProcess struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	stdout *bufio.Reader
-	stderr *lockedBuffer
+	stderr *storetest.LockedLog
 	done   bool
 }
 
@@ -562,7 +515,7 @@ func startHeapPeer(t *testing.T, serverURL, artifactID, login string) *heapPeerP
 	if err != nil {
 		t.Fatalf("open heap peer stdout: %v", err)
 	}
-	stderr := &lockedBuffer{}
+	stderr := &storetest.LockedLog{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start heap peer child: %v", err)

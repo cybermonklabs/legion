@@ -104,11 +104,7 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 			if err := crdt.ApplyUpdateV1(live, newProofHistory(t, 1).write("## Heading\n\nA paragraph.\n"), nil); err != nil {
 				t.Fatalf("load the room: %v", err)
 			}
-			log := live.OpenUpdateLog()
-			defer log.Close()
-			rendering := service.keepRendering("room", live, log, nil, nil, nil)
-			rendering.dropLogBase(live)
-			rendering.arm(live)
+			rendering := benchmarkRendering(t, service, "room", live)
 			// The fragment is taken before the transaction, which holds the document's lock.
 			fragment := live.GetXmlFragment(fragmentName)
 			live.Transact(func(txn *crdt.Transaction) {

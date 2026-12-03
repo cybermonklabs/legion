@@ -2,7 +2,6 @@ package docs
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +65,7 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 			})
 			b.Run(name+"/"+read.name+"/view", func(b *testing.B) {
 				service := &Service{}
-				benchmarkRendering(b, service, live)
+				benchmarkRendering(b, service, "bench", live)
 				for b.Loop() {
 					if _, err := read.readView(service, live); err != nil {
 						b.Fatal(err)
@@ -130,7 +129,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 			}
 			b.Run(name, func(b *testing.B) {
 				service := &Service{}
-				rendering := benchmarkRendering(b, service, live)
+				rendering := benchmarkRendering(b, service, "bench", live)
 				for b.Loop() {
 					stop := make(chan struct{})
 					var reading sync.WaitGroup
@@ -156,11 +155,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 					}
 					close(stop)
 					testwait.Returns(b, "the reader beside the keystrokes to stop", reading.Wait)
-					slices.Sort(latencies)
-					for _, percentile := range []int{50, 90, 99, 100} {
-						at := min(len(latencies)*percentile/100, len(latencies)-1)
-						b.ReportMetric(float64(latencies[at])/float64(time.Millisecond), fmt.Sprintf("p%d-ms", percentile))
-					}
+					reportLatencyPercentiles(b, latencies)
 				}
 			})
 		}
@@ -168,13 +163,13 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 }
 
 // benchmarkRendering is live's rendering state as a room keeps it (keepRendering), with its log
-// base dropped and its note armed. The log is closed when the benchmark ends, so live does not go
-// on logging for it.
-func benchmarkRendering(b *testing.B, service *Service, live *crdt.Doc) *roomRendering {
-	b.Helper()
+// base dropped and its note armed. The log is closed when the test or benchmark ends, so live does
+// not go on logging for it.
+func benchmarkRendering(tb testing.TB, service *Service, room string, live *crdt.Doc) *roomRendering {
+	tb.Helper()
 	log := live.OpenUpdateLog()
-	testcleanup.Add(b, log.Close)
-	rendering := service.keepRendering("bench", live, log, nil, nil, nil)
+	testcleanup.Add(tb, log.Close)
+	rendering := service.keepRendering(room, live, log, nil, nil, nil)
 	rendering.dropLogBase(live)
 	rendering.arm(live)
 	return rendering

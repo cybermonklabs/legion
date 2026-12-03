@@ -431,6 +431,7 @@ func peerAppend(t *testing.T, peer *crdt.Doc, markdown string) {
 	})
 }
 
+// renderedWith renders state in a document of its own, with later applied to it first unless it is
 // nil: what a copy taken from that state shows once the update that fills its gap arrives.
 func renderedWith(t *testing.T, state, later []byte) string {
 	t.Helper()

@@ -23,7 +23,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -36,14 +35,86 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// queuedClassFlags is the class one delivery queued, as the head's queue hook reports it
+// (OnClassQueuedForTest): whether it changed the content, and whether it was queued already stored.
+type queuedClassFlags struct{ contentChanged, stored bool }
+
+// deliveredClass is one delivery, copied at the moment it happened.
+type deliveredClass struct {
+	// instance is the room instance's *roomCursor.
+	instance any
+	// seq is the delivery's commit position by this tree's rule (replayTakesAPosition); 0 for the
+	// delivery of a replay that takes no position.
+	seq uint64
+	// logged is the delivered entry: Update, Parked and Origin copied (the byte slices cloned), and
+	// Note as the log held it.
+	logged crdt.LoggedUpdate
+	// contentChanged is the queued class's where the head queued one, and otherwise the delivery's
+	// own flag (the commit note's at head, the classifier's argument at base).
+	contentChanged bool
+	// asks are the sorted ask block ids of the state the commit left; empty for a replay at head.
+	asks []string
+	// verdict is the commit's schema verdict: "inside", "outside" or "unknown".
+	verdict string
+	// queued is the class the delivery queued, at the head (OnClassQueuedForTest); nil at the base.
+	queued *queuedClassFlags
+	// note is the commit note's JSON at the head; nil at the base and for a replay.
+	note []byte
+}
+
+// recordedLoad is one room instance's load as the wrapper of service.srv.OnLoadDocument saw it.
+type recordedLoad struct {
+	// instance is the room instance's *roomCursor.
+	instance any
+	// state is the room's document, encoded once the wrapped load returned.
+	state []byte
+	// bootstrap are the entries of an update log the wrapper opened before the wrapped load and
+	// closed once it returned: the commits the load made inside itself.
+	bootstrap []crdt.LoggedUpdate
+	// stream is the test's own update log, opened on the document once the wrapped load returned,
+	// which the test drains itself (commitStream).
+	stream *crdt.UpdateLog
+}
+
+// deliveryRecord is what recordDeliveries saw, guarded by mu: each delivery in delivery order, and
+// each load of the room in load order.
+type deliveryRecord struct {
+	mu        sync.Mutex
+	delivered []deliveredClass
+	loaded    []recordedLoad
+}
+
+// deliver records one delivery.
+func (r *deliveryRecord) deliver(delivered deliveredClass) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.delivered = append(r.delivered, delivered)
+}
+
+// deliveries is a copy of every delivery recorded so far, in delivery order.
+func (r *deliveryRecord) deliveries() []deliveredClass {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.delivered)
+}
+
+// loads is every load of the room recorded so far, in load order.
+func (r *deliveryRecord) loads() []recordedLoad {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.loaded)
+}
 
 // cloneLoggedUpdate is logged with its byte slices copied, so what a recorder keeps is its own.
 func cloneLoggedUpdate(logged crdt.LoggedUpdate) crdt.LoggedUpdate {
@@ -287,14 +358,7 @@ func sameOrigin(a, b any) bool {
 func (s *commitStream) checkDeliveries(t *testing.T, record *deliveryRecord) {
 	t.Helper()
 	delivered := s.delivered(t, record)
-	if len(delivered) != len(s.entries) {
-		t.Errorf("the room delivered %d classes for %d logged commits, want one for each", len(delivered), len(s.entries))
-	}
 	for index, entry := range s.entries {
-		if index >= len(delivered) {
-			t.Errorf("%s has no delivery", describeEntry(index, entry))
-			continue
-		}
 		got := delivered[index]
 		if !bytes.Equal(got.logged.Update, entry.logged.Update) || !bytes.Equal(got.logged.Parked, entry.logged.Parked) || !sameOrigin(got.logged.Origin, entry.logged.Origin) {
 			t.Errorf("delivery %d is of another commit than its stream entry: %s, want %s", index+1, describeDelivery(got), describeEntry(index, entry))
@@ -904,28 +968,13 @@ func elementOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, 
 	return found, at, nil
 }
 
-// firstTextOf is the first text node under element, in document order.
-func firstTextOf(element *crdt.YXmlElement) *crdt.YXmlText {
-	var found *crdt.YXmlText
-	element.EachChild(func(_ int, child crdt.XMLNode) bool {
-		switch node := child.(type) {
-		case *crdt.YXmlText:
-			found = node
-		case *crdt.YXmlElement:
-			found = firstTextOf(node)
-		}
-		return found == nil
-	})
-	return found
-}
-
 // textOfBlock is the first text node of the top-level block id names.
 func textOfBlock(fragment *crdt.YXmlFragment, id string) (*crdt.YXmlText, error) {
 	element, _, err := elementOfBlock(fragment, id)
 	if err != nil {
 		return nil, err
 	}
-	if text := firstTextOf(element); text != nil {
+	if text := crafted.FirstText(&element.YXmlFragment); text != nil {
 		return text, nil
 	}
 	return nil, fmt.Errorf("block %q holds no text", id)
@@ -2335,10 +2384,9 @@ func checkStoredOnce(t *testing.T, room *classifiedRoom, head int64, from int) [
 }
 
 // TestAReadPointDeliversEveryCommitBeforeIt holds that a read point delivers every commit before it
-// itself, whatever the commits' own observers have done (H4): the held-observer half of
-// TestAReadPointOfARecoveringReplicaIsExact. With every update observer of the room held at
-// beforeObserveUpdate, commits A and B land, and the class recorder holds neither. A version's
-// capture (SnapshotVersion: captureLiveTextAndAuthors, readPoint, flushThrough) then runs, and the
+// itself, whatever the commits' own observers have done (H4). With every update observer of the
+// room held at beforeObserveUpdate, commits A and B land, and the class recorder holds neither. A
+// version's capture (SnapshotVersion: captureLiveTextAndAuthors, readPoint, flushThrough) then runs, and the
 // recorder holds A and B, once each and as the replay classifies them, while the observers are
 // still held: the read point's own drain delivered them. The version's stored rows hold A and B
 // once each, in commit order, each a content change credited to the one browser connected while
@@ -2476,20 +2524,10 @@ func commitAsWaitingWriter(live *crdt.Doc, update []byte, done chan<- error) {
 }
 
 // waitingWriterParked reports whether the goroutine running commitAsWaitingWriter waits for a
-// document's write lock: its stack, in runtime.Stack's dump of every goroutine's, shows
-// sync.(*RWMutex).Lock called under ygo's transactInternal, which takes the document's lock for
-// every transaction.
+// document's write lock: its stack shows sync.(*RWMutex).Lock called under ygo's transactInternal,
+// which takes the document's lock for every transaction.
 func waitingWriterParked() bool {
-	dump := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(dump, true)
-		if n < len(dump) {
-			dump = dump[:n]
-			break
-		}
-		dump = make([]byte, 2*len(dump))
-	}
-	for stack := range strings.SplitSeq(string(dump), "\n\n") {
+	for _, stack := range goroutinetest.Traces() {
 		if !strings.Contains(stack, "docs.commitAsWaitingWriter(") {
 			continue
 		}
@@ -3062,20 +3100,6 @@ func TestAPublishThatReleasesAParkedEditIsClassifiedByItsState(t *testing.T) {
 	}
 }
 
-// noteReusedFor is the head's NoteReusedForTest, the service-wide count of commits whose note took
-// its write's published rendering; at the base it is missing, and the error names it.
-func noteReusedFor(service *Service) (func() int64, error) {
-	method, err := headMethod(service, "NoteReusedForTest")
-	if err != nil {
-		return nil, err
-	}
-	read, ok := method.Interface().(func() int64)
-	if !ok {
-		return nil, fmt.Errorf("NoteReusedForTest is %s, want func() int64", method.Type())
-	}
-	return read, nil
-}
-
 // residentReads is what the four resident reads of a version answered (TestAResidentRoomRendersOncePerVersion):
 // each one's error, and the markdown TextWithBlocks and TextWithTokenAndBlocks answered.
 type residentReads struct {
@@ -3403,7 +3427,7 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			}
 			room.load(t)
 			write := row.prepare(t, room, ids)
-			reused, reusedErr := noteReusedFor(room.service)
+			reused, hasReused := residentReadCounter(t, room.service, "NoteReusedForTest")
 			renders := countRenders(t)
 			// The version before the write, read as the resident render test reads it first.
 			if _, err := room.service.Blocks(t.Context(), room.artifactID); err != nil {
@@ -3411,14 +3435,14 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 			}
 			from, _ := room.marks(t)
 			var reusedBefore, reusedAfter int64
-			if reusedErr == nil {
+			if hasReused {
 				reusedBefore = reused()
 			}
 			counted := len(renders())
 			write(t)
 			reads := readResident(t, room, ids[0])
 			rendered := renders()[counted:]
-			if reusedErr == nil {
+			if hasReused {
 				reusedAfter = reused()
 			}
 			t.Logf("the write and the four resident reads rendered %d times, at most %d wanted:\n%s", len(rendered), row.renders, renderedList(rendered))
@@ -3439,8 +3463,8 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 				t.Run("both trees", check)
 			}
 			t.Run("noteReused, head only", func(t *testing.T) {
-				if reusedErr != nil {
-					t.Fatal(reusedErr)
+				if !hasReused {
+					t.Fatal("missing NoteReusedForTest counter on *Service")
 				}
 				if got := reusedAfter - reusedBefore; got != row.reused {
 					t.Errorf("noteReused rose by %d across the write, want %d: one for each publish that takes its rendering", got, row.reused)

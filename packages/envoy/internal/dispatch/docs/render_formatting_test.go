@@ -281,7 +281,7 @@ func newFormattingRoom(t *testing.T) (*Service, string, *renderShadow, *crdt.Doc
 	waitForLandedAppends(t, service, artifactID)
 	live := service.srv.GetDoc(artifactID)
 	rendering := service.renderingOf(live)
-	if rendering == nil || commitPositionOf(live, rendering) != 1 {
+	if rendering == nil || rendering.position(live) != 1 {
 		t.Fatal("the warm-up edit left no rendering state at the room's one commit")
 	}
 	sh.check(t)

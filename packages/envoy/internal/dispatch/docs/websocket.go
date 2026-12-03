@@ -666,7 +666,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 			if s.admissionRendered != nil {
 				s.admissionRendered(room)
 			}
-			rendered.rendering, renderErr = replicaRenderingOf(rendered.tree)
+			rendered.rendering, renderErr = layoutRenderingOf(rendered.tree)
 		}
 	}
 	var askBlocks map[string]struct{}
@@ -883,11 +883,17 @@ func refuseClosedSocket(ctx context.Context) error {
 // and from its after-transaction drain for one that changed nothing (onLoadDocument). The caller
 // holds no lock of the room's.
 func (s *Service) observeRoomUpdates(room string, rendering *roomRendering) {
-	settles, changed, local := rendering.observe()
-	if changed && s.afterCreditUpdate != nil {
+	outcome := rendering.observe()
+	if outcome.changed && s.afterCreditUpdate != nil {
 		s.afterCreditUpdate(room)
 	}
-	s.armDrainedSettle(room, settles, changed, local)
+	s.armDrainedSettle(room, outcome)
+}
+
+// deliverRoom drains rendering's update log under deliver and arms the settlement what it
+// delivered asks for.
+func (s *Service) deliverRoom(room string, rendering *roomRendering) {
+	s.armDrainedSettle(room, rendering.observe())
 }
 
 // observeRoomDoc delivers live's update log for a caller that is not one of its observers, so every
@@ -900,17 +906,16 @@ func (s *Service) observeRoomDoc(room string, live *crdt.Doc) {
 	if rendering == nil {
 		return
 	}
-	settles, changed, local := rendering.observe()
-	s.armDrainedSettle(room, settles, changed, local)
+	s.deliverRoom(room, rendering)
 }
 
 // armDrainedSettle arms room's settlement for what one drain of its update log classified
-// (roomRendering.observe).
-func (s *Service) armDrainedSettle(room string, settles, changed, local bool) {
+// (roomRendering.drain).
+func (s *Service) armDrainedSettle(room string, outcome drainedOutcome) {
 	switch {
-	case local:
+	case outcome.local:
 		s.scheduleSettle(room)
-	case settles && changed:
+	case outcome.settles && outcome.changed:
 		// A content change another process made, which a catch-up applied, only re-arms a
 		// settlement already armed here and arms none where none is (rearmSettle): the process
 		// whose peer made it armed its own when that peer's update reached its room, so editors
