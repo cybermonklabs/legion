@@ -123,28 +123,55 @@ go_duration() {
 }
 
 # spawn_behind ISSUE ROLE starts the spawn of the claim on ROLE of ISSUE in the tree behind the
-# run, and sets spawning to its pid. The operator's spawn answers once its launch has ended, a
-# failed try, its backoff and the try after it included, and the proof reads that launch while
-# it runs. What the spawn ended with is written to a file of the run's own (spawn_answered).
+# run, and sets spawning to its pid. The operator's spawn answers its claim's first launch: a
+# launch the hostile pane's gate helper holds to its bound answers that launch's refusal, and the
+# launch after it, supervision's retry, is the one that starts the pane, which the proof reads
+# from the pane's own report. What the spawn ended with, its status and what it printed on its
+# standard error, is written to files of the run's own (spawn_answered, spawn_ended).
 spawn_behind() {
   local marker=$work/spawned-$1
-  rm -f "$marker"
+  rm -f "$marker" "$work/spawn-error-$1"
   (
     trap 'echo "$?" >"$marker"' EXIT
-    pane_rig_spawn "$tree" "$1" "$2" >/dev/null
+    pane_rig_claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
+      --prompt-file "$work/role-prompt.md" >"$evidence/answers/spawn-$1-$2.json" 2>"$work/spawn-error-$1"
   ) &
   spawning=$!
 }
 
-# spawn_answered ISSUE ROLE waits, bounded, for the spawn spawn_behind started to answer, and
-# fails unless it answered with the claim.
-spawn_answered() {
-  local status
+# spawn_ended ISSUE ROLE waits, bounded, for the spawn spawn_behind started to answer, and sets
+# spawn_status to the status it ended with, 0 where it answered with the claim, and spawn_said to
+# the first 300 bytes of what it printed on its standard error, which the CLI's log keeps whole.
+# It runs in this shell, not in a command substitution, so its wait's notes reach the transcript,
+# its wait reaches the spawn, and a fail of its ends the run.
+spawn_ended() {
   until_true 300 "the spawn of the claim on $2 of $1 to answer" test -s "$work/spawned-$1"
   wait "$spawning" || true
-  status=$(<"$work/spawned-$1")
-  [ "$status" = 0 ] ||
-    fail "the spawn of the claim on $2 of $1 answered no claim (status $status); see $evidence/logs/legion-cli.log"
+  cat -- "$work/spawn-error-$1" >>"$evidence/logs/legion-cli.log"
+  spawn_status=$(<"$work/spawned-$1")
+  spawn_said=$(head -c 300 "$work/spawn-error-$1" | tr '\n' ' ')
+}
+
+# spawn_answered ISSUE ROLE is spawn_ended's wait, and fails unless the spawn answered with the
+# claim.
+spawn_answered() {
+  spawn_ended "$1" "$2"
+  [ "$spawn_status" = 0 ] ||
+    fail "the spawn of the claim on $2 of $1 answered no claim (status $spawn_status): $spawn_said; see $evidence/logs/legion-cli.log"
+}
+
+# spawn_answered_or_refused_by_its_gate ISSUE ROLE is spawn_ended's wait, and passes where the
+# spawn answered with the claim, or answered the refusal of its first launch by the gate, which
+# its standard error names; it sets spawn_answer to which.
+spawn_answered_or_refused_by_its_gate() {
+  spawn_ended "$1" "$2"
+  if [ "$spawn_status" = 0 ]; then
+    spawn_answer="the spawn answered with the claim"
+  elif [[ $spawn_said == *gate* ]]; then
+    spawn_answer="the spawn answered its first launch's refusal by the gate (status $spawn_status): $spawn_said"
+  else
+    fail "the spawn of the claim on $2 of $1 answered no claim (status $spawn_status), and not for its gate: $spawn_said; see $evidence/logs/legion-cli.log"
+  fi
 }
 
 # spawned VAR ISSUE ROLE spawns the claim on ROLE of ISSUE, waits, bounded, for the spawn's answer
@@ -505,8 +532,11 @@ the_run() {
   observed "the stopped gate helper $helper is gone, and ps -u $pane_account lists no helper standing stopped"
   the_daemon_answers "once the launch failed"
   until_true 180 "the retried launch of $stopped_claim to start its pane" pane_rig_report "$stopped_claim"
-  spawn_answered "$stopped_issue" tester
-  observed "the retried launch of $stopped_claim, its gate helper left alone, passed the gate and started its pane, and the spawn answered with the claim"
+  spawn_ended "$stopped_issue" tester
+  [ "$spawn_status" != 0 ] && [[ $spawn_said == *gate* ]] ||
+    fail "the spawn of $stopped_claim answered status $spawn_status ($spawn_said), want the refusal of its first launch, whose gate helper stood stopped, naming the gate"
+  observed "the spawn answered its first launch's refusal (status $spawn_status): $spawn_said"
+  observed "the retried launch of $stopped_claim, its gate helper left alone, passed the gate and started its pane"
   pass
 
   begin a-flooded-gate-helper-fills-no-line-of-the-log
@@ -525,9 +555,9 @@ the_run() {
   until_true 30 "the daemon to list the claim on planner of $flooded_issue" claim_on "$flooded_issue" planner
   flooded_claim=$(claim_on "$flooded_issue" planner)
   until_true 180 "the launch of $flooded_claim to start its pane" pane_rig_report "$flooded_claim"
-  spawn_answered "$flooded_issue" planner
+  spawn_answered_or_refused_by_its_gate "$flooded_issue" planner
   failure=$(pane_rig_at "$(pane_rig_claim "$flooded_claim")" lastStartFailure)
-  observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}"
+  observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
   until_true 30 "the daemon's log to hold the line that counts the flood's dropped lines" \
     logged_since "$flood_offset" '"dropped_lines"'
   lines=$(the_flood_in_the_log "$flood_offset" "$written") ||
