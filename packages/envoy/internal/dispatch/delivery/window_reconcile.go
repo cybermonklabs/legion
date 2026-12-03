@@ -335,7 +335,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			}
 		}
 		if queueDue {
-			if _, err := r.readQueue(ctx, repo, &cost); err != nil {
+			if _, ok, err := r.readQueue(ctx, repo, &cost); !ok && err != nil {
 				errs = append(errs, fmt.Errorf("merge window queue %s: %w", full, err))
 				if ends(err) {
 					stopped = r.repos[i+1:]
@@ -415,8 +415,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	queue, err := r.readQueue(ctx, repo, cost)
-	if err != nil || queue.started.IsZero() {
+	queue, ok, err := r.readQueue(ctx, repo, cost)
+	if !ok {
 		return err
 	}
 	if repo, err = repo.spelledAs(queue.nameWithOwner); err != nil {

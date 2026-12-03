@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -129,9 +130,7 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // carried issues (no window on its first interval pass, so it sweeps every closed issue whose
 // documents owe a settlement) and never sees these.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, interval time.Duration) {
-	if interval == 0 {
-		interval = IssueAskRepairInterval
-	}
+	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &server{deps: deps}
 	var markedSince *time.Time
 	var unrepaired []string

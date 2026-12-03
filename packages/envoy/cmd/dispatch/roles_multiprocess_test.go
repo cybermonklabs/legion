@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -45,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -64,13 +66,7 @@ const floorWorkBound = 4 * time.Minute
 
 func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
-	address, err := url.Parse(databaseURLOf(t, database))
-	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
-	}
-	params := address.Query()
-	params.Set("application_name", tag)
-	address.RawQuery = params.Encode()
+	address := databaseURLWithApplicationName(t, databaseURLOf(t, database), tag)
 	options.Env = maps.Clone(options.Env)
 	if options.Env == nil {
 		options.Env = make(map[string]string)
@@ -80,7 +76,7 @@ func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, o
 	} else {
 		options.Env["DISPATCH_ROLES"] = setting
 	}
-	p := startDispatchProcessWith(t, address.String(), options)
+	p := startDispatchProcessWith(t, address, options)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s (%s):\n%s", dispatchOutputHeading, tag, p.Output.String())
@@ -292,7 +288,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "listener: hub", "listener: room-sync sender":
 			prefix := docs.ListenerApplicationPrefix
 			if row.Name == "listener: room-sync sender" {
-				prefix = "dispatch-sender "
+				prefix = store.RoomSyncSenderApplicationPrefix
 			}
 			names = append(names, prefix+id)
 			continue
@@ -1073,6 +1069,8 @@ const (
 	takeoverWorkerD       = "takeover-d"
 )
 
+const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch) + 1
+
 // A ticker reads a completed pass and a real row of work. A fill is read while it holds
 // its advisory lock. The three consumer leases guard binding, not handling; their work
 // is the bind of the same durable whose hold and queued message the following row reads.
@@ -1081,7 +1079,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "embeddings-project-key-fill", fill: "embeddings_project_key_backfill",
 		doneSQL: `select done and not exists (select from embeddings where kind = 'issue' and id like 'TFILL-%' and project_key is null) from embeddings_project_key_backfill`},
 	{name: "search-items-fill", fill: "search_items_fill",
-		doneSQL: `select done and (select count(*) from search_items where kind = 'issue' and project_key = 'TFILL') = 201 from search_items_fill`},
+		doneSQL: fmt.Sprintf(`select done and (select count(*) from search_items where kind = 'issue' and project_key = 'TFILL') = %d from search_items_fill`, takeoverFillIssues)},
 	{name: "settlement-resumption", doneSQL: `select not exists (select from doc_settlements_pending where artifact_id = ` + takeoverSettlementDoc + `)`},
 	{name: "search-term-stats", doneSQL: `select exists (select from search_term_stats where project_key = 'TAKE' and lexeme = 'zqxpl')`},
 	{name: "reference-excerpts", wake: docs.ExcerptsOwedChannel,
@@ -1094,8 +1092,8 @@ var workerTakeovers = []workerTakeover{
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
-	{name: "ci-reconcile", doneSQL: `select exists (select from pull_request_heads where number = 7 and head_sha = '` + ciReconcileHeadSHA + `' and ci_read_sha = head_sha)`},
-	{name: "ci-verify"},
+	{name: cireconcile.Lease, doneSQL: `select exists (select from pull_request_heads where number = 7 and head_sha = '` + ciReconcileHeadSHA + `' and ci_read_sha = head_sha)`},
+	{name: cireconcile.VerifyLease},
 	{name: "merge-window-reconcile", unitTest: "TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused"},
 	{name: "architecture-import", doneSQL: `select exists (select from architecture_sources where project_key = 'TAKE' and last_commit = '` + takeoverArchitecture + `')`},
 	{name: "delivery-reconcile", doneSQL: `select exists (select from delivery_settings where last_reconcile_at is not null and last_error is null)`},
@@ -1108,10 +1106,10 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
-	{name: "legion-facts", wake: api.EventsChannel,
+	{name: legionfacts.Lease, wake: api.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
-	{name: "delivery-resume", doneSQL: `select exists (select from message_deliveries d join messages m on m.id = d.message_id where m.body = 'Owed at takeover' and d.state = 'sent')`},
+	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from message_deliveries d join messages m on m.id = d.message_id where m.body = 'Owed at takeover' and d.state = 'sent')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 }
 
@@ -1212,7 +1210,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "C to log a completed pass", func() bool {
 					return countLease(c, leaseRan, row.name) > 0
 				})
-				if row.name == "ci-verify" {
+				if row.name == cireconcile.VerifyLease {
 					testwait.Eventually(t, "C to answer the first verify request", func() bool { return rig.verified(firstRevision) })
 				}
 			}
@@ -1298,7 +1296,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "D to request exactly the failed delivery", func() bool {
 					return slices.Equal(webhook.Requests(), []int64{fail.ID})
 				})
-			case row.name == "ci-verify":
+			case row.name == cireconcile.VerifyLease:
 				testwait.Eventually(t, "D to answer the waiting verify request", func() bool {
 					return rig.verified(revision)
 				})
@@ -1324,7 +1322,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			}
 			if row.durable == "" && row.name != outboxPublisherHold {
 				want := 1
-				if row.fill == "" && row.wake == "" && row.name != "ci-verify" && !strings.HasPrefix(row.name, "delivery-consumer-") {
+				if row.fill == "" && row.wake == "" && row.name != cireconcile.VerifyLease && !strings.HasPrefix(row.name, "delivery-consumer-") {
 					want = 2
 				}
 				testwait.Eventually(t, fmt.Sprintf("D to complete %d %s passes after the kill", want, row.name), func() bool {
@@ -1343,7 +1341,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
-	if slices.Contains(strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", "), "merge window reconcile") {
+	if slices.Contains(strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", "), jobs[jobMergeWindowReconcile].name) {
 		t.Fatal("merge window reconcile started without a merge window list")
 	}
 }
@@ -1381,8 +1379,8 @@ func (r *workerTakeoverRig) fillHeld(row workerTakeover, tag string) bool {
 		select from pg_locks l join pg_stat_activity a using (pid)
 		where a.application_name = $1 || '/dispatch-leases' and a.datname = current_database()
 		  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
-		  and l.classid = ('x4C4F4F50'::bit(32)::int)::oid and l.objid = hashtext($2)::oid
-	)`, tag, row.name)
+		  and l.classid = $3::int::oid and l.objid = hashtext($2)::oid
+	)`, tag, row.name, roleDutyLeaseNamespace)
 }
 
 func (r *workerTakeoverRig) waitForFillLock(row workerTakeover, tag string) {
@@ -1506,7 +1504,7 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `insert into projects (key, name, default_assignee) values ('TFILL', 'Fill inputs', 'alice')`)
 	r.exec(tx, `insert into issues (key, project_key, number, title, created_by, rank)
 		select 'TFILL-' || n, 'TFILL', n, 'Fill issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
-		from generate_series(1, $1::int) n`, max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch)+1)
+		from generate_series(1, $1::int) n`, takeoverFillIssues)
 	r.exec(tx, `update embeddings set project_key = null where kind = 'issue' and id like 'TFILL-%'`)
 	r.exec(tx, `update embeddings_project_key_backfill set kind = '', id = '', done = false`)
 	r.exec(tx, `delete from search_items`)
@@ -1576,10 +1574,19 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	)
 	insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
 	select id, 1, 'steer', $1, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message`, resumeSession.SessionID)
-	r.compactionHead = r.appendUpdates(tx, takeoverCompactionDoc, "Fold one.", "Fold two.", "Fold three.")
+	appendUpdates := func(docQuery string, texts ...string) int64 {
+		r.t.Helper()
+		ctx := store.WithTransactionTracking(testwait.Context(r.t))
+		var artifact string
+		if err := tx.QueryRow(ctx, `select `+docQuery+`::text`).Scan(&artifact); err != nil {
+			r.t.Fatal(err)
+		}
+		return appendDocUpdates(r.t, ctx, r.database, tx, artifact, texts...)
+	}
+	r.compactionHead = appendUpdates(takeoverCompactionDoc, "Fold one.", "Fold two.", "Fold three.")
 	r.exec(tx, `update doc_updates set created_at = now() - interval '1 hour' where artifact_id = `+takeoverCompactionDoc)
 	r.exec(tx, `delete from doc_settlements_pending where artifact_id = `+takeoverCompactionDoc)
-	r.appendUpdates(tx, takeoverSettlementDoc, "The version that the surviving worker settles.")
+	appendUpdates(takeoverSettlementDoc, "The version that the surviving worker settles.")
 	r.exec(tx, `update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = `+takeoverSettlementDoc)
 	r.appendEvent(tx, "TAKE-1", "issue.updated", map[string]any{"key": "TAKE-1", "title": takeoverOutboxTitle})
 	return tx
@@ -1606,29 +1613,24 @@ func (r *workerTakeoverRig) exec(tx pgx.Tx, query string, args ...any) {
 	}
 }
 
-func (r *workerTakeoverRig) appendUpdates(tx pgx.Tx, docQuery string, texts ...string) int64 {
-	r.t.Helper()
-	ctx := store.WithTransactionTracking(testwait.Context(r.t))
-	var artifact string
-	if err := tx.QueryRow(ctx, `select `+docQuery+`::text`).Scan(&artifact); err != nil {
-		r.t.Fatal(err)
-	}
-	versioned := docs.NewPgVersioned(r.database)
+func appendDocUpdates(t *testing.T, ctx context.Context, database *store.Store, tx pgx.Tx, artifact string, texts ...string) int64 {
+	t.Helper()
+	versioned := docs.NewPgVersioned(database)
 	document := crdt.New()
 	fragment := document.GetXmlFragment("prosemirror")
 	var head int64
 	for _, text := range texts {
 		tree, err := pmdoc.Parse(text)
 		if err != nil {
-			r.t.Fatal(err)
+			t.Fatal(err)
 		}
 		prior := document.StateVector()
 		if err := document.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
-			r.t.Fatal(err)
+			t.Fatal(err)
 		}
 		version, err := versioned.AppendUpdateTx(ctx, tx, artifact, crdt.EncodeStateAsUpdateV1(document, prior), true)
 		if err != nil {
-			r.t.Fatalf("append update to %s: %v", artifact, err)
+			t.Fatalf("append update to %s: %v", artifact, err)
 		}
 		head = int64(version)
 	}
@@ -1685,25 +1687,25 @@ func (r *workerTakeoverRig) verified(revision uint64) bool {
 func (r *workerTakeoverRig) publishIntakes() {
 	r.t.Helper()
 	publishMergedPullRequests(r.t, r.js, "takeover", 9, 1, 0)
-	r.publish("github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "takeover-job",
+	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "takeover-job",
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
-	r.publish("agent", contracts.LegionStateSubject("take"), "takeover-state", fmt.Sprintf(
+	publishEnvelope(r.t, r.js, "agent", contracts.LegionStateSubject("take"), "takeover-state", fmt.Sprintf(
 		`{"project":"TAKE","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
 }
 
-func (r *workerTakeoverRig) publish(source, subject, id, payload string) {
-	r.t.Helper()
+func publishEnvelope(t *testing.T, js natsgo.JetStreamContext, source, subject, id, payload string) {
+	t.Helper()
 	envelope, err := json.Marshal(contracts.Envelope{
 		EventID: id, Source: source, SourceEventID: id, Topic: subject, DedupeKey: id,
 		IssuedAt: time.Now().UnixMilli(), Payload: payload, TraceID: id,
 	})
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
-	if _, err := r.js.Publish(subject, envelope, natsgo.MsgId(id)); err != nil {
-		r.t.Fatalf("publish %s: %v", subject, err)
+	if _, err := js.Publish(subject, envelope, natsgo.MsgId(id)); err != nil {
+		t.Fatalf("publish %s: %v", subject, err)
 	}
 }
 
@@ -2085,11 +2087,10 @@ func (r *workerAloneRig) seedDocument(slug, markdown string) string {
 
 func (r *workerAloneRig) seedUpdates(id string, texts ...string) int64 {
 	r.t.Helper()
-	rig := workerTakeoverRig{t: r.t, database: r.db}
 	var head int64
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		// appendUpdates accepts a SQL expression; seedDocument returned this UUID.
-		head = rig.appendUpdates(tx, "'"+id+"'", texts...)
+		ctx := store.WithTransactionTracking(testwait.Context(r.t))
+		head = appendDocUpdates(r.t, ctx, r.db, tx, id, texts...)
 	})
 	return head
 }
@@ -2585,7 +2586,7 @@ func (r *workerAloneRig) seedDeliveryRun() {
 
 func (r *workerAloneRig) publishDelivery() {
 	publishMergedPullRequests(r.t, r.js, "worker-alone", 9, 1, 0)
-	r.publish("github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
+	publishEnvelope(r.t, r.js, "github", contracts.GithubJobSubject("acme", "deploy", "500", "completed"), "alone-job",
 		`{"kind":"job","repo":"acme/deploy","run_id":"500","job_id":"9001","name":"production","status":"completed","conclusion":"success"}`)
 }
 
@@ -2614,7 +2615,7 @@ func (r *workerAloneRig) seedLegionIntake() {
 
 func (r *workerAloneRig) publishLegion() {
 	r.waitSQL(`select exists (select from legion_reads where project = 'ACME' and ok)`)
-	r.publish("agent", contracts.LegionStateSubject("acme"), "alone-state", fmt.Sprintf(
+	publishEnvelope(r.t, r.js, "agent", contracts.LegionStateSubject("acme"), "alone-state", fmt.Sprintf(
 		`{"project":"ACME","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"ACME-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
@@ -2630,11 +2631,6 @@ func (r *workerAloneRig) checkLegionIntake() {
 func (r *workerAloneRig) hasIntakeHold(name string) bool {
 	binding := readDurableBinding(r.t, &dispatchPair{database: r.db, natsServer: r.natsServer}, r.js, name)
 	return binding.bound() && len(deliveryOutcomeFor(r.p, name).bound) != 0
-}
-
-func (r *workerAloneRig) publish(source, subject, id, payload string) {
-	rig := workerTakeoverRig{t: r.t, js: r.js}
-	rig.publish(source, subject, id, payload)
 }
 
 func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
@@ -2995,7 +2991,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	backDatePendingAttempts(t, pair.database)
 	first := held.next(t, 15*time.Second, "the first delivery-resume send from C or D")
 
-	tag, started := roleSweepLeaseHolder(t, ctx, pair.database, "delivery-resume")
+	tag, started := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
 	holder, other, otherTag := c, d, tagD
 	switch tag {
 	case tagC + "/dispatch-leases":
@@ -3045,7 +3041,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	} {
 		waitRoleSweepProbe(t, ctx, pair.database, other, otherTag, probe.key, probe.planted, probe.deadline)
 	}
-	if got, _ := roleSweepLeaseHolder(t, ctx, pair.database, "delivery-resume"); got != tag {
+	if got, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease); got != tag {
 		t.Fatalf("while %s swept expired rows, the delivery-resume holder changed from %q to %q", otherTag, tag, got)
 	}
 	if ended := roleResumePassEnd(holder, dispatching); !ended.IsZero() {
@@ -3089,7 +3085,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 }
 
 func roleResumePassEnd(p *dispatchProcess, dispatched time.Time) time.Time {
-	for _, line := range p.logLines(leaseRan, "lease=delivery-resume") {
+	for _, line := range p.logLines(leaseRan, "lease="+api.DeliveryResumeLease) {
 		if at := workerLogTime(line); !at.Before(dispatched) {
 			return at
 		}
@@ -3104,8 +3100,8 @@ func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Sto
 	if err := database.Pool.QueryRow(ctx, `
 		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
-		  and l.classid = x'4C4F4F50'::bit(32)::int::oid and l.objid = hashtext($1)::oid
-	`, lease).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		  and l.classid = $2::int::oid and l.objid = hashtext($1)::oid
+	`, lease, roleDutyLeaseNamespace).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("read the backend holding %s: %v", lease, err)
 	}
 	return tag, periodRead

@@ -82,6 +82,8 @@ type verifyFailure struct {
 // land: record logs the write's own error.
 var errWriteNotLanded = errors.New("the CI store did not take a write of what GitHub answered")
 
+func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.VerifyEvery, def) }
+
 // Verify is one pass of the verify loop (duty.WokenLoop.Pass), and answers when the next is due.
 // It lists the verify requests the CI store holds, each at the revision it holds it (V0), and the
 // read requests, with no lease: a pass that lists none takes no lease connection, logs nothing and
@@ -124,10 +126,7 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // collaborators alone, so it runs beside a pass. Only its own record of failed requests is kept
 // between its passes, and one Verify runs at a time.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
-	interval, readInterval := VerifyInterval, ReadRequestInterval
-	if r.VerifyEvery != 0 {
-		interval, readInterval = r.VerifyEvery, r.VerifyEvery
-	}
+	interval, readInterval := r.every(VerifyInterval), r.every(ReadRequestInterval)
 	next := time.Now().Add(interval)
 	writer, err := r.Open()
 	if err != nil {
@@ -245,17 +244,17 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	return answer, "", nil, false, true
 }
 
-// verifyFailure records one failed answer of a request at now in failures, keyed by key, and answers it
+// failure records one failed answer of a request at now in failures, keyed by key, and answers it
 // with whether the request is given up (permanentVerifyFailure) and how long the next read waits.
-func (r *Reconciler) verifyFailure(failures *map[string]verifyFailure, key string, failed verifyFailure, episode, revision uint64, now time.Time, err error) (verifyFailure, time.Duration) {
+func failure(failures *map[string]verifyFailure, key string, failed verifyFailure, episode, revision uint64, now time.Time, err error, retryOverride time.Duration) (verifyFailure, time.Duration) {
 	failed.episode, failed.revision, failed.at = episode, revision, now
 	failed.failures++
 	var retry time.Duration
 	if permanentVerifyFailure(err) {
 		failed.gaveUp = true
 	} else {
-		retry = r.VerifyEvery
-		if retry == 0 {
+		retry = retryOverride
+		if retryOverride == 0 {
 			retry = verifyRetryAfter(failed.failures)
 		}
 		failed.retryAt = now.Add(retry)
@@ -285,7 +284,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	fail := func(what string, err error) {
-		failed, retry := r.verifyFailure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err)
+		failed, retry := failure(&r.verifyFailed, key, failed, request.Episode, request.Revision, now, err, r.VerifyEvery)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up an episode: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)
@@ -312,7 +311,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// again after verifyRetry, or at once when its request is written again.
 		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
 		failed.failures = 0
-		failed.retryAt = now.Add(cmp.Or(r.VerifyEvery, verifyRetry))
+		failed.retryAt = now.Add(r.every(verifyRetry))
 		remember(&r.verifyFailed, key, failed)
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head", append(fields, "suite", suite)...)
 		return true
@@ -365,7 +364,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return goOn
 	}
 	if err != nil {
-		failed, retry := r.verifyFailure(&r.readFailed, key, failed, 0, request.Revision, now, err)
+		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, err, r.VerifyEvery)
 		if failed.gaveUp {
 			r.Logger.Error("ci verify gave up a read request: no later read of the head mends its failure",
 				append(fields, "reason", what, "failures", failed.failures, "error", err)...)

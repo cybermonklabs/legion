@@ -576,7 +576,13 @@ func (p *Pool) UseLeaseCallers(c *LeaseCallers) error {
 }
 
 func (p *Pool) openLeases() (*pgxpool.Pool, error) {
-	return p.separate(&p.leases, leasesPool)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	opened, err := p.openSeparateForRoleLocked(&p.leases, poolTable[leasesPool], p.poolSizes[leasesPool])
+	if err == nil {
+		p.leaseCallers.pool.opened.Store(opened)
+	}
+	return opened, err
 }
 
 // LeaseCallers is the lease pool handed out as reservations, one per caller that can be inside a
@@ -662,11 +668,15 @@ func (c *LeaseCallers) Complete(declared []string) error {
 // LeasePool is the shared handle returned by the registry's reservations. It can
 // open the lease pool only once the registry is attached to a Store's Pool.
 type LeasePool struct {
-	owner atomic.Pointer[Pool]
+	owner  atomic.Pointer[Pool]
+	opened atomic.Pointer[pgxpool.Pool]
 }
 
 // Pool opens the underlying lease pool on demand.
 func (p *LeasePool) Pool() (*pgxpool.Pool, error) {
+	if opened := p.opened.Load(); opened != nil {
+		return opened, nil
+	}
 	owner := p.owner.Load()
 	if owner == nil {
 		return nil, errors.New("open the lease pool: the caller registry is not attached to a database pool")
@@ -849,6 +859,10 @@ func (p *Pool) listenerPool() (*pgxpool.Pool, error) {
 func (p *Pool) openSeparate(field **pgxpool.Pool, row PoolRow, size int) (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.openSeparateForRoleLocked(field, row, size)
+}
+
+func (p *Pool) openSeparateForRoleLocked(field **pgxpool.Pool, row PoolRow, size int) (*pgxpool.Pool, error) {
 	if p.closed {
 		return nil, ErrPoolClosed
 	}
@@ -936,6 +950,9 @@ func (p *Pool) Close() {
 	if p.closed {
 		p.mu.Unlock()
 		return
+	}
+	if p.leaseCallers != nil {
+		p.leaseCallers.pool.opened.Store(nil)
 	}
 	p.closed = true
 	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -53,9 +54,7 @@ func RunEmbeddingProjectKeyFill(ctx context.Context, database *store.Store, leas
 // runEmbeddingProjectKeyFillOn is RunEmbeddingProjectKeyFill with its wait between tries on c, so
 // a test moves a fake to the next try.
 func runEmbeddingProjectKeyFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
-	if retry == 0 {
-		retry = embeddingProjectKeyFillRetry
-	}
+	retry = cmp.Or(retry, embeddingProjectKeyFillRetry)
 	runLeasedFill(ctx, c, leases, leasedFill{
 		lease:          embeddingProjectKeyFillLease,
 		fill:           database.FillEmbeddingProjectKeys,

@@ -1078,7 +1078,7 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	held, err := duty.LeaseHeld(ctx, database.Pool, "delivery-resume")
+	held, err := duty.LeaseHeld(ctx, database.Pool, DeliveryResumeLease)
 	if err != nil || !held {
 		t.Fatalf("delivery-resume is held during the send = %t, %v; want true", held, err)
 	}
@@ -1296,7 +1296,7 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 		testwait.Receive(t, "the listener to receive each worker's send before the cutoff", started)
 	}
 	ticks.Advance(MaintenanceSweepInterval)
-	if held, err := duty.LeaseHeld(context.Background(), database.Pool, "delivery-resume"); err != nil || !held {
+	if held, err := duty.LeaseHeld(context.Background(), database.Pool, DeliveryResumeLease); err != nil || !held {
 		t.Fatalf("resume lease while the send is still stalled after the cutoff = %t, %v; want true", held, err)
 	}
 	select {

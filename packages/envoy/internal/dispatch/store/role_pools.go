@@ -18,8 +18,8 @@ const (
 	DeliveryHubListenerApplicationName = "dispatch-delivery-hub"
 	OutboxListenerApplicationName      = "dispatch-outbox-listen"
 	TestHooksListenerApplicationName   = "dispatch-test-hooks"
-	listenerApplicationPrefix          = "dispatch-listener "
-	roomSyncSenderApplicationPrefix    = "dispatch-sender "
+	ListenerApplicationPrefix          = "dispatch-listener "
+	RoomSyncSenderApplicationPrefix    = "dispatch-sender "
 )
 
 // PoolRow describes one connection pool or listener in the production budget.
@@ -75,8 +75,8 @@ var poolTable = [poolKindCount]PoolRow{
 	leasesPool:             {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "dispatch-leases"},
 	outboxPool:             {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "dispatch-outbox"},
 	textTreesPool:          {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "dispatch-text-trees"},
-	hubListener:            {"listener: hub", roles.All, false, "", 1, 0, "listen", listenerApplicationPrefix},
-	roomSyncSenderListener: {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", roomSyncSenderApplicationPrefix},
+	hubListener:            {"listener: hub", roles.All, false, "", 1, 0, "listen", ListenerApplicationPrefix},
+	roomSyncSenderListener: {"listener: room-sync sender", roles.All, false, "", 1, 0, "listen", RoomSyncSenderApplicationPrefix},
 	relayListener:          {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", RelayListenerApplicationName},
 	deliveryHubListener:    {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", DeliveryHubListenerApplicationName},
 	outboxListener:         {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", OutboxListenerApplicationName},
@@ -131,9 +131,6 @@ type PoolSizes struct {
 	Shared, Rooms, RoomAppends, Compaction, EventHorizon, Outbox, TextTrees, Leases *int
 }
 
-// PoolSize returns a pointer to an explicitly configured size, including zero.
-func PoolSize(n int) *int { return new(n) }
-
 func (s *PoolSizes) field(kind poolKind) **int {
 	switch kind {
 	case sharedPool:
@@ -162,7 +159,7 @@ func DefaultPoolSizes(set roles.Set) PoolSizes {
 	var sizes PoolSizes
 	for kind, row := range poolTable {
 		if row.Configurable && set&row.Roles != 0 {
-			*sizes.field(poolKind(kind)) = PoolSize(row.DefaultFor(set))
+			*sizes.field(poolKind(kind)) = new(row.DefaultFor(set))
 		}
 	}
 	return sizes
@@ -223,9 +220,9 @@ func ConnectionsFor(set roles.Set, sizes PoolSizes) int {
 // names do not count against the production budget.
 func listenerKind(name string) (poolKind, bool) {
 	switch {
-	case strings.HasPrefix(name, listenerApplicationPrefix):
+	case strings.HasPrefix(name, ListenerApplicationPrefix):
 		return hubListener, true
-	case strings.HasPrefix(name, roomSyncSenderApplicationPrefix):
+	case strings.HasPrefix(name, RoomSyncSenderApplicationPrefix):
 		return roomSyncSenderListener, true
 	case name == RelayListenerApplicationName:
 		return relayListener, true

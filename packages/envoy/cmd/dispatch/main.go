@@ -1621,27 +1621,29 @@ func main() {
 	// (searchFillTableRows). A process that does not start the job has nothing to wait for.
 	serving := make(chan struct{})
 	var fillStopped <-chan struct{}
-	if runner.allows(jobKeywordFill) && boot.SearchFillOff {
-		bounds := searchFillBounds(boot.SearchFillLockTimeout)
-		if boot.SearchFillReadTimeout > 0 {
-			bounds.client = boot.SearchFillReadTimeout
-		}
-		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
-			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
-	} else if !boot.SearchFillOff {
-		fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
-			if err := textversions.Run(ctx, textversions.Config{
-				Leases:       leases.jobs[jobKeywordFill],
-				Horizon:      background.EventHorizon(),
-				Latency:      answersLatency,
-				Serving:      serving,
-				Events:       textVersionsEventsWake,
-				Released:     textVersionsReleasedWake,
-				StandbyRetry: boot.SearchFillStandbyRetry,
-			}); err != nil {
-				slog.Error("dispatch: start the keyword fill", "error", err)
+	if runner.allows(jobKeywordFill) {
+		if boot.SearchFillOff {
+			bounds := searchFillBounds(boot.SearchFillLockTimeout)
+			if boot.SearchFillReadTimeout > 0 {
+				bounds.client = boot.SearchFillReadTimeout
 			}
-		})
+			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
+				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+		} else {
+			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
+				if err := textversions.Run(ctx, textversions.Config{
+					Leases:       leases.jobs[jobKeywordFill],
+					Horizon:      background.EventHorizon(),
+					Latency:      answersLatency,
+					Serving:      serving,
+					Events:       textVersionsEventsWake,
+					Released:     textVersionsReleasedWake,
+					StandbyRetry: boot.SearchFillStandbyRetry,
+				}); err != nil {
+					slog.Error("dispatch: start the keyword fill", "error", err)
+				}
+			})
+		}
 	}
 	// waitFill waits for the keyword fill to stop; only a cancelled ctx stops it.
 	waitFill := func() { waitForJob(fillStopped) }

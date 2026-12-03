@@ -110,6 +110,21 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 		credential, config.Host, config.Port, config.Database))
 }
 
+func databaseURLWithApplicationName(t *testing.T, rawURL, tag string) string {
+	t.Helper()
+	address, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatalf("parse the test database URL: %v", err)
+	}
+	params := address.Query()
+	params.Set("application_name", tag)
+	address.RawQuery = params.Encode()
+	return address.String()
+}
+
+// roleDutyLeaseNamespace is the shared advisory lock key used by duty leases.
+const roleDutyLeaseNamespace = int32(0x4C4F4F50)
+
 // other is the process of the pair that is not one.
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
 	if one == p.a {

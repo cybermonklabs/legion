@@ -3,12 +3,12 @@
 package main
 
 import (
-	"net/url"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +26,7 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 	})
 	old.Binary, old.WebDist = builds.build.path("envoy-dispatch"), builds.build.path("web")
 	old.Without = []string{"DISPATCH_ROLES"}
-	builds.a = startDispatchProcessWith(t, rolloutResumeURL(t, builds, previousTag), old)
+	builds.a = startDispatchProcessWith(t, databaseURLWithApplicationName(t, builds.databaseURL(t), previousTag), old)
 	builds.a.waitHealthy(t)
 	builds.a.createProject(t, "RESUME", "Resume across builds")
 	issue, _ := builds.a.createIssueIn(t, "RESUME", "A shared delivery backlog", "Both builds resume deliveries for this issue.")
@@ -57,7 +57,7 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 		"ENVOY_URL": currentListener.url, "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "2s", "DISPATCH_ROLES": "worker",
 	})
 	current.Binary = builds.binary
-	builds.b = startDispatchProcessWith(t, rolloutResumeURL(t, builds, currentTag), current)
+	builds.b = startDispatchProcessWith(t, databaseURLWithApplicationName(t, builds.databaseURL(t), currentTag), current)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s:\n%s\n%s:\n%s", builds.previousName(), builds.a.Output.String(), builds.currentName(), builds.b.Output.String())
@@ -68,12 +68,12 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 	if err := builds.database.Pool.QueryRow(ctx, `
 		select coalesce(bool_or(l.objid = hashtext('suggestion-outcomes')::oid
 		           and a.application_name in ($1, $1 || '/dispatch-leases', 'dispatch-leases')), false),
-		       coalesce(bool_or(l.objid = hashtext('delivery-resume')::oid
+		       coalesce(bool_or(l.objid = hashtext($3)::oid
 		           and a.application_name = $2 || '/dispatch-leases'), false)
 		from pg_locks l join pg_stat_activity a using (pid)
 		where a.datname = current_database() and l.locktype = 'advisory' and l.granted
-		  and l.objsubid = 2 and l.classid = x'4C4F4F50'::bit(32)::int::oid
-	`, previousTag, currentTag).Scan(&oldHolder, &currentHolder); err != nil {
+		  and l.objsubid = 2 and l.classid = $4::int::oid
+	`, previousTag, currentTag, api.DeliveryResumeLease, roleDutyLeaseNamespace).Scan(&oldHolder, &currentHolder); err != nil {
 		t.Fatalf("read both resume leases from pg_locks: %v", err)
 	}
 	if !oldHolder || !currentHolder {
@@ -115,16 +115,4 @@ func TestTwoBuildsResumeEachOwedDeliveryOnce(t *testing.T) {
 	if len(handed) > 0 {
 		t.Errorf("listeners handed unexpected deliveries to the session: %v", handed)
 	}
-}
-
-func rolloutResumeURL(t *testing.T, builds *twoBuilds, tag string) string {
-	t.Helper()
-	address, err := url.Parse(builds.databaseURL(t))
-	if err != nil {
-		t.Fatalf("parse the two-build test database URL: %v", err)
-	}
-	params := address.Query()
-	params.Set("application_name", tag)
-	address.RawQuery = params.Encode()
-	return address.String()
 }

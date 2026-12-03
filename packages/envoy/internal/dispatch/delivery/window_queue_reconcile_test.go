@@ -498,7 +498,7 @@ func TestAnUnchangedQueueReadWakesNoEvaluator(t *testing.T) {
 		heard bool
 	}{{"the first read, which queues #7", true}, {"a second read of the same queue", false}} {
 		conn := listenConn(t, t.Context(), r.pool, MergeWindowChannel)
-		if _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
+		if _, _, err := r.readQueue(t.Context(), repo, &windowPassCost{}); err != nil {
 			t.Fatalf("%s: %v", read.name, err)
 		}
 		wait := 2 * time.Second

@@ -308,6 +308,24 @@ func envVars(env []string) corev1.EnvVarArray {
 	return values
 }
 
+func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole) corev1.EnvVarArray {
+	capacity := len(base) + 1
+	if entry.poolSizes != nil {
+		capacity += len(dispatchPoolTable)
+	}
+	env := make(corev1.EnvVarArray, len(base), capacity)
+	copy(env, base)
+	env = append(env, valueEnv("DISPATCH_ROLES", entry.roles.String()))
+	if entry.poolSizes != nil {
+		for _, row := range &dispatchPoolTable {
+			if size := row.override(entry.poolSizes); size != nil {
+				env = append(env, valueEnv(row.setting, strconv.Itoa(*size)))
+			}
+		}
+	}
+	return env
+}
+
 // The pod volumes of the two secrets the app's pod mounts through the CSI driver beside the NATS
 // seed, whose volume is natsSeedFile: the Azure embedder's key and the endpoint answerer's bearer
 // token. Each is the volume of its mountedSecrets entry, which names both the SecretProviderClass
@@ -569,7 +587,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// listener's do and the front door's do not: a creator's Deployment takes the writer hold's
 	// update rule (heldReplacement) while replaceUnderHold is set, and every other Deployment keeps
 	// the strategy its replica count (or the autoscaler's minimum) gives it and is waited for.
-	deployment := func(name string, replicas *int, strategyReplicas, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+	deployment := func(name string, replicas int, autoscaled bool, pdbMinAvailable int, checksums map[string]*corev1.Secret, pod corev1.PodSpecArgs, creator bool, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 		selector := &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"app": pulumi.String(name)}}
 		pod.Affinity, pod.TopologySpreadConstraints = dispatchSpread(selector)
 		annotations := pulumi.StringMap{}
@@ -581,13 +599,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		pod.PriorityClassName = priorityClassName
 		opts = append(opts, priorityClassWait...)
-		meta, strategy := metadata(name), dispatchStrategyFor(strategyReplicas)
+		meta, strategy := metadata(name), dispatchStrategyFor(replicas)
 		if creator && s.replaceUnderHold {
 			strategy = heldReplacement(meta)
 		}
 		var replicaCount pulumi.IntPtrInput
-		if replicas != nil {
-			replicaCount = pulumi.Int(*replicas)
+		if !autoscaled {
+			replicaCount = pulumi.Int(replicas)
 		}
 		workload, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
 			Metadata: meta,
@@ -664,10 +682,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// (dispatchMergeWindowPod), its Service, and a policy that admits the app's pods alone, since
 	// the worker's API has no authentication of its own. It holds no Dispatch secret: each request
 	// carries the fetch token it needs.
-	mergeWindowReplicas := 1
 	if args.MergeWindowImage != "" {
 		mergeWindowName := dispatchMergeWindowName(s)
-		if _, err := deployment(mergeWindowName, &mergeWindowReplicas, mergeWindowReplicas, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
+		if _, err := deployment(mergeWindowName, 1, false, 0, nil, dispatchMergeWindowPod(args.MergeWindowImage), false); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 		if _, err := service(mergeWindowName, dispatchMergeWindowPort); err != nil {
@@ -712,7 +729,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		tailnet, err := deployment(tailnetName, &s.frontDoorReplicas, s.frontDoorReplicas, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
+		tailnet, err := deployment(tailnetName, s.frontDoorReplicas, false, s.disruption.frontDoorPDBMinAvailable, checksums, frontDoorPod, false, frontDoorOpts...)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
@@ -781,7 +798,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	// This pod and the clustered hub's listener pod run the same binary at the same budget, and
 	// what holds the two graces equal is
 	// TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace, which reads both.
-	if _, err := deployment(listenerName, &s.listenerReplicas, s.listenerReplicas, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, corev1.PodSpecArgs{
+	if _, err := deployment(listenerName, s.listenerReplicas, false, s.disruption.listenerPDBMinAvailable, map[string]*corev1.Secret{listenerName: listenerSecret}, corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
 		Containers: corev1.ContainerArray{
 			corev1.ContainerArgs{
@@ -1088,30 +1105,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	waitForAppGrants := pulumi.DependsOn(appGrants)
 	if len(s.roles) == 0 {
 		pod := appPod(s.appResources.appCPU, s.appResources.appMemory, appEnv)
-		if _, err := deployment(s.hostname, &s.replicas, s.replicas, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants); err != nil {
+		if _, err := deployment(s.hostname, s.replicas, false, s.disruption.appPDBMinAvailable, appChecksums, pod, true, waitForAppGrants); err != nil {
 			return dispatchAccountUIDs{}, err
 		}
 	}
 	for _, entry := range s.roles {
-		capacity := len(appEnv) + 1
-		if entry.poolSizes != nil {
-			for _, row := range &dispatchPoolTable {
-				if row.override(entry.poolSizes) != nil {
-					capacity++
-				}
-			}
-		}
-		env := make(corev1.EnvVarArray, len(appEnv), capacity)
-		copy(env, appEnv)
-		env = append(env, valueEnv("DISPATCH_ROLES", entry.roles.String()))
-		if entry.poolSizes != nil {
-			for _, row := range &dispatchPoolTable {
-				if size := row.override(entry.poolSizes); size != nil {
-					env = append(env, valueEnv(row.setting, strconv.Itoa(*size)))
-				}
-			}
-		}
-		workload, err := deployment(entry.name, entry.replicas, entry.strategyReplicas, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, waitForAppGrants)
+		env := dispatchRoleEnv(appEnv, entry)
+		workload, err := deployment(entry.name, entry.strategyReplicas, entry.autoscaler != nil, entry.pdbMinAvailable, appChecksums, appPod(entry.cpu, entry.memory, env), true, waitForAppGrants)
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}

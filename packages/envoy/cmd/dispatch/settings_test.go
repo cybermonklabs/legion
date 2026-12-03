@@ -143,41 +143,27 @@ func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
-var testPoolSizeSettings = []struct {
-	name  string
-	value func(store.PoolSizes) *int
-}{
-	{"DISPATCH_POOL_SIZE_SHARED", func(s store.PoolSizes) *int { return s.Shared }},
-	{"DISPATCH_POOL_SIZE_ROOMS", func(s store.PoolSizes) *int { return s.Rooms }},
-	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s store.PoolSizes) *int { return s.RoomAppends }},
-	{"DISPATCH_POOL_SIZE_COMPACTION", func(s store.PoolSizes) *int { return s.Compaction }},
-	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s store.PoolSizes) *int { return s.EventHorizon }},
-	{"DISPATCH_POOL_SIZE_OUTBOX", func(s store.PoolSizes) *int { return s.Outbox }},
-	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s store.PoolSizes) *int { return s.TextTrees }},
-	{"DISPATCH_POOL_SIZE_LEASES", func(s store.PoolSizes) *int { return s.Leases }},
-}
-
 func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {
 	t.Parallel()
 	unset := resolveWith(t, nil)
-	for _, row := range testPoolSizeSettings {
-		t.Run(row.name, func(t *testing.T) {
-			if got := row.value(unset.PoolSizes); got != nil {
+	for _, row := range poolSizeSettings(&unset.PoolSizes) {
+		t.Run(row.setting, func(t *testing.T) {
+			if got := *row.size; got != nil {
 				t.Errorf("unset = %d, want no override", *got)
 			}
-			boot := resolveWith(t, map[string]string{row.name: "81"})
-			for _, field := range testPoolSizeSettings {
-				got := field.value(boot.PoolSizes)
-				if field.name == row.name {
+			boot := resolveWith(t, map[string]string{row.setting: "81"})
+			for _, field := range poolSizeSettings(&boot.PoolSizes) {
+				got := *field.size
+				if field.setting == row.setting {
 					if got == nil || *got != 81 {
-						t.Errorf("%s=81 did not configure its pool's size", row.name)
+						t.Errorf("%s=81 did not configure its pool's size", row.setting)
 					}
 				} else if got != nil {
-					t.Errorf("%s=81 also set %s to %d", row.name, field.name, *got)
+					t.Errorf("%s=81 also set %s to %d", row.setting, field.setting, *got)
 				}
 			}
 			for _, invalid := range []string{"0", "-1", "1.5", "x"} {
-				refusedWith(t, map[string]string{row.name: invalid}, row.name)
+				refusedWith(t, map[string]string{row.setting: invalid}, row.setting)
 			}
 		})
 	}
@@ -2674,11 +2660,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			// whose two process boots run beside the package's other tests.
 		},
 	}
-	for _, row := range testPoolSizeSettings {
-		cases[row.name] = func(t *testing.T) {
-			boot := resolveWith(t, map[string]string{row.name: "89"})
-			if n := row.value(boot.PoolSizes); n == nil || *n != 89 {
-				t.Errorf("%s did not reach its pool size", row.name)
+	for index, row := range poolSizeSettings(&store.PoolSizes{}) {
+		cases[row.setting] = func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{row.setting: "89"})
+			if n := *poolSizeSettings(&boot.PoolSizes)[index].size; n == nil || *n != 89 {
+				t.Errorf("%s did not reach its pool size", row.setting)
 			}
 		}
 	}

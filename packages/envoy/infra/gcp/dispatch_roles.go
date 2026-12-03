@@ -50,7 +50,6 @@ func (*DispatchPoolSizesArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "D
 type dispatchRole struct {
 	name             string
 	roles            roles.Set
-	replicas         *int
 	autoscaler       *DispatchAutoscalerArgs
 	strategyReplicas int
 	pdbMinAvailable  int
@@ -88,7 +87,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 		if err != nil {
 			return nil, refuse("%v", err)
 		}
-		r := dispatchRole{name: entry.Name, roles: mask, replicas: entry.Replicas, autoscaler: entry.Autoscaler}
+		r := dispatchRole{name: entry.Name, roles: mask, autoscaler: entry.Autoscaler}
 		switch {
 		case r.hasAPI() && !mask.Has(roles.Rooms):
 			return nil, refuse("api requires rooms in the same entry")
@@ -102,6 +101,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			return nil, refuse("set exactly one of replicas or autoscaler")
 		}
 		covered |= mask
+		var limit string
 		if a := entry.Autoscaler; a != nil {
 			switch {
 			case a.MinReplicas < minDispatchReplicas:
@@ -112,18 +112,16 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 				return nil, refuse("autoscaler.targetCpuUtilization %d must be from 1 to 100", a.TargetCpuUtilization)
 			}
 			r.strategyReplicas = a.MinReplicas
+			limit = "autoscaler.minReplicas"
 		} else {
 			if *entry.Replicas < minDispatchReplicas {
 				return nil, refuse("replicas %d must be at least %d", *entry.Replicas, minDispatchReplicas)
 			}
 			r.strategyReplicas = *entry.Replicas
+			limit = "replicas"
 		}
 		if budget := entry.PdbMinAvailable; budget != nil {
 			if *budget < 1 || *budget > r.strategyReplicas {
-				limit := "replicas"
-				if entry.Autoscaler != nil {
-					limit = "autoscaler.minReplicas"
-				}
 				return nil, refuse("pdbMinAvailable %d must be from 1 to %s (%d)", *budget, limit, r.strategyReplicas)
 			}
 			r.pdbMinAvailable = *budget

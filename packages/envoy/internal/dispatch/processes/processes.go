@@ -599,9 +599,7 @@ func (r *Registration) Deregister(ctx context.Context) error {
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
 // and only the ones after it are dropped.
 func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
-	if interval == 0 {
-		interval = PruneInterval
-	}
+	interval = cmp.Or(interval, PruneInterval)
 	duty.RunLeased(ctx, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pruned, err := prune(ctx, pool)
 		if err != nil {

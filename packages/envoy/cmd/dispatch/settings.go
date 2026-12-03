@@ -333,7 +333,7 @@ func readPoolSizes(env settingValues) (store.PoolSizes, error) {
 		if n == 0 {
 			return store.PoolSizes{}, fmt.Errorf("%s requires a positive integer", pool.setting)
 		}
-		*pool.size = store.PoolSize(n)
+		*pool.size = new(n)
 	}
 	return sizes, nil
 }

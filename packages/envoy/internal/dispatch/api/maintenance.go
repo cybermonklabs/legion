@@ -78,6 +78,9 @@ func deleteSweepBatches(ctx context.Context, pool *store.Pool, sql string, args 
 // own lease.
 const maintenanceLease = "suggestion-outcomes"
 
+// DeliveryResumeLease names the lease held while resuming owed deliveries.
+const DeliveryResumeLease = "delivery-resume"
+
 // RunMaintenanceSweep deletes expired Idempotency-Keys and DPoP proofs, ends overdue answer runs
 // and deletes expired ones, and deletes the oldest search records past their 90 days with their
 // opened hits. It starts no statement one interval after a pass begins and stops when ctx ends.
@@ -144,7 +147,7 @@ func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.
 }
 
 func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, resume func(context.Context) error) {
-	duty.RunLeasedOn(ctx, c, nil, leases, "delivery-resume", interval, duty.TickAfterInterval, func(ctx context.Context) {
+	duty.RunLeasedOn(ctx, c, nil, leases, DeliveryResumeLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := withSweepCutoff(ctx, c, interval)
 		defer stop()
 		if err := sweepPassError(pass, resume(pass)); err != nil {

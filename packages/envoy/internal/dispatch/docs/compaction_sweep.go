@@ -6,6 +6,7 @@ package docs
 // wrote and never loaded here.
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -38,9 +39,7 @@ const (
 // a write deleted out of doc_updates and its backups, and it needs nothing but the database.
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
-	if period == 0 {
-		period = compactionSweepPeriod
-	}
+	period = cmp.Or(period, compactionSweepPeriod)
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
