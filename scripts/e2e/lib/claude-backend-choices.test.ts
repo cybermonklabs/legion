@@ -107,12 +107,12 @@ const globals = [
   scriptAssignments(workflow)("proof_human_login"),
 ].join("\n");
 
-// What the docker branch runs: the pgvector image with pg_textsearch that .github/ci-images.yaml
-// builds (pgvector-textsearch), and the NATS image lib/nats-image.sh reads from testnats.HubImage.
-// The Postgres image is read from the script's own docker run, so no registry name is written here
-// (.github/scripts/check-ci-images.sh refuses one outside CI's images), and the docker row holds it
-// to this digest, the one .github/ci-images.yaml records for that image.
-const pgvectorDigest = "sha256:ce25a6dc3f9be7504d13e3e4c5ae1ddd709174de906dcb2845712fb0822f8e9f";
+// What the docker branch runs: the pgvector image with pg_textsearch 1.3.1 preloaded, and the NATS
+// image lib/nats-image.sh reads from testnats.HubImage. The Postgres image is read from the script's
+// own docker run, so no registry name is written here (.github/scripts/check-ci-images.sh refuses
+// one outside CI's images), and the docker row holds it to this digest, the one
+// .github/ci-images.yaml's pgvector-textsearch row names.
+const pgvectorDigest = "sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242";
 function pgvectorImage(): string {
   const image = /-p "127\.0\.0\.1::5432" (\S+)/.exec(fn("start_postgres"))?.[1];
   if (image === undefined) throw new Error("start_postgres runs no Postgres container on 5432");
@@ -716,9 +716,9 @@ stop_rig_services`,
       const nats = r.facts.get("nats_container") ?? "";
       expect(pg).toMatch(/^legion-e2ecc-pg-\d+$/);
       expect(nats).toMatch(/^legion-e2ecc-nats-\d+$/);
-      // The docker branch's pgvector image, by its digest.
+      // The docker branch's Postgres image, CI's copy of the pgvector-textsearch build, by its digest.
       const pgImage = pgvectorImage();
-      expect(pgImage.endsWith(`/ci@${pgvectorDigest}`)).toBe(true);
+      expect(pgImage.endsWith(`/legion/ci@${pgvectorDigest}`)).toBe(true);
       expect(records(r, "docker")).toEqual([
         `run -d --name ${pg} --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql ` +
           `-e POSTGRES_USER=legion -e POSTGRES_PASSWORD=${secret} -e POSTGRES_DB=dispatch ` +

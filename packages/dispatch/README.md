@@ -21,8 +21,10 @@ margin holds Comments and Pinned. Each issue-owned anchored comment thread is on
 replies, inline reply and author-edit controls, mark-aligned cross-hover, and resolved history
 behind `Resolved (N)`. Project-document thread replies are handled by the margin-by-owner
 surface. Below the `xl` breakpoint, navigation is a drawer and the margin is a bottom sheet;
-opening a thread uses a full-height view with a bottom-pinned composer. Controls use 44 px
-minimum touch targets.
+opening a thread uses a full-height view with a bottom-pinned composer. Below the `xl` breakpoint
+(1280 px at a 16 px default font), controls have a default minimum target of 44 px if any pointer
+is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
+by its own classes.
 
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
@@ -347,7 +349,7 @@ read-mark row needs, which a run by hand can do the same way:
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:ce25a6dc3f9be7504d13e3e4c5ae1ddd709174de906dcb2845712fb0822f8e9f \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 

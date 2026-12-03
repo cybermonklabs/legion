@@ -72,6 +72,10 @@ jobs:
     # Run 46662415000: 24 s (job 142699517807), 26 s (job 142699517769); checkout took up to 20 s.
     # 26 s x 1.15 rounds to 30 s, so use the 2-minute floor.
     timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+      checks: write
     # The commit each job checks out: the PR head on a pull request (github.sha would be the
     # ephemeral merge commit there), the triggering commit on every other event, where no
     # pull_request payload exists. Each job that checks out names it itself, as worker-image.yaml's
@@ -130,12 +134,29 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "publish=$publish: $why"
 
+      # Each of prepare, build and publish sends its own result to ci-ok at once on a merge group.
+      # GitHub reports the called workflow's result to its caller. .github/scripts/runner-shutdown.sh
+      # reads the killed job's own check run. The report uses .github from the run's own commit.
+      - if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
   build:
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
     strategy:
-      # One leg's failure leaves the others running. A runner shutdown cancels no sibling, so
-      # runner-shutdown.sh sees only the killed leg's failure and the report job's restatement.
+      # One leg's failure leaves the other legs running. A runner shutdown cancels no sibling.
+      # runner-shutdown.sh reads the killed leg's own check run.
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
@@ -149,6 +170,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
+      checks: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,6 +232,21 @@ jobs:
           # A failed-only rerun can reuse the successful legs' artifacts.
           overwrite: true
 
+      # See prepare for why this job reports its own result from the run's commit.
+      - if: always()
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: ${{ inputs.job }}
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
   publish:
     needs: [prepare, build]
     # Build is skipped when the published row already matches. Still report that row's digest.
@@ -225,6 +263,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read
+      checks: write
     outputs:
       digest: ${{ steps.record.outputs.digest }}
       ref: ${{ steps.record.outputs.ref }}
@@ -308,34 +348,14 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  report:
-    needs: [prepare, build, publish, attest]
-    if: always()
-    runs-on: ubuntu-24.04
-    # Run 46662415000: 7 s (job 142715067214); 7 s x 1.15 is below the 2-minute floor.
-    timeout-minutes: 2
-    permissions:
-      contents: read
-      actions: read
-      checks: write
-    steps:
+      # See prepare for why this job reports its own result from the run's commit.
       - if: always()
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
-      # A job its own timeout-minutes stops reaches needs as cancelled, and it decides the group as
-      # a failure does (.github/scripts/ci-ok-report.sh's header). The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a build leg the platform killed still reads as a runner shutdown: this job's
-      # failure only follows the leg's, and read as its own it would hide the leg's.
-      - name: Pass only when every leg passed
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: |
-          echo "::error::the image jobs ended ${{ join(needs.*.result, ', ') }}, and this job restates its legs' result: each job's own check run says why it did not pass"
-          exit 1
-      - name: Report ci-ok when this is the run's last job
+      - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
         with:
