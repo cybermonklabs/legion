@@ -16,7 +16,8 @@ import (
 func TestWorkingCopyNamesTheDirectoryOfThePhasesWorker(t *testing.T) {
 	t.Parallel()
 	dir := func(key string, _ ghrepo.Repository, role claim.Role) string {
-		if role == claim.RoleReviewer {
+		_, part, ok := claim.BranchTask(claim.IssueBranch(key))
+		if role == claim.RoleReviewer && (!ok || part == "") {
 			return "/reviews/" + key
 		}
 		return "/workspaces/" + key

@@ -82,26 +82,14 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 
 // workingCopyOf is the standing whose working copy line names issue's working copy name
 // (workingCopyName) under the directory dir gives the worker of issue's phase (RoleFor) on the
-// repository issue's record holds — with the issue's workspace layout, never the reviewer's clone,
-// for a task's working copy beside the issue's (workingCopyRole) — and the branch alone where the
-// record holds no repository or one that does not parse (WorkingCopy).
+// repository issue's record holds, and the branch alone where the record holds no repository or
+// one that does not parse (WorkingCopy).
 func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
 		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
 	}
-	return Standing{workingCopy: workingCopyAt(name, repo, workingCopyRole(name, issue.Key, RoleFor(issue.Phase)), dir)}
-}
-
-// workingCopyRole is the role WorkspaceDir is asked for the working copy name of the issue key:
-// role itself for the issue's own working copy, and no reviewer role for a task's working copy
-// beside it, since the reviewer's adoption of a task's branch takes that task's working copy in
-// the issue's clone and nothing is built on the reviewer's own clone.
-func workingCopyRole(name, key string, role claim.Role) claim.Role {
-	if name != key && role == claim.RoleReviewer {
-		return ""
-	}
-	return role
+	return Standing{workingCopy: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
 }
 
 // workingCopyName is the name of the working copy of the issue key on branch, which the working
@@ -179,7 +167,7 @@ const workingCopyEnd = "\n"
 // composed holds none, and so is a task whose line is already the one repo gives.
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role) string {
 	name := keptWorkingCopy(task, key)
-	line := workingCopyAt(name, repo, workingCopyRole(name, key, role), e.cfg.WorkspaceDir)
+	line := workingCopyAt(name, repo, role, e.cfg.WorkspaceDir)
 	start, end, ok := workingCopyLine(task, name, line)
 	if !ok || task[start:end] == line {
 		return task
