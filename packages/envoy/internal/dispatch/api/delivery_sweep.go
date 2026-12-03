@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -22,8 +25,8 @@ import (
 // attempt before its send and settles it after. A process that dies between the two leaves the
 // attempt pending under a claim no process holds; once that claim lapses
 // (model.DeliveryClaimFreeSQL, a minute) the attempt is owed. Nobody has to ask again for it:
-// every pass of the maintenance loop (RunMaintenanceSweep, once a minute across the processes)
-// sends each owed attempt, once, under the idempotency key its write gives it (one key for every
+// each pass of the delivery resume loop (RunDeliveryResume) sends owed attempts, once, under
+// the idempotency key its write gives it (one key for every
 // attempt of a comment mention, model.CommentMentionIdempotencyKey), as a repeat under the write's
 // key does, so the listener drops a frame that did land (DELIVERY_DUPLICATE_WINDOW_MS in
 // packages/contracts).
@@ -51,9 +54,8 @@ import (
 // a transaction of its own that takes the owner's lock first and judges the cause again under it,
 // so a comment that holds its mention again keeps its attempt owed. A document-gone attempt has no
 // owner left to take that lock or that receipt, so its settle fails and the pass logs it. A pass
-// settles every such attempt before it sends anything, and its reads of what to send leave every
-// one of them out, settled or not, so however many accumulate - a deploy can strand a delivery in
-// flight - they never crowd what can be sent out of a pass's batch.
+// considers such attempts before sending. Its reads of what to send leave every one of them
+// out, settled or not, so they never fill the batch of attempts that can be sent.
 //
 // A pending mention attempt a later attempt of its mention has already delivered the comment in
 // the place of is settled too, superseded rather than sent: the lane that stood down from it gave
@@ -64,19 +66,10 @@ import (
 // the sweeps of two processes - the one that claims it sends and the other finds it taken and
 // sends nothing (deliverMessageResuming, claimCommentDeliveryAttempt).
 
-// deliverySweepBatch bounds how many attempts of each kind one pass resumes, so a pass after a
-// crash that stranded many is bounded too; the rest are the next pass's. The attempts nothing can
-// send are read in batches of it too, until none is left.
-//
-// It also bounds how long a pass can take, and so how long the suggestion-outcome sweep's lease
-// is held while it runs: a send may now wait a listener take-over out, listenerTakeoverWindow
-// (12 s) from its first try, and the try that starts just inside that window is bounded by the
-// listener client's own five seconds, so one attempt is about 17 seconds at worst. A pass reads
-// three kinds - the owed message attempts, the keyed sends with no attempt and the owed mention
-// attempts - deliverySweepBatch of each, so 300 attempts, and sends them
-// broadcastDeliveryWorkers (4) at a time: 75 rounds of about 17 seconds, some 21 minutes, is the
-// worst case, and no other process runs a pass of that loop for the whole of it. It needs every
-// one of those 300 attempts to meet a take-over; a pass with nothing owed ends in five reads.
+// deliverySweepBatch limits each of the three reads of owed deliveries and each read of a
+// settlement round. The cutoff, one interval after the pass begins, limits how long the pass
+// starts work. It then waits only for sends already handed to workers, keeping the delivery
+// resume lease for at most one interval plus a send's bound (about 17 seconds).
 const deliverySweepBatch = 100
 
 // sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch
@@ -172,38 +165,43 @@ type owedDelivery struct {
 	target      string
 }
 
-// resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing can
-// send and every attempt a later attempt of its mention superseded, then reads every other owed
-// attempt and sends each, broadcastDeliveryWorkers at a time, returning once every one has
-// settled. The sends run on a context the pass's own cancellation does
-// not reach and are counted in the server's background wait, so a shutdown that cuts the pass short
-// lets the sends it started finish. Only a read of what is owed fails it; a send the listener
-// refuses is recorded on its attempt, and an attempt it could not settle is logged and left to the
-// next pass.
+// resumeOwedDeliveries settles unsendable and superseded attempts, then reads and sends owed
+// deliveries, broadcastDeliveryWorkers at a time, until the cutoff. Sends already handed out
+// keep running on their own bounds, and the pass and the server's detached-work wait both wait
+// for them. A refusal is recorded on the attempt. A settlement interrupted by the cutoff rolls
+// back and leaves the attempt to a later pass.
 func (s *server) resumeOwedDeliveries(ctx context.Context) error {
-	if s.deps.Envoy == nil {
+	if s.deps.Envoy == nil || sweepStopped(ctx) {
 		return nil
 	}
 	s.detached.start()
 	defer s.detached.done()
 	if err := s.settleUndeliverable(ctx); err != nil {
-		return err
+		return sweepPassError(ctx, err)
 	}
 	if err := s.settleSupersededMentions(ctx); err != nil {
-		return err
+		return sweepPassError(ctx, err)
 	}
 	owed, err := s.owedDeliveries(ctx)
 	if err != nil {
-		return err
+		return sweepPassError(ctx, err)
 	}
-	if len(owed) == 0 {
+	if len(owed) == 0 || sweepStopped(ctx) {
 		return nil
 	}
 	slog.Info("dispatch: resume deliveries a process left owed", "attempts", len(owed))
 	sending := context.WithoutCancel(ctx)
-	pending := make(chan owedDelivery)
+	if sweepCutoffFrom(ctx).clock != nil {
+		// WithoutCancel takes off the deadline but keeps the pass's values. A handed-out send
+		// must not pass the cutoff on to its own settlement transaction.
+		sending = context.WithValue(sending, sweepCutoffKey{}, sweepCutoff{})
+	}
+	workers := min(broadcastDeliveryWorkers, len(owed))
+	pending := make(chan owedDelivery, workers)
+	ready := make(chan struct{}, workers)
 	var wait sync.WaitGroup
-	for range min(broadcastDeliveryWorkers, len(owed)) {
+	for range workers {
+		ready <- struct{}{}
 		wait.Go(func() {
 			for delivery := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
@@ -216,10 +214,25 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 					slog.Error("dispatch: resume an owed delivery", "message", delivery.messageID,
 						"comment", delivery.commentID, "target", delivery.target, "attempt", delivery.attempt, "error", err)
 				}
+				ready <- struct{}{}
 			}
 		})
 	}
+feed:
 	for _, delivery := range owed {
+		if sweepStopped(ctx) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			break feed
+		case <-ready:
+		}
+		// A worker may free its slot while the cutoff fires. Check again before handing it
+		// work. The slot reserves space in pending, so the handoff itself never blocks.
+		if sweepStopped(ctx) {
+			break
+		}
 		pending <- delivery
 	}
 	close(pending)
@@ -272,6 +285,9 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery
+	if sweepStopped(ctx) {
+		return nil, nil
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select d.message_id::text, d.attempt, d.delivery, d.requested_by
 		from message_deliveries d
@@ -301,6 +317,9 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	}
 	owed = append(owed, messages...)
 
+	if sweepStopped(ctx) {
+		return nil, nil
+	}
 	rows, err = s.deps.Store.Pool.Query(ctx, owedKeyedSendsQuery,
 		s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
 	if err != nil {
@@ -316,6 +335,9 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	}
 	owed = append(owed, unattempted...)
 
+	if sweepStopped(ctx) {
+		return nil, nil
+	}
 	rows, err = s.deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, d.delivery
 		from comment_deliveries d
@@ -352,15 +374,21 @@ type undeliverableAttempt struct {
 // attempt it cannot settle is logged and left out of what the pass sends all the same.
 func (s *server) settleUndeliverable(ctx context.Context) error {
 	total := 0
-	for {
+	for !sweepStopped(ctx) {
 		undeliverable, full, err := s.undeliverableDeliveries(ctx)
 		if err != nil {
 			return err
 		}
 		settled := 0
 		for _, attempt := range undeliverable {
+			if sweepStopped(ctx) {
+				break
+			}
 			done, err := s.settleUndeliverableMention(ctx, attempt)
 			if err != nil {
+				if settlementBoundHit(ctx, err) {
+					return errSweepCutoff
+				}
 				slog.Error("dispatch: settle an owed delivery nothing can send", "comment", attempt.commentID,
 					"target", attempt.target, "attempt", attempt.attempt, "error", err)
 				continue
@@ -371,12 +399,13 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 		}
 		total += settled
 		if !full || settled == 0 {
-			if total > 0 {
-				slog.Info("dispatch: settled owed deliveries nothing can send", "attempts", total)
-			}
-			return nil
+			break
 		}
 	}
+	if total > 0 {
+		slog.Info("dispatch: settled owed deliveries nothing can send", "attempts", total)
+	}
+	return nil
 }
 
 // settleSupersededMentions settles superseded every pending mention attempt a later attempt of
@@ -391,7 +420,7 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 // left to the next pass.
 func (s *server) settleSupersededMentions(ctx context.Context) error {
 	total := 0
-	for {
+	for !sweepStopped(ctx) {
 		rows, err := s.deps.Store.Pool.Query(ctx, `
 			select `+commentDeliveryColumns+`
 			from comment_deliveries d
@@ -410,8 +439,14 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 		}
 		settled := 0
 		for _, attempt := range overtaken {
+			if sweepStopped(ctx) {
+				break
+			}
 			done, err := s.settleSupersededMention(ctx, attempt)
 			if err != nil {
+				if settlementBoundHit(ctx, err) {
+					return errSweepCutoff
+				}
 				slog.Error("dispatch: settle a comment mention attempt a later attempt superseded",
 					"comment", attempt.CommentID, "target", attempt.Target, "attempt", attempt.Attempt, "error", err)
 				continue
@@ -422,12 +457,13 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 		}
 		total += settled
 		if len(overtaken) < s.sweepBatchSize() || settled == 0 {
-			if total > 0 {
-				slog.Info("dispatch: settled comment mention attempts a later attempt superseded", "attempts", total)
-			}
-			return nil
+			break
 		}
 	}
+	if total > 0 {
+		slog.Info("dispatch: settled comment mention attempts a later attempt superseded", "attempts", total)
+	}
+	return nil
 }
 
 // settleSupersededMention settles one attempt superseded, through the settle every supersede goes
@@ -435,6 +471,9 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 // since, or that settled meanwhile, is left as it stands. The comment's author is the actor, as
 // it is for every other attempt this sweep settles (settleUndeliverableMention).
 func (s *server) settleSupersededMention(ctx context.Context, attempt model.CommentDelivery) (bool, error) {
+	if sweepStopped(ctx) {
+		return false, errSweepCutoff
+	}
 	comment, err := s.loadComment(ctx, s.deps.Store.Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
@@ -450,6 +489,9 @@ func (s *server) settleSupersededMention(ctx context.Context, attempt model.Comm
 // undeliverableDeliveries reads, oldest first, up to a batch (sweepBatchSize) of the owed comment
 // mention attempts nothing can send, and whether that read filled its batch.
 func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAttempt, bool, error) {
+	if sweepStopped(ctx) {
+		return nil, false, nil
+	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
 		from comment_deliveries d
@@ -484,11 +526,14 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 // whether it did: one someone claimed or settled meanwhile, or whose cause no longer holds under
 // that lock - a comment that holds its mention again - is left as it is.
 func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable undeliverableAttempt) (bool, error) {
+	if sweepStopped(ctx) {
+		return false, errSweepCutoff
+	}
 	comment, err := s.loadComment(ctx, s.deps.Store.Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}
-	tx, err := s.begin(ctx)
+	tx, err := s.beginDeliverySettlement(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -519,3 +564,165 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	s.publish(ctx, receipt)
 	return true, nil
 }
+
+// beginDeliverySettlement leaves live senders' transactions alone. A resume settlement may
+// reach several statements inside an owner lock or receipt append, so its transaction checks
+// and sets the remaining budget at those statements, not just at the caller's first lock.
+func (s *server) beginDeliverySettlement(ctx context.Context) (pgx.Tx, error) {
+	cutoff := sweepCutoffFrom(ctx)
+	if cutoff.clock == nil {
+		return s.begin(ctx)
+	}
+	if sweepStopped(ctx) {
+		return nil, errSweepCutoff
+	}
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &settlementTx{Tx: tx, cutoff: cutoff}, nil
+}
+
+func settlementBoundHit(ctx context.Context, err error) bool {
+	if sweepCutoffFrom(ctx).clock == nil {
+		return false
+	}
+	if sweepPassError(ctx, err) == nil {
+		return true
+	}
+	var pgErr *pgconn.PgError
+	// lock_not_available or query_canceled, from the limits set for this statement.
+	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014")
+}
+
+type settlementTx struct {
+	pgx.Tx
+	cutoff sweepCutoff
+}
+
+func (t *settlementTx) before(ctx context.Context) error {
+	left := t.cutoff.at.Sub(t.cutoff.clock.Now())
+	if left <= 0 || ctx.Err() != nil {
+		return errSweepCutoff
+	}
+	ms := strconv.FormatInt(max(1, left.Milliseconds()), 10)
+	// set_config(..., true) is SET LOCAL: these settings disappear at commit or rollback.
+	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
+		return err
+	}
+	if sweepStopped(ctx) {
+		return errSweepCutoff
+	}
+	return nil
+}
+
+func (t *settlementTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := t.before(ctx); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t *settlementTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := t.before(ctx); err != nil {
+		return nil, err
+	}
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t *settlementTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := t.before(ctx); err != nil {
+		return refusedRow{err: err}
+	}
+	return t.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (t *settlementTx) Commit(ctx context.Context) error {
+	if err := t.before(ctx); err != nil {
+		return err
+	}
+	return t.Tx.Commit(ctx)
+}
+
+func (t *settlementTx) Rollback(context.Context) error {
+	// Use a separate bound so neither the expired pass nor a half-open link strands cleanup.
+	ctx, cancel := duty.LeaseCall()
+	defer cancel()
+	return t.Tx.Rollback(ctx)
+}
+
+func (t *settlementTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return &settlementBatch{tx: t, ctx: ctx, pending: batch.QueuedQueries}
+}
+
+// settlementBatch sends each queued statement separately so an earlier statement's time is
+// never given to a later one. The underlying single-statement batches still run pgx's callbacks
+// and close their results the usual way. This batch runs inside a transaction; it opens none.
+type settlementBatch struct {
+	tx      *settlementTx
+	ctx     context.Context
+	pending []*pgx.QueuedQuery
+	current pgx.BatchResults
+	err     error
+}
+
+func (b *settlementBatch) finishCurrent() {
+	if b.current != nil {
+		b.err = b.current.Close()
+		b.current = nil
+	}
+}
+
+func (b *settlementBatch) next() (pgx.BatchResults, error) {
+	b.finishCurrent()
+	if b.err != nil {
+		return nil, b.err
+	}
+	if len(b.pending) == 0 {
+		return nil, pgx.ErrNoRows
+	}
+	if err := b.tx.before(b.ctx); err != nil {
+		b.err = err
+		return nil, err
+	}
+	b.current = b.tx.Tx.SendBatch(b.ctx, &pgx.Batch{QueuedQueries: b.pending[:1:1]})
+	b.pending = b.pending[1:]
+	return b.current, nil
+}
+
+func (b *settlementBatch) Exec() (pgconn.CommandTag, error) {
+	part, err := b.next()
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return part.Exec()
+}
+
+func (b *settlementBatch) Query() (pgx.Rows, error) {
+	part, err := b.next()
+	if err != nil {
+		return nil, err
+	}
+	return part.Query()
+}
+
+func (b *settlementBatch) QueryRow() pgx.Row {
+	part, err := b.next()
+	if err != nil {
+		return refusedRow{err: err}
+	}
+	return part.QueryRow()
+}
+
+func (b *settlementBatch) Close() error {
+	b.finishCurrent()
+	for b.err == nil && len(b.pending) != 0 {
+		if _, err := b.next(); err != nil {
+			return err
+		}
+		b.finishCurrent()
+	}
+	return b.err
+}
+
+func (*settlementBatch) Tx() pgx.Tx { return nil }

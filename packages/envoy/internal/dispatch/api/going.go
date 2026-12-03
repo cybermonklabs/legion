@@ -150,12 +150,9 @@ func (s *server) appendGoingEvent(ctx context.Context, requestID string, event g
 // statement, doing nothing where another writer took that sequence in between and returning no
 // row where it stored none.
 //
-// The having is what keeps a frame of a run the record no longer holds from being an error:
-// the TTL delete of another pod's sweep may remove a run between any reader of it and this
-// write, and the foreign key would then fail the statement - and, in the sweep's own batch,
-// every write queued after it, since that batch is one implicit transaction. A run that is
-// gone stores nothing instead, which is pgx.ErrNoRows to the caller: what an ended run already
-// answers, and what a writer with nothing left to write is owed.
+// The having skips a run another statement deleted before this insert, rather than failing the
+// foreign key check. A writer ending one run sees pgx.ErrNoRows, as it would if the run had already
+// ended.
 const goingNextEvent = `
 	insert into going_events (request_id, sequence, name, data)
 	select $1::uuid, coalesce(max(sequence), 0) + 1, $2::text, $3::jsonb
@@ -399,23 +396,14 @@ func scanGoingEvent(row pgx.Row) (goingEvent, error) {
 	return event, nil
 }
 
-// sweepGoingRequests ends every run that is past its ends_at with no terminal frame stored, with
-// the deadline's error (contracts.GoingErrorAnswerDidNotArrive), and then deletes every run
-// older than contracts.GoingRequestTTL, its frames going with it (on delete cascade). Ending
-// those runs is what nothing else does: the pod that was answering one may have died, and
-// nobody may be reading it.
+// sweepGoingRequests ends runs that are past their ends_at with no terminal frame stored, then
+// deletes runs older than contracts.GoingRequestTTL, their frames going with them (on delete
+// cascade). Each read and delete is limited to maintenanceSweepBatch runs. The pass stops
+// starting statements at its cutoff. A run nobody reads may have no other way to end.
 //
-// Each overdue run is ended by goingEndEvent, the statement every other terminal write uses, so
-// the sweep holds no second copy of how a frame takes its next sequence: the ids are read
-// first, then one queued write each, which is one round trip for the pass. A run a reader or
-// the answer itself ended between the read and the write keeps that frame, since the write does
-// nothing on a conflict; a run whose next sequence went to a frame of its own meanwhile stores
-// nothing here and is ended by the next pass, where endGoingRun, which has a reader waiting on
-// it, tries the sequence after it at once. A run deleted between the read and the write - this
-// pass's own delete below runs in another pod too - stores nothing either (goingNextEvent), so
-// one missing run neither fails the pass nor costs the runs queued behind it their ending. The
-// delete is why a reader that reconnects within the hour still finds its answer, and nothing
-// older is kept.
+// The sweep uses goingEndEvent, the same next-sequence insert as the other terminal writers. A
+// run that disappeared stores nothing. A run another writer ended keeps its frame, and a run
+// whose next sequence went to a nonterminal frame can be picked up by a later sweep read.
 //
 // cut is the moment the pass judges against: a run is overdue at an ends_at at or before it, and
 // past its TTL at a created_at more than contracts.GoingRequestTTL before it. Production passes
@@ -428,30 +416,42 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 	if err != nil {
 		return err
 	}
-	rows, err := pool.Query(ctx, `
-		select r.id::text
-		from going_requests r
-		where r.ends_at <= coalesce($2::timestamptz, now())
-		  and not exists (select 1 from going_events e where e.request_id = r.id and e.name = any($1::text[]))
-	`, goingTerminalNames, cut)
-	if err != nil {
-		return err
-	}
-	overdue, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return err
-	}
-	if len(overdue) > 0 {
-		batch := &pgx.Batch{}
-		for _, id := range overdue {
-			batch.Queue(goingEndEvent, id, deadline.Name, data)
-		}
-		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+	for !sweepStopped(ctx) {
+		rows, err := pool.Query(ctx, `
+			select r.id::text
+			from going_requests r
+			where r.ends_at <= coalesce($2::timestamptz, now())
+			  and not exists (select 1 from going_events e where e.request_id = r.id and e.name = any($1::text[]))
+			order by r.ends_at, r.id
+			limit $3
+		`, goingTerminalNames, cut, maintenanceSweepBatch)
+		if err != nil {
 			return err
 		}
+		overdue, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		var ended int64
+		for _, id := range overdue {
+			if sweepStopped(ctx) {
+				return nil
+			}
+			tag, err := pool.Exec(ctx, goingEndEvent, id, deadline.Name, data)
+			if err != nil {
+				return err
+			}
+			ended += tag.RowsAffected()
+		}
+		if len(overdue) < maintenanceSweepBatch || ended == 0 {
+			break
+		}
 	}
-	_, err = pool.Exec(ctx, `
-		delete from going_requests where created_at < coalesce($2::timestamptz, now()) - make_interval(secs => $1)
-	`, contracts.GoingRequestTTL.Seconds(), cut)
-	return err
+	return deleteSweepBatches(ctx, pool, `
+		delete from going_requests where id in (
+			select id from going_requests
+			where created_at < coalesce($2::timestamptz, now()) - make_interval(secs => $1)
+			limit $3
+		)
+	`, contracts.GoingRequestTTL.Seconds(), cut, maintenanceSweepBatch)
 }

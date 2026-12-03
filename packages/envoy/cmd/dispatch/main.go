@@ -1678,7 +1678,7 @@ func main() {
 		api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
 	runner.startJob(jobDeliveryResume, func() {
-		api.RunDeliveryResume(ctx, database.Pool, maintenanceInterval, leases.jobs[jobDeliveryResume], background.ResumeDeliveries)
+		api.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.ResumeDeliveries)
 	})
 	// /healthz names each GitHub read this process runs, from the copy of the record kept above. A
 	// loop this process did not start, for want of NATS or of the App's private key, is a read it

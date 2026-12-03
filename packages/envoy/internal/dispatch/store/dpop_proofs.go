@@ -48,14 +48,24 @@ func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	return false, nil
 }
 
-// Sweep deletes every record whose proof can no longer be presented, on the expiry index, and
-// answers how many it deleted. A record lives for the proof's acceptance window and a minute, so
-// what one pass finds is the proofs of the last few minutes rather than a day's worth; the
-// maintenance pass runs it beside the idempotency-key sweep (api.RunMaintenanceSweep).
-func (d *DPoPProofs) Sweep(ctx context.Context) (int64, error) {
-	tag, err := d.pool.Exec(ctx, `delete from dpop_proofs where expires_at <= now()`)
-	if err != nil {
-		return 0, fmt.Errorf("sweep DPoP proofs: %w", err)
+// Sweep deletes expired proof records in batches of at most 1,000, each committed on its own.
+// It returns the number deleted, stopping on a short batch or when stop reports that the
+// maintenance pass can start no more work.
+func (d *DPoPProofs) Sweep(ctx context.Context, stop func() bool) (int64, error) {
+	const batch = 1000
+	var deleted int64
+	for !stop() {
+		tag, err := d.pool.Exec(ctx, `delete from dpop_proofs where ctid in (
+			select ctid from dpop_proofs where expires_at <= now() limit $1
+		)`, batch)
+		if err != nil {
+			return deleted, fmt.Errorf("sweep DPoP proofs: %w", err)
+		}
+		rows := tag.RowsAffected()
+		deleted += rows
+		if rows < batch {
+			break
+		}
 	}
-	return tag.RowsAffected(), nil
+	return deleted, nil
 }

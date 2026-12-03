@@ -2,56 +2,181 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keySweep is the statement a pass of the key sweep is recognised by (sweepRequestKeys).
-const keySweep = "delete from request_keys"
+// sweepQueryTrace lets a test move the loop's clock between statements, without moving the
+// database clock that measures the age of its fixtures. Only a matched statement is observed.
+type sweepQueryTrace struct {
+	match func(context.Context, string) bool
+	start func(string)
+	end   func(string, pgx.TraceQueryEndData)
+}
 
-// Two envoy-dispatch processes run the maintenance sweep on one database, each on a pool of its
-// own (storetest.SecondProcess, as a second process has). The keys past their window need one
-// pass per period across the two, not one per process: each pass records its period under the
-// lease (duty.RunLeasedOn), so the other process's tick
-// inside a period already served makes no statement of its own. Both runners tick at the
-// server's own period on one fake clock, which the test moves a period at a time once both have
-// armed their tick, and the passes are counted once both have armed the next one: each runner
-// arms its next tick only once its tick before it has returned, its pass or its refusal included.
-func TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	second := storetest.SecondProcess(t, database)
-	recorders := make([]*storetest.StatementRecorder, 0, 2)
-	swept := func() int {
-		return countStatements(recorders[0].Statements(), keySweep) +
-			countStatements(recorders[1].Statements(), keySweep)
+func (tr *sweepQueryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	sql := strings.TrimSpace(data.SQL)
+	if !tr.match(ctx, sql) {
+		return ctx
 	}
-	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-	fake := clocktest.New(start)
-	for _, process := range []*store.Store{database, second} {
-		recorder := &storetest.StatementRecorder{}
-		pool := storetest.Traced(t, process.Pool, recorder, nil)
-		leases := sweepLeases(t, &store.Store{Pool: pool})
-		recorders = append(recorders, recorder)
-		runSweep(t, func(ctx context.Context) {
-			runMaintenanceSweepOn(ctx, fake, pool, MaintenanceSweepInterval, leases)
+	if tr.start != nil {
+		tr.start(sql)
+	}
+	if tr.end != nil {
+		return context.WithValue(ctx, tr, sql)
+	}
+	return ctx
+}
+
+func (tr *sweepQueryTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if sql, ok := ctx.Value(tr).(string); ok {
+		tr.end(sql, data)
+	}
+}
+
+// stopAfterSweep lets one leased pass finish even if it overran its tick, then cancels the loop
+// instead of letting the next tick change the rows the first pass left.
+type stopAfterSweep struct {
+	duty.Leases
+	stop context.CancelFunc
+	used bool
+}
+
+func (l *stopAfterSweep) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	if l.used {
+		l.stop()
+		return nil, context.Canceled
+	}
+	l.used = true
+	return l.Leases.Acquire(ctx)
+}
+
+func oneTickOfMaintenance(t *testing.T, ticks *clocktest.Fake, pool *store.Pool, leases duty.Leases) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan struct{})
+	first := ticks.Now().Add(MaintenanceSweepInterval)
+	go func() {
+		defer close(done)
+		runMaintenanceSweepOn(ctx, ticks, pool, MaintenanceSweepInterval, &stopAfterSweep{Leases: leases, stop: stop})
+	}()
+	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	ticks.Set(first)
+	testwait.Until(t, "the first maintenance pass to record its period", func() (bool, bool) {
+		var recorded bool
+		if err := pool.QueryRow(context.Background(), `select exists (select 1 from duty_passes where lease = $1)`, maintenanceLease).Scan(&recorded); err != nil {
+			t.Fatal(err)
+		}
+		return recorded, recorded
+	})
+	stop()
+	testwait.Receive(t, "the maintenance loop to stop after its first pass", done)
+}
+
+const seedExpiredSweepKeys = `
+	insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
+	select 'alice', 'sweep-' || n, 'digest', 'POST', '/api/v1/issues', now() - interval '2 days'
+	from generate_series(1, $1) n`
+
+func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
+	t.Parallel()
+	for _, after := range []string{"delete from request_keys", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
+		t.Run(after, func(t *testing.T) {
+			t.Parallel()
+			_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+			rig := sweepRig{t: t, database: database}
+			rig.exec(seedExpiredSweepKeys, 1)
+			rig.exec(`insert into dpop_proofs values ('gone', 'https://dispatch.test/', now() - interval '1 hour')`)
+			rig.exec(`insert into going_requests (author, project, words, ends_at)
+				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - interval '1 second')`)
+			record := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})[0]
+			ageSearchRecord(t, database, record, "91 days")
+			ticks := clocktest.New(time.Now())
+			var crossed atomic.Bool
+			var late []string
+			trace := &sweepQueryTrace{
+				match: func(_ context.Context, sql string) bool {
+					return strings.HasPrefix(sql, "delete from ") || strings.Contains(sql, "from going_requests r") ||
+						strings.HasPrefix(sql, "insert into going_events")
+				},
+				start: func(sql string) {
+					if crossed.Load() {
+						late = append(late, sql)
+					}
+				},
+				end: func(sql string, data pgx.TraceQueryEndData) {
+					if strings.Contains(sql, after) && data.Err == nil && crossed.CompareAndSwap(false, true) {
+						ticks.Advance(MaintenanceSweepInterval)
+					}
+				},
+			}
+			oneTickOfMaintenance(t, ticks, storetest.Traced(t, database.Pool, trace, nil), sweepLeases(t, database))
+			if !crossed.Load() || len(late) != 0 {
+				t.Errorf("cutoff crossed=%t; statements started after it: %v", crossed.Load(), late)
+			}
+			if left := searchRecordsLeft(t, database); len(left) != 1 || left[0] != record {
+				t.Errorf("search records after the cutoff: %v, want [%s]", left, record)
+			}
 		})
 	}
+}
 
-	const periods = 6
-	for period := 1; period <= periods; period++ {
-		due := start.Add(time.Duration(period) * MaintenanceSweepInterval)
-		fake.AwaitArmedCountAt(t, "both runners' ticks of period "+fmt.Sprint(period), due, 2)
-		fake.Set(due)
-		fake.AwaitArmedCountAt(t, "both runners' ticks after period "+fmt.Sprint(period), due.Add(MaintenanceSweepInterval), 2)
-		if got := swept(); got != period {
-			t.Fatalf("%d passes across the two runners after %d periods of %v: one pass per period, want %d (more is both processes sweeping one period, fewer a period nobody swept)",
-				got, period, MaintenanceSweepInterval, period)
-		}
+func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ table, seed string }{
+		{"request_keys", seedExpiredSweepKeys},
+		{"dpop_proofs", `insert into dpop_proofs
+			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
+		{"going_requests", `with made as (
+				insert into going_requests (author, project, words, created_at, ends_at)
+				select '{"kind":"user","id":"alice"}', 'OPEN', 'answer this',
+				       now() - interval '2 days', now() - interval '2 days'
+				from generate_series(1, $1) returning id
+			) insert into going_events (request_id, sequence, name, data) select id, 1, 'end', '{}' from made`},
+	} {
+		t.Run(test.table, func(t *testing.T) {
+			t.Parallel()
+			_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
+			rig := sweepRig{t: t, database: database}
+			rig.exec(test.seed, 2500)
+			ticks := clocktest.New(time.Now())
+			var batches []int64
+			trace := &sweepQueryTrace{
+				match: func(_ context.Context, sql string) bool { return strings.HasPrefix(sql, "delete from "+test.table+" ") },
+				end: func(_ string, data pgx.TraceQueryEndData) {
+					batches = append(batches, data.CommandTag.RowsAffected())
+					if len(batches) == 1 {
+						ticks.Advance(MaintenanceSweepInterval)
+					}
+				},
+			}
+			pool := storetest.Traced(t, database.Pool, trace, nil)
+			oneTickOfMaintenance(t, ticks, pool, sweepLeases(t, database))
+			if len(batches) != 1 || batches[0] != 1000 {
+				t.Errorf("rows deleted per statement in the stopped pass: %v, want [1000]", batches)
+			}
+			if left := rig.count("select count(*) from " + test.table); left != 1500 {
+				t.Errorf("rows left in the database after the cutoff: %d, want 1500", left)
+			}
+			maintenancePass(context.Background(), pool)
+			if len(batches) != 3 || batches[1] != 1000 || batches[2] != 500 {
+				t.Errorf("rows deleted per statement across both passes: %v, want [1000 1000 500]", batches)
+			}
+			if left := rig.count("select count(*) from " + test.table); left != 0 {
+				t.Errorf("rows left after the next pass: %d, want 0", left)
+			}
+		})
 	}
 }

@@ -24,6 +24,9 @@ const searchRecordSweepLimit = 1000
 // The delete of a record waits for an opened hit being stored for it, whose transaction holds the
 // record's key (storeSearchOpenedHit's for key share), and then deletes that hit with its record.
 func sweepSearchRecords(ctx context.Context, pool *store.Pool) error {
+	if sweepStopped(ctx) {
+		return nil
+	}
 	_, err := pool.Exec(ctx, `
 		delete from search_records where id in (
 			select id from search_records
