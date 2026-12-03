@@ -318,6 +318,41 @@ func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.
 	}
 }
 
+// titleSnippet keeps every mark of a title where the tag ts_headline left out is followed by
+// another tag. Under HighlightAll ts_headline writes "Astrolabe drifts " + a tag over 2,047 bytes
+// + " <b>x</b> after reseat" with the long tag left out and the short one kept as written, so the
+// headline reads "drifts" then two spaces then "<b>" (measured on the pod's PostgreSQL 18, and
+// read on a server built from 7419c5a8 as a 409 POSSIBLE_DUPLICATE candidate). The walk from the
+// start takes the short tag's "<img " or "<" as the long tag's first bytes, so the text between
+// the two walks no longer starts at the long tag's `<`, leftOutToken refuses it, and the
+// snippet is the title with no mark at all. At c380da2c the same titles kept their marks.
+func TestATitlesSnippetKeepsItsMarksWhereALeftOutTagStandsBeforeAnotherTag(t *testing.T) {
+	t.Parallel()
+	long := `<img alt="` + strings.Repeat("語", 690) + `">`
+	m := func(text string) string { return markStart + text + markEnd }
+	head := m("Astrolabe") + " " + m("drifts") + "  "
+	want := "<mark>Astrolabe</mark> <mark>drifts</mark> " + html.EscapeString(long) + " "
+	for _, row := range []struct{ name, after, headline, want string }{
+		{"a bold pair after it", " <b>x</b> after reseat", head + "<b>" + m("x") + "</b> after " + m("reseat"),
+			want + "&lt;b&gt;<mark>x</mark>&lt;/b&gt; after <mark>reseat</mark>"},
+		{"a tag of the same name after it", " <img src=x> reseat", head + "<img src=x> " + m("reseat"),
+			want + "&lt;img src=x&gt; <mark>reseat</mark>"},
+		{"an HTML comment after it", " <!-- c --> after reseat", head + "<!-- c --> after " + m("reseat"),
+			want + "&lt;!-- c --&gt; after <mark>reseat</mark>"},
+		{"no tag after it", " after reseat", head + "after " + m("reseat"), want + "after <mark>reseat</mark>"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			title := "Astrolabe drifts " + long + row.after
+			if got := titleSnippet(title, row.headline, markStart, markEnd, true); got != row.want {
+				short := func(text string) string {
+					return strings.Replace(text, html.EscapeString(long), "<long tag>", 1)
+				}
+				t.Errorf("titleSnippet(%q) = %q, want %q", strings.Replace(title, long, "<long tag>", 1), short(got), short(row.want))
+			}
+		})
+	}
+}
+
 func TestCreateIssueDuplicateCreatesACopyOfADoneIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, nearCopyVerdictOptions(t))
