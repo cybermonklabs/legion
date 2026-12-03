@@ -13,7 +13,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -153,15 +152,11 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	t.Cleanup(client.Close)
 	direct := Connect(t, uri)
 	t.Cleanup(direct.Close)
-	// nats.go refuses a flush whose context shows no deadline, as testwait.Context's has none
-	// under -timeout 0.
-	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
-	defer cancel()
 	seen := make(chan *natsgo.Msg, 4)
 	if _, err := direct.ChanSubscribe("proxy.withheld.>", seen); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if err := direct.FlushWithContext(ctx); err != nil {
+	if err := direct.FlushWithContext(Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -181,7 +176,7 @@ func TestAWithheldRequestReachesTheServerOnlyOnceReleasedWhileALaterPublishCross
 	}
 	// The server answers the flush once it has read everything the connection sent before it, so
 	// the later publish has reached the subscriber by then, and the held request has not.
-	if err := client.FlushWithContext(ctx); err != nil {
+	if err := client.FlushWithContext(Context(t)); err != nil {
 		t.Fatalf("flush after the held request: %v", err)
 	}
 	if msg := testwait.Receive(t, "the publish sent after the held request", seen); msg.Subject != "proxy.withheld.later" {
