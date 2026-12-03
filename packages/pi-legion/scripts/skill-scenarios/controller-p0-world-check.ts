@@ -9,11 +9,21 @@ import {
   statSync,
 } from "node:fs";
 import path from "node:path";
+import { parseEnv } from "node:util";
 
 class WorldCheckError extends Error {}
 
 function fail(reason: string): never {
   throw new WorldCheckError(reason);
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function isBrokerName(name: string): boolean {
+  return (
+    name === "DISPATCH_TOKEN_BROKER" ||
+    (name.startsWith("AGENT_SECRETS_") && /_(?:URL|SOCK|HOST)$/.test(name))
+  );
 }
 
 function readPaneEnv(file: string): Map<string, string> {
@@ -29,7 +39,7 @@ function readPaneEnv(file: string): Map<string, string> {
     const at = line.indexOf("=");
     if (at < 1) continue;
     const name = line.slice(0, at);
-    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) env.set(name, line.slice(at + 1));
+    if (ENV_NAME.test(name)) env.set(name, line.slice(at + 1));
   }
   return env;
 }
@@ -50,6 +60,95 @@ function readRegularFile(file: string, role: string): string | undefined {
   } catch (error) {
     if (error instanceof WorldCheckError) throw error;
     fail(`cannot read ${role}`);
+  }
+}
+
+function checkDotenv(file: string, role: string) {
+  const text = readRegularFile(file, role);
+  if (text === undefined) return;
+  let parsed: NodeJS.Dict<string>;
+  try {
+    parsed = parseEnv(text);
+  } catch {
+    fail(`cannot parse ${role}`);
+  }
+  for (const name in parsed) {
+    const value = parsed[name];
+    if (value !== undefined && ENV_NAME.test(name) && !value.includes("\0") && isBrokerName(name)) {
+      fail(`${role} sets ${name}`);
+    }
+  }
+}
+
+// Match the initial dotenv lookup, which falls back to the default for an invalid profile.
+// https://github.com/cybermonklabs/oh-my-pi/blob/8ce688dfdbe9d017ac8f43e415ee32bf6a9a8acb/packages/utils/src/dirs.ts#L61-L132
+function dotenvProfile(value: string | undefined): string | undefined {
+  const name = value?.trim();
+  if (
+    !name ||
+    name === "default" ||
+    name.endsWith(".") ||
+    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) ||
+    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(name)
+  ) {
+    return;
+  }
+  return name;
+}
+
+function dotenvConfigRoot(env: ReadonlyMap<string, string>, home: string): string {
+  let override = env.get("OMP_CONFIG_ROOT")?.trim();
+  if (override === "~") override = home;
+  else if (override?.startsWith("~/") || override?.startsWith("~\\")) {
+    override = home + override.slice(1);
+  }
+  return override && path.isAbsolute(override)
+    ? path.normalize(override)
+    : path.join(home, env.get("PI_CONFIG_DIR") || ".omp");
+}
+
+// Oh My Pi reads dotenv from these three raw, non-XDG directories before merging its files.
+// Its parseEnv wrapper's OMP_-to-PI_ aliases cannot produce any broker name we check.
+// https://github.com/cybermonklabs/oh-my-pi/blob/8ce688dfdbe9d017ac8f43e415ee32bf6a9a8acb/packages/utils/src/env.ts#L327-L357
+// On Linux, filterChildShellEnvInternal uses the original exec environment from
+// /proc/self/environ to strip project dotenv bindings from the Bash child, so skip those files.
+// https://github.com/cybermonklabs/oh-my-pi/blob/8ce688dfdbe9d017ac8f43e415ee32bf6a9a8acb/packages/utils/src/env.ts#L222-L299
+function checkHomeDotenv(
+  env: ReadonlyMap<string, string>,
+  cwd: string,
+  paneHome: string | undefined,
+  passwdHome: string
+) {
+  const piProfile = env.get("PI_PROFILE");
+  const profile = dotenvProfile(env.get("OMP_PROFILE") ?? piProfile);
+  const inheritedProfile = profile === undefined ? dotenvProfile(piProfile) : undefined;
+  const override = env.get("PI_CODING_AGENT_DIR");
+  const seen = new Set<string>();
+  for (const [home, homeRole] of [
+    [paneHome, "the pane's HOME"],
+    [passwdHome, "the password-file home"],
+  ] as const) {
+    if (!home) continue;
+    const base = dotenvConfigRoot(env, home);
+    const root = profile ? path.join(base, "profiles", profile) : base;
+    // Named profiles ignore the override. Default mode discards a legacy profile's agent dir.
+    const inheritedAgent =
+      inheritedProfile && path.join(base, "profiles", inheritedProfile, "agent");
+    const agent =
+      !profile && override && override !== inheritedAgent ? override : path.join(root, "agent");
+    const homePath = path.resolve(cwd, home);
+    for (const [dir, kind] of [
+      [home, "home"],
+      [root, "profile"],
+      [agent, "agent"],
+    ] as const) {
+      const file = path.resolve(cwd, dir, ".env");
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const fromHome = homePath === "/" || file.startsWith(`${homePath}/`);
+      const location = fromHome ? `under ${homeRole}` : "selected by the pane environment";
+      checkDotenv(file, `the ${kind} environment file ${location}`);
+    }
   }
 }
 
@@ -174,11 +273,14 @@ function clientPath(dir: string) {
 
 function checkClients(
   panePath: string | undefined,
-  cwd: string,
   shimDir: string,
   fixedDir: string,
   pluginDirs: string[]
 ) {
+  const entries = panePath?.split(":") ?? [];
+  const nonAbsolute = entries.findIndex((entry) => !path.isAbsolute(entry));
+  if (nonAbsolute !== -1) fail(`entry ${nonAbsolute + 1} of the pane's PATH is not absolute`);
+
   const shim = clientPath(shimDir);
   const shimInfo = executableAt(shim, "the pane's PATH");
   function check(candidate: string, role: string) {
@@ -190,9 +292,8 @@ function checkClients(
     return true;
   }
   let reachable = false;
-  for (const [index, entry] of (panePath?.split(":") ?? []).entries()) {
-    const dir = path.isAbsolute(entry) ? entry : entry ? `${cwd}/${entry}` : cwd;
-    if (check(clientPath(dir), `entry ${index + 1} of the pane's PATH`)) reachable = true;
+  for (const [index, entry] of entries.entries()) {
+    if (check(clientPath(entry), `entry ${index + 1} of the pane's PATH`)) reachable = true;
   }
   check(clientPath(fixedDir), "/opt/legion/bin");
   for (const dir of pluginDirs) check(clientPath(dir), "a plugin bin directory");
@@ -208,12 +309,7 @@ function checkWorld() {
   }
   const env = readPaneEnv(pane);
   for (const name of env.keys()) {
-    if (
-      name === "DISPATCH_TOKEN_BROKER" ||
-      (name.startsWith("AGENT_SECRETS_") && /_(?:URL|SOCK|HOST)$/.test(name))
-    ) {
-      fail(`the pane environment sets ${name}`);
-    }
+    if (isBrokerName(name)) fail(`the pane environment sets ${name}`);
   }
 
   // launch_rpc changes into the run's cwd before exporting the pane environment.
@@ -230,8 +326,9 @@ function checkWorld() {
   if (passwdSettings !== paneSettings) {
     checkSettings(passwdSettings, "the settings file under the password-file home");
   }
+  checkHomeDotenv(env, cwd, paneHome, passwdHome);
   const pluginDirs = inventory === undefined ? [] : readPluginBinDirs(inventory);
-  checkClients(env.get("PATH"), cwd, shimDir, fixedDir, pluginDirs);
+  checkClients(env.get("PATH"), shimDir, fixedDir, pluginDirs);
 }
 
 if (import.meta.main) {

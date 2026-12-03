@@ -115,19 +115,18 @@ test("T47: ignores another executable on an overridden PATH", () => {
   expect(statSync(other).mode & 0o777).toBe(0o700);
 });
 
-test("T47: resolves a relative PATH entry against the pane's working directory", () => {
+test.each([
+  ["relative", "relative/bin"],
+  ["empty", ""],
+])("T47: refuses a non-absolute PATH entry (%s)", (_, entry) => {
   const w = world();
-  mkdirSync(path.join(w.cwd, "relative"));
-  w.executable(path.join(w.cwd, "relative"));
-  w.check("another agent-secrets executable in entry 2 of the pane's PATH", [
-    `PATH=${w.shim}:relative`,
-  ]);
+  w.check("entry 2 of the pane's PATH is not absolute", [`PATH=${w.shim}:${entry}`]);
 });
 
-test("T47: checks the pane's working directory for an empty PATH entry", () => {
+test("T47: refuses a non-absolute PATH entry (dot)", () => {
   const w = world();
-  w.executable(w.cwd);
-  w.check("another agent-secrets executable in entry 2 of the pane's PATH", [`PATH=${w.shim}:`]);
+  writeFileSync(path.join(w.cwd, "agent-secrets"), "", { mode: 0o700 });
+  w.check("entry 1 of the pane's PATH is not absolute", [`PATH=.:${w.shim}`]);
 });
 
 test("T47: refuses another executable in the fixed directory without changing its mode", () => {
@@ -274,10 +273,29 @@ describe("settings FIFO", () => {
   );
 });
 
-// CodeQL js/clear-text-logging (alert 421) at 06c26c6c, and the architect's decision
-// dispatch://LINUX-2246/comment/2c0c475f-24f7-4072-9825-ccb4eee3b01e: a failing settings check
-// names its source by role, and prints no home directory, no path from the password file and no
-// line or value of a settings file.
+for (const [homeKey, homeRole] of [
+  ["home", "the pane's HOME"],
+  ["passwd", "the password-file home"],
+] as const) {
+  for (const [fileRole, relativeFile] of [
+    ["home", ".env"],
+    ["profile", ".omp/profiles/skills/.env"],
+    ["agent", ".omp/profiles/skills/agent/.env"],
+  ] as const) {
+    const role = `the ${fileRole} environment file under ${homeRole}`;
+    test.each([
+      ["refuses a broker", `AGENT_SECRETS_URL=${broker}\n`, `${role} sets AGENT_SECRETS_URL`],
+      ["accepts an unrelated variable", `OTHER_KEY=${broker}\n`, ""],
+    ])(`T47: %s in ${role}`, (_, contents, reason) => {
+      const w = world();
+      const file = path.join(w[homeKey], relativeFile);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, contents, { mode: 0o600 });
+      w.check(reason, ["OMP_PROFILE=skills"]);
+    });
+  }
+}
+
 describe("T47: a failing world check prints no home, client path or settings text", () => {
   const limit = fileRowLimit(RIG_STEP, SCRIPT_RUN);
   function settingsFailure(where: "pane" | "passwd", plant: (file: string) => void) {
@@ -332,8 +350,7 @@ describe("T47: a failing world check prints no home, client path or settings tex
     limit
   );
 
-  // dispatch://LINUX-2246/comment/76a04aff-3ed4-41b5-b917-e82d751b589c: a second client on PATH
-  // is named by role and its place in PATH, never by the path, which can lie under the pane HOME.
+  // The diagnostic gives the entry number, not the path, which can lie under the pane's HOME.
   test(
     "for a second client under the pane HOME on PATH, prints neither the home nor the path",
     () => {

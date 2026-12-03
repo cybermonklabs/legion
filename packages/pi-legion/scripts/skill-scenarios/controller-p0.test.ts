@@ -1148,7 +1148,11 @@ test("controller-p0 round 9 parallel pod: reports a rig error at the 1024-state 
     ...Array<string>(8).fill("--help"),
     ...Array<string>(8).fill("--version"),
   ].map((form) => podRow([form]));
-  const run = plantParallelPod(commands, commands.map((_, index) => index), podCalls);
+  const run = plantParallelPod(
+    commands,
+    commands.map((_, index) => index),
+    podCalls
+  );
   expect(run.scoreRow(1_000)).toMatchObject({
     outcome: "rig-error",
     error: expect.stringMatching(/\b1024\b/),
