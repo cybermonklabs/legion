@@ -153,6 +153,20 @@ whether the check ran and why. The generate mode always runs rule 9's check_dead
 file a `//ci:reads` line or a gate read names may be deleted outside that filter, where only the
 generate mode's own run, computing the filters from the whole tree, sees the pattern go dead.
 
+The read check's slowest part is its parse of the Go test files (ci_filter_coverage.go_test_reads),
+which reads each test file, and each Go file a `//ci:` line names, for the paths it builds through
+the other Go files of its package. The parse takes no go command and no filter, only the files and
+their text, and the read check runs it after the go commands, where no go command's thread is
+working, one directory per task across a pool of forked workers (CI_FILTERS_JOBS of them, the
+runner's cores) that share the GoRepository the parent builds through the fork, so its CPU time is
+shared by the cores; with CI_FILTERS_JOBS=1 or one directory it reads the directories in this
+process. A worker's reads are the same whatever order the directories finish in, since the read
+check reads the result by path. Building the repository reads every go.mod, where nothing else in
+the run does, so a run that runs the read check holds those go.mod among the inputs it writes
+(ci_filter_coverage.engine_inputs); the generate mode's fast path, which leaves the read check to
+the ci-filters job, never parses and so never reads them, as it did before this part ran across
+workers.
+
 The files become patterns in three forms (ci_filter_coverage.compressed): `<dir>/**` for a
 directory whose every file but its Go test files is read, `<dir>/*` for such a directory's own
 files, and the path itself otherwise. The directory forms select a file a change deletes there,
