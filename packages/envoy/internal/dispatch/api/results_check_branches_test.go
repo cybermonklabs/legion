@@ -84,6 +84,100 @@ func TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches(t *testing.T) {
 	if len(whole.PassStands.Subjects) == 1 && whole.PassStands.Subjects[0].Reason != model.PassSubjectReasonNoResult {
 		t.Errorf("whole's final head reason = %q, want no_result", whole.PassStands.Subjects[0].Reason)
 	}
+
+	t.Run("repository-qualified branches", checkQualifiedBranchesAcrossRepositories)
+}
+
+func TestBranchScopedChecksUseTheirHeadsAcrossRepositories(t *testing.T) {
+	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
+	useTheNextReleasesManifest(t)
+	const producer, consumer = "acme/widgets", "acme/infra"
+	handler, database := resultsGitHubAnswering(t, map[string]bool{producer: true, consumer: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	issue := issueInRepository(t, handler, "RESCOPE", producer, "One release in two repositories")
+	const control = `negative_control="The check refuses a failed build."`
+	verification := ciCheckBlock("producer", control+` branches="test/exact-boot"`) + "\n\n" +
+		ciCheckBlock("consumer", control+` branches="boot-reader"`) + "\n\n" +
+		ciCheckBlock("wrong", control+` branches="boot-reader"`)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
+	for _, head := range []delivery.PullRequestHead{
+		{Repo: producer, Number: 70, HeadRef: "test/exact-boot", HeadSHA: eachHeadH1, URL: "https://github.com/acme/widgets/pull/70"},
+		{Repo: consumer, Number: 9, HeadRef: "boot-reader", HeadSHA: eachHeadH2, URL: "https://github.com/acme/infra/pull/9"},
+	} {
+		head.BaseRef, head.IssueKey, head.AttributionSource, head.AttributionComplete, head.State = "main", &issue.Key, "title", true, "open"
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+			t.Fatalf("store %s head: %v", head.HeadRef, err)
+		}
+	}
+
+	eachHeadResult(t, handler, issue.Key, "producer", "tester", "pass", eachHeadH1)
+	eachHeadResult(t, handler, issue.Key, "consumer", "tester", "pass", eachHeadH2)
+	eachHeadResult(t, handler, issue.Key, "wrong", "tester", "pass", eachHeadH1)
+
+	for _, row := range []struct{ id, commit string }{{"producer", eachHeadH1}, {"consumer", eachHeadH2}} {
+		check := eachHeadRead(t, handler, issue.Key, row.id, "")
+		stands := check.PassStands
+		if stands.Answer != "yes" || len(stands.Subjects) != 1 || stands.Subjects[0].Basis.Commit != row.commit {
+			t.Errorf("%s: got %+v, want a standing pass only at %s", row.id, stands, row.commit)
+		}
+	}
+	wrong := eachHeadRead(t, handler, issue.Key, "wrong", "")
+	if wrong.PassStands.Answer != "no" || len(wrong.PassStands.Subjects) != 1 {
+		t.Fatalf("the producer's recorded pass cannot qualify the consumer: %+v", wrong.PassStands)
+	}
+	eachHeadWants(t, "the consumer with only a producer pass", eachHeadAt(t, wrong, eachHeadH2), "no", "no_result")
+}
+
+func checkQualifiedBranchesAcrossRepositories(t *testing.T) {
+	const one, two = "acme/one", "acme/two"
+	handler, database := resultsGitHubAnswering(t, map[string]bool{one: true, two: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	issue := issueInRepository(t, handler, "KEY", one, "Parts in two repositories")
+	x, c := "legion/"+issue.Key+"-x", "legion/"+issue.Key+"-c"
+	text := ciCheckBlock("q", `branches="Acme/TWO:`+x+`"`) + "\n" +
+		ciCheckBlock("c", `branches="`+c+`"`) + "\n" + ciCheckBlock("whole", "")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
+
+	heads := []delivery.PullRequestHead{
+		{Repo: one, Number: 1, HeadRef: x, HeadSHA: eachHeadH1},
+		{Repo: two, Number: 1, HeadRef: x, HeadSHA: eachHeadH2},
+		{Repo: two, Number: 2, HeadRef: c, HeadSHA: eachHeadH3},
+	}
+	writeHead := func(head delivery.PullRequestHead, mergedAt *time.Time) {
+		head.URL = fmt.Sprintf("https://github.com/%s/pull/%d", head.Repo, head.Number)
+		head.BaseRef, head.IssueKey, head.AttributionSource, head.AttributionComplete, head.State = "main", &issue.Key, "title", true, "open"
+		if mergedAt != nil {
+			head.State, head.MergedAt = "merged", mergedAt
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, head); err != nil {
+			t.Fatalf("store head of %s#%d: %v", head.Repo, head.Number, err)
+		}
+	}
+	for _, head := range heads {
+		writeHead(head, nil)
+	}
+	recordStored(t, handler, issue.Key, "q", eachHeadH2)
+	recordStored(t, handler, issue.Key, "c", eachHeadH1)
+	recordStored(t, handler, issue.Key, "whole", eachHeadH1)
+
+	read := readResults(t, handler, issue.Key)
+	qHead, cHead := []string{eachHeadH2}, []string{eachHeadH3}
+	requireBranchCheck(t, "all pull requests open", checkOf(t, read, "q"), qHead, qHead, "yes", "")
+	consumer := checkOf(t, read, "c")
+	requireBranchCheck(t, "all pull requests open", consumer, cHead, cHead, "no", "")
+	if len(consumer.PassStands.Subjects) == 1 && consumer.PassStands.Subjects[0].Reason != model.PassSubjectReasonNoResult {
+		t.Errorf("C's head reason = %q, want no_result", consumer.PassStands.Subjects[0].Reason)
+	}
+	requireBranchCheck(t, "all pull requests open", checkOf(t, read, "whole"), nil, nil, "no", model.ReasonNotYetDue)
+
+	merged := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	for _, head := range heads[1:] {
+		writeHead(head, &merged)
+	}
+	read = readResults(t, handler, issue.Key)
+	requireBranchCheck(t, "only the same-named branch in acme/one is open", checkOf(t, read, "q"), qHead, qHead, "yes", "")
+	requireBranchCheck(t, "only the same-named branch in acme/one is open", checkOf(t, read, "whole"),
+		[]string{eachHeadH1, eachHeadH2, eachHeadH3}, []string{eachHeadH1}, "yes", "")
 }
 
 func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
@@ -91,12 +185,13 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 	useTheNextReleasesManifest(t)
 	rig := newHeadRuleRig(t)
 	writeBranchCheckHead(t, rig, 1, wholeIssueRef, ciJobCommit, nil)
-	if w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+partRef+`   release/part"`)); w.Code != http.StatusCreated {
+	const qualified = "Acme/Other:release/part"
+	if w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+partRef+`   `+qualified+`"`)); w.Code != http.StatusCreated {
 		t.Fatalf("write valid branches: status %d: %s", w.Code, w.Body)
 	}
 	part := checkOf(t, readResults(t, rig.handler, rig.issue), "part")
-	if !slices.Equal(part.Branches, []string{partRef, "release/part"}) {
-		t.Errorf("branches = %q, want [%s release/part]", part.Branches, partRef)
+	if !slices.Equal(part.Branches, []string{partRef, qualified}) {
+		t.Errorf("branches = %q, want [%s %s]", part.Branches, partRef, qualified)
 	}
 	requireBranchCheck(t, "no matching pull request", part, nil, nil, "no", model.ReasonNoPullRequestOnBranches)
 
@@ -105,6 +200,10 @@ func TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues(t *testing.T) {
 		{"   ", "branches must name at least one branch"},
 		{partRef + " release/../broken", `invalid Git branch name "release/../broken"`},
 		{"@", `invalid Git branch name "@"`},
+		{"/one:main", `invalid repository-qualified branch "/one:main"`},
+		{"acme/:main", `invalid repository-qualified branch "acme/:main"`},
+		{"acme/one:", `invalid repository-qualified branch "acme/one:"`},
+		{"acme/one:release/../broken", `invalid repository-qualified branch "acme/one:release/../broken"`},
 	} {
 		w := uploadVerification(t, rig.handler, rig.issue, ciCheckBlock("part", `branches="`+row.value+`"`))
 		expectRefusal(t, fmt.Sprintf("write branches %q", row.value), w, http.StatusBadRequest, "INVALID_CHECK_BRANCHES", row.message)
@@ -146,7 +245,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
 	issue := issueInRepository(t, handler, "ACME", ciJobRepository, "CI checks a part and the work as a whole")
 	rig := headRuleRig{handler: handler, database: database, issue: issue.Key}
-	text := ciCheckBlock("part", ciCheckKept+` branches="`+partRef+`"`) + "\n" + ciCheckBlock("whole", ciCheckKept)
+	text := ciCheckBlock("part", ciCheckKept+` branches="`+ciJobRepository+":"+partRef+`"`) + "\n" + ciCheckBlock("whole", ciCheckKept)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", text)
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)

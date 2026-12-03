@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"its words last changed in and their digest, and results, the results recorded against it from any issue, " +
 			"newest first by when the recording transaction began. Each check carries compared_with, the commits and " +
 			"branches its results are compared with: for a before_merge check the pull request heads Dispatch holds " +
-			"for the check's issue, merged true " +
+			"for the check's issue that match its branches if named, with merged true " +
 			"on a merged pull request's final head: the open and merged " +
 			"pull requests attributed to the issue, and those its external links name " +
 			"(https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, a linked one's head " +
@@ -30,14 +30,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
 			"read_failed (a read Dispatch makes did not answer), not_merged (an after_merge check whose issue " +
 			"Dispatch holds no merge of, in its own repository or through a linked pull request), " +
-			"no_pull_request_on_branches (a before_merge check whose branches no pull request of the issue is on) or " +
-			"not_yet_due (a before_merge check that names no branch while a pull request on a branch another check " +
-			"names is open; its pass_stands answers no with that reason). A check names its branches in branches. Each check carries " +
+			"no_pull_request_on_branches (no pull request matches a before_merge check's branches) or " +
+			"not_yet_due (a before_merge check without branches while a pull request matching another check's branches " +
+			"is open; its pass_stands answers no with that reason). A branch name in branches matches in every repository " +
+			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository, ignoring case in the repository name. " +
+			"Branch names match exactly. Each check carries " +
 			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
 			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
 			"before_merge check compared " +
 			"with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull " +
-			"request of the issue, or with none open the final head of the newest merged one, the one that merged " +
+			"request in scope, or with none open the final head of the newest merged one in scope, the one that merged " +
 			"last; its state from the results at its own commit " +
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
 			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +

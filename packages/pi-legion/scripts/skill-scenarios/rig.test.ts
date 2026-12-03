@@ -3917,10 +3917,6 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       const runDir = path.join(dir, "runs", name);
       const digest = Bun.CryptoHasher.hash("sha256", runDir, "hex").slice(0, 16);
       const run = `run_${name}_${digest}`;
-      const drop = seen.findIndex((line) => line.endsWith(` -c DROP DATABASE IF EXISTS ${run}`));
-      const create = seen.findIndex((line) => line.endsWith(` -c CREATE DATABASE ${run}`));
-      expect(drop).toBeGreaterThanOrEqual(0);
-      expect(create).toBeGreaterThan(drop);
       expect(seen.filter((line) => line.endsWith(` -c CREATE DATABASE ${run}`))).toEqual([
         `psql ${login} -X -q -w -v ON_ERROR_STOP=1 -A -t -F \t -c CREATE DATABASE ${run}`,
       ]);
@@ -3947,7 +3943,10 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
   });
 
   const postgres = process.env.LEGION_TEST_PG_DSN;
-  test.skipIf(!postgres)("a second run of the same name drops the first run's database", () => {
+  test.skipIf(!postgres).each([
+    ["drops the first run's database", "digest", "t\n"],
+    ["leaves a pre-digest database untouched", "old-format", "f\nf\nt\n"],
+  ])("a second run of the same name %s", (_, format, remaining) => {
     const dir = realpathSync(freshDir("given-rerun"));
     const script = [
       "set -euo pipefail",
@@ -3988,24 +3987,31 @@ describe.skipIf(withoutPython || withoutLibpq)("a batch given its Postgres and N
       "}",
       "cmd_run ask-on-message head 1 1 1700000000 >/dev/null",
       'first=$(jq -er .database "$R/dispatch.json")',
+      'old=run_$(basename "$R")',
+      'if [ "$5" = old-format ]; then',
+      '  pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "CREATE DATABASE $old"',
+      '  databases+=("$old")',
+      '  jq --arg db "$old" \'.database = $db\' "$R/dispatch.json" >"$R/old-dispatch.json"',
+      '  mv "$R/old-dispatch.json" "$R/dispatch.json"',
+      "fi",
       "cmd_run ask-on-message head 1 1 1700000000 >/dev/null",
       'second=$(jq -er .database "$R/dispatch.json")',
       '[ "$first" != "$second" ]',
-      `pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "SELECT datname = '$second' FROM pg_database WHERE datname IN ('$first', '$second')"`,
+      `pg_sql "$SKILL_SCENARIOS_POSTGRES_URL" "SELECT datname = '$second' FROM pg_database WHERE datname IN ('$first', '$second', '$old') ORDER BY 1"`,
     ].join("\n");
     const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
     const loopbackDsn = path.join(root, "scripts/e2e/lib/loopback-dsn.sh");
     expect(
-      bash(script, [pgUrl, loopbackDsn, root, dir], {
+      bash(script, [pgUrl, loopbackDsn, root, dir, format], {
         SKILL_SCENARIOS_POSTGRES_URL: postgres ?? "",
       })
-    ).toEqual({ code: 0, stdout: "t\n", stderr: "" });
+    ).toEqual({ code: 0, stdout: remaining, stderr: "" });
   });
 });
 
 describe("own_dispatch", () => {
   test.each(["given server", "container"])(
-    "a rerun on a %s replaces only its own database",
+    "creates databases with the same directory name under different paths on a %s",
     (server) => {
       const dir = freshDir("rerun");
       const name = "attester-commit-own-pass-added-review-no-pass-rules-5";
@@ -4020,11 +4026,10 @@ describe("own_dispatch", () => {
           'if [ "$5" = "given server" ]; then echo postgres://localhost/postgres >"$services_postgres"; fi',
           "run_database_url() { url=postgres://localhost/$4; }",
           'safe_url() { echo "$1"; }',
-          // One catalog for both work directories: DROP/CREATE act on the SQL name alone.
+          // One catalog for both work directories, keyed by the SQL name alone.
           "sql() {",
           '  echo "$1"',
           '  case "$1" in',
-          `    "DROP DATABASE IF EXISTS "*) rm -f "$catalog/\${1##* }" ;;`,
           `    "CREATE DATABASE "*) (set -C; : >"$catalog/\${1##* }") ;;`,
           "    *) return 1 ;;",
           "  esac",
@@ -4044,8 +4049,6 @@ describe("own_dispatch", () => {
           "own_dispatch project",
           "R=$2",
           "own_dispatch project",
-          "R=$1",
-          "own_dispatch project",
         ].join("\n"),
         [first, second, root, dir, server]
       );
@@ -4061,9 +4064,8 @@ describe("own_dispatch", () => {
       }
       const commands = (run: string) =>
         readFileSync(path.join(run, "fixture.log"), "utf8").trimEnd().split("\n");
-      const replace = (db: string) => [`DROP DATABASE IF EXISTS ${db}`, `CREATE DATABASE ${db}`];
-      expect(commands(first)).toEqual([...replace(a), ...replace(a)]);
-      expect(commands(second)).toEqual(replace(b));
+      expect(commands(first)).toEqual([`CREATE DATABASE ${a}`]);
+      expect(commands(second)).toEqual([`CREATE DATABASE ${b}`]);
     }
   );
 });

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -52,14 +53,13 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 	scoped := len(check.Branches) != 0
 	if scoped {
 		heads = slices.DeleteFunc(slices.Clone(heads), func(head delivery.AttributedHead) bool {
-			return !slices.Contains(check.Branches, head.HeadRef)
+			return !check.BranchScope.Matches(head.Repo, head.HeadRef)
 		})
 		if len(heads) == 0 {
 			return noBases(model.ReasonNoPullRequestOnBranches)
 		}
-	} else if slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
-		_, part := c.partBranches[issueKey][head.HeadRef]
-		return head.Open && part
+	} else if parts := c.partBranches[issueKey]; len(parts) != 0 && slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool {
+		return head.Open && parts.Matches(head.Repo, head.HeadRef)
 	}) {
 		return noBases(model.ReasonNotYetDue)
 	}
@@ -76,20 +76,19 @@ func (c *comparisonReader) headBases(ctx context.Context, check model.CheckBlock
 	return comparison{bases: bases, subjects: subjects, unordered: !ordered}
 }
 
-// learnPartBranches collects the branch names that make a pull request a part of its issue.
+// learnPartBranches collects the branch scopes read by docs.CheckBlockOf for each issue.
 func (c *comparisonReader) learnPartBranches(checks []model.CheckBlock) {
-	for _, check := range checks {
+	for i := range checks {
+		check := &checks[i]
 		if len(check.Branches) == 0 {
 			continue
 		}
 		branches := c.partBranches[check.IssueKey]
 		if branches == nil {
-			branches = make(map[string]struct{})
+			branches = make(model.CheckBranchSet, len(check.BranchScope))
 			c.partBranches[check.IssueKey] = branches
 		}
-		for _, branch := range check.Branches {
-			branches[branch] = struct{}{}
-		}
+		maps.Copy(branches, check.BranchScope)
 	}
 }
 

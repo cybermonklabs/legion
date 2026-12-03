@@ -149,7 +149,7 @@ type comparisonReader struct {
 	defaults       map[string]defaultBranchAnswer
 	bases          map[comparisonKey]comparison
 	issueHeads     map[string][]delivery.AttributedHead
-	partBranches   map[string]map[string]struct{}
+	partBranches   map[string]model.CheckBranchSet
 	headGeneration uint64
 	linkedBases    map[[3]string]comparison
 	linkedMerges   map[string]linkedMergesAnswer
@@ -300,7 +300,7 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
-		partBranches: map[string]map[string]struct{}{},
+		partBranches: map[string]model.CheckBranchSet{},
 		linkedBases:  map[[3]string]comparison{},
 		linkedMerges: map[string]linkedMergesAnswer{},
 		mergeSets:    map[[2]string]mergeSet{},

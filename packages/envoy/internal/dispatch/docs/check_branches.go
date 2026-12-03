@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // ErrInvalidCheckBranches refuses a check's new or changed branches attribute.
@@ -16,6 +18,9 @@ type ErrInvalidCheckBranches struct {
 func (e *ErrInvalidCheckBranches) Error() string {
 	if e.Branch == "" {
 		return fmt.Sprintf("check %s: branches must name at least one branch", e.BlockID)
+	}
+	if strings.Contains(e.Branch, ":") {
+		return fmt.Sprintf("check %s: branches contains invalid repository-qualified branch %q; want <owner>/<repo>:<branch>", e.BlockID, e.Branch)
 	}
 	return fmt.Sprintf("check %s: branches contains invalid Git branch name %q", e.BlockID, e.Branch)
 }
@@ -53,9 +58,42 @@ func refuseCheckBranches(tree, prior *pmdoc.Node) error {
 	return nil
 }
 
-// validCheckBranch checks Git branch names without expanding checkout shorthands.
-// It also rejects @ alone, Git's shorthand for HEAD.
-func validCheckBranch(branch string) bool {
+// CheckBranchScope parses the entries for one check. Invalid entries in previously stored
+// documents match no head.
+func CheckBranchScope(entries []string) model.CheckBranchSet {
+	if len(entries) == 0 {
+		return nil
+	}
+	branches := make(model.CheckBranchSet, len(entries))
+	for _, entry := range entries {
+		if branch, ok := parseCheckBranch(entry); ok {
+			branches[branch] = struct{}{}
+		}
+	}
+	return branches
+}
+
+func validCheckBranch(entry string) bool {
+	_, ok := parseCheckBranch(entry)
+	return ok
+}
+
+// parseCheckBranch reads a branch name or <owner>/<repo>:<branch>.
+func parseCheckBranch(entry string) (model.CheckBranch, bool) {
+	repo, branch, qualified := strings.Cut(entry, ":")
+	if !qualified {
+		repo, branch = "", entry
+	} else if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
+		return model.CheckBranch{}, false
+	}
+	if !validGitBranchName(branch) {
+		return model.CheckBranch{}, false
+	}
+	return model.CheckBranch{Repo: strings.ToLower(repo), Ref: branch}, true
+}
+
+// validGitBranchName excludes checkout shorthands, including @ alone (HEAD).
+func validGitBranchName(branch string) bool {
 	if branch == "" || branch == "HEAD" || branch == "@" || branch[0] == '-' || strings.HasSuffix(branch, ".") ||
 		strings.Contains(branch, "..") || strings.Contains(branch, "@{") {
 		return false
