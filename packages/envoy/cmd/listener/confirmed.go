@@ -192,6 +192,10 @@ type roleSend struct {
 	optedOut bool
 	arrived  time.Time
 	holder   string
+	// holderEpoch is the holder epoch of the claim the resolution that named holder read
+	// (roles.Resolution.HolderEpoch), which this send's forward to holder carries (forwarded,
+	// sendToRole), 0 for a claim that carries none.
+	holderEpoch uint64
 	// shown is the resolution that named holder as this send's answers name it (shownHolder,
 	// edgeScope.holderConfirmed): the resolution itself on every listener but the edge, and at the
 	// edge the resolution of a role no claim holds for a holder the scope does not show, which the
@@ -234,10 +238,10 @@ func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
 	return shown
 }
 
-// hold makes result's holder the one this send forwards to, and result as the scope shows it the
-// one its answers name (shownHolder).
+// hold makes result's holder the one this send forwards to, with the holder epoch of the claim
+// that resolution read, and result as the scope shows it the one its answers name (shownHolder).
 func (s *roleSend) hold(result roles.Resolution) {
-	s.holder, s.shown = result.Holder, s.shownHolder(result)
+	s.holder, s.holderEpoch, s.shown = result.Holder, result.HolderEpoch, s.shownHolder(result)
 }
 
 // settle counts and logs the send's outcome, the one delivery line a send writes, once its answer
@@ -911,8 +915,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			subject := contracts.LegacyAgentSubject(send.holder)
 			// The forward carries the same Nats-Msg-Id on every attempt, so the stream, which
 			// captures agent subjects, keeps one copy of it per message and recipient however
-			// many attempts this send makes.
+			// many attempts this send makes. Whichever envelope this pass forwards, the send's
+			// own or a withdrawn frame with its first sender's event id, it carries the holder
+			// epoch of the claim this pass's resolution read.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
+			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window)
 			if err == nil {
 				send.record.charge.stored()
@@ -973,9 +980,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 }
 
 // forwarded is the envelope this send forwards to a holder: its own, under the role forward's
-// dedupe key (roleForwardDedupePrefix and the envelope's key), on the holder's agent subject.
+// dedupe key (roleForwardDedupePrefix and the envelope's key), on the holder's agent subject,
+// with the holder epoch of the claim the resolution that named that holder read.
 func (s *roleSend) forwarded() contracts.Envelope {
 	forwarded := s.item
 	forwarded.DedupeKey = roleForwardDedupePrefix + s.item.DedupeKey
+	forwarded.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
 	return forwarded
 }

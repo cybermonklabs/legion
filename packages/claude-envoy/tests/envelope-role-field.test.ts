@@ -92,6 +92,36 @@ test("deliveryIdentity (channel-topics.ts, DedupeIdentitySchema extended): a fra
   })
 })
 
+// A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's holder
+// on the holder's own agent subject. A frame with the epoch is written, listed and identified as
+// the same frame without it: no reader here names the field.
+const { holder_epoch: _epoch, ...withoutEpoch } = withRole
+const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 }
+
+test("createChannelDelivery and deliveryIdentity: a role frame with the holder epoch is written, listed and identified as without it", async () => {
+  const written = async (envelope: object) => {
+    const notifier = new FakeNotifier()
+    const replies: DispatchDelivery[] = []
+    const delivery = createChannelDelivery({
+      identity: new SessionIdentity(SESSION, "/tmp"),
+      notifier,
+      reply: async (target) => {
+        replies.push(target)
+      },
+      stderr: (line) => void process.stderr.write(line),
+    })
+    expect(await delivery.enqueue({ subject: AGENT, raw: JSON.stringify(envelope) })).toBe(true)
+    return { notifications: notifier.notifications, inbox: delivery.inbox(), replies }
+  }
+  const before = await written(withoutEpoch)
+
+  expect(await written(withEpoch)).toEqual(before)
+  expect(before.notifications).toHaveLength(1)
+  expect(deliveryIdentity(JSON.stringify(withEpoch))).toStrictEqual(
+    deliveryIdentity(JSON.stringify(withoutEpoch))
+  )
+})
+
 test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-delivery.ts parseIdentity): a copy of a written frame that carries the role field is the same message, written once", async () => {
   const nats = new FakeNats()
   const notifier = new FakeNotifier(nats.order)

@@ -72,6 +72,15 @@ describe("EnvelopeSchema", () => {
     expect(typeof item.expires_at).toBe("number");
   });
 
+  test("reads a role frame's holder epoch as a positive whole number, and an envelope without one as before", () => {
+    const epoch = 1794992400000000;
+    expect(EnvelopeSchema.parse(buildEnvelope({ holder_epoch: epoch })).holder_epoch).toBe(epoch);
+    expect("holder_epoch" in EnvelopeSchema.parse(buildEnvelope({}))).toBe(false);
+    for (const bad of [0, -1, 1.5]) {
+      expect(EnvelopeSchema.safeParse(buildEnvelope({ holder_epoch: bad })).success).toBe(false);
+    }
+  });
+
   test("accepts signal-quality envelope fields", () => {
     const item = EnvelopeSchema.parse(
       buildEnvelope({

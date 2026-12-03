@@ -39,7 +39,9 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 // answerRoleSend reads the claim of the role a send is marked with (item.Role) before the send's
 // target, from the role bucket under the role routes' own bound (readRoleClaimHolder), never from
 // this listener's watched copy of it, and reports whether it answered the send. A claim naming the
-// target answers nothing, and the send goes on to its target. A claim naming another session, or
+// target answers nothing, and the send goes on to its target carrying the holder epoch of that
+// claim (item.HolderEpoch), as each role message stored for a holder on its own agent subject does.
+// A claim naming another session, or
 // none, is a role that moved between Dispatch's resolution and this send, and the message is the
 // role's (handOffOrKeepRoleSend): it is kept for the session that holds the role live, and with no
 // live holder it is handed to the daemon of the role's newest Legion session or kept for the
@@ -54,11 +56,12 @@ func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps,
 	if item.Role == "" {
 		return false
 	}
-	holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
+	holder, holderEpoch, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
 	switch {
 	case err != nil:
 		refuseRoleClaimRead(w, record, item.Role, err)
 	case holder == target:
+		item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 		return false
 	case request.ConnectedOnly:
 		record.refuse(w, http.StatusConflict, outcomeSessionStopped,
@@ -201,7 +204,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // keepRoleSend keeps item, a send marked with its role whose claim names holder rather than the
 // target the send names, for the role's next live holder, with the keep the publish route's role
 // send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
-// now: a live holder that took the role while the send was on its way receives it at once. It
+// now: a live holder that took the role while the send was on its way receives it at once. The
+// copy carries no holder_epoch (storeKeptRoleCopy): the walk's forward of it carries the epoch of
+// the claim the walk reads. It
 // answers the 202 listenerwire.KeptSendResponse with the copy the lane holds, which the record's
 // line names too, as the publish route's kept answer does (roleSend.kept): whole for its own
 // sender, and for anyone else the key-taken answer or the envelope this send built

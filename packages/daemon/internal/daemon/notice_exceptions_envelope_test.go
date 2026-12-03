@@ -15,8 +15,9 @@ import (
 
 // rehold reads the listener's exception envelope with encoding/json into the three members it
 // needs (event_id, source and payload), so the `role` field an envelope may carry (the role a
-// message Dispatch's API sent for a route to a role was sent for) is ignored: each report is
-// answered as the same report without the field. No row reaches the outbox's database: a report
+// message Dispatch's API sent for a route to a role was sent for) and the `holder_epoch` a role
+// frame carries (the holder epoch of the claim its forward read) are ignored: each report is
+// answered as the same report without either field. No row reaches the outbox's database: a report
 // from another source and one naming a reason this daemon does not know are refused naming the
 // event, and a report of a publish the listener refused for want of a holder is logged at debug.
 func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *testing.T) {
@@ -39,7 +40,7 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 		{name: "a publish the listener refused for want of a holder", report: report("unclaimed"), wantLog: "outbox notice not re-held: the listener refused its publish"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			read := func(withRole bool) (refusal, logged string) {
+			read := func(extra map[string]any) (refusal, logged string) {
 				var lines bytes.Buffer
 				log := slog.New(slog.NewTextHandler(&lines, &slog.HandlerOptions{
 					Level: slog.LevelDebug,
@@ -59,8 +60,8 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 				if tc.source != "" {
 					envelope["source"] = tc.source
 				}
-				if withRole {
-					envelope["role"] = "legion-legion-legion-1-architect"
+				for key, value := range extra {
+					envelope[key] = value
 				}
 				data, err := json.Marshal(envelope)
 				if err != nil {
@@ -72,16 +73,21 @@ func TestReholdReadsAnExceptionEnvelopeThatCarriesTheRoleFieldAsWithoutIt(t *tes
 				return refusal, lines.String()
 			}
 
-			refusal, logged := read(false)
+			refusal, logged := read(nil)
 			if !strings.Contains(refusal, tc.wantErr) || (tc.wantErr == "" && refusal != "") {
 				t.Fatalf("rehold of the envelope without the field = %q, want a refusal naming %q", refusal, tc.wantErr)
 			}
 			if !strings.Contains(logged, tc.wantLog) {
 				t.Fatalf("rehold of the envelope without the field logged %q, want %q", logged, tc.wantLog)
 			}
-			refusalWithRole, loggedWithRole := read(true)
-			if refusalWithRole != refusal || loggedWithRole != logged {
-				t.Fatalf("rehold of the envelope with the field = %q, logging %q; want %q, logging %q, as without it", refusalWithRole, loggedWithRole, refusal, logged)
+			for field, extra := range map[string]map[string]any{
+				"role":         {"role": "legion-legion-legion-1-architect"},
+				"holder_epoch": {"holder_epoch": int64(1794992400000000)},
+			} {
+				refusalWith, loggedWith := read(extra)
+				if refusalWith != refusal || loggedWith != logged {
+					t.Fatalf("rehold of the envelope with %s = %q, logging %q; want %q, logging %q, as without it", field, refusalWith, loggedWith, refusal, logged)
+				}
 			}
 		})
 	}

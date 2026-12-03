@@ -23214,6 +23214,32 @@ describe("an envelope that carries the role field", () => {
     ]);
   });
 
+  // A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's
+  // holder on the holder's own agent subject; no reader here names the field either.
+  test("the relay's frame reader: a role frame with the holder epoch is shown the card and the inbox entry a frame without it is shown", async () => {
+    const { holder_epoch: _epoch, ...withoutEpoch } = withRole;
+    const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 };
+    const shown = async (query: string, envelope: object) => {
+      const session = await boot(query);
+      try {
+        session.agent.push(JSON.stringify(envelope));
+        await until("the frame's card", () => session.cards().length === 1);
+        const inbox = await session.tool("envoy_inbox").execute("", {});
+        const cards = session.cards().map(({ details, ...card }) => ({
+          ...card,
+          details: { ...(details as object), envoyCard: "minted" },
+        }));
+        return { cards, inbox: inbox.content[0]?.text };
+      } finally {
+        await session.stop();
+      }
+    };
+    const before = await shown("holder-epoch-card-without", withoutEpoch);
+
+    expect(await shown("holder-epoch-card-with", withEpoch)).toEqual(before);
+    expect(before.cards).toHaveLength(1);
+  });
+
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, envoy.ts ClaimIdentitySchema): a copy of a shown frame that carries the role field is the same delivery, shown once", async () => {
     const session = await boot("role-field-copy");
     try {

@@ -3494,3 +3494,109 @@ describe("an envelope that carries the role field", () => {
     );
   });
 });
+
+/**
+ * A listener of INFRA-7348 writes `holder_epoch` on each role message it stores for a role's
+ * holder on the holder's own agent subject, and on each role answer that names a holder
+ * (`GET /v1/roles/<role>`, `POST /v1/roles/set`). These rows read each such envelope and answer
+ * with the field and without it: the released envelope schema and the role answers drop it and
+ * read every other field as before, and the inbound frame schemas keep it on the envelope they
+ * hand on. So a released plugin reads a frame or an answer that carries the epoch as it read one
+ * that did not.
+ */
+describe("an envelope or a role answer that carries the holder epoch", () => {
+  const SESSION = "ses_target";
+  const AGENT = `notifications.agent.${SESSION}`;
+  const EPOCH = 1794992400000000;
+  const { holder_epoch: _, ...withoutEpoch } = {
+    ...(envelopeWithoutRole as Envelope),
+    topic: AGENT,
+    dedupe_key: `agent.${SESSION}.0123456789abcdef0123456789abcdef`,
+  };
+  const withEpoch = { ...withoutEpoch, holder_epoch: EPOCH };
+
+  test("the contract names the field and reads it whole, and refuses an epoch that is not a positive whole number", () => {
+    expect(Object.keys(EnvelopeSchema.shape)).toContain("holder_epoch");
+    expect(EnvelopeSchema.parse(withEpoch)).toEqual(withEpoch);
+    expect(EnvelopeSchema.parse(withoutEpoch)).toEqual(withoutEpoch);
+    for (const bad of [0, -1, 1.5, "1794992400000000"]) {
+      expect(EnvelopeSchema.safeParse({ ...withoutEpoch, holder_epoch: bad }).success).toBe(false);
+    }
+  });
+
+  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
+    const released = EnvelopeSchema.omit({ holder_epoch: true });
+    const read = released.parse(withEpoch);
+
+    expect("holder_epoch" in read).toBe(false);
+    expect(read).toEqual(released.parse(withoutEpoch));
+  });
+
+  test("renderInbound (delivery.ts, InboundEnvelopeSchema): a frame with the field renders the card it renders without it, and keeps the field on the envelope it hands on", () => {
+    const before = renderInbound(JSON.stringify(withoutEpoch), SESSION, AGENT);
+    const after = renderInbound(JSON.stringify(withEpoch), SESSION, AGENT);
+
+    expect(after.content).toBe(before.content);
+    expect(after.envelope).toEqual({ ...before.envelope, holder_epoch: EPOCH });
+    expect(before.content).not.toContain("unrecognised");
+  });
+
+  test("renderInbound's tolerant read (TolerantInboundEnvelopeSchema): a frame with the field and a member it cannot read renders as without the field, and keeps the field", () => {
+    const unreadable = { issued_at: "not a time" };
+    const before = renderInbound(
+      JSON.stringify({ ...withoutEpoch, ...unreadable }),
+      SESSION,
+      AGENT
+    );
+    const after = renderInbound(JSON.stringify({ ...withEpoch, ...unreadable }), SESSION, AGENT);
+
+    expect(after.content).toBe(before.content);
+    expect(before.content).toContain("unrecognised: issued_at");
+    expect((after.envelope as Record<string, unknown> | undefined)?.holder_epoch).toBe(EPOCH);
+  });
+
+  test("getRole (transport.ts, RoleWireSchema): a 200 that names the holder's epoch reads as the 200 without it", async () => {
+    const answer = {
+      role: "controller",
+      holder: "ses_live",
+      host: "host-a",
+      last_seen: Date.parse("2026-11-18T08:58:00Z"),
+      state: "live",
+      holder_state: "live",
+      claim_revision: 7,
+    };
+    const read = async (body: object) => {
+      const recorded = recordFetch([jsonResponse(body)]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return client.getRole("controller");
+    };
+
+    expect(await read({ ...answer, holder_epoch: EPOCH })).toEqual(await read(answer));
+  });
+
+  test("setRole (transport.ts, RoleSetWireSchema and RoleHeldWireSchema): a grant's 200 and a held role's 409 that carry the epoch read as without it", async () => {
+    const granted = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.role.controller"],
+    };
+    const held = {
+      error: "role controller is held by ses_live",
+      role: "controller",
+      holder: "ses_live",
+    };
+    const claim = async (response: Response) => {
+      const recorded = recordFetch([response]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      return client.setRole({ sessionID: "ses_sender", role: "controller", soft: true });
+    };
+
+    expect(await claim(jsonResponse({ ...granted, holder_epoch: EPOCH }))).toEqual(
+      await claim(jsonResponse(granted))
+    );
+    expect(await claim(Response.json({ ...held, holder_epoch: EPOCH }, { status: 409 }))).toEqual(
+      await claim(Response.json(held, { status: 409 }))
+    );
+  });
+});
