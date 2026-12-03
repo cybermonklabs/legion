@@ -1342,16 +1342,18 @@ function InboxBody({
   const clarificationsOut = useInboxWrites(AskClarificationWritesContext).out;
   const repliesOut = useInboxWrites(AskReplyWritesContext).out;
   /** The approval requests the reader reviewed from the reading column's head (`ReadingPaneHead`,
-   *  through `HeadReviewsContext`), by ask: `out` from the press of Approve or of the change
-   *  request's submit until Dispatch decides the review, then `landed` until the page no longer
-   *  draws the request's row. The chip makes the review with a write of its own, which takes
-   *  nothing out of the Inbox's read: Dispatch answers the request as it records the review, and
-   *  the read the chip asks for once the review lands drops the row. So the row is named to the
-   *  list's anchor as leaving from the press until it has gone, and the rows after it move up into
-   *  its place, as they do for an answer from the column; while the review is out the row is also
-   *  kept where the reader saw it, as an answer's is (`askWriteOut`). A review Dispatch refused,
-   *  or the reader stopped, ends the name at once, and the row stays. Written by the press, the
-   *  write's own callbacks and the names' effect below, never while rendering. */
+   *  through `HeadReviewsContext`), by ask: `out` from the press of the approval chip's change
+   *  request submit until Dispatch decides the review, then `landed` until the page no longer
+   *  draws the request's row. The head's Approve is the request's own answer, which this list
+   *  holds as it holds any answer (`ApprovalRequestReview`, through `AskAnswerWritesContext`).
+   *  The chip makes the review with a write of its own, which takes nothing out of the Inbox's
+   *  read: Dispatch answers the request as it records the review, and the read the chip asks for
+   *  once the review lands drops the row. So the row is named to the list's anchor as leaving
+   *  from the press until it has gone, and the rows after it move up into its place, as they do
+   *  for an answer from the column; while the review is out the row is also kept where the
+   *  reader saw it, as an answer's is (`askWriteOut`). A review Dispatch refused, or the reader
+   *  stopped, ends the name at once, and the row stays. Written by the press, the write's own
+   *  callbacks and the names' effect below, never while rendering. */
   const reviewedHere = useRef<Map<string, "landed" | "out">>(new Map());
   /** Whether ask `id` has an Assign to me, a hand-on, an answer, a decline, a question back or a
    *  review from the column's head out: what keeps its row where the reader saw it (`heldRow`),

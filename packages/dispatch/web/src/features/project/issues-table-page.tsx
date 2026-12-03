@@ -52,10 +52,11 @@ const SEGMENT = `px-3 ${SEGMENT_TYPE}`;
 const COUNT_SEGMENT = `px-2 ${SEGMENT_TYPE} md:px-3`;
 
 /** How narrow a segment that draws its count alone may be: 24 px, WCAG 2.5.8's least target
- *  width, in place of the 44 px floor `styles.css` gives every button below 1280 px, so the eight
- *  segments of a priority's work fit its 316 px bar at 390 px and none scrolls past its edge. Its
- *  height keeps that floor. Set as an inline style, since the floor stands in no cascade layer
- *  and outranks every utility class; from `md` up each count with its padding is wider anyway. */
+ *  width, in place of the 44 px floor `styles.css` gives buttons below 1280 px where a pointer
+ *  of the device is coarse. The eight segments of a priority's work fit its 316 px bar at
+ *  390 px and none scrolls past its edge. Its height keeps that floor where it applies.
+ *  Set as an inline style, since the floor stands in no cascade layer and outranks every
+ *  utility class; from `md` up each count with its padding is wider anyway. */
 const COUNT_SEGMENT_MIN = 24;
 
 /**

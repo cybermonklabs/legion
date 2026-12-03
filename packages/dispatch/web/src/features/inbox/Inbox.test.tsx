@@ -9504,7 +9504,7 @@ const REVIEWED_DOCUMENT: Artifact = {
   ],
 };
 
-/** Dispatch's record of the reader's approval of `REVIEWED_DOCUMENT`. */
+/** Dispatch's record of the reader's change request on `REVIEWED_DOCUMENT`. */
 const REVIEW: ArtifactReview = {
   actor: { id: "alice", kind: "user" },
   artifact_id: "artifact-1",
@@ -9514,14 +9514,15 @@ const REVIEW: ArtifactReview = {
   created_at: "2026-09-11T00:00:00Z",
   id: "review-1",
   kind: "person",
-  reason: null,
-  state: "approved",
+  reason: "Needs another pass",
+  state: "changes_requested",
   version: 4,
 };
 
 /** Every read the column makes while it draws `REVIEWED_ROWS` but the Inbox's own, and the one
  *  restore that puts them back. The version is never answered, so the column draws its skeleton
- *  under the request's question: the head, with its Approve, is what a case reads. */
+ *  under the request's question: the head, with its approval chip's Request changes, is what a
+ *  case reads. */
 function mockReviewColumnReads(): () => void {
   const mocks = [
     mockAskReads(REVIEWED_ROWS),
@@ -9594,14 +9595,26 @@ function catchListAnchor(): { named: (id: string) => boolean; restore: () => voi
   };
 }
 
+/** Sends a change request from the reading column's head: opens Request changes from the chip's
+ *  `requestChanges`, writes a reason and presses the dialog's own Request changes. */
+async function sendChangeRequest(user: UserEvent, requestChanges: HTMLElement): Promise<void> {
+  await user.click(requestChanges);
+  const dialog = screen.getByRole("dialog", { name: "Request changes" });
+  await user.click(within(dialog).getByLabelText("Reason"));
+  await user.paste("Needs another pass");
+  await user.click(within(dialog).getByRole("button", { name: "Request changes" }));
+}
+
 // An approval reviewed from the reading column's head, above the row nearest the list column's
-// centre, which the list's anchor holds while the reader's hand is in the column. A review takes
-// nothing out of the Inbox's read: Dispatch answers the request as it records the review, and the
-// read made after the review lands drops the row. The Inbox names the row as leaving from the
-// press until it has gone, as it names a row an answer from the column takes away, so the rows
-// after it move up into its place and the column does not scroll for its going. Unnamed, the
-// anchor made up for the row's going and scrolled the column back by the row's height, in
-// Chromium, Firefox and WebKit.
+// centre, which the list's anchor holds while the reader's hand is in the column. The head's chip
+// reviews by Request changes: the head's Approve is the request's own answer
+// (`ApprovalRequestReview`), which the Inbox holds as it holds any answer. A review takes nothing
+// out of the Inbox's read: Dispatch answers the request as it records the review, and the read
+// made after the review lands drops the row. The Inbox names the row as leaving from the press
+// until it has gone, as it names a row an answer from the column takes away, so the rows after it
+// move up into its place and the column does not scroll for its going. Unnamed, the anchor made
+// up for the row's going and scrolled the column back by the row's height, in Chromium, Firefox
+// and WebKit.
 test("an approval reviewed from the column's head is named leaving from the press until its row goes, so the rows after it move up and the list column does not scroll", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -9621,7 +9634,7 @@ test("an approval reviewed from the column's head is named leaving from the pres
   try {
     await waitFor(() => expect(rowIds()).toEqual(REVIEWED_ROWS.map((row) => row.id)));
     const pane = await screen.findByTestId("inbox-pane");
-    const approve = await within(pane).findByRole("button", { name: "Approve" });
+    const requestChanges = await within(pane).findByRole("button", { name: "Request changes" });
     const list = screen.getByTestId("inbox-list");
     act(() => {
       list.scrollTop = LIST_SCROLLED_PX;
@@ -9630,7 +9643,7 @@ test("an approval reviewed from the column's head is named leaving from the pres
     const place = centre.getBoundingClientRect().top;
     expect(anchor.named("ask-c")).toBe(false);
 
-    await user.click(approve);
+    await sendChangeRequest(user, requestChanges);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
     // Named from the press, while the review is out.
     expect(anchor.named("ask-c")).toBe(true);
@@ -9689,7 +9702,7 @@ test("an approval review from the column's head that Dispatch refuses ends its r
   try {
     await waitFor(() => expect(rowIds()).toEqual(REVIEWED_ROWS.map((row) => row.id)));
     const pane = await screen.findByTestId("inbox-pane");
-    const approve = await within(pane).findByRole("button", { name: "Approve" });
+    const requestChanges = await within(pane).findByRole("button", { name: "Request changes" });
     const list = screen.getByTestId("inbox-list");
     act(() => {
       list.scrollTop = LIST_SCROLLED_PX;
@@ -9699,7 +9712,7 @@ test("an approval review from the column's head that Dispatch refuses ends its r
     const centre = shortRow("ask-f");
     const place = centre.getBoundingClientRect().top;
 
-    await user.click(approve);
+    await sendChangeRequest(user, requestChanges);
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
     expect(anchor.named("ask-c")).toBe(true);
 
