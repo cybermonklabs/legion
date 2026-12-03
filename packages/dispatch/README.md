@@ -959,7 +959,8 @@ Use UTC times. The end of each window is exclusive.
 
 From the repository root, run the historical report in a pod with Cloud Logging and transcript
 metadata read access. Set `DISPATCH_TOKEN_FILE` to the pod's Dispatch agent bearer file.
-Set `DISPATCH_URL` to the deployment's HTTPS origin, not the pod's plain-HTTP service address.
+Set `DISPATCH_HTTPS_ORIGIN` to the deployment's HTTPS origin.
+The reader refuses a pod's plain-HTTP service address.
 Set `LOGGING_PROJECT`, `LOGGING_LOCATION`, `LOGGING_BUCKET` and `LOGGING_VIEW` to its request log view.
 These values also have corresponding CLI flags.
 Use `--logging-namespace` if the namespace is not `dispatch`.
@@ -968,17 +969,22 @@ Use `--logging-namespace` if the namespace is not `dispatch`.
 bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --from "$JOURNAL_FROM" --logs-from "$REQUEST_LOG_FROM" --to "$WINDOW_END" \
-  --dispatch-url "$DISPATCH_URL" --journal-pages 64 --tq >"$RECORD"
+  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --journal-pages 64 --tq >"$RECORD"
 ```
 
-`--logs-from` can start the request log window earlier than the event and transcript window.
-Use the oldest timestamp the request view retains, up to 90 days. The reader requests up to 20,000
-rows at a time, newest first by Cloud Logging envelope timestamp. On a capped page, it keeps only
-rows newer than the oldest millisecond. The next query rereads that millisecond, with the start
-of the following millisecond as its exclusive upper bound. The report prints each exact query.
-For a capped query, it gives the inclusive cutoff and counts only rows kept for projection.
-A page below the cap completes the read. The reader refuses to report if the upper bound cannot
-move earlier or the run needs more than 128 reads.
+`--logs-from` can start every request group earlier than the event and transcript window.
+Use the oldest timestamp the request view retains, up to 90 days.
+The first Cloud query keeps the first-screen filter: Inbox, replies, the two issue reads and
+session messages. The second reads the other Inbox thread routes, the three named writes and
+the delivery requests. Only the first query reads `GET` session messages. Its results can
+describe both first-screen and Inbox endpoint time.
+
+Each group uses its own cursor and reads up to 20,000 rows per page.
+The order uses Cloud Logging's envelope timestamp, newest first. On a capped page, the reader
+keeps only rows newer than the oldest millisecond. The next query rereads that millisecond.
+It uses the next millisecond as the exclusive upper bound. The report prints each exact query.
+A capped query lists the inclusive cutoff and counts only rows kept for projection.
+The reader refuses the report if the upper bound cannot move earlier or a group needs more than 128 reads.
 
 For the post-roll delivery report, the reader joins a unique successful Send and a committed first-attempt accept by message ID and target session.
 The Send must match the selected browser asset.
@@ -1021,10 +1027,15 @@ The file accepts one Go `slog` line or JSON object per line, or a Cloud Logging 
 Include Dispatch request records and, for the listener interval, the accepted Envoy listener records in the same file.
 The reader uses the same metadata and exact joins without a Cloud Logging read.
 It uses only supported request routes, successful statuses and the recorded caller kind.
-The request times describe endpoint reads, not first-screen paint. The named presses use data
-the page already has. A background read does not time a press.
+Historical timings describe the server endpoints, not a first screen or a press result.
+The Inbox rows cover ask, issue comment, issue message, artifact comment and agent message reads.
+Other views use those routes too. An ask answer's UUID does not identify its issue.
+The report limits issue comment writes to the two selected issues. An old live Send without a
+message ID can time its endpoint but cannot time delivery. The first historical report with
+these press rows uses a new document. Leave the original record unchanged.
 
-The merge and server rollout do not wait for the RUM seed.
+The merge can happen before the RUM seed.
+Set the seed's values in the deployment before the server rollout that the report measures.
 Count the first full UTC day from the start of the first Dispatch pod with the RUM settings from that seed.
 Confirm the deployed release contains the merge and serves the exact browser asset.
 Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the deployment settings.
@@ -1039,19 +1050,33 @@ agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE
   --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
   --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
   --fleet-since "$RUM_ENABLED_POD_STARTED_AT" --release-proof "$RELEASE_PROOF" \
-  --dispatch-url "$DISPATCH_URL" --journal-pages 128 --tq >"$RECORD"
+  --dispatch-url "$DISPATCH_HTTPS_ORIGIN" --journal-pages 128 --tq >"$RECORD"
 ```
 
 The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
 than 20 events gives its count only. A draw upper bound stays separate from an observed draw.
 Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
-the separate `/credentials/machine` page. The Send action keeps the live route where the press
-happened, even if the browser has moved by the time the answer arrives.
+the separate `/credentials/machine` page. The four named presses are opening an Inbox row,
+answering an issue ask, posting an issue comment and sending a message in the live view.
+The report requires one RUM mark and one successful request log line with the same timing ID.
+The route, method, login and exact browser asset must agree. Issue presses must use a selected
+issue. The comment's request must name that same issue. The server interval must fit the
+browser request duration. The timestamp check allows up to five seconds of clock skew.
+The report excludes missing, duplicate and mismatched evidence and counts the exclusions.
+The ranked sample links both the RUM action and the request log line when links are available.
+
+Browser request time ends when the browser finishes reading the response body.
+The server row measures the handler.
+Event Timing rows describe the browser interaction when those parts are available.
+These intervals can overlap. Do not add them.
+
+The distinct `dispatch.send` action times the press to the Send request, not the saved turn
+becoming visible. It keeps the live route of the press even when the browser has moved.
 The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery.
 Send-to-turn totals use the same session-and-time estimate as the historical user-turn row.
 
 The request log parts do not need a transcript match. They reconstruct each request's entry from its completion stamp and elapsed milliseconds.
-Keyed replays return the original message but do not contribute request timing.
+Keyed replays return the original message but do not contribute delivery timing.
 
 - Send request entry to accept request entry: the difference between the two reconstructed entries.
 
@@ -1067,8 +1092,9 @@ Keyed replays return the original message but do not contribute request timing.
 
 The report counts missing and malformed accept timings, inconsistent order, and missing, unmatched or ambiguous listener evidence separately.
 An unavailable part gives no reading. These parts do not change the journal or transcript series or the whole-step rule.
-Current reports require all five parts for both cohorts, even when the count is zero.
-The pre-split historical record still validates without these rows.
+Current reports require all five delivery parts and every named press's server parts for
+both cohorts, even when the count is zero.
+Current reports use `Timing report format: 3.` in the same Markdown table.
 
 Display uses the publish and relay stamps, half the socket round trip, and time from arrival
 to draw. The skew between host and relay clocks is unknown. Missing publish stamps give no time.
@@ -1108,6 +1134,9 @@ bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record "$REND
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record -
 ```
+
+Use `--check-record - --legacy-v1` only to validate the original formatless historical record.
+Do not pass `--legacy-v1` for a new report.
 
 To reproduce two source links, use the Logging query and event ID from the report. The first
 command uses the exact Logging filter from the ranked request's link and projects only IDs.

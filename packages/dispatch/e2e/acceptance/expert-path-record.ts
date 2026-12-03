@@ -1,7 +1,6 @@
 import {
   ACCEPT_WINDOW,
   DAY,
-  ISSUE_RUM_VIEW,
   inWindow,
   isInboxRumView,
   type JournalEvent,
@@ -9,6 +8,8 @@ import {
   type ListenerRow,
   logElapsed,
   type Mark,
+  type NamedPressName,
+  PRESS_LIMIT_MS,
   type RequestRow,
   ROUTES,
   stamp,
@@ -20,13 +21,13 @@ import {
 
 const STEPS = {
   "inbox-first": { title: "Inbox first screen", target: 2500 },
-  "inbox-filter": { title: "Inbox Filter", target: 200 },
+  "inbox-open": { title: "Inbox open row", target: 200 },
   "issue-a-first": { title: "Issue A first screen", target: 2500 },
-  "issue-a-details": { title: "Issue A Details", target: 200 },
+  "issue-answer": { title: "Issue answer ask", target: 200 },
   "issue-b-first": { title: "Issue B first screen", target: 2500 },
-  "issue-b-details": { title: "Issue B Details", target: 200 },
+  "issue-comment": { title: "Issue post comment", target: 200 },
   "live-first": { title: "Agent live first screen", target: 2500 },
-  "live-help": { title: "Agent live Help", target: 200 },
+  "live-send": { title: "Agent live Send", target: 200 },
   delivery: { title: "Message delivery", target: 1000 },
   display: { title: "Reply display", target: 1000 },
 } as const;
@@ -35,6 +36,48 @@ export type Step = keyof typeof STEPS;
 type Cohort = "configured" | "all";
 const COHORTS: readonly Cohort[] = ["configured", "all"];
 const STEP_IDS = Object.keys(STEPS) as Step[];
+const LEGACY_STEPS = {
+  "inbox-first": STEPS["inbox-first"],
+  "inbox-filter": { title: "Inbox Filter", target: 200 },
+  "issue-a-first": STEPS["issue-a-first"],
+  "issue-a-details": { title: "Issue A Details", target: 200 },
+  "issue-b-first": STEPS["issue-b-first"],
+  "issue-b-details": { title: "Issue B Details", target: 200 },
+  "live-first": STEPS["live-first"],
+  "live-help": { title: "Agent live Help", target: 200 },
+  delivery: STEPS.delivery,
+  display: STEPS.display,
+} as const;
+const LEGACY_STEP_IDS = Object.keys(LEGACY_STEPS) as (keyof typeof LEGACY_STEPS)[];
+const ALL_STEPS = { ...STEPS, ...LEGACY_STEPS };
+const PRESS_STEPS = {
+  "dispatch.inbox.open": "inbox-open",
+  "dispatch.issue.answer": "issue-answer",
+  "dispatch.issue.comment": "issue-comment",
+  "dispatch.agent-live.send": "live-send",
+} as const satisfies Record<NamedPressName, Step>;
+type PressStep = (typeof PRESS_STEPS)[NamedPressName];
+const PRESS_SERVER_PARTS = {
+  "inbox-open": {
+    [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
+    [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
+    [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
+    [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
+    [ROUTES.live]: `Server GET ${ROUTES.live}`,
+  },
+  "issue-answer": { [ROUTES.askAnswer]: `Server POST ${ROUTES.askAnswer}` },
+  "issue-comment": { [ROUTES.issueComments]: `Server POST ${ROUTES.issueComments}` },
+  "live-send": { [ROUTES.live]: `Server POST ${ROUTES.live}` },
+} as const satisfies Record<PressStep, Readonly<Record<string, string>>>;
+const HISTORICAL_PRESS_ENDPOINT = {
+  "inbox-open": "These routes also serve other views and refreshes",
+  "issue-answer": "The ask ID does not identify its issue in the log",
+  "issue-comment": "The log identifies the selected issues, not the view or press",
+  "live-send":
+    "The log cannot attribute the request to the live view or determine its visible result",
+} as const;
+// The RUM action uses the browser wall clock. The handler exit uses the server wall clock.
+const PRESS_CLOCK_SKEW_MS = 5_000;
 const MINIMUM = 20;
 export const HISTORICAL_MODE =
   "Historical mode. No Datadog read. Browser parts not present in these sources are marked as unmeasured.";
@@ -326,6 +369,15 @@ interface Sample {
   evidence: Evidence[];
 }
 
+type Collect = (
+  step: Step,
+  part: string,
+  build: string,
+  source: string,
+  sample?: Sample,
+  window?: Window
+) => void;
+
 interface Series {
   step: Step;
   part: string;
@@ -349,6 +401,8 @@ export interface ReportRow {
   cause?: string | undefined;
 }
 
+type RecordRow = Omit<ReportRow, "step"> & { step: keyof typeof ALL_STEPS };
+
 interface Summary {
   rows: ReportRow[];
   notes: string[];
@@ -361,17 +415,6 @@ function browserStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined {
       if (mark.view === LIVE_RUM_VIEW) return "live-first";
       if (mark.issue === a) return "issue-a-first";
       if (mark.issue === b) return "issue-b-first";
-      break;
-    case "dispatch.inbox.filter":
-      if (isInboxRumView(mark.view)) return "inbox-filter";
-      break;
-    case "dispatch.issue.details":
-      if (mark.view !== ISSUE_RUM_VIEW) break;
-      if (mark.issue === a) return "issue-a-details";
-      if (mark.issue === b) return "issue-b-details";
-      break;
-    case "dispatch.agent-live.help":
-      if (mark.view === LIVE_RUM_VIEW) return "live-help";
       break;
     case "dispatch.display":
       if (mark.view === LIVE_RUM_VIEW) return "display";
@@ -386,13 +429,154 @@ function requestReadPart(row: RequestRow, [a, b]: Inputs["issues"]) {
     case ROUTES.replies:
       return REQUEST_PARTS.replies;
     case ROUTES.issue: {
-      const key = row.path.slice("/api/v1/issues/".length).toUpperCase();
-      if (key === a) return REQUEST_PARTS.issueA;
-      if (key === b) return REQUEST_PARTS.issueB;
+      if (row.issue === a) return REQUEST_PARTS.issueA;
+      if (row.issue === b) return REQUEST_PARTS.issueB;
       return;
     }
     case ROUTES.live:
       return REQUEST_PARTS.live;
+  }
+}
+
+function pressStep(name: Mark["name"]): PressStep | undefined {
+  if (Object.hasOwn(PRESS_STEPS, name)) return PRESS_STEPS[name as NamedPressName];
+}
+
+function pressServerPart(step: PressStep, route: string): string | undefined {
+  const parts: Readonly<Record<string, string>> = PRESS_SERVER_PARTS[step];
+  return Object.hasOwn(parts, route) ? parts[route] : undefined;
+}
+
+function historicalPressStep(row: RequestRow, issues: Inputs["issues"]): PressStep | undefined {
+  if (row.kind === "read") return "inbox-open";
+  if (row.route === ROUTES.askAnswer && row.kind === "write") return "issue-answer";
+  if (
+    row.route === ROUTES.issueComments &&
+    row.kind === "write" &&
+    row.issue !== undefined &&
+    issues.includes(row.issue)
+  ) {
+    return "issue-comment";
+  }
+  if (row.route === ROUTES.live && row.kind === "send") return "live-send";
+}
+
+function collectNamedPresses(
+  input: Inputs,
+  marks: readonly Mark[],
+  collect: Collect,
+  notes: string[]
+): void {
+  const { build, issues, window } = input;
+  if (build === undefined) return;
+  const requestWindow = { from: window.from, to: window.to + PRESS_CLOCK_SKEW_MS };
+  const byRequest = new Map<string, RequestRow | null>();
+  for (const row of input.requests) {
+    if (row.requestId !== undefined && inWindow(row.at, requestWindow)) {
+      byRequest.set(row.requestId, byRequest.has(row.requestId) ? null : row);
+    }
+  }
+  const markIds = new Map<string, number>();
+  for (const mark of marks) {
+    if (pressStep(mark.name) !== undefined && mark.requestId !== undefined) {
+      markIds.set(mark.requestId, (markIds.get(mark.requestId) ?? 0) + 1);
+    }
+  }
+  type Counts = { observed: number; bounded: number; excluded: number };
+  const coverage = {
+    configured: new Map<PressStep, Counts>(),
+    all: new Map<PressStep, Counts>(),
+  };
+  for (const mark of marks) {
+    const step = pressStep(mark.name);
+    if (step === undefined) continue;
+    const { requestId, requestRoute, requestMs, elapsed, render, renderBound } = mark;
+    const row = requestId === undefined ? undefined : byRequest.get(requestId);
+    const part = requestRoute === undefined ? undefined : pressServerPart(step, requestRoute);
+    const issueMatches =
+      step === "inbox-open" ||
+      step === "live-send" ||
+      (mark.issue !== undefined &&
+        issues.includes(mark.issue) &&
+        (step !== "issue-comment" || row?.issue === mark.issue));
+    const joined =
+      row !== undefined &&
+      row !== null &&
+      part !== undefined &&
+      requestId !== undefined &&
+      markIds.get(requestId) === 1 &&
+      row.route === requestRoute &&
+      row.method === (step === "inbox-open" ? "GET" : "POST") &&
+      row.caller === mark.login &&
+      row.build === build &&
+      issueMatches &&
+      elapsed !== undefined &&
+      elapsed > 0 &&
+      elapsed < PRESS_LIMIT_MS &&
+      requestMs !== undefined &&
+      requestMs > 0 &&
+      requestMs <= elapsed &&
+      row.elapsed <= requestMs &&
+      row.at - row.elapsed >= mark.at - elapsed - PRESS_CLOCK_SKEW_MS &&
+      row.at <= mark.at + PRESS_CLOCK_SKEW_MS &&
+      (render === "element" ||
+        (render === "frame_bound" && (renderBound === undefined || renderBound <= elapsed)));
+    const bucket = !joined ? "excluded" : render === "element" ? "observed" : "bounded";
+    for (const cohort of COHORTS) {
+      if (cohort === "configured" && mark.login !== input.login) continue;
+      let counts = coverage[cohort].get(step);
+      if (counts === undefined) {
+        counts = { observed: 0, bounded: 0, excluded: 0 };
+        coverage[cohort].set(step, counts);
+      }
+      ++counts[bucket];
+    }
+    if (!joined) continue;
+    const sample = {
+      at: mark.at,
+      login: mark.login,
+      ms: elapsed,
+      evidence: [input.sources.rum(mark), input.sources.request(row)],
+    };
+    collect(
+      step,
+      render === "element" ? PRIMARY : "Draw upper bound",
+      build,
+      `RUM ${mark.name}: press to visible result, joined to its exact request log line`,
+      sample
+    );
+    collect(step, part, build, "Request log: handler elapsed milliseconds for the joined press", {
+      ...sample,
+      ms: row.elapsed,
+      request: row,
+    });
+    collect(step, "Browser request", build, "RUM: request start through response body", {
+      ...sample,
+      ms: requestMs,
+    });
+    for (const [label, timing] of [
+      ["Draw bound width", renderBound],
+      ["Event Timing duration", mark.eventDuration],
+      ["Event Timing input delay", mark.inputDelay],
+      ["Event Timing processing", mark.processing],
+      ["Event Timing presentation", mark.presentation],
+    ] as const) {
+      if (timing !== undefined) {
+        collect(step, label, build, `RUM ${mark.name}: ${label}`, { ...sample, ms: timing });
+      }
+    }
+  }
+  for (const cohort of COHORTS) {
+    for (const step of Object.values(PRESS_STEPS)) {
+      const { observed, bounded, excluded } = coverage[cohort].get(step) ?? {
+        observed: 0,
+        bounded: 0,
+        excluded: 0,
+      };
+      notes.push(
+        `${cohortLabel(cohort)} ${STEPS[step].title}, full selected window: ${observed + bounded + excluded} named marks, ${observed} joined with an observed draw, ${bounded} joined with a draw upper bound, ${excluded} excluded. Missing, mismatched or duplicate evidence gives no named timing.`
+      );
+    }
   }
 }
 
@@ -410,8 +594,8 @@ function missingStep(step: Step, withRum: boolean): string {
       ? "No exact element draw in a dispatch.first-screen action"
       : "No historical navigation-to-draw mark. The dispatch.first-screen RUM action adds it";
   return withRum
-    ? "No exact element draw in the named RUM action"
-    : "The result uses content already held and waits for no read. The named press RUM action adds press-to-draw";
+    ? "No exact request join with an observed draw in the named RUM actions"
+    : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
 }
 
 function summaryRow(
@@ -470,7 +654,7 @@ function summaryRow(
   };
 }
 
-function rowKey(row: Pick<ReportRow, "step" | "part" | "cohort" | "build">): string {
+function rowKey(row: Pick<RecordRow, "step" | "part" | "cohort" | "build">): string {
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
@@ -581,14 +765,7 @@ export function makeReport(
   )
 ): Summary {
   const series = new Map<string, Series>();
-  function collect(
-    step: Step,
-    part: string,
-    build: string,
-    source: string,
-    sample?: Sample,
-    window = input.window
-  ): void {
+  const collect: Collect = (step, part, build, source, sample, window = input.window) => {
     const key = `${step}\n${part}\n${build}`;
     let group = series.get(key);
     if (!group) {
@@ -596,7 +773,7 @@ export function makeReport(
       series.set(key, group);
     } else if (sample && group.samples.length === 0) group.source = source;
     if (sample) group.samples.push(sample);
-  }
+  };
   const primaryBuild = input.build ?? CLOCK_UNKNOWN;
   for (const step of STEP_IDS)
     collect(step, PRIMARY, primaryBuild, missingStep(step, input.build !== undefined));
@@ -612,19 +789,34 @@ export function makeReport(
     )
       continue;
     const part = requestReadPart(row, input.issues);
+    const press = input.build === undefined ? historicalPressStep(row, input.issues) : undefined;
+    const serverPart = press === undefined ? undefined : pressServerPart(press, row.route);
+    if (part === undefined && serverPart === undefined) continue;
+    const build = row.build ?? BUILD_UNKNOWN;
+    const sample = {
+      at: row.at,
+      login: row.caller,
+      ms: row.elapsed,
+      request: row,
+      evidence: [input.sources.request(row)],
+    };
     if (part) {
       collect(
         part[0],
         part[1],
-        row.build ?? BUILD_UNKNOWN,
+        build,
         "Request log: handler elapsed milliseconds",
-        {
-          at: row.at,
-          login: row.caller,
-          ms: row.elapsed,
-          request: row,
-          evidence: [input.sources.request(row)],
-        },
+        sample,
+        requestWindow
+      );
+    }
+    if (press !== undefined && serverPart !== undefined) {
+      collect(
+        press,
+        serverPart,
+        build,
+        `Request log: handler elapsed milliseconds, not a press join. ${HISTORICAL_PRESS_ENDPOINT[press]}.`,
+        sample,
         requestWindow
       );
     }
@@ -722,6 +914,23 @@ export function makeReport(
   const rumMarks = input.marks.filter(
     (mark) => mark.build === input.build && inWindow(mark.at, input.window)
   );
+  collectNamedPresses(input, rumMarks, collect, notes);
+  for (const step of Object.values(PRESS_STEPS)) {
+    for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
+      if (![...series.values()].some((row) => row.step === step && row.part === part)) {
+        collect(
+          step,
+          part,
+          input.build ?? BUILD_UNKNOWN,
+          input.build === undefined
+            ? "Request log: no matching successful requests. No historical browser evidence for a press join"
+            : "Request log: no unique exact request join with a named RUM action",
+          undefined,
+          input.build === undefined ? requestWindow : input.window
+        );
+      }
+    }
+  }
   const sendMarkCount = new Map<string, number>();
   for (const mark of rumMarks) {
     if (mark.name === "dispatch.send" && mark.message)
@@ -858,19 +1067,6 @@ export function makeReport(
         { ...sample, ms: mark.arrivalToDraw }
       );
     }
-    for (const [part, timing] of [
-      ["Event Timing duration", mark.eventDuration],
-      ["Event Timing input delay", mark.inputDelay],
-      ["Event Timing processing", mark.processing],
-      ["Event Timing presentation", mark.presentation],
-    ] as const) {
-      if (
-        timing !== undefined &&
-        (step.endsWith("filter") || step.endsWith("details") || step.endsWith("help"))
-      ) {
-        collect(step, part, mark.build, `RUM ${mark.name}: ${part}`, { ...sample, ms: timing });
-      }
-    }
   }
   if (input.build !== undefined) {
     notes.push(
@@ -964,11 +1160,30 @@ function cohortLabel(cohort: Cohort): string {
   return cohort === "configured" ? "Configured login" : "All people";
 }
 
-function validateRows(rows: readonly ReportRow[], legacy = false): void {
+type RecordFormat = "current" | "legacy-v1";
+
+function requiredBuildRows(
+  keys: ReadonlySet<string>,
+  step: Step,
+  part: string,
+  builds: Iterable<string>
+): void {
+  for (const cohort of COHORTS) {
+    for (const build of builds) {
+      if (!keys.has(rowKey({ step, part, cohort, build }))) {
+        throw new TimingError(
+          `${STEPS[step].title}: missing ${part} row for ${cohortLabel(cohort)}.`
+        );
+      }
+    }
+  }
+}
+
+function validateRows(rows: readonly RecordRow[], format: RecordFormat = "current"): void {
   const keys = new Set<string>();
   const splitBuilds = new Set<string>();
   for (const row of rows) {
-    const name = STEPS[row.step].title;
+    const { title: name, target } = ALL_STEPS[row.step];
     const key = rowKey(row);
     if (keys.has(key)) throw new TimingError(`${name}: duplicate timing row.`);
     keys.add(key);
@@ -1004,23 +1219,26 @@ function validateRows(rows: readonly ReportRow[], legacy = false): void {
         row.max < row.p90)
     )
       throw new TimingError(`${name}: invalid timing figures.`);
-    if (row.p90 !== undefined && row.p90 > STEPS[row.step].target) {
-      const cause = /^(\S.*?) \[Reviewed evidence\]\(<?([^<>\s]+)>?\)$/.exec(row.cause ?? "");
-      if (!cause?.[1] || !cause[2] || !validCause(cause[1], cause[2])) {
+    if (row.p90 !== undefined && row.p90 > target) {
+      const cause = /^(\S.*?) \[Reviewed evidence\]\((?:<([^<>\s]+)>|([^<>\s]+))\)$/.exec(
+        row.cause ?? ""
+      );
+      const url = cause?.[2] ?? cause?.[3];
+      if (!cause?.[1] || !url || !validCause(cause[1], url)) {
         throw new TimingError(
-          `${name}: p90 exceeds ${STEPS[row.step].target} ms without a reviewed cause and evidence link.`
+          `${name}: p90 exceeds ${target} ms without a reviewed cause and evidence link.`
         );
       }
     }
   }
-  for (const step of STEP_IDS) {
+  for (const step of format === "legacy-v1" ? LEGACY_STEP_IDS : STEP_IDS) {
     for (const cohort of COHORTS) {
       const whole = rows.filter(
         (row) => row.step === step && row.part === PRIMARY && row.cohort === cohort
       );
       if (whole.length !== 1) {
         throw new TimingError(
-          `${STEPS[step].title}: ${whole.length === 0 ? "missing" : "duplicate"} timing row for ${cohortLabel(cohort)}.`
+          `${ALL_STEPS[step].title}: ${whole.length === 0 ? "missing" : "duplicate"} timing row for ${cohortLabel(cohort)}.`
         );
       }
     }
@@ -1039,26 +1257,34 @@ function validateRows(rows: readonly ReportRow[], legacy = false): void {
       }
     }
   }
-  if (legacy) {
-    if (splitBuilds.size > 0) throw new TimingError("Delivery split rows require a report format.");
+  if (format === "legacy-v1") {
+    if (splitBuilds.size > 0)
+      throw new TimingError("The legacy v1 record predates delivery splits.");
     return;
   }
-  const requiredBuilds = splitBuilds.size === 0 ? [BUILD_UNKNOWN] : splitBuilds;
-  for (const part of DELIVERY_SPLIT_PARTS) {
-    for (const cohort of COHORTS) {
-      for (const build of requiredBuilds) {
-        if (!keys.has(rowKey({ step: "delivery", part, cohort, build }))) {
-          throw new TimingError(
-            `Message delivery: missing ${part} row for ${cohortLabel(cohort)}.`
-          );
-        }
+  for (const step of Object.values(PRESS_STEPS)) {
+    for (const part of Object.values(PRESS_SERVER_PARTS[step])) {
+      const builds = new Set(
+        rows.filter((row) => row.step === step && row.part === part).map((row) => row.build)
+      );
+      if (builds.size === 0) {
+        throw new TimingError(`${STEPS[step].title}: missing ${part} row.`);
       }
+      requiredBuildRows(keys, step, part, builds);
     }
+  }
+  for (const part of DELIVERY_SPLIT_PARTS) {
+    requiredBuildRows(
+      keys,
+      "delivery",
+      part,
+      splitBuilds.size === 0 ? [BUILD_UNKNOWN] : splitBuilds
+    );
   }
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 2.`;
+const FORMAT = `${FORMAT_PREFIX} 3.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
@@ -1076,7 +1302,7 @@ export function renderReport(
     "",
     ...context,
     "",
-    "The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A count below 20 gives no timing figures. An endpoint read is not first-screen time. The request log cannot tell an initial read from a later refresh. Draw upper bounds are not exact paints. Each row reports one part, not the sum of parallel requests.",
+    "The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A count below 20 gives no timing figures. An endpoint timing without a browser join is not first-screen or press-to-result time. Draw upper bounds are not exact paints. Browser request, server and Event Timing intervals can overlap. Do not add them.",
     "",
     HEADER,
     `|${" --- |".repeat(11)}`,
@@ -1113,21 +1339,29 @@ export function renderReport(
 }
 
 // Read the same table that renderReport writes. The CLI uses this to check a published record.
-export function checkRecord(markdown: string): void {
+export function checkRecord(markdown: string, format: RecordFormat = "current"): void {
   const lines = markdown.split(/\r?\n/);
   const header = lines.findIndex(
     (line) => line.replaceAll(/\s*\|\s*/g, "|") === HEADER.replaceAll(/\s*\|\s*/g, "|")
   );
   if (header < 0) throw new TimingError("The record has no expert-path timing table.");
   const prelude = lines.slice(0, header);
-  const format = prelude.find((line) => line.startsWith(FORMAT_PREFIX));
-  // Dispatch also renders the old context's soft line breaks as spaces.
-  const legacy =
-    format === undefined &&
-    prelude.some((line) => line.includes(HISTORICAL_MODE)) &&
-    !prelude.some((line) => line.includes("Post-roll mode."));
-  if (format !== FORMAT && !legacy) throw new TimingError("Unsupported timing report format.");
-  const rows = [];
+  const markers = prelude
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(FORMAT_PREFIX));
+  const legacy = format === "legacy-v1";
+  // The original stored v1 has no format line. It is accepted only with explicit legacy selection.
+  if (
+    legacy
+      ? markers.length !== 0 ||
+        !prelude.some((line) => line.includes(HISTORICAL_MODE)) ||
+        prelude.some((line) => line.includes("Post-roll mode."))
+      : markers.length !== 1 || markers[0] !== FORMAT
+  ) {
+    throw new TimingError("Unsupported timing report format.");
+  }
+  const stepIds = legacy ? LEGACY_STEP_IDS : STEP_IDS;
+  const rows: RecordRow[] = [];
   for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {
     const cells =
       lines[i]
@@ -1135,7 +1369,7 @@ export function checkRecord(markdown: string): void {
         .slice(1, -1)
         .map((value) => value.trim()) ?? [];
     const [title, part, label, build, span, n, median, p90, max, source, cause] = cells;
-    const step = STEP_IDS.find((id) => STEPS[id].title === title);
+    const step = stepIds.find((id) => ALL_STEPS[id].title === title);
     const cohort = COHORTS.find((id) => cohortLabel(id) === label);
     const [from, to] = span?.split(" to ").map(timestamp) ?? [];
     if (
@@ -1150,7 +1384,7 @@ export function checkRecord(markdown: string): void {
       !/^\d+$/.test(n ?? "")
     ) {
       throw new TimingError(
-        `${step === undefined ? "Timing table" : STEPS[step].title}: invalid row.`
+        `${step === undefined ? "Timing table" : ALL_STEPS[step].title}: invalid row.`
       );
     }
     const figure = (cell: string | undefined) =>
@@ -1173,5 +1407,5 @@ export function checkRecord(markdown: string): void {
       cause: cause === DASH ? undefined : cause,
     });
   }
-  validateRows(rows, legacy);
+  validateRows(rows, format);
 }

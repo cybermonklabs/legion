@@ -6,6 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   ACCEPT_WINDOW,
   DAY,
+  INBOX_PRESS_ROUTES,
   ISSUE_RUM_VIEW,
   type JournalEvent,
   LIVE_RUM_VIEW,
@@ -139,16 +140,74 @@ const evidence = {
   transcript: (row: Turn) => ({ id: `turn:${row.seq}` }),
 };
 
-const browserSteps = [
+const firstScreens = [
   ["inbox-first", "dispatch.first-screen", "/", undefined, 10],
-  ["inbox-filter", "dispatch.inbox.filter", "/", undefined, 20],
   ["issue-a-first", "dispatch.first-screen", issue, issues[0], 30],
-  ["issue-a-details", "dispatch.issue.details", issue, issues[0], 40],
   ["issue-b-first", "dispatch.first-screen", issue, issues[1], 50],
-  ["issue-b-details", "dispatch.issue.details", issue, issues[1], 60],
   ["live-first", "dispatch.first-screen", live, undefined, 70],
-  ["live-help", "dispatch.agent-live.help", live, undefined, 80],
 ] as const;
+
+const namedPresses = [
+  ["inbox-open", "dispatch.inbox.open", "/", ROUTES.ask, "GET", 200, 20],
+  ["issue-answer", "dispatch.issue.answer", issue, ROUTES.askAnswer, "POST", 200, 40],
+  ["issue-comment", "dispatch.issue.comment", issue, ROUTES.issueComments, "POST", 201, 60],
+  ["live-send", "dispatch.agent-live.send", live, ROUTES.live, "POST", 201, 110],
+] as const;
+
+function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number] = ROUTES.ask) {
+  const at = window.from + 5000 * n;
+  const user = n <= 20 ? login : other;
+  const key = issues[n % 2];
+  return namedPresses.map(([step, name, view, defaultRoute, method, status, offset], i) => {
+    const send = step === "live-send";
+    const route = step === "inbox-open" ? inboxRoute : defaultRoute;
+    const requestId = uuid(1000 + 100 * i + n);
+    const serverMs = send ? 80 : 10 + n;
+    const mark = markEnvelope(
+      `${step}-${n}`,
+      at + offset + n,
+      name,
+      view === "/" && n % 2 === 0 ? "/credentials/*" : view,
+      user,
+      {
+        issue_key: view === issue ? key : undefined,
+        request_id: requestId,
+        request_route: route,
+        request_ms: send ? 90 : 15 + n,
+        duration_ms: offset + n,
+        render_source: "element",
+        event_duration_ms: 8 + n,
+        input_delay_ms: 1,
+        processing_ms: 2,
+        presentation_ms: 5 + n,
+      }
+    );
+    return {
+      step,
+      mark,
+      request: {
+        timestamp: stamp(at + serverMs),
+        insertId: `press-${step}-${n}`,
+        jsonPayload: {
+          msg: "dispatch: request",
+          caller: user,
+          caller_kind: "user",
+          method,
+          status,
+          route,
+          path: route
+            .replace("{id}", uuid(2000 + n))
+            .replace("{key}", required(key))
+            .replace("{session_id}", `session-${n}`),
+          elapsed_ms: serverMs,
+          web_build: build,
+          request_id: requestId,
+          message_id: send ? uuid(n) : undefined,
+        },
+      },
+    };
+  });
+}
 
 function allSteps() {
   const events: JournalEvent[] = [];
@@ -161,7 +220,7 @@ function allSteps() {
     const message = uuid(n);
     const session = `session-${n}`;
     const inbox = n % 2 === 0 ? "/credentials/*" : "/";
-    for (const [step, name, view, key, start] of browserSteps) {
+    for (const [step, name, view, key, start] of firstScreens) {
       marks.push(
         required(
           projectMark(
@@ -175,30 +234,15 @@ function allSteps() {
         )
       );
     }
-    const request = {
-      msg: "dispatch: request",
-      caller: user,
-      caller_kind: "user",
-      method: "POST",
-      elapsed_ms: 80,
-      status: 201,
-      time: stamp(at + 80),
-    };
+    for (const example of pressExamples(n)) {
+      marks.push(required(projectMark(example.mark, scope)));
+      requests.push(required(projectRequest(example.request)));
+    }
     requests.push(
       required(
         projectRequest({
-          ...request,
-          route: ROUTES.live,
-          path: `/api/v1/agents/${session}/messages`,
-          message_id: message,
-          web_build: build,
-        })
-      )
-    );
-    requests.push(
-      required(
-        projectRequest({
-          ...request,
+          msg: "dispatch: request",
+          method: "POST",
           elapsed_ms: 20,
           status: 200,
           time: stamp(at + 60),
@@ -300,7 +344,8 @@ async function cli(
 test("20 events per person per step give the hand-counted median, nearest-rank p90 and maximum", () => {
   const { rows } = makeReport(allSteps());
   const expected = [
-    ...browserSteps.map(([step, , , , offset]) => [step, offset] as const),
+    ...firstScreens.map(([step, , , , offset]) => [step, offset] as const),
+    ...namedPresses.map(([step, , , , , , offset]) => [step, offset] as const),
     ["delivery", 70],
     ["display", 20],
   ] as const;
@@ -318,6 +363,105 @@ test("20 events per person per step give the hand-counted median, nearest-rank p
       max: offset + 40,
     });
   }
+});
+
+test("joined named presses rank browser, server and Event Timing parts for both cohorts", () => {
+  const { rows } = makeReport(allSteps());
+  for (const [step, , , route, method] of namedPresses) {
+    const server = `Server ${method} ${route}`;
+    for (const [cohort, count, middle, rank] of [
+      ["configured", 20, 10.5, 18],
+      ["all", 40, 20.5, 36],
+    ] as const) {
+      const send = step === "live-send";
+      expect(figures(rows, step, cohort, server)).toEqual({
+        count,
+        median: send ? 80 : 10 + middle,
+        p90: send ? 80 : 10 + rank,
+        max: send ? 80 : 10 + count,
+      });
+      expect(figures(rows, step, cohort, "Browser request")).toEqual({
+        count,
+        median: send ? 90 : 15 + middle,
+        p90: send ? 90 : 15 + rank,
+        max: send ? 90 : 15 + count,
+      });
+      expect(figures(rows, step, cohort, "Event Timing duration")).toEqual({
+        count,
+        median: 8 + middle,
+        p90: 8 + rank,
+        max: 8 + count,
+      });
+      for (const part of ["Whole step", server]) {
+        const row = required(
+          rows.find((row) => row.step === step && row.cohort === cohort && row.part === part)
+        );
+        expect(row.source).toContain(`rum:${step}-${rank}, request:press-${step}-${rank}`);
+      }
+    }
+  }
+});
+
+test("missing, duplicate or mismatched exact press joins give no browser or server timing", () => {
+  const input = allSteps();
+  const mark = required(input.marks.find((row) => row.id === "issue-comment-1"));
+  const request = required(input.requests.find((row) => row.requestId === mark.requestId));
+  const without = input.requests.filter((row) => row !== request);
+  const mismatches: Partial<RequestRow>[] = [
+    { caller: other },
+    { build: build.toLowerCase() },
+    { method: "GET", kind: "read" },
+    { route: ROUTES.askAnswer },
+    { at: request.at + 60_000 },
+    { issue: issues[0] },
+    { elapsed: 200 },
+  ];
+  for (const variant of [
+    { requests: without },
+    { requests: [...input.requests, { ...request, insertId: "duplicate" }] },
+    { marks: [...input.marks, { ...mark, id: "duplicate" }] },
+    { marks: input.marks.map((row) => (row === mark ? { ...row, issue: "OTHER-1" } : row)) },
+    ...mismatches.map((patch) => ({ requests: [...without, { ...request, ...patch }] })),
+  ]) {
+    const { rows, notes } = makeReport({ ...input, ...variant });
+    for (const [part, offset] of [
+      ["Whole step", 60],
+      [`Server POST ${ROUTES.issueComments}`, 10],
+      ["Browser request", 15],
+    ] as const) {
+      expect(figures(rows, "issue-comment", "configured", part)).toEqual({
+        count: 19,
+        median: undefined,
+        p90: undefined,
+        max: undefined,
+      });
+      expect(figures(rows, "issue-comment", "all", part)).toEqual({
+        count: 39,
+        median: offset + 21,
+        p90: offset + 37,
+        max: offset + 40,
+      });
+    }
+    expect(notes.join("\n")).toMatch(
+      /Configured login Issue post comment, .* 19 joined.* [12] excluded/
+    );
+  }
+});
+
+test("a named press draw upper bound stays separate while its exact request still counts", () => {
+  const input = allSteps();
+  const marks = input.marks.map(
+    (mark): Mark =>
+      mark.id === "inbox-open-1" ? { ...mark, render: "frame_bound", renderBound: 16 } : mark
+  );
+  const { rows, notes } = makeReport({ ...input, marks });
+  expect(figures(rows, "inbox-open", "configured").count).toBe(19);
+  expect(figures(rows, "inbox-open", "configured", "Draw upper bound").count).toBe(1);
+  expect(figures(rows, "inbox-open", "configured", "Draw bound width").count).toBe(1);
+  expect(figures(rows, "inbox-open", "configured", `Server GET ${ROUTES.ask}`).count).toBe(20);
+  expect(notes.join("\n")).toContain(
+    "19 joined with an observed draw, 1 joined with a draw upper bound, 0 excluded"
+  );
 });
 
 // Spec v11 R1 (dispatch://LINUX-2409/spec#b-r-steps): the named presses are the presses whose
@@ -424,11 +568,17 @@ test("a Send answered off-page uses its press route but multiple HTTP attempts g
 });
 
 test("only custom actions on measured routes become timing marks", () => {
-  const context = { duration_ms: 1, render_source: "element" };
+  const context = {
+    duration_ms: 1,
+    render_source: "element",
+    request_id: uuid(1),
+    request_route: ROUTES.ask,
+    request_ms: 1,
+  };
   const click = markEnvelope(
     "automatic-click",
     window.from,
-    "dispatch.inbox.filter",
+    "dispatch.inbox.open",
     "/credentials/*",
     login,
     context
@@ -452,6 +602,90 @@ test("only custom actions on measured routes become timing marks", () => {
     duration_ms: 1,
   });
   expect(projectMark(docked, scope)).toBeUndefined();
+});
+
+test("press projection keeps only approved IDs, route roles and timing fields", () => {
+  const [open, answer] = pressExamples(1);
+  const raw = required(open).request;
+  const { jsonPayload } = raw;
+  const fields = { ...jsonPayload, body: "private content", credential: "private credential" };
+  const structured = required(projectRequest({ ...raw, jsonPayload: fields }));
+  expect(structured).toMatchObject({
+    route: ROUTES.ask,
+    method: "GET",
+    requestId: jsonPayload.request_id,
+  });
+  expect(projectRequest(slogLine({ ...raw, jsonPayload: fields }))).toMatchObject({
+    route: ROUTES.ask,
+    method: "GET",
+    requestId: jsonPayload.request_id,
+  });
+  for (const patch of [
+    { status: 201 },
+    { caller_kind: "session" },
+    { method: "POST" },
+    { path: `${jsonPayload.path}?credential=private` },
+    { route: "/api/v1/asks/actual-id" },
+  ]) {
+    expect(projectRequest({ ...raw, jsonPayload: { ...jsonPayload, ...patch } })).toBeUndefined();
+  }
+  const serialized = JSON.stringify(structured);
+  expect(serialized).not.toContain(jsonPayload.path);
+  expect(serialized).not.toContain("private");
+  const malformed = projectRequest({
+    ...raw,
+    jsonPayload: { ...jsonPayload, request_id: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA" },
+  });
+  expect(required(malformed).requestId).toBeUndefined();
+  expect(
+    projectRequest({
+      ...raw,
+      jsonPayload: {
+        ...jsonPayload,
+        route: ROUTES.live,
+        path: "/api/v1/agents/host%3Asession/messages",
+      },
+    })
+  ).toMatchObject({ route: ROUTES.live, requestId: jsonPayload.request_id, session: undefined });
+
+  const mark = required(projectMark(required(answer).mark, scope));
+  expect(mark).toMatchObject({
+    name: "dispatch.issue.answer",
+    requestRoute: ROUTES.askAnswer,
+    requestId: required(answer).request.jsonPayload.request_id,
+    issue: issues[1],
+    requestMs: 16,
+    elapsed: 41,
+    eventDuration: 9,
+  });
+  for (const [view, route, requestId] of [
+    ["/", ROUTES.askAnswer, uuid(1)],
+    [issue, ROUTES.ask, uuid(1)],
+    [issue, `/api/v1/asks/${uuid(2)}/answer?private=secret`, uuid(1)],
+    [issue, ROUTES.askAnswer, "not-a-uuid"],
+  ] as const) {
+    const projected = required(
+      projectMark(
+        markEnvelope("invalid-join", window.from, "dispatch.issue.answer", view, login, {
+          request_route: route,
+          request_id: requestId,
+          display_text: "private content",
+        }),
+        scope
+      )
+    );
+    expect(projected.requestId).toBeUndefined();
+    expect(JSON.stringify(projected)).not.toMatch(/private|not-a-uuid/);
+  }
+  for (const name of [
+    "dispatch.inbox.filter",
+    "dispatch.issue.details",
+    "dispatch.agent-live.help",
+  ]) {
+    expect(
+      projectMark(markEnvelope("old-action", window.from, name, "/", login, {}), scope)
+    ).toBeUndefined();
+  }
 });
 
 test("the same first transcript row cannot time two accepts; stale and unknown hosts give no time", () => {
@@ -514,29 +748,29 @@ test("display recomputes publish, relay, half round trip and draw and counts mis
 test("a slow p90 refuses output and names the step without reviewed evidence", () => {
   const input = allSteps();
   input.marks = input.marks.map((mark) =>
-    mark.name === "dispatch.inbox.filter" ? { ...mark, elapsed: 201 } : mark
+    mark.name === "dispatch.inbox.open" ? { ...mark, elapsed: 201 } : mark
   );
   expect(() => makeReport(input)).toThrow(
-    /Inbox Filter: p90 exceeds 200 ms without a reviewed cause/
+    /Inbox open row: p90 exceeds 200 ms without a reviewed cause/
   );
-  const cause = "The browser trace shows processing occupied the interval.";
+  const cause = "The browser trace identifies a long task before the result appears.";
   const reviewed = [
     {
-      row: `inbox-filter / Whole step / configured / ${build}`,
-      sample: "rum:inbox-filter-18",
+      row: `inbox-open / Whole step / configured / ${build}`,
+      sample: "rum:inbox-open-18,request:press-inbox-open-18",
       cause,
       evidence: "https://rum.example.test/trace/18",
     },
     {
-      row: `inbox-filter / Whole step / all / ${build}`,
-      sample: "rum:inbox-filter-36",
+      row: `inbox-open / Whole step / all / ${build}`,
+      sample: "rum:inbox-open-36,request:press-inbox-open-36",
       cause,
       evidence: "https://rum.example.test/trace/36",
     },
   ] as const;
   expect(() =>
     makeReport({ ...input, reviewed: [{ ...reviewed[0], sample: "rum:older" }] })
-  ).toThrow(/Inbox Filter: p90 exceeds 200 ms without a reviewed cause/);
+  ).toThrow(/Inbox open row: p90 exceeds 200 ms without a reviewed cause/);
   const linked = new Set<string>();
   const sources = {
     ...input.sources,
@@ -551,14 +785,93 @@ test("a slow p90 refuses output and names the step without reviewed evidence", (
   const markdown = renderReport(makeReport({ ...input, reviewed, sources }), [], []);
   expect(markdown).toContain("https://rum.example.test/trace/18");
   expect(markdown).toContain(
-    "[rum:inbox-filter-18](<https://rum.example.test/mark/inbox-filter-18>)"
+    "[rum:inbox-open-18](<https://rum.example.test/mark/inbox-open-18>), request:press-inbox-open-18"
   );
-  expect(linked.has("inbox-filter-1")).toBeFalse();
+  expect(linked.has("inbox-open-1")).toBeFalse();
   checkRecord(markdown);
 });
 
 const scopeFlags = ["--login", login, "--issue-a", issues[0], "--issue-b", issues[1]];
 const readFlags = [...scopeFlags, "--from", stamp(window.from), "--to", stamp(window.to)];
+const cloudFlags = [
+  "--logging-project=fixture-project",
+  "--logging-location=global",
+  "--logging-bucket=fixture-bucket",
+  "--logging-view=fixture-view",
+];
+
+function fixtureAccessFilters(from: string, to: string) {
+  const route = (value: string) =>
+    `(textPayload:" route=${value} " OR jsonPayload.route="${value}")`;
+  const term = (field: string, value: string, fold = false) => {
+    const literal = `${field}=${value}`.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = `(^| )${fold ? `(?i:${literal})` : literal}( |$)`;
+    return `(textPayload =~ ${JSON.stringify(pattern)} OR jsonPayload.${field}="${value}")`;
+  };
+  const match = (clauses: string[], method: string, caller: string, status: number) =>
+    `((${clauses.join(" OR ")}) AND ${term("method", method)} AND ${term("caller_kind", caller)} AND (${term("status", String(status))} OR jsonPayload.status=${status}))`;
+  const prefix =
+    `resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND timestamp >= "${from}" AND timestamp < "${to}" AND ` +
+    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND';
+  const firstScreen = match(
+    [ROUTES.inbox, ROUTES.replies, ROUTES.live]
+      .map(route)
+      .concat(issues.map((key) => term("path", `/api/v1/issues/${key}`, true))),
+    "GET",
+    "user",
+    200
+  );
+  const supplement = [
+    match(
+      [ROUTES.ask, ROUTES.issueComments, ROUTES.issueMessages, ROUTES.artifactComments].map(route),
+      "GET",
+      "user",
+      200
+    ),
+    match([route(ROUTES.askAnswer)], "POST", "user", 200),
+    match([ROUTES.issueComments, ROUTES.live, ROUTES.sendV2].map(route), "POST", "user", 201),
+    match([route(ROUTES.accept)], "POST", "session", 200),
+    match([route(ROUTES.acceptV2)], "PUT", "session", 200),
+  ];
+  return {
+    first: `${prefix} (${firstScreen})`,
+    supplement: `${prefix} (${supplement.join(" OR ")})`,
+  };
+}
+
+function postRollFlags(origin: string, merge: string, serverBuild: string): string[] {
+  return [
+    ...scopeFlags,
+    "--rum",
+    "--rum-site",
+    scope.site,
+    "--rum-application",
+    scope.application,
+    "--rum-environment",
+    scope.environment,
+    "--browser-build",
+    build,
+    "--server-build",
+    serverBuild,
+    "--merge",
+    merge,
+    "--fleet-since",
+    stamp(window.from),
+    "--release-proof",
+    "https://release.example.test/proof",
+    "--to",
+    stamp(window.to),
+    "--dispatch-url",
+    origin,
+    "--tq",
+  ];
+}
+
+function timingRow(markdown: string, title: string, part: string, cohort: string): string {
+  return required(
+    markdown.split("\n").find((line) => line.startsWith(`| ${title} | ${part} | ${cohort} |`))
+  );
+}
 
 function requestText(n: number): string {
   return `time=${stamp(window.from + n)} level=INFO msg="dispatch: request" method=GET route=${ROUTES.inbox} path=${ROUTES.inbox} caller_kind=user caller=${login} address=203.0.113.5 user_agent="test method=POST secret-example" status=200 elapsed_ms=${n} db_ms=3 web_build=${build}`;
@@ -637,8 +950,7 @@ function deliveryRow(
   part: (typeof deliveryParts)[number],
   cohort: "Configured login" | "All people"
 ): string {
-  const prefix = `| Message delivery | ${part} | ${cohort} |`;
-  return required(markdown.split("\n").find((line) => line.startsWith(prefix)));
+  return timingRow(markdown, "Message delivery", part, cohort);
 }
 
 function withoutDeliverySplits(markdown: string): string {
@@ -930,17 +1242,7 @@ test("listener Cloud Logging reads exact envelope batches and refuses a capped r
   });
   const requests = entries.flatMap((entry) => entry.slice(0, 2));
   const listeners = entries.map(([, , listener]) => listener);
-  const writeRoutes = [ROUTES.live, ROUTES.sendV2, ROUTES.accept, ROUTES.acceptV2];
-  const writeTerms = writeRoutes.map(
-    (route) => `(textPayload:" route=${route} " OR jsonPayload.route="${route}")`
-  );
-  const requestEnd = stamp(window.to + ACCEPT_WINDOW);
-  const requestPredicates = [
-    'resource.labels.namespace_name="dispatch"',
-    'jsonPayload.msg="dispatch: request"',
-    `timestamp >= "${stamp(window.from)}"`,
-    `timestamp < "${requestEnd}"`,
-  ];
+  const requestFilters = fixtureAccessFilters(stamp(window.from), stamp(window.to + ACCEPT_WINDOW));
   const predicates = [
     'resource.labels.namespace_name="dispatch"',
     'resource.labels.container_name="envoy-listener"',
@@ -957,20 +1259,10 @@ test("listener Cloud Logging reads exact envelope batches and refuses a capped r
 const [resource, action, filter, ...flags] = process.argv.slice(2);
 if (resource !== "logging" || action !== "read") process.exit(1);
 if (flags.includes("--view=fixture-view")) {
-  if (!${JSON.stringify(requestPredicates)}.every((term) => filter.includes(term))) process.exit(1);
-  const split = filter.lastIndexOf(" OR ((");
-  if (split < 0 || !filter.slice(0, split).includes(${JSON.stringify(writeTerms[0])})) process.exit(1);
-  const writes = filter.slice(split);
-  if (!${JSON.stringify(writeTerms)}.every((term) => writes.includes(term))) process.exit(1);
-  const methods = Array.from(writes.matchAll(/jsonPayload\\.method="([^"]+)"/g), ([, method]) => method);
-  const routes = Array.from(writes.matchAll(/jsonPayload\\.route="([^"]+)"/g), ([, route]) => route);
-  if (methods.sort().join(",") !== "POST,PUT") process.exit(1);
-  if (routes.sort().join(",") !== ${JSON.stringify(writeRoutes.sort().join(","))}) process.exit(1);
-  const rows = ${JSON.stringify(requests)}.filter(({ timestamp, jsonPayload }) =>
-    timestamp >= ${JSON.stringify(stamp(window.from))} && timestamp < ${JSON.stringify(requestEnd)} &&
-    methods.includes(jsonPayload.method) && routes.includes(jsonPayload.route)
-  );
-  console.log(JSON.stringify(rows));
+  if (filter === ${JSON.stringify(requestFilters.first)}) console.log("[]");
+  else if (filter === ${JSON.stringify(requestFilters.supplement)}) {
+    console.log(${JSON.stringify(JSON.stringify(requests))});
+  } else process.exit(1);
 } else {
   if (flags.some((flag) => flag.includes("payload_summary")) || filter.includes("payload_summary")) process.exit(1);
   if (!["--project=fixture-project", "--limit=100", "--order=desc",
@@ -1008,38 +1300,8 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
 `
   );
   await Bun.write(local, JSON.stringify([...requests, ...listeners]));
-  const postRollFlags = [
-    ...scopeFlags,
-    "--rum",
-    "--rum-site",
-    scope.site,
-    "--rum-application",
-    scope.application,
-    "--rum-environment",
-    scope.environment,
-    "--browser-build",
-    build,
-    "--server-build",
-    serverBuild,
-    "--merge",
-    merge,
-    "--fleet-since",
-    stamp(window.from),
-    "--release-proof",
-    "https://release.example.test/proof",
-    "--to",
-    stamp(window.to),
-    "--dispatch-url",
-    origin,
-    "--tq",
-  ];
-  const args = [
-    ...postRollFlags,
-    "--logging-project=fixture-project",
-    "--logging-location=global",
-    "--logging-bucket=fixture-bucket",
-    "--logging-view=fixture-view",
-  ];
+  const post = postRollFlags(origin, merge, serverBuild);
+  const args = [...post, ...cloudFlags];
   const env = {
     PATH: directory,
     DATADOG_DISPATCH_RUM_READ: "fixture-rum",
@@ -1047,7 +1309,7 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   };
   const [run, fileRun] = await Promise.all([
     cli(args, env, preload),
-    cli([...postRollFlags, "--log-file", local], env, preload),
+    cli([...post, "--log-file", local], env, preload),
   ]);
   expect(run.status).toBe(0);
   expect(run.stderr).toBe("");
@@ -1080,7 +1342,7 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   checkRecord(fileRun.stdout);
   const missingSplits = withoutDeliverySplits(run.stdout);
   expect(() => checkRecord(missingSplits)).toThrow("missing Send request entry");
-  expect(() => checkRecord(missingSplits.replace("Timing report format: 2.\n\n", ""))).toThrow(
+  expect(() => checkRecord(missingSplits.replace("Timing report format: 3.\n\n", ""))).toThrow(
     "Unsupported timing report format."
   );
   const capped = await cli(args, { ...env, CLOUDSDK_FIXTURE_CAPPED: "1" }, preload);
@@ -1111,6 +1373,8 @@ test("Cloud Logging CLI keeps complete milliseconds and rereads the capped milli
     textPayload: `${requestText(1)} aborted=true`,
     timestamp: logStamp(boundary + 1),
   };
+  const first = fixtureAccessFilters(stamp(window.from), stamp(window.to));
+  const capped = fixtureAccessFilters(stamp(window.from), cutoff);
   await Bun.write(
     gcloud,
     `#!${process.execPath}
@@ -1118,10 +1382,11 @@ const [resource, action, filter, ...flags] = process.argv.slice(2);
 if (resource !== "logging" || action !== "read") process.exit(1);
 if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--view="))) {
   console.log("[]");
+} else if (filter === ${JSON.stringify(first.supplement)}) {
+  console.log("[]");
 } else {
   if (!["--view=fixture-view", "--order=desc", "--limit=20000", "--format=json"].every((flag) => flags.includes(flag))) process.exit(1);
-  if (!filter.includes(${JSON.stringify(`(textPayload:" route=${ROUTES.live} " OR jsonPayload.route="${ROUTES.live}")`)})) process.exit(1);
-  if (filter.includes('jsonPayload.method="POST"') || filter.includes('jsonPayload.method="PUT"')) process.exit(1);
+  if (filter !== ${JSON.stringify(first.first)} && filter !== ${JSON.stringify(capped.first)}) process.exit(1);
   const range = /timestamp >= "([^"]+)" AND timestamp < "([^"]+)"/.exec(filter);
   if (range === null) process.exit(1);
   const [, from, to] = range.map((at) => at.replace(/Z$/, "000000Z"));
@@ -1135,29 +1400,234 @@ if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--vie
 `
   );
   await chmod(gcloud, 0o755);
-  const run = await cli(
-    [
-      ...readFlags,
-      "--logging-project=fixture-project",
-      "--logging-location=global",
-      "--logging-bucket=fixture-bucket",
-      "--logging-view=fixture-view",
-    ],
-    { PATH: directory }
-  );
+  const run = await cli([...readFlags, ...cloudFlags], { PATH: directory });
   expect(run.status).toBe(0);
   expect(run.stderr).toBe("");
   expect(run.stdout).toContain("| 20 | 10.5 | 18 | 20 | Request log:");
   const queries = run.stdout.split("\n").filter((line) => line.startsWith("- Request log ("));
-  expect(queries).toHaveLength(2);
+  expect(queries).toHaveLength(3);
   expect(queries[0]).toContain(
     `19998 kept before exact projection, capped page cutoff: envelope timestamp >= ${cutoff}`
   );
   expect(queries[0]).toContain(`timestamp < "${stamp(window.to)}"`);
   expect(queries[1]).toContain("10 returned before exact projection");
   expect(queries[1]).toContain(`timestamp >= "${stamp(window.from)}" AND timestamp < "${cutoff}"`);
+  expect(queries[2]).toContain("0 returned before exact projection");
+  expect(queries[2]).toContain(`timestamp < "${stamp(window.to)}"`);
   expect(run.stdout).not.toContain("secret-example");
   checkRecord(run.stdout);
+});
+
+test("Cloud and file reads time named press joins after the roll and all historical endpoints", async () => {
+  const directory = dirs();
+  const origin = "http://127.0.0.1:8766";
+  const merge = "1".repeat(40);
+  const server = "2".repeat(40);
+  const postExamples = Array.from({ length: 40 }, (_, i) =>
+    pressExamples(i + 1, ROUTES.live)
+  ).flat();
+  const postRequests = postExamples.map(({ request }) => request);
+  const historicalRequests = [
+    ...postRequests.filter(({ jsonPayload }) => jsonPayload.method === "POST"),
+    ...INBOX_PRESS_ROUTES.flatMap((route) =>
+      Array.from({ length: 40 }, (_, i) => required(pressExamples(i + 1, route)[0]).request)
+    ),
+  ].map(({ timestamp, jsonPayload }, i) => ({
+    timestamp,
+    insertId: `historical-${i}`,
+    jsonPayload: {
+      ...jsonPayload,
+      request_id: undefined,
+      message_id: undefined,
+      web_build: undefined,
+      body: "private request body",
+    },
+  }));
+  const historyFilters = fixtureAccessFilters(stamp(window.from), stamp(window.to));
+  const postFilters = fixtureAccessFilters(stamp(window.from), stamp(window.to + ACCEPT_WINDOW));
+  const isSharedRead = ({ jsonPayload }: { jsonPayload: { method: string; route: string } }) =>
+    jsonPayload.method === "GET" && jsonPayload.route === ROUTES.live;
+  const responses = {
+    [historyFilters.first]: historicalRequests.filter(isSharedRead),
+    [historyFilters.supplement]: historicalRequests.filter((entry) => !isSharedRead(entry)),
+    [postFilters.first]: postRequests.filter(isSharedRead),
+    [postFilters.supplement]: postRequests.filter((entry) => !isSharedRead(entry)),
+  };
+  const gcloud = join(directory, "gcloud");
+  const git = join(directory, "git");
+  const preload = join(directory, "source-fixtures.js");
+  const postFile = join(directory, "post.log");
+  const historicalFile = join(directory, "history.log");
+  await Promise.all([
+    Bun.write(
+      gcloud,
+      `#!${process.execPath}
+const [resource, action, filter, ...flags] = process.argv.slice(2);
+if (resource !== "logging" || action !== "read") process.exit(1);
+if (!flags.includes("--view=fixture-view") && flags.includes("--limit=20") && filter.includes("every live server process serves one build")) {
+  console.log("[]");
+} else {
+  if (!["--view=fixture-view", "--order=desc", "--limit=20000", "--format=json"].every((flag) => flags.includes(flag))) process.exit(1);
+  const responses = ${JSON.stringify(responses)};
+  if (!Object.hasOwn(responses, filter)) process.exit(1);
+  console.log(JSON.stringify(responses[filter]));
+}
+`
+    ),
+    Bun.write(
+      git,
+      `#!${process.execPath}
+if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${server}") process.exit(1);
+`
+    ),
+    Bun.write(
+      preload,
+      `globalThis.fetch = async (url, options) => {
+  if (url.href === "https://api.datadoghq.com/api/v2/rum/events/search" && options?.method === "POST") {
+    const query = JSON.parse(options.body).filter.query;
+    if (!${JSON.stringify(namedPresses.map(([, name]) => `"${name}"`))}.every((name) => query.includes(name))) throw new Error("Missing press name");
+    return Response.json({ data: ${JSON.stringify(postExamples.map(({ mark }) => mark))}, meta: { status: "done" } });
+  }
+  if (url.href === "${origin}/api/v2/events?sort=-id&limit=1000" && options?.method === "GET") {
+    return Response.json({ items: [] });
+  }
+  throw new Error("Unexpected fixture fetch");
+};
+`
+    ),
+    Bun.write(postFile, postRequests.map(slogLine).join("\n")),
+    Bun.write(historicalFile, historicalRequests.map(slogLine).join("\n")),
+  ]);
+  await Promise.all([chmod(gcloud, 0o755), chmod(git, 0o755)]);
+  const post = postRollFlags(origin, merge, server);
+  const historical = [
+    ...scopeFlags,
+    "--from",
+    stamp(window.from + 600_000),
+    "--logs-from",
+    stamp(window.from),
+    "--to",
+    stamp(window.to),
+  ];
+  const env = {
+    PATH: directory,
+    DATADOG_DISPATCH_RUM_READ: "fixture-rum",
+    DISPATCH_TOKEN: "fixture-journal",
+  };
+  const [postCloud, postLocal] = await Promise.all([
+    cli([...post, ...cloudFlags], env, preload),
+    cli([...post, "--log-file", postFile], env, preload),
+  ]);
+  const [historyCloud, historyLocal] = await Promise.all([
+    cli([...historical, ...cloudFlags], { PATH: directory }, preload),
+    cli([...historical, "--log-file", historicalFile], { PATH: directory }, preload),
+  ]);
+  for (const run of [postCloud, postLocal, historyCloud, historyLocal]) {
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    expect(run.stdout).not.toContain(uuid(2001));
+    expect(run.stdout).not.toContain("private request body");
+    checkRecord(run.stdout);
+  }
+  const titles = {
+    "inbox-open": "Inbox open row",
+    "issue-answer": "Issue answer ask",
+    "issue-comment": "Issue post comment",
+    "live-send": "Agent live Send",
+  };
+  for (const [step, , , route, method, , offset] of namedPresses) {
+    for (const [cohort, n, median, p90] of [
+      ["Configured login", 20, 10.5, 18],
+      ["All people", 40, 20.5, 36],
+    ] as const) {
+      const title = titles[step];
+      const postRoute = step === "inbox-open" ? ROUTES.live : route;
+      const endpointFigures =
+        step === "live-send" ? [n, 80, 80, 80] : [n, 10 + median, 10 + p90, 10 + n];
+      const ranked = required(
+        postRequests.find(({ insertId }) => insertId === `press-${step}-${p90}`)
+      );
+      for (const [part, figures] of [
+        ["Whole step", [n, offset + median, offset + p90, offset + n]],
+        [`Server ${method} ${postRoute}`, endpointFigures],
+      ] as const) {
+        const cloudRow = timingRow(postCloud.stdout, title, part, cohort);
+        const fileRow = timingRow(postLocal.stdout, title, part, cohort);
+        expect(cloudRow).toContain(`| ${figures.join(" | ")} |`);
+        expect(fileRow.split("|").slice(1, 10)).toEqual(cloudRow.split("|").slice(1, 10));
+        const evidence = decodeURIComponent(cloudRow);
+        expect(evidence).toContain(`insertId="${ranked.insertId}"`);
+        expect(evidence).toContain(`@context.request_id:${ranked.jsonPayload.request_id}`);
+      }
+      for (const endpoint of step === "inbox-open" ? INBOX_PRESS_ROUTES : [route]) {
+        const part = `Server ${method} ${endpoint}`;
+        const cloudRow = timingRow(historyCloud.stdout, title, part, cohort);
+        const fileRow = timingRow(historyLocal.stdout, title, part, cohort);
+        expect(cloudRow).toContain(`| ${endpointFigures.join(" | ")} |`);
+        expect(cloudRow).toContain(
+          `| Unattributed | ${stamp(window.from)} to ${stamp(window.to)} |`
+        );
+        expect(cloudRow).toContain("not a press join");
+        expect(fileRow.split("|").slice(1, 10)).toEqual(cloudRow.split("|").slice(1, 10));
+      }
+      expect(timingRow(historyCloud.stdout, title, "Whole step", cohort)).toContain(
+        "| 0 | — | — | — | No historical browser clock"
+      );
+    }
+  }
+  expect(
+    timingRow(
+      historyCloud.stdout,
+      "Agent live first screen",
+      "Server GET session messages",
+      "All people"
+    )
+  ).toContain("| 40 | 30.5 | 46 | 50 |");
+  expect(deliveryRow(historyCloud.stdout, deliveryParts[0], "All people")).toContain(
+    "| 0 | — | — | — |"
+  );
+});
+
+test("the current historical validator requires named press rows, enough events and linked causes", () => {
+  const input = allSteps();
+  const markdown = renderReport(makeReport({ ...input, build: undefined, marks: [] }), [], []);
+  const canonical = (text: string) =>
+    text
+      .split("\n")
+      .map((line) =>
+        line.startsWith("|")
+          ? line.replaceAll(/\s*\|\s*/g, "|").replaceAll(/\(<([^<>\n]+)>\)/g, "($1)")
+          : line
+      )
+      .join("\n");
+  const answer = "Issue answer ask";
+  const whole = timingRow(markdown, answer, "Whole step", "Configured login");
+  const server = timingRow(markdown, answer, `Server POST ${ROUTES.askAnswer}`, "Configured login");
+  const values = "| 20 | 20.5 | 28 | 30 |";
+  expect(server).toContain(values);
+  const slow = server.replace(values, "| 20 | 20.5 | 201 | 202 |");
+  const cause = "A profile shows the request waiting for a database connection.";
+  const linked = slow.replace(
+    /\| — \|$/,
+    `| ${cause} [Reviewed evidence](<https://logs.example.test/request>) |`
+  );
+  checkRecord(canonical(markdown.replace(server, linked)));
+  for (const [invalid, error] of [
+    [markdown.replace(`${whole}\n`, ""), `${answer}: missing timing row`],
+    [markdown.replace(`${server}\n`, ""), `${answer}: missing Server POST ${ROUTES.askAnswer}`],
+    [
+      markdown.replace(server, server.replace(values, "| 19 | 20.5 | 28 | 30 |")),
+      `${answer}: 19 events cannot give figures`,
+    ],
+    [markdown.replace(server, slow), `${answer}: p90 exceeds 200 ms without a reviewed cause`],
+    [markdown.replace("Timing report format: 3.\n\n", ""), "Unsupported timing report format."],
+    [
+      markdown.replace(whole, whole.replace(answer, "Issue A Details")),
+      "Timing table: invalid row.",
+    ],
+  ] as const) {
+    expect(() => checkRecord(canonical(invalid))).toThrow(error);
+  }
 });
 
 test("the actual reader refuses a slow request p90 before it prints Markdown", async () => {
@@ -1174,19 +1644,17 @@ test("the actual reader refuses a slow request p90 before it prints Markdown", a
 
 test("the report validator requires every split row and keeps the below-20 and cause checks", async () => {
   const input = allSteps();
-  const use = input.marks.filter((mark) => mark.id !== "inbox-filter-20");
+  const use = input.marks.filter((mark) => mark.id !== "inbox-open-20");
   const summary = makeReport({ ...input, marks: use });
-  expect(figures(summary.rows, "inbox-filter", "configured")).toEqual({
+  expect(figures(summary.rows, "inbox-open", "configured")).toEqual({
     count: 19,
     median: undefined,
     p90: undefined,
     max: undefined,
   });
-  expect(figures(summary.rows, "inbox-filter", "all").count).toBe(39);
+  expect(figures(summary.rows, "inbox-open", "all").count).toBe(39);
   const markdown = renderReport(summary, [], []);
-  const target = (line: string) =>
-    line.startsWith("| Inbox Filter | Whole step | Configured login |");
-  const good = required(markdown.split("\n").find(target));
+  const good = timingRow(markdown, "Inbox open row", "Whole step", "Configured login");
   expect(good).toContain("| 19 | — | — | — |");
   const numbered = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 19 | 1 | 2 | 3 |"));
   const slow = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 20 | 1 | 201 | 202 |"));
@@ -1198,9 +1666,9 @@ test("the report validator requires every split row and keeps the below-20 and c
     [markdown, ""],
     [missingSplit, "missing Stream store to estimated plugin receipt row for All people"],
     [withoutDeliverySplits(markdown), "missing Send request entry to accept request entry row"],
-    [numbered, "Inbox Filter: 19 events cannot give figures"],
-    [slow, "Inbox Filter: p90 exceeds 200 ms without a reviewed cause"],
-    [missing, "Inbox Filter: missing timing row"],
+    [numbered, "Inbox open row: 19 events cannot give figures"],
+    [slow, "Inbox open row: p90 exceeds 200 ms without a reviewed cause"],
+    [missing, "Inbox open row: missing timing row"],
   ] as const;
   for (const [i, [content, error]] of cases.entries()) {
     const path = join(directory, `record-${i}.md`);
@@ -1224,32 +1692,63 @@ test("the validator reads the pre-split historical record in both Markdown parag
   expect(current.stdout).toContain(`\n${mode}\n`);
   const noSplits = withoutDeliverySplits(current.stdout);
   expect(() => checkRecord(noSplits)).toThrow("missing Send request entry");
-  const format = /^Timing report format: 2\.\n\n/m;
+  const format = /^Timing report format: 3\.\n\n/m;
   expect(() => checkRecord(current.stdout.replace(format, ""))).toThrow(
-    "Delivery split rows require a report format."
+    "Unsupported timing report format."
   );
+  const legacyNames: Record<string, string> = {
+    "Inbox open row": "Inbox Filter",
+    "Issue answer ask": "Issue A Details",
+    "Issue post comment": "Issue B Details",
+    "Agent live Send": "Agent live Help",
+  };
   const legacy = noSplits
     .replace(format, "")
     .replace(/^- (Configured login|All people) delivery logs:.*\n/gm, "")
-    .replace("- Request and listener Send logs:", "- Request log:");
-  checkRecord(legacy);
+    .replace("- Request and listener Send logs:", "- Request log:")
+    .split("\n")
+    .flatMap((line) => {
+      const title = line.split("|")[1]?.trim();
+      const old = title === undefined ? undefined : legacyNames[title];
+      if (!title || !old) return [line];
+      return line.startsWith(`| ${title} | Whole step |`) ? [line.replace(title, old)] : [];
+    })
+    .join("\n");
+  expect(() => checkRecord(legacy)).toThrow("Unsupported timing report format.");
+  expect(() => checkRecord(noSplits, "legacy-v1")).toThrow("Unsupported timing report format.");
+  checkRecord(legacy, "legacy-v1");
   // Dispatch renders consecutive lines in a Markdown paragraph with spaces in place of newlines.
-  checkRecord(legacy.replace(`\n${mode}\n`, ` ${mode} `));
+  const canonical = legacy.replace(`\n${mode}\n`, ` ${mode} `);
+  checkRecord(canonical, "legacy-v1");
+  const path = join(dirs(), "legacy.md");
+  await Bun.write(path, canonical);
+  const run = await cli(["--check-record", path, "--legacy-v1"]);
+  expect(run.status).toBe(0);
+  expect(run.stdout).toContain("passes validation");
 });
 
 test("post-roll windows widen for each cohort and reject a differently cased asset", () => {
   const input = allSteps();
-  const raw = markEnvelope("wrong-build", window.from + 100, "dispatch.inbox.filter", "/", login, {
+  const raw = markEnvelope("wrong-build", window.from + 100, "dispatch.inbox.open", "/", login, {
     web_build: build.toLowerCase(),
     duration_ms: 1,
     render_source: "element",
   });
   expect(projectMark(raw, scope)).toBeUndefined();
-  const marks = input.marks.map((mark) =>
-    mark.id === "inbox-filter-20" ? { ...mark, at: mark.at + DAY } : mark
+  const mark = required(input.marks.find((row) => row.id === "inbox-open-20"));
+  const marks = input.marks.map((row) => (row === mark ? { ...row, at: row.at + DAY } : row));
+  const requests = input.requests.map((row) =>
+    row.requestId === mark.requestId
+      ? { ...row, at: row.at + DAY, handlerTime: stamp(row.at + DAY) }
+      : row
   );
-  const { rows } = makeReport({ ...input, marks, window: { ...window, to: window.to + 2 * DAY } });
-  const part = rows.filter((row) => row.step === "inbox-filter" && row.part === "Whole step");
+  const { rows } = makeReport({
+    ...input,
+    marks,
+    requests,
+    window: { ...window, to: window.to + 2 * DAY },
+  });
+  const part = rows.filter((row) => row.step === "inbox-open" && row.part === "Whole step");
   expect(part.map(({ cohort, count, window }) => [cohort, count, window.to])).toEqual([
     ["configured", 20, window.to + DAY],
     ["all", 39, window.to],

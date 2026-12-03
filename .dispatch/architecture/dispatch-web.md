@@ -32,7 +32,17 @@ Failed or replayed requests, ambiguous retries and results that never appear pro
 The report counts these app marks, not automatic clicks. Filter, Details and Help remain ordinary RUM interactions.
 The Inbox includes the `/credentials/*` alias.
 
-A live-route Send mark carries the saved message ID and the route at the press, even if the answer arrives on another route.
+The expert-path report measures a named press only when one mark matches one successful request.
+The timing ID, route, method, login and browser asset must agree. The two timestamps must fit
+the press interval within the clock allowance. Issue presses come from the two selected issues.
+The comment request also names its issue. The report does not infer an ask's issue from its UUID.
+It counts missing or ambiguous evidence without assigning a time to that press.
+The browser request, server handler and Event Timing each have their own row. They can overlap.
+The historical report can time the endpoints, but it cannot attribute those requests to presses.
+Both modes use the existing Markdown table with timing report format 3.
+
+The separate `dispatch.send` mark carries the saved message ID and the route of the press.
+It measures press to request, even if the answer arrives on another route.
 If more than one HTTP attempt could have produced the answer, the mark carries no press-to-request time.
 The report counts those marks separately and labels Send-to-turn elapsed time as a session-and-time estimate.
 The report also times delivery without the browser or transcript.

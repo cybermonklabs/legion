@@ -4,11 +4,17 @@ export const LISTENER_SEND = "listener send";
 
 export const DAY = 86_400_000;
 export const ACCEPT_WINDOW = 60_000;
+export const NAMED_PRESS_NAMES = [
+  "dispatch.inbox.open",
+  "dispatch.issue.answer",
+  "dispatch.issue.comment",
+  "dispatch.agent-live.send",
+] as const;
+export type NamedPressName = (typeof NAMED_PRESS_NAMES)[number];
+export const PRESS_LIMIT_MS = 15_000;
 export const RUM_MARKS = [
   "dispatch.first-screen",
-  "dispatch.inbox.filter",
-  "dispatch.issue.details",
-  "dispatch.agent-live.help",
+  ...NAMED_PRESS_NAMES,
   "dispatch.send",
   "dispatch.display",
   "dispatch.display-missing",
@@ -17,10 +23,33 @@ export const ROUTES = {
   inbox: "/api/v1/inbox",
   replies: "/api/v1/me/replies",
   issue: "/api/v1/issues/{key}",
+  ask: "/api/v1/asks/{id}",
+  askAnswer: "/api/v1/asks/{id}/answer",
+  issueComments: "/api/v1/issues/{key}/comments",
+  issueMessages: "/api/v1/issues/{key}/messages",
+  artifactComments: "/api/v1/artifacts/{id}/comments",
   live: "/api/v1/agents/{session_id}/messages",
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
+} as const;
+
+export const INBOX_PRESS_ROUTES = [
+  ROUTES.ask,
+  ROUTES.issueComments,
+  ROUTES.issueMessages,
+  ROUTES.artifactComments,
+  ROUTES.live,
+] as const;
+
+export function isInboxPressRoute(route: unknown): route is (typeof INBOX_PRESS_ROUTES)[number] {
+  return INBOX_PRESS_ROUTES.some((allowed) => route === allowed);
+}
+
+export const PRESS_WRITES = {
+  "dispatch.issue.answer": ROUTES.askAnswer,
+  "dispatch.issue.comment": ROUTES.issueComments,
+  "dispatch.agent-live.send": ROUTES.live,
 } as const;
 
 export interface Window {
@@ -101,6 +130,7 @@ export const assetPattern = /^\/assets\/index-[A-Za-z0-9_.-]+\.js$/;
 export const commitPattern = /^[0-9a-f]{40}$/;
 export const issuePattern = /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/;
 export const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const timingIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const sessionPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const envelopePattern = /^[0-9a-f]{32}$/;
 const sourceIdPattern = /^[A-Za-z0-9_.:+/=-]{1,512}$/;
@@ -149,6 +179,7 @@ const LOG_FIELDS = {
   web_build: true,
   aborted: true,
   message_id: true,
+  request_id: true,
   envoy_envelope_id: true,
   envoy_stored_at: true,
   plugin_receipt_to_accept_ms: true,
@@ -194,7 +225,9 @@ export interface RequestRow {
   loggedAt: string | undefined;
   insertId: string | undefined;
   route: string;
-  path: string;
+  method: "GET" | "POST" | "PUT";
+  issue: string | undefined;
+  requestId: string | undefined;
   caller: string;
   build: string | undefined;
   elapsed: number;
@@ -202,7 +235,7 @@ export interface RequestRow {
   dbCalls: number | undefined;
   dbWait: number | undefined;
   rosterWait: number | undefined;
-  kind: "read" | "send" | "accept";
+  kind: "read" | "write" | "send" | "accept";
   session: string | undefined;
   message: string | undefined;
   envelope: string | undefined;
@@ -214,36 +247,75 @@ export function projectRequest(raw: unknown): RequestRow | undefined {
   return requestLog(unwrapLog(raw));
 }
 
+function requestSession(segment: string | undefined): string | undefined {
+  // The dashboard percent-encodes a colon in a path parameter.
+  return text(segment?.replaceAll(/%3a/gi, ":"), sessionPattern);
+}
+
 function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
   if (fields?.msg !== REQUEST || fields.aborted === true || fields.aborted === "true") return;
   const { route, path, method } = fields;
   const status = integer(fields.status);
   if (typeof route !== "string" || typeof path !== "string") return;
+  if (method !== "GET" && method !== "POST" && method !== "PUT") return;
   let kind: RequestRow["kind"];
+  let issue: string | undefined;
   let session: string | undefined;
   let message: string | undefined;
   if (method === "GET" && status === 200 && fields.caller_kind === "user") {
-    if (route === ROUTES.inbox || route === ROUTES.replies) {
-      if (path !== route) return;
-    } else if (route === ROUTES.issue) {
-      if (!path.startsWith("/api/v1/issues/") || !issuePattern.test(path.slice(15).toUpperCase()))
+    switch (route) {
+      case ROUTES.inbox:
+      case ROUTES.replies:
+        if (path !== route) return;
+        break;
+      case ROUTES.issue:
+      case ROUTES.issueComments:
+      case ROUTES.issueMessages: {
+        const prefix = "/api/v1/issues/";
+        const suffix = route.slice(`${prefix}{key}`.length);
+        if (!path.startsWith(prefix) || !path.endsWith(suffix)) return;
+        issue = text(
+          path.slice(prefix.length, path.length - suffix.length).toUpperCase(),
+          issuePattern
+        );
+        if (issue === undefined) return;
+        break;
+      }
+      case ROUTES.live:
+        if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/messages$/.exec(path)?.[1])) return;
+        break;
+      case ROUTES.ask:
+        if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        break;
+      case ROUTES.artifactComments:
+        if (!text(/^\/api\/v1\/artifacts\/([^/]+)\/comments$/.exec(path)?.[1], uuidPattern)) return;
+        break;
+      default:
         return;
-    } else if (route === ROUTES.live) {
-      if (!/^\/api\/v1\/agents\/[A-Za-z0-9_.:-]+\/messages$/.test(path)) return;
-    } else return;
+    }
     kind = "read";
-  } else if (
-    method === "POST" &&
-    status === 201 &&
-    fields.caller_kind === "user" &&
-    (route === ROUTES.live || route === ROUTES.sendV2)
-  ) {
-    const version = route === ROUTES.live ? "v1" : "v2";
-    const match = /^\/api\/(v[12])\/agents\/([^/]+)\/messages$/.exec(path);
-    session = text(match?.[2], sessionPattern);
-    message = text(fields.message_id, uuidPattern);
-    if (match?.[1] !== version || session === undefined || message === undefined) return;
-    kind = "send";
+  } else if (method === "POST" && fields.caller_kind === "user") {
+    if (route === ROUTES.askAnswer && status === 200) {
+      if (!text(/^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1], uuidPattern)) return;
+      kind = "write";
+    } else if (route === ROUTES.issueComments && status === 201) {
+      issue = text(
+        /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
+        issuePattern
+      );
+      if (issue === undefined) return;
+      kind = "write";
+    } else if ((route === ROUTES.live || route === ROUTES.sendV2) && status === 201) {
+      const version = route === ROUTES.live ? "v1" : "v2";
+      const match = /^\/api\/(v[12])\/agents\/([^/]+)\/messages$/.exec(path);
+      const target = requestSession(match?.[2]);
+      message = text(fields.message_id, uuidPattern);
+      if (match?.[1] !== version || target === undefined) return;
+      if (message === undefined && (route !== ROUTES.live || fields.message_id !== undefined))
+        return;
+      session = message === undefined ? undefined : target;
+      kind = "send";
+    } else return;
   } else if (
     status === 200 &&
     fields.caller_kind === "session" &&
@@ -284,7 +356,14 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
     caller,
     elapsed,
     kind,
-    path,
+    method,
+    issue,
+    requestId:
+      (kind === "read" && isInboxPressRoute(route)) ||
+      kind === "write" ||
+      (kind === "send" && route === ROUTES.live)
+        ? text(fields.request_id, timingIdPattern)
+        : undefined,
     route,
     session,
     message: message?.toLowerCase(),
@@ -489,7 +568,11 @@ export interface Mark {
   login: string;
   build: string;
   issue: string | undefined;
+  requestId: string | undefined;
+  requestRoute: string | undefined;
+  requestMs: number | undefined;
   render: "element" | "frame_bound" | undefined;
+  renderBound: number | undefined;
   elapsed: number | undefined;
   inputDelay: number | undefined;
   processing: number | undefined;
@@ -547,6 +630,15 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   }
   const render = context.render_source;
   const reason = context.reason;
+  const requestRoute = context.request_route;
+  const namedRequest =
+    name === "dispatch.inbox.open"
+      ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
+      : name === "dispatch.agent-live.send"
+        ? view === LIVE_RUM_VIEW && requestRoute === PRESS_WRITES[name]
+        : (name === "dispatch.issue.answer" || name === "dispatch.issue.comment") &&
+          view === ISSUE_RUM_VIEW &&
+          requestRoute === PRESS_WRITES[name];
   return {
     id,
     at,
@@ -556,7 +648,11 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     build: scope.build,
     action: text(action?.id, uuidPattern),
     issue: text(context.issue_key, issuePattern),
+    requestId: namedRequest ? text(context.request_id, timingIdPattern) : undefined,
+    requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
+    requestMs: namedRequest ? number(context.request_ms) : undefined,
     render: render === "element" || render === "frame_bound" ? render : undefined,
+    renderBound: render === "frame_bound" ? number(context.render_bound_ms) : undefined,
     elapsed: number(context.duration_ms),
     inputDelay: number(context.input_delay_ms),
     processing: number(context.processing_ms),

@@ -5,6 +5,7 @@ import {
   assetPattern,
   commitPattern,
   DAY,
+  INBOX_PRESS_ROUTES,
   inWindow,
   issuePattern,
   type JournalEvent,
@@ -51,7 +52,7 @@ import {
 } from "./expert-path-record";
 
 const HELP = `Usage: bun packages/dispatch/e2e/acceptance/expert-path-timing.ts [options]
-       bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record FILE
+       bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record FILE [--legacy-v1]
 
 Common: --login LOGIN --issue-a KEY --issue-b KEY [--causes FILE]
 Historical: --from UTC --to UTC [--logs-from UTC]
@@ -159,11 +160,15 @@ interface ReadOptions {
 function args(
   argv: string[],
   now: number
-): ReadOptions | { mode: "help" } | { mode: "check"; path: string } {
+):
+  | ReadOptions
+  | { mode: "help" }
+  | { mode: "check"; path: string; format: "current" | "legacy-v1" } {
   const options = {
     ...Object.fromEntries(stringFlags.map((name) => [name, { type: "string" as const }])),
     help: { type: "boolean" as const, short: "h" },
     rum: { type: "boolean" as const },
+    "legacy-v1": { type: "boolean" as const },
     tq: { type: "boolean" as const },
   };
   let values: Record<string, string | boolean | undefined>;
@@ -174,9 +179,15 @@ function args(
   }
   if (values.help) return { mode: "help" } as const;
   if (typeof values["check-record"] === "string") {
-    if (Object.keys(values).length !== 1) fail("Use --check-record without other options.");
-    return { mode: "check", path: values["check-record"] } as const;
+    if (Object.keys(values).some((key) => key !== "check-record" && key !== "legacy-v1"))
+      fail("Use --check-record without read options.");
+    return {
+      mode: "check",
+      path: values["check-record"],
+      format: values["legacy-v1"] ? "legacy-v1" : "current",
+    } as const;
   }
+  if (values["legacy-v1"]) fail("Use --legacy-v1 only with --check-record.");
   const get = (name: Flag): string | undefined => {
     const value = values[name];
     const env = inputEnv[name];
@@ -407,19 +418,57 @@ function logRoute(route: string): string {
   return `(textPayload:${JSON.stringify(` route=${route} `)} OR jsonPayload.route=${JSON.stringify(route)})`;
 }
 
+function requestMatch(
+  routes: readonly string[],
+  method: string,
+  kind: string,
+  status: number
+): string {
+  return `(${routes.join(" OR ")}) AND ${logField("method", method)} AND ${logField("caller_kind", kind)} AND (${logField("status", String(status))} OR jsonPayload.status=${status})`;
+}
+
 function accessFilter(
   log: Logging,
   window: Window,
   issues: ReadOptions["issues"],
-  post: boolean
+  firstScreen: boolean
 ): string {
-  const read = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
-  for (const key of issues) read.push(logField("path", `/api/v1/issues/${key}`, true));
-  const term = `(${read.join(" OR ")}) AND ${logField("method", "GET")} AND ${logField("caller_kind", "user")} AND (${logField("status", "200")} OR jsonPayload.status=200)`;
-  const writes = post
-    ? ` OR (${[ROUTES.live, ROUTES.sendV2, ROUTES.accept, ROUTES.acceptV2].map(logRoute).join(" OR ")} AND (${logField("method", "POST")} OR ${logField("method", "PUT")}))`
-    : "";
-  return `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND ((${term})${writes})`;
+  const prefix = `${logNamespace(log)} AND ${logWindow(window)} AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request")`;
+  if (firstScreen) {
+    const reads = [ROUTES.inbox, ROUTES.replies, ROUTES.live].map(logRoute);
+    for (const key of issues) reads.push(logField("path", `/api/v1/issues/${key}`, true));
+    // Keep this predicate identical to the saved historical first-screen read.
+    return `${prefix} AND ((${requestMatch(reads, "GET", "user", 200)}))`;
+  }
+  // The live messages GET belongs to the first group, even when an Inbox press uses it.
+  const groups = [
+    requestMatch(
+      INBOX_PRESS_ROUTES.filter((route) => route !== ROUTES.live).map(logRoute),
+      "GET",
+      "user",
+      200
+    ),
+    requestMatch([logRoute(ROUTES.askAnswer)], "POST", "user", 200),
+    requestMatch(
+      [ROUTES.issueComments, ROUTES.live, ROUTES.sendV2].map(logRoute),
+      "POST",
+      "user",
+      201
+    ),
+    requestMatch([logRoute(ROUTES.accept)], "POST", "session", 200),
+    requestMatch([logRoute(ROUTES.acceptV2)], "PUT", "session", 200),
+  ];
+  return `${prefix} AND (${groups.map((group) => `(${group})`).join(" OR ")})`;
+}
+
+function firstScreenRequest(row: RequestRow, issues: ReadOptions["issues"]): boolean {
+  return (
+    row.kind === "read" &&
+    (row.route === ROUTES.inbox ||
+      row.route === ROUTES.replies ||
+      row.route === ROUTES.live ||
+      (row.route === ROUTES.issue && row.issue !== undefined && issues.includes(row.issue)))
+  );
 }
 
 function cappedLogMillisecond(entry: unknown, range: Window): number {
@@ -432,13 +481,19 @@ function cappedLogMillisecond(entry: unknown, range: Window): number {
   return at;
 }
 
-async function cloudRequests(log: Logging, window: Window, opts: ReadOptions, queries: string[]) {
-  const projected: RequestRow[] = [];
+async function readRequestGroup(
+  log: Logging,
+  window: Window,
+  issues: ReadOptions["issues"],
+  firstScreen: boolean,
+  queries: string[],
+  projected: RequestRow[]
+): Promise<void> {
   const flags = [...logScope(log, true), `--limit=${LOG_CAP}`, "--order=desc", "--format=json"];
   let to = window.to;
   for (let reads = 0; reads < 128; reads++) {
     const range = { from: window.from, to };
-    const filter = accessFilter(log, range, opts.issues, opts.rum !== undefined);
+    const filter = accessFilter(log, range, issues, firstScreen);
     const { out } = await readCommand(
       ["gcloud", "logging", "read", filter, ...flags],
       "Cloud Logging request read"
@@ -467,7 +522,7 @@ async function cloudRequests(log: Logging, window: Window, opts: ReadOptions, qu
     }
     for (let i = 0; i < kept; i++) {
       const row = projectRequest(raw[i]);
-      if (row !== undefined) projected.push(row);
+      if (row !== undefined && firstScreenRequest(row, issues) === firstScreen) projected.push(row);
     }
     const count =
       cutoff === undefined
@@ -476,12 +531,24 @@ async function cloudRequests(log: Logging, window: Window, opts: ReadOptions, qu
     queries.push(
       `- Request log (${count}): \`gcloud logging read ${shellQuote(filter)} ${flags.join(" ")}\``
     );
-    if (cutoff === undefined) return projected;
+    if (cutoff === undefined) return;
     to = cutoff;
   }
   return fail(
     "The request log needs more than 128 bounded reads. Select a shorter --logs-from window."
   );
+}
+
+async function cloudRequests(
+  log: Logging,
+  window: Window,
+  issues: ReadOptions["issues"],
+  queries: string[]
+) {
+  const projected: RequestRow[] = [];
+  await readRequestGroup(log, window, issues, true, queries, projected);
+  await readRequestGroup(log, window, issues, false, queries, projected);
+  return projected;
 }
 
 function acceptedListenerFilter(log: Logging): string {
@@ -731,7 +798,9 @@ function rumQuery(scope: RumScope, mark?: Mark): string {
       ? `(${RUM_MARKS.map((name) => JSON.stringify(name)).join(" OR ")})`
       : JSON.stringify(mark.name);
   const custom = mark === undefined ? " @action.type:custom" : "";
-  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} version:${JSON.stringify(scope.build.toLowerCase())} @context.web_build:${JSON.stringify(scope.build)} @action.target.name:${action}${mark?.action ? ` @action.id:${mark.action}` : ""}`;
+  const id = mark?.action ? ` @action.id:${mark.action}` : "";
+  const request = mark?.requestId ? ` @context.request_id:${mark.requestId}` : "";
+  return `@type:action${custom} @application.id:${scope.application} env:${scope.environment} version:${JSON.stringify(scope.build.toLowerCase())} @context.web_build:${JSON.stringify(scope.build)} @action.target.name:${action}${id}${request}`;
 }
 
 function rumLink(scope: RumScope, window: Window, mark?: Mark): URL {
@@ -814,7 +883,7 @@ function logExplorerURL(log: Logging, filter: string, at: number): string {
 function evidenceSources(opts: ReadOptions) {
   return {
     request(row: RequestRow): Evidence {
-      const id = `request:${row.insertId ?? `${row.path}@${row.handlerTime}`}`;
+      const id = `request:${row.insertId ?? row.requestId ?? `${row.method}:${row.route}@${row.handlerTime}`}`;
       const { logging } = opts;
       const { insertId, loggedAt } = row;
       if (!logging || !insertId || !loggedAt) return { id };
@@ -851,7 +920,7 @@ function evidenceSources(opts: ReadOptions) {
     rum(mark: Mark): Evidence {
       const id = `rum:${mark.id}`;
       const { rum } = opts;
-      if (!rum || !mark.action) return { id };
+      if (!rum || (!mark.action && !mark.requestId)) return { id };
       return {
         id,
         url: () => rumLink(rum, { from: mark.at - 1000, to: mark.at + 1000 }, mark).href,
@@ -892,7 +961,8 @@ async function run(argv: string[]): Promise<string> {
   if (opts.mode === "help") return HELP;
   if (opts.mode === "check") {
     checkRecord(
-      opts.path === "-" ? await Bun.stdin.text() : await file(opts.path, "the timing record")
+      opts.path === "-" ? await Bun.stdin.text() : await file(opts.path, "the timing record"),
+      opts.format
     );
     return "The expert-path timing record passes validation.\n";
   }
@@ -919,7 +989,7 @@ async function run(argv: string[]): Promise<string> {
       "- Request and listener Send logs: local file passed with `--log-file`. No Cloud Logging read."
     );
   } else if (opts.logging !== undefined) {
-    requests = await cloudRequests(opts.logging, requestReadWindow, opts, queries);
+    requests = await cloudRequests(opts.logging, requestReadWindow, opts.issues, queries);
     listeners = [];
   } else return fail("Select a request log source.");
   const pairs = matchDeliveryRequests(requests, opts.requestWindow, opts.rum?.build);
