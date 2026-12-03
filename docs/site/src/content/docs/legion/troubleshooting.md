@@ -803,11 +803,11 @@ a turn says that the daemon sends no task again for it.
 A notice whose sixth turn ended in HTTP 429 ends `A compaction does not clear a rate limit. Do not compact this agent.`
 
 The controller reads the claim in `read_state` before each step and after each `compact` or `fresh_session`.
-It takes no `compact` and no `fresh_session` for a claim that reads `failed`, `retired` or `suspended`; the finding ask for HTTP 401 or 403 and the ask for the cost cap still apply.
+It takes no `compact` and no `fresh_session` for a claim that reads `failed`, `retired` or `suspended`; the finding asks and the cost-cap ask still apply.
 A phase worker's or a child architect's failed or retired claim is its owning architect's.
 A tree root's architect's failed claim is the controller's, under its `worker-died` and `architect-stalled` wakes; that architect retires only at its tree's close.
 A suspended claim runs again when its suspension is lifted, and that resume starts its run of provider errors again.
-A notice whose count (`<n> turns in a row`) is above the claim's `providerErrorRun` in `read_state`, for a cause other than the cost cap, takes nothing: the run was reset after the notice was sent, or the daemon has not stored its count yet, and if the run goes on its next notice comes.
+A notice whose count (`<n> turns in a row`) is above the claim's `providerErrorRun` in `read_state`, for a cause other than the cost cap, takes nothing: the stored run no longer holds that count, most often because the run was reset after the notice was sent.
 For any other claim, the controller reads the cause in the notice, the words after `ended in` up to the first `;`:
 
 - `a provider error (HTTP 408)`, `a provider error (HTTP 429)`, or the same text with HTTP 500 or above: wait without compacting.
@@ -817,13 +817,13 @@ For any other claim, the controller reads the cause in the notice, the words aft
   Do not compact.
 
 - For `a provider error` with no HTTP status, `compact` the agent once.
-  A notice of this class whose count is above six takes `fresh_session` in place of the compaction: the run went past its sixth turn with no reset, so what was done then did not stop it.
+  A notice of this class whose count is above six takes `fresh_session` in place of the compaction: the run went past its sixth turn with no reset.
   An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
   An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` may or may not have compacted and may or may not have put the run back at zero: read the claim's `providerErrorRun` in the `read_state` right after that answer.
-  A run that reads zero (absent) means the run was reset, as by a compaction that ran or a turn that ended with no provider error, so a second notice of this class takes `fresh_session`; a run above zero takes nothing now: the next notice comes at a later multiple of six, with a count above six, unless something resets the run first.
+  A run that reads zero (absent) means the run was reset, as by a compaction that ran or a turn that ended with no provider error, so a second notice of this class takes `fresh_session`; a run above zero takes nothing now, and the controller acts on the next notice by its count when it comes.
   An answer `CLAIM_NOT_RUNNING` whose sentence says `stored working over a process that is no longer running`, for a claim `read_state` still shows `working`, takes `fresh_session`; any other `CLAIM_NOT_RUNNING` takes nothing, since the claim started again or a state above holds it.
   An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
-  If this notice comes again after a `fresh_session` of yours that ran (its answer was no refusal), whatever its count, open one finding ask for the operator, or add to the one already open, because the provider key may be unreadable.
+  If this notice comes again after a `fresh_session` of yours whose answer was no refusal and that reset the run (the `read_state` right after it shows `providerErrorRun` below the count of the notice it acted on), whatever its count, open one finding ask for the operator, or add to the one already open, because the provider key may be unreadable.
   Do not compact the agent or start another fresh session for it.
 
 - `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch, or add to that ask while it is open.
