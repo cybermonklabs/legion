@@ -1066,6 +1066,11 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 			view.StartsWaitingForPod = append(view.StartsWaitingForPod, claim.Role(role))
 		}
 	}
+	if err := tx.QueryRow(ctx, `select coalesce((select reason from pod_holds
+		where project = $1 and issue = $2 and not ended order by id desc limit 1), '')`,
+		project, issue).Scan(&view.HeldFor); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read the running hold streak of %s: %w", issue, err)
+	}
 	if err := tx.QueryRow(ctx, `select exists (select 1 from issue_releases where project = $1 and issue = $2)`,
 		project, issue).Scan(&view.Releasing); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether %s is being released: %w", issue, err)
@@ -1077,20 +1082,28 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the declined release of %s: %w", issue, err)
 	}
-	// The pause's three facts, read by the view's project token as readOpenPauseByToken reads a
-	// pause (which says why): whether the project is paused, whether a hold stands on the pod, and
-	// whether the pod is unused (unusedPausePod). project_pauses and the pod holds carry the
-	// pause's Dispatch key, which project, the token (claim.ProjectToken), lowercases for every key
-	// project_pauses admits.
+	// The pause's facts, read by the view's project token as readOpenPauseByToken reads a
+	// pause (which says why): whether the project is paused, whether a hold stands on the pod,
+	// whether the pod is unused (unusedPausePod), and, where a standing hold is needed only by
+	// roles without a recorded process (pausePodNeededOnlyByRoles), which roles those are
+	// (pausePodRolesNeeded). project_pauses and the pod holds carry the pause's Dispatch key,
+	// which project, the token (claim.ProjectToken), lowercases for every key project_pauses
+	// admits.
 	// The view is read under treelifecycle.Serialize, which the pause's own transaction takes
 	// too, so a release is marked either before a pause or not at all (ReleaseIdleIssue,
 	// decision 12 of dispatch://INFRA-3759).
+	var pauseRolesOnly []string
 	if err := tx.QueryRow(ctx, `select
 		exists (select 1 from project_pauses where lower(project) = $1 and ended_at is null),
 		exists (select 1 from project_pause_pod_holds where lower(project) = $1 and issue = $2 and ended_at is null),
-		`+unusedPausePod("$1", "$2")+``,
-		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused); err != nil {
+		`+unusedPausePod("$1", "$2")+`,
+		case when `+pausePodNeededOnlyByRoles("$1", "$2")+`
+			then `+pausePodRolesNeeded("$1", "$2")+` else '{}'::text[] end`,
+		project, issue).Scan(&view.Paused, &view.PauseHeld, &view.PauseUnused, &pauseRolesOnly); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read whether a pause holds %s: %w", issue, err)
+	}
+	if view.PauseHeld && !view.PauseUnused && len(pauseRolesOnly) > 0 {
+		view.PauseRolesOnly = claimRoles(pauseRolesOnly)
 	}
 	holding, err := openPodHold(ctx, tx, project, issue)
 	if err != nil {
