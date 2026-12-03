@@ -462,6 +462,22 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "merge-window repository state, read by the merge window",
 	},
+	"merge_window_verdicts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
+	},
+	"merge_window_passes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
+	},
+	"merge_window_post_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
+	},
+	"pull_request_link_reads": {
+		Table: copyRuleGlobal,
+		Why:   "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
+	},
 	"delivery_pull_requests": {
 		Table:             copyRuleGlobal,
 		IssueKeyCol:       "issue_key",

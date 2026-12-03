@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's CI reconcile and the listener's webhook route record a check suite only when its App can hold a head: GitHub Actions' (`contracts.GithubSuiteCanHold`) or a suite that names no App. They leave out every other App's completed suite, and the verdict App's own suite, and the listener logs one line for each (`ci: left out a check suite whose App cannot hold a head`, and `ci: left out the verdict App's own check suite`). A verdict App setting no longer decides whether a suite is written back into a settled record; another App's completed suite never re-arms a settled head.
+time: 2026-12-03T01:54:02Z
+custom:
+    Issue: pr6695
