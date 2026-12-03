@@ -152,10 +152,10 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 // the wait (podWaitDeclinedWords). A claim records the pod, so the walk owns it (walkOwnsPod) and
 // the fence of a start tells nothing of the wait (the outbox's podlessWaitNotice): the notice
 // says what the walk decided. The mark of this telling is the supervision's
-// (podWaitHeldTold), so a restart tells again; a restart also begins each wait again
-// (supervise.Claim.AwaitsPodSince, startWaitDates), so the round opens first over a decline read
-// before it.
-func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []claim.Role, declined pods.IdleDecline) {
+// (podWaitHeldTold), so a restart tells again; a claim's wait also begins again at a restart
+// (supervise.Claim.AwaitsPodSince), while a start's wait keeps its row's date
+// (record.Store.StartsWaitingForPodSince).
+func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, declined pods.IdleDecline) {
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(issue, pod, group, waiting),
 		func(roles []claim.Role) string { return podWaitDeclinedWords(issue, pod, roles, declined, true) },
 		"supervise: a decline of this issue's pod holds back the round that a start or a claim that waits on the pod would open; the controller is told")
@@ -164,11 +164,11 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 // waitingRoles is each role that waits on pod, issue's pod, for its update round: the role of
 // each start of waiting that the pod was built without (waitsOnPod), then the role of each claim
 // of group whose launch waits on the pod (awaitingRoles), each once.
-func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []claim.Role) []claim.Role {
+func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart) []claim.Role {
 	var roles []claim.Role
-	for _, role := range waiting {
-		if waitsOnPod(s.runtime, issue, pod, role) && !slices.Contains(roles, role) {
-			roles = append(roles, role)
+	for _, start := range waiting {
+		if waitsOnPod(s.runtime, issue, pod, start.Role) && !slices.Contains(roles, start.Role) {
+			roles = append(roles, start.Role)
 		}
 	}
 	for _, role := range awaitingRoles(group, pod) {
@@ -249,7 +249,7 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 // the roles that wait for one. While the pause is open nothing is told: the pause holds every pod
 // of the project, and its resume is what ends the holds. A pause that cannot be read tells
 // nothing this sweep.
-func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []claim.Role, holds podHolds) {
+func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, holds podHolds) {
 	roles := s.waitingRoles(issue, pod, group, waiting)
 	standing := slices.IndexFunc(holds, func(h store.PausePodHold) bool { return h.EndedAt.IsZero() })
 	if len(roles) == 0 || standing < 0 {
@@ -273,7 +273,7 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 // now, read by the issue alone (runtime.IssuePodReader), as podlessRound reads it. A runtime that
 // cannot say, and an issue with no pod, tell nothing. The hold makes the pod the walk's
 // (walkOwnsPod), so the fence of a start that waits on it tells nothing of the wait.
-func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string, group []supervise.Claim, waiting []claim.Role, holds podHolds) {
+func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, holds podHolds) {
 	reader, ok := s.runtime.(runtime.IssuePodReader)
 	if !ok {
 		return
@@ -294,9 +294,9 @@ func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string
 // telling (podWaitHeldTold) is dated by the telling, now, the walk's clock at the sweep, and it
 // stands for the waits on the pod that began at or before it (since, the oldest wait's beginning
 // by waitBegan; podWaitHeld.marks).
-func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []claim.Role, limit podUpdateLimit, number int, now time.Time) {
+func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, limit podUpdateLimit, number int, now time.Time) {
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
-		since: waitBegan(s.runtime, issue, pod, group, s.startWaitDates[issue])}
+		since: waitBegan(s.runtime, issue, pod, group, waiting)}
 	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting),
 		func(roles []claim.Role) string { return podWaitLimitHeldWords(issue, pod, roles, limit, number) },
 		"supervise: a limit of the project holds back the round that a start or a claim that waits on this issue's pod would open; the controller is told")

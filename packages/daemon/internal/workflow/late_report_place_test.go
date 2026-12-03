@@ -47,7 +47,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 	if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
-	stopped := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
+	stopped := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
 	// The step a stop ended is no running step, so its role is read as the stop's (StoppedStepRole).
 	stoppedRole := func(held record.Issue) claim.Role {
 		t.Helper()
@@ -59,7 +59,7 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 		})
 		return role
 	}
-	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != stopped || stoppedRole(held) != "checker" {
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) || stoppedRole(held) != "checker" {
 		t.Fatalf("premise: %s after the stop stands in %s with hold %+v at the %q step, want held %+v at the checker's", root.Key, held.Phase, held.Hold, stoppedRole(held), stopped)
 	}
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != stepPlace(3) {
@@ -96,9 +96,17 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				refusal, err = engine.lateReport(ctx, tx, *issue, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
+				w, err := engine.walk(ctx, tx, *issue)
+				if err != nil {
+					return err
+				}
+				row, err := engine.phaseRowOn(ctx, tx, *issue, w, role)
+				if err != nil {
+					return err
+				}
+				refusal = engine.lateReport(*issue, w, row, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
 					phase.Step, stoppedStepReported)
-				return err
+				return nil
 			})
 			return refusal
 		}

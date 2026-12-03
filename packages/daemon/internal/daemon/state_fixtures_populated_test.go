@@ -514,6 +514,21 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	tasked := at(22, 9, 2, 0)
 	round := "pod:" + populatedPods["LEGION-208"]
 	implementerLocator := populatedPodLocator(implementer208, "LEGION-208", 5)
+	// When each claim that stands stopped stopped in this story, which its write is stamped at
+	// (seeding.claimAt) and a slot holder's `stopped` is dated by: LEGION-208's planner, suspended
+	// for the pod's replacement after it answered the round at 09:06:30; LEGION-211's implementer,
+	// at its pod's release; LEGION-212's tester, retired while its issue stood in its phase;
+	// LEGION-218's tree architect, suspended by the operator after its run took its slot at
+	// 08:14:52; and LEGION-219's tree architect, retired at the close of its run before this one,
+	// which took its slot at 10:27:44 on the 19th. Every other claim's write is stamped with the
+	// wall clock, which no fixture serves.
+	stopped := map[claim.Token]time.Time{
+		planner208: at(22, 9, 6, 40),
+		token("LEGION-211", claim.RoleImplementer): at(22, 8, 55, 0),
+		token("LEGION-212", claim.RoleTester):      at(22, 8, 52, 0),
+		token("LEGION-218", claim.RoleArchitect):   at(22, 8, 40, 0),
+		token("LEGION-219", claim.RoleArchitect):   at(19, 10, 20, 0),
+	}
 	for _, c := range []supervise.Claim{
 		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
 		// at the fleet's floor.
@@ -612,7 +627,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 12, 40),
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 	} {
-		s.claimAs(c)
+		s.claimAt(stopped[c.Token], c)
 	}
 	// The release of LEGION-211's pod in LEGION-200's tree (store.Store.RecordPodRelease), which
 	// suspended its implementer as `released`. A release takes only a pod whose workspace held
@@ -657,11 +672,11 @@ type populatedRows struct {
 // implementer entry 4's task, and the sweep's start of its architect behind its entry came due two
 // and a half minutes ago and waits behind it (record.Store.HeldRows); LEGION-208's architect's
 // catch-up waits on its row for the moment the wake pacing reserved (the outbox's start writes it
-// in place of a launch, workflow.Config.Reserve); and the start of LEGION-240's checker ran and
-// found the issue's pod built before the deployment defined the checker, so it waits on its
-// backoff with the wait's text as its last error (outbox's roleWaitsForItsPod,
-// record.Store.RetryOutbox), which is what the issue's `startWaitsForPod` reads
-// (record.Store.StartsWaitingForPod).
+// in place of a launch, workflow.Config.Reserve); a start of checker on LEGION-240 and a start of
+// checker on LEGION-220, a role the deployment defined after each issue's pod was built, each
+// tried once and waiting on its backoff for that pod (the outbox's roleWaitsForItsPod,
+// record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`,
+// record.Store.StartsWaitingForPod).
 func populatedOutbox(s *seeding) populatedRows {
 	started := s.enqueue("LEGION-211", record.SuperviseRequest{Op: "start", Tree: "LEGION-200", Role: claim.RoleImplementer,
 		Generation: 2, Phase: phase.Implementing, Entry: 1, Task: populatedTask}, at(22, 8, 54, 0))
@@ -676,13 +691,31 @@ func populatedOutbox(s *seeding) populatedRows {
 	s.enqueue("LEGION-208", record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: at(22, 9, 18, 3), PacedFrom: at(22, 9, 16, 58),
 		Reason:  "the tree of LEGION-208 at generation 3 as the daemon records it now; start or resume it as your role says",
 		CatchUp: &record.CatchUp{Generation: 3, Launch: 4, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{}}}, at(22, 9, 18, 3))
-	checker := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
+	checker240 := s.enqueue("LEGION-240", record.SuperviseRequest{Op: "start", Tree: "LEGION-240", Role: populatedChecker,
 		Generation: 1, Phase: phase.Step, Entry: 1, Task: "Check the widget. Issue: LEGION-240. Phase: step."}, at(22, 8, 36, 9))
-	tried := s.lease(checker, at(22, 8, 36, 10), time.Minute)
-	waits := fmt.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
+	// The store dates a row's queue (created_at) by its own clock, and the slots reading dates a
+	// holder whose start is on its way by that queue (record.HolderClaim.StartQueuedAt): LEGION-240
+	// holds no claim, so its slot is working from this row, which is dated at its seeded queue.
+	s.in("the queue of LEGION-240's checker start", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update outbox set created_at = $1 where id = $2`, at(22, 8, 36, 9), checker240)
+		return err
+	})
+	tried240 := s.lease(checker240, at(22, 8, 36, 10), time.Minute)
+	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
 		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, runtime.ErrAwaitsPodUpdate)
+	waited240 := at(22, 8, 36, 10)
 	s.in("the wait of LEGION-240's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.RetryOutbox(ctx, tx, tried.ID, tried.LeaseToken, at(22, 9, 36, 10), waits.Error())
+		return s.records.RetryOutbox(ctx, tx, tried240.ID, tried240.LeaseToken, at(22, 9, 36, 10), waits240.Error(), &waited240)
+	})
+	checker220 := s.enqueue("LEGION-220", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: "checker", Generation: 1}, at(22, 9, 17, 40))
+	tried220 := s.lease(checker220, at(22, 9, 17, 41), time.Minute)
+	waits220 := fmt.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, "checker", "LEGION-220",
+		"legion-legion-legion-220", runtime.ErrAwaitsPodUpdate)
+	// The try ended in the wait at the moment the lease was taken, by the outbox's clock, which is
+	// what the row keeps as the start of its wait (record.Store.RetryOutbox's awaitsPodAt).
+	waited220 := at(22, 9, 17, 41)
+	s.in("the wait of LEGION-220's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.RetryOutbox(ctx, tx, tried220.ID, tried220.LeaseToken, at(22, 9, 18, 41), waits220.Error(), &waited220)
 	})
 	return populatedRows{started211: started, running208: running, runningLease: lease.LeaseToken}
 }

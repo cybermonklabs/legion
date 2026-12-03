@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -423,8 +424,8 @@ func TestAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why {
 		t.Fatalf("task a = %s stopped with %q, want stopped with %q", task.State, task.StoppedReason, why)
 	}
-	want := record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want {
+	want := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
 		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
 	}
 	stopped := noticesOf(t, pool, root.Key, "task-stopped")
@@ -517,8 +518,8 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	if task := taskOf(t, pool, engine, cwParent); task.State != record.TaskStopped || task.StoppedReason != why || task.Place != stepPlace(2) {
 		t.Fatalf("task a after the return = %s (%q) at %+v, want stopped at step 2 with %q", task.State, task.StoppedReason, task.Place, why)
 	}
-	want := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
-	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || issue.ChildrenWait != nil {
+	want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+	if issue := issueOf(t, pool, engine, cwParent); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) || issue.ChildrenWait != nil {
 		t.Fatalf("%s after the return stands in %s with hold %+v, holding %+v, want held %+v holding no start", cwParent, issue.Phase, issue.Hold, issue.ChildrenWait, want)
 	}
 	stopped := noticesOf(t, pool, cwParent, "task-stopped")
@@ -542,8 +543,8 @@ func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
 		t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 	}
 
-	want := record.Hold{From: phase.Step, Reason: record.HoldTaskStopped}
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want {
+	want := &record.Hold{From: phase.Step, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, want) {
 		t.Fatalf("%s stands in %s with hold %+v, want held %+v", root.Key, issue.Phase, issue.Hold, want)
 	}
 	if stops := superviseRowsOf(t, pool, root.Key, "step_stop"); len(stops) != 1 || stops[0].Role != deploymentChecker || stops[0].Reason != stopsBy {
@@ -573,8 +574,8 @@ func TestAChildWhoseFirstStepsRoleTheDeploymentLostIsToldNoStart(t *testing.T) {
 	if started := noticesOf(t, pool, "LEGION-209", "child-status"); len(started) != 0 {
 		t.Fatalf("the child-status notices of LEGION-209 = %+v, want none: its task stopped before its first step", started)
 	}
-	want := record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
-	if child := issueOf(t, pool, engine, "LEGION-209"); child.Phase != phase.Held || child.Hold == nil || *child.Hold != want {
+	want := &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped, Since: new(stepClock)}
+	if child := issueOf(t, pool, engine, "LEGION-209"); child.Phase != phase.Held || !reflect.DeepEqual(child.Hold, want) {
 		t.Fatalf("LEGION-209 stands in %s with hold %+v, want held %+v", child.Phase, child.Hold, want)
 	}
 	const why = "step 1 names the role checker, which the deployment no longer defines"
@@ -641,7 +642,7 @@ func TestATodoStartsNoRoleTheDeploymentLost(t *testing.T) {
 				t.Fatalf("the todo started the checker %+v, want none: the deployment no longer defines it", starts)
 			}
 			issue := issueOf(t, pool, engine, root.Key)
-			if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != *held.Hold {
+			if issue.Phase != phase.Held || issue.Hold == nil || !reflect.DeepEqual(issue.Hold, held.Hold) {
 				t.Fatalf("%s after the todo stands in %s with hold %+v, want held %+v as it stood", root.Key, issue.Phase, issue.Hold, *held.Hold)
 			}
 			if issue.Status != held.Status || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != 2 {

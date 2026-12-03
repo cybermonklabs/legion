@@ -12,13 +12,13 @@ import (
 )
 
 // startWaitsForPod queues a start of role on the rig's issue as a try of the outbox leaves it when
-// the issue's pod was built before role (the outbox's roleWaitsForItsPod): its last error begins
-// with pods.StartWaitsForPodPrefix, and it is due again in an hour.
+// the issue's pod was built before role (the outbox's roleWaitsForItsPod): its awaits_pod_since is
+// set, its last error begins with pods.StartWaitsForPodPrefix, and it is due again in an hour.
 func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
 		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1), 1,
-			now() + interval '1 hour', $4)`,
+			now() + interval '1 hour', $4, now())`,
 		r.issue.Key, r.issue.Tree, string(role),
 		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+": the pod pod-1 was built before the deployment defined "+string(role)); err != nil {
 		t.Fatalf("queue the waiting start of %s: %v", role, err)

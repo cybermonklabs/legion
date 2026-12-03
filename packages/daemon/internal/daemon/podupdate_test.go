@@ -183,6 +183,10 @@ type podUpdateRig struct {
 	// restart builds afresh, as a restarted daemon builds its one pacer anew; nil is the pacing
 	// off.
 	wakePace func(supervise.Clock) supervise.WakePace
+	// podLacks is each role the issue's live pod was built without, with that pod's uid
+	// (podUpdateRigOptions.podLacks), which a restart keeps: the pod is the store's and the
+	// cluster's, not the daemon's memory, so the second daemon's runtime answers it too.
+	podLacks map[claim.Role]string
 }
 
 // askedRow is one update-ask row the rig has read, decoded, and the issue it was written on.
@@ -387,7 +391,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	rig := &podUpdateRig{t: t, ctx: store.ForConcurrentWorker(ctx), s: s, sup: sup, rt: rt, pool: pool, records: records, clock: clock, conns: conns,
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
-		second: map[string]bool{}, wakePace: opts.wakePace}
+		second: map[string]bool{}, wakePace: opts.wakePace, podLacks: opts.podLacks}
 	rig.lane = &outbox{project: podUpdateProject, notices: rig.listener, supervisor: sup, log: log}
 	for _, role := range roles {
 		if !role.session {
@@ -2060,17 +2064,21 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Cleanup(st.Close)
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
+	var swept runtime.Runtime = rt
+	if r.podLacks != nil {
+		swept = podRolesRuntime{Runtime: rt, lacks: r.podLacks}
+	}
 	conns := fake.NewConns()
 	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
 	sup.beforeDecision = r.sup.beforeDecision
 	sup.deps = r.sup.deps
-	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
+	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = swept, conns, st
 	if r.wakePace != nil {
 		sup.deps.WakePace = r.wakePace(r.clock)
 	}
 	r.t.Cleanup(sup.stop)
 	s := &supervision{
-		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
+		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: swept, supervisor: sup,
 		applySweepFacts: r.s.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
 	}
@@ -2107,7 +2115,7 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	}
 	next := &podUpdateRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		conns: conns, workers: workers, tokens: r.tokens, st: st, logs: r.logs, log: r.log,
-		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace}
+		listener: r.listener, asked: r.asked, second: r.second, keptSince: r.keptSince, wakePace: r.wakePace, podLacks: r.podLacks}
 	next.lane = &outbox{project: podUpdateProject, notices: next.listener, supervisor: sup, log: r.log}
 	next.s = s
 	return next

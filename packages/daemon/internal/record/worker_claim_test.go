@@ -53,8 +53,7 @@ func TestWorkerClaimIsTheClaimOfTheRolesStep(t *testing.T) {
 // with the highest entry, whichever step it runs and whatever order the rows come in: a row no
 // entry was raised on is below one that was, and of two rows on one entry the later step is above,
 // by task and then place (rowAbove). The claim of the role's worker is that row's (WorkerClaim).
-// The phases table keys a row by issue and role, so the rows here are written as a reader is
-// handed them.
+// The rows here are written as a reader is handed them.
 func TestARolesRowNowIsTheRowWithTheHighestEntry(t *testing.T) {
 	t.Parallel()
 	const first, second claim.Token = "legion-legion-infra-12-implementer", "legion-legion-infra-12-reviewer"
@@ -96,8 +95,8 @@ func TestARolesRowNowIsTheRowWithTheHighestEntry(t *testing.T) {
 
 // phaseRowsStore is a Store whose Phases answers rows for every issue and whose MergePullRequestRow
 // answers no pull request, so a reader of an issue's phases rows can be handed several rows of one
-// role, which the phases table, keyed by issue and role, does not hold. Every other method is the
-// embedded store's, nil here: a reader that calls one fails the test.
+// role in any order. Every other method is the embedded store's, nil here: a reader that calls one
+// fails the test.
 type phaseRowsStore struct {
 	Store
 	rows []PhaseRow

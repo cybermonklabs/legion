@@ -220,19 +220,18 @@ func (r *podUpdateRig) wantPodWaitToldNothing(what string) {
 // first sweep, whichever writer's row stands. A decline read after the wait began holds the round
 // back for as long as it stands, and the walk tells the controller once, over two sweeps, of the
 // checker that waits, a start as a claim, naming the pod and the work the read found. A start's
-// wait is dated by the walk's clock at the first sweep that reads it (dateStartWaits), not by its
-// row's created_at, which is Postgres's clock (startWaits). The controls are the walk as it stood:
-// it held the round back on any decline that stood, so no round opened; it dated a start's wait
-// by its row's created_at, after the rig's clock, so the decline read after the start began to
-// wait opened the round; and it left a start's wait to the start's own fence, so the walk told
-// nothing of it.
+// wait is dated by its row's awaits_pod_since (startWaits), not by its row's created_at. The
+// controls are the walk as it stood: it held the round back on any decline that stood, so no round
+// opened; it dated a start's wait by its row's created_at, so the decline read after the start
+// began to wait opened the round; and it left a start's wait to the start's own fence, so the walk
+// told nothing of it.
 func TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead(t *testing.T) {
 	t.Parallel()
 	waits := []struct {
 		name string
 		wait func(*podUpdateRig)
 	}{
-		{name: "a start that waits", wait: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits) }},
+		{name: "a start that waits", wait: func(r *podUpdateRig) { r.startWaits(checkerRole, checkerWaits, true) }},
 		{name: "a claim that waits", wait: func(r *podUpdateRig) { r.wantCheckerWaitsUncharged("the operator's spawn", r.operatorSpawns()) }},
 	}
 	for _, writer := range declineWriters {
@@ -306,18 +305,17 @@ func (r *podUpdateRig) startRow(role claim.Role) record.OutboxRow {
 
 // fenceTry is a try of row, a start of role on the rig's issue, at the fence of a start that waits
 // on its pod (the outbox's roleWaitsForItsPod) under a deployment whose idle release runs or does
-// not, and the last error the outbox records of it, which is what the walk reads a waiting start
-// by (startsWaitingForPod). It answers the try's error, and the row as the try leaves it.
+// not, and the retry the outbox records of it (startTried, which sets awaits_pod_since when the try
+// ended in runtime.ErrAwaitsPodUpdate). It answers the try's error, and the row as the try leaves
+// it.
 func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
 		project: podUpdateProject, idleReleases: idleReleases}
 	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, role)
 	if err != nil {
-		row.LastError = err.Error()
-		if _, xerr := r.pool.Exec(r.ctx, `update outbox set last_error = $2 where id = $1`, row.ID, row.LastError); xerr != nil {
-			r.t.Fatalf("record the try of row %d: %v", row.ID, xerr)
-		}
+		row = retriedAfter(row, err, time.Now().UTC())
+		r.startTried(row.ID, row.LastError, errors.Is(err, runtime.ErrAwaitsPodUpdate))
 	}
 	return row, err
 }
@@ -435,7 +433,7 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	rig.clock.advance(time.Minute)
 	endLegionPause(t, rig.pool, held, rig.clock.Now())
 
-	rig.startWaits(checkerRole, "")
+	rig.startWaits(checkerRole, "", false)
 	// The pause held the checker's start, and the resume marked it so, as it marks each row the
 	// pause held (record.Postgres.MarkPauseHeldRows): the row is still queued.
 	if _, err := rig.pool.Exec(rig.ctx, `update outbox set held_by_pause = $2 where id = $1`, rig.startRow(checkerRole).ID, held); err != nil {
@@ -498,7 +496,7 @@ func TestAStartWaitingOnAnUnusedHeldPodWithOnlyRetiredClaimsIsToldByItsFence(t *
 				t.Fatalf("the pod's hold = %+v, %t, %v; want it standing over a pod unused since the pause's end %s", hold, stands, err, ended)
 			}
 
-			rig.startWaits(checkerRole, "")
+			rig.startWaits(checkerRole, "", false)
 			row := rig.startRow(checkerRole)
 			for _, attempt := range []string{"first", "second"} {
 				var err error
@@ -573,7 +571,7 @@ func TestAStartsFenceLeavesAWaitOnAPodAClaimAwaitsToTheWalk(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t)
 	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
-	rig.startWaits(checkerRole, "")
+	rig.startWaits(checkerRole, "", false)
 	row := rig.startRow(checkerRole)
 	for _, attempt := range []string{"first", "second"} {
 		var err error
@@ -598,7 +596,7 @@ func TestALimitThatHoldsBackTheRoundAStartWaitsOnIsToldOnce(t *testing.T) {
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
-	rig.startWaits(checkerRole, checkerWaits)
+	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue holds the one open round", claim.RoleImplementer)
 	if told := rig.wantPodWaitToldOnce("two sweeps while the limit holds the round back", checkerRole); !strings.Contains(told, "pod_update_max_open_rounds (1)") {
@@ -651,20 +649,14 @@ func TestALaterWaitTheSameLimitHoldsBackIsToldAgain(t *testing.T) {
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
-	rig.startWaits(checkerRole, checkerWaits)
+	row := rig.startWaits(checkerRole, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.wantPodWaitToldOnce("two sweeps while the limit holds the round back", checkerRole)
 
-	lastError := func(text string) {
-		t.Helper()
-		if _, err := rig.pool.Exec(rig.ctx, `update outbox set last_error = $2 where issue = $1 and kind = 'supervise'`, podUpdateIssue, text); err != nil {
-			t.Fatalf("record the try of the checker's start: %v", err)
-		}
-	}
-	lastError("Dispatch is down")
+	rig.startTried(row, "Dispatch is down", false)
 	rig.sweepsSettled(1)
 	rig.clock.advance(time.Minute)
-	lastError(checkerWaits)
+	rig.startTried(row, checkerWaits, true)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer)
 	notices := rig.podWaitHeldNotices()
@@ -696,7 +688,7 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
 	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
 
-	rig.startWaits(criticRole, criticWaits)
+	criticRow := rig.startWaits(criticRole, criticWaits, true)
 	rig.sweepsSettled(2)
 	rig.wantPodWaitToldOnce("two sweeps while only the critic's start waits", criticRole)
 
@@ -708,9 +700,7 @@ func TestALaterClaimsWaitAddedToALimitsToldMarkIsNotToldAgain(t *testing.T) {
 		t.Fatalf("after the checker's claim began waiting the controller was told %+v, want two notices, the second of the checker", notices)
 	}
 
-	if _, err := rig.pool.Exec(rig.ctx, `update outbox set last_error = 'Dispatch is down' where issue = $1 and kind = 'supervise'`, podUpdateIssue); err != nil {
-		t.Fatalf("end the critic's start wait: %v", err)
-	}
+	rig.startTried(criticRow, "Dispatch is down", false)
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the other issue still holds the one open round", claim.RoleImplementer, checkerRole)
 	notices := rig.podWaitHeldNotices()
@@ -764,7 +754,7 @@ func TestAWaitWhileTheClaimsRecordTwoPodsEndsAtTheClaimsNextTry(t *testing.T) {
 	implementer.pod = podUpdateReplacementPod
 	rig := podBuiltBeforeChecker(t, implementer)
 	rig.wantCheckerWaitsUncharged("the operator's spawn", rig.operatorSpawns())
-	rig.startWaits(checkerRole, checkerWaits)
+	rig.startWaits(checkerRole, checkerWaits, true)
 	rig.noRoundOver("while the claims record two pods", claim.RoleImplementer, checkerRole)
 	if _, err := rig.fenceTry(rig.startRow(checkerRole), checkerRole, true); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
 		strings.HasPrefix(err.Error(), startWaitToldPrefix) {

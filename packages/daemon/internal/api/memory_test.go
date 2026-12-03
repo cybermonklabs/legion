@@ -266,16 +266,18 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		priority bool
 		// roles is whether the caller is served the roles a deployment defines: the phase step,
 		// the issues' stepRole, and the stranded claims, waiting wakes and pause stops of such a
-		// role (deploymentRolesContract), and with them the issues' `startWaitsForPod`, the key
-		// the entry above it added (deploymentRoleStepsContract). A caller below the first is
-		// served the step issue as at work. No pod's claims place a caller at either
-		// (callerKind.reaches), so the rows served them are the three this daemon serves its own
-		// body.
+		// role (deploymentRolesContract). A caller below it is served the step issue as at work.
+		// No pod's claims place a caller at it (callerKind.reaches), so the rows served it are the
+		// three this daemon serves its own body.
 		roles bool
 		// seq is whether the caller is served `daemon.stateSeq`, the sequence of the newest state
 		// event the body's snapshot holds (stateSeqContract's entry, which added it), so a pod
 		// below the entry's number is not served the key.
 		seq bool
+		// waits is whether the caller is served the issues' `startWaitsForPod`, the roles whose
+		// start waits for the issue's pod (startWaitsForPodContract's entry, which added it), so a
+		// pod below the entry's number is not served the key.
+		waits bool
 		// caches is whether the caller is served the repository-cache-room row's `source`,
 		// `caches` (cachesSourceContract), the contract that added the word. The word is a value,
 		// held back from every caller whose pod's lowest contract is below that contract
@@ -392,9 +394,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// (contract_shapes_test.go).
 		{name: "a pod at pauseContract", remote: statePodAddr + ":41000", claims: podClaims(pauseContract), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: pauseContract},
 		{name: "a pod just below shapedAnswersContract", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, contract: shapedAnswersContract - 1},
-		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(memoryContract - 1), memory: true, trees: true, rounds: true, wakes: true, steps: true, retired: true, stall: true, line: true, moves: true, refresh: true, failure: true, answers: true, leak: true, entries: true, held: true, quiet: true, wait: true, assigned: true, times: true, apps: true, repos: true, plans: true, correction: true, priority: true, roles: true, waits: true, seq: true, caches: true, giveUps: true, contract: DaemonAPIVersion(), basis: true, credential: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
@@ -524,9 +526,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// `wakesWaiting` among them where the caller is below contract 53, since the reader
 			// before it refuses that key empty as surely as filled (withoutWakesWaiting), and with
 			// the roles of the deployment taken out where the caller is below
-			// deploymentRolesContract (servedWithoutDeploymentRoles), and no issue's
-			// `startWaitsForPod` where it is below deploymentRoleStepsContract, the entry above
-			// that one (servedWithoutStartWaitsForPod). The
+			// deploymentRolesContract (servedWithoutDeploymentRoles). The
 			// `contract` mark is read apart and taken out of both: it is the one key the
 			// caller's own recorded contract decides rather than the state, and the baseline,
 			// asked from no pod, is told the daemon's number as its caller's where a caller at
@@ -544,7 +544,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			}
 			if !tc.roles {
 				servedWithoutDeploymentRoles(want)
-				servedWithoutStartWaitsForPod(want)
 			}
 			if !tc.wakes {
 				delete(want, "wakesWaiting")
@@ -581,6 +580,12 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// this table places.
 			if !tc.caches {
 				stripCachesSources(want)
+			}
+			// A pod below slotsReadingContract is served no slots reading, the five keys that
+			// contract added (api's withoutSlotsReading, withoutRanksAndSlotStates), which is every
+			// pod of every band here.
+			if tc.contract < entryNumber(slotsReadingContract) {
+				withoutSlotsReadingKeys(want)
 			}
 			// A pod below retiredStrandedContract is served the report of claims nothing will
 			// wake without its retired entries, the state contract 56 added (api's
@@ -633,6 +638,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 				}
 				if !tc.correction {
 					stripRepositoryCorrection(issue)
+				}
+				if !tc.waits {
+					delete(issue, "startWaitsForPod")
 				}
 				if !tc.assigned {
 					delete(issue, "assignments")

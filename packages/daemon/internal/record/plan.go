@@ -152,10 +152,10 @@ func (p TaskPlace) Started() bool {
 	return p != TaskPlace{}
 }
 
-// Rank orders the places of one task's line: no place first, then each step by its place, then
-// the retro, then the merge. A move back goes to a place of a lower rank, and a step that ran
-// stands at a lower rank than the place the task stands at, whatever phase each runs as: every
-// step of a role the deployment defines runs as step, so only the place tells two of them apart.
+// Rank orders the places of one task's line: no act first, then each step by its place, then the
+// retro, then the merge. A move back goes to a place of a lower rank, and a step that ran stands
+// at a lower rank than the place the task stands at, whatever phase each runs as: every step of a
+// role the deployment defines runs as step, so only the place tells two of them apart.
 func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
@@ -166,6 +166,24 @@ func (p TaskPlace) Rank() int {
 		return math.MaxInt
 	}
 	return 0
+}
+
+// nearest folds the places of a role seen in line order into the one nearest the place whose Rank
+// is rank: the latest at or before it, else the first after it; ok is false while it has seen
+// none. A role can stand at two places of a task, and the one a reader with no run to go by means
+// is the one the task stands at or left last, or, before the first, the first: the place of the
+// role's row where the task stands.
+type nearest struct {
+	rank  int
+	place TaskPlace
+	ok    bool
+}
+
+// see folds place, the next in line order, into n.
+func (n *nearest) see(place TaskPlace) {
+	if !n.ok || place.Rank() <= n.rank {
+		n.place, n.ok = place, true
+	}
 }
 
 // valid says whether p is a place a task can stand at.

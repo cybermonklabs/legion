@@ -1,20 +1,5 @@
 {
-  "answers": [
-    {
-      "answer": "issue-record",
-      "addKeyPaths": [
-        "startWaitsForPod",
-        "startWaitsForPod.*"
-      ]
-    },
-    {
-      "answer": "state",
-      "addKeyPaths": [
-        "issues.*.startWaitsForPod",
-        "issues.*.startWaitsForPod.*"
-      ]
-    }
-  ],
+  "answers": [],
   "routes": [
     {
       "route": "POST /legion/v1/phase/backward",

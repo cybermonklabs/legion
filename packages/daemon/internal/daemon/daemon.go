@@ -2035,6 +2035,7 @@ func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backen
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, deployed, log), gh
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
+			opts.ClaimRole = st.ClaimRole
 		}
 		rt, err := tmux.New(opts)
 		if err != nil {
@@ -2275,18 +2276,9 @@ type supervision struct {
 	// that the starts and claims waiting on the issue's pod would open (a decline, a pause's hold,
 	// or the project's round limits), with the roles it named (tellWaitOnce). Only the walk reads
 	// and writes it, under its turn (podUpdateWalkTurn), so it takes no mutex of its own; nil is
-	// nothing told. A restart forgets it, and each such wait begins again with it
-	// (supervise.Claim.AwaitsPodSince, startWaitDates).
+	// nothing told. A restart forgets it, and a claim's wait begins again with it
+	// (supervise.Claim.AwaitsPodSince).
 	podWaitHeldTold map[string]podWaitHeld
-	// TODO(merge-6b): #6743's reviewed 6b keeps no such memory: the walk dates each wait by the
-	// outbox row's awaits_pod_since (record.Store.StartsWaitingForPodSince), which a restart keeps.
-	// startWaitDates is, by issue and by role, when the walk first read a start of that role
-	// waiting on the issue's pod (dateStartWaits), by the walk's clock: the moment that start's
-	// wait began as the walk reads it against a decline of the pod (waitBegan, podKeepStands).
-	// Only the walk reads and writes it, under its turn, as podWaitHeldTold; a role whose start no
-	// longer waits leaves it, so a later wait of that role is dated again. It is memory only, as a
-	// claim's wait is (supervise.Claim.AwaitsPodSince): a restart begins each wait again.
-	startWaitDates map[string]map[claim.Role]time.Time
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no
@@ -2918,7 +2910,7 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // resolved, on a goroutine of their own, so start returns, and the API serves, without waiting for
 // any (relaunchUnfinished): every re-adopted claim on another plugin contract is posted its boot
 // stale-plugin relaunch (refreshStalePlugins) before any claim is relaunched, but for one whose
-// record says its process died (recordedDeaths), which is relaunched for that death in the
+// record says its end is decided (recordedDeaths), which is relaunched for that end in the
 // unfinished launches' own pass and order, on this daemon's contract; a claim a refused attempt
 // leaves stale is retried at the orphan sweep's own cadence
 // from then on (reconcileOrphans), not just at this boot pass. A daemon that leaves the controller
@@ -3017,7 +3009,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		s.reconcileOrphans(store.ForConcurrentWorker(s.supervisor.ctx))
 	}()
 	s.endPluginRounds(s.claims)
-	// A claim whose record says its process died is relaunched for that death in the boot's pass
+	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
 	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this
 	// daemon's contract; a stale-plugin relaunch posted to it first would raise its launch outside
 	// that order and leave the turn the pass reserves it spent. The orphan sweep's own stale-plugin
@@ -4400,10 +4392,19 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.wakes != nil {
 		held = s.wakes()
 	}
+	// The slots reading names the cap beside the slots in use, and reads each holder's roles
+	// through the statement the tick's own reading reads them through, the one that holds when a
+	// suspended or a retired claim stopped and what start of each role is on its way: each start
+	// row the outbox holds, a role's first included, and a released pod's wake
+	// (record.Store.HolderClaims).
+	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now,
+		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -4537,7 +4538,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	observed.Settings = s.settings
 	// The observed view's admission block is the full state's (api.ObservedState), the P0 bound in
-	// force included.
+	// force included, and its slots reading alone left out: only the full state serves that.
 	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
 		return api.State{}, nil, err
 	}

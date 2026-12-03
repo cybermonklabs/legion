@@ -218,14 +218,27 @@ type IdlePhase struct {
 	StepTask string
 }
 
-// TODO(merge-6b): #5976's first form of pod wait 6b decides a waiting start by this text. #6743's
-// reviewed 6b decides it by the outbox column awaits_pod_since (StartWaitsForPodSQL, migration
-// 20261201160224_outbox_awaits_pod) and leaves this text to operators alone.
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), and operators read it there: the one text the outbox writes and the idle
-// view, the release's boundary and the served state read.
+// roleWaitsForItsPod), and operators read it there. Every daemon reader of the wait tests the
+// row's awaits_pod_since column (StartWaitsForPodSQL), never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
+
+// StartWaitsForPodSQL is the predicate of a start that waits because the issue's pod was built
+// before the deployment defined its role, over row, an SQL name of the outbox row: a supervise
+// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
+// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
+// end of a try, and every write that resets the row's attempt clears it too, so the column alone
+// says the row waits so, from when.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the store's idle
+// view, for its Waiting and its StartsWaitingForPod, and the release's boundary and teardown
+// (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
+// (record.Postgres.StartsWaitingForPod). It lives here because store and record import neither
+// each other, and both import this package.
+func StartWaitsForPodSQL(row string) string {
+	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
+}
 
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL
 // expressions of the issue's key and of its run's generation: the role of the plan_steps row at
@@ -363,16 +376,16 @@ type IdleView struct {
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod
-	// answers: such a claim comes back only by a start or a resume, the operator's or the
-	// controller's, which brings a pod of its own (store's idleWaitingRow). A start that waits
-	// because the pod was built before its role (StartWaitsForPodPrefix) is no such delivery
-	// either: the pod cannot run it, so it is counted in StartsWaitingForPod instead. The rule
-	// reads only whether there is one, so the store reads only that.
+	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod answers:
+	// such a claim comes back only by a start or a resume, the operator's or the controller's, which
+	// brings a pod of its own (store's idleWaitingRow). A start that waits because the pod was built
+	// before its role (StartWaitsForPodSQL) is no such delivery either: the pod cannot run it, so it
+	// is counted in StartsWaitingForPod instead. The rule reads only whether there is one, so the
+	// store reads only that.
 	Waiting bool
 	// StartsWaitingForPod are the roles, distinct and in the order their rows were queued, whose
 	// start waits because the issue's pod was built before the deployment defined them (an outbox
-	// start row whose last error begins with StartWaitsForPodPrefix): only the pod's update round
+	// start row StartWaitsForPodSQL holds): only the pod's update round
 	// or its release lets them start.
 	StartsWaitingForPod []claim.Role
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
@@ -636,11 +649,10 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 // decline's last check (StartedSince).
 func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
 
-// CheckedSince is whether the decline's last check began at at or after it. The daemon's update
-// round reads it against the moment the oldest start or claim that waits on the pod began to wait
-// (internal/daemon's podKeepStands): a decline checked before every such wait began was read for
-// nothing that waits now, so it holds back no round for them. A check at the very moment the wait
-// began is read as one made for it.
+// CheckedSince is whether the decline's last check began at at or after it, read against the
+// moment the oldest start or claim that waits on the pod began to wait: a decline checked before
+// every such wait began was read for nothing that waits now, so it holds back no update round for
+// them. A check at the very moment the wait began is read as one made for it.
 func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and

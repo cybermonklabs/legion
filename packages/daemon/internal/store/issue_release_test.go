@@ -248,19 +248,22 @@ func TestTheTeardownIsCancelledByAPhaseStartQueuedAfterTheReleaseAndNotByAStartO
 
 // A start that waits because the issue's pod was built before its role, queued above the
 // release's rows, does not cancel the teardown either: the pod cannot run it, and the release is
-// one of the two things that let it start (idleWaitingRow, pods.StartWaitsForPodPrefix). A
-// teardown that read it as the pod being used again would cancel the very release it waits for,
-// and the start would wait on until the pod's update round. The control is the same start before
-// its first try, its last error empty: it is the pod being used again, and cancels the release.
+// one of the two things that let it start (idleWaitingRow, pods.StartWaitsForPodSQL). A teardown
+// that read it as the pod being used again would cancel the very release it waits for, and the
+// start would wait on until the pod's update round. The wait is the row's awaits_pod_since, which
+// its try recorded: the same start whose try ended another way is the pod being used again, and
+// cancels the release, with an empty last error or with one that reads as the wait.
 func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		lastError string
+		awaitsPod bool
 		want      ReleaseAct
 	}{
-		{name: "a start that waits for its pod", lastError: pods.StartWaitsForPodPrefix + ": the pod was built before the role checker", want: ReleaseActs},
-		{name: "control: the same start before its first try", lastError: "", want: ReleaseCancel},
+		{name: "a start that waits for its pod", lastError: waitText("checker"), awaitsPod: true, want: ReleaseActs},
+		{name: "control: the same start, its try recording no wait", lastError: "", want: ReleaseCancel},
+		{name: "the same start, its last error reading as the wait and none recorded", lastError: waitText("checker"), want: ReleaseCancel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -268,7 +271,7 @@ func TestTheTeardownIsNotCancelledByAStartThatWaitsForItsPod(t *testing.T) {
 			openRunningTree(t, st)
 			markRelease(t, st, 5, 6, 10, 0)
 			suspendedImplementer(t, st, supervise.SuspendedByReleased)
-			queueTriedStart(t, st, 30, "checker", tc.lastError)
+			queueTriedStart(t, st, 30, "checker", tc.lastError, tc.awaitsPod)
 			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
 			if decision, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow); err != nil || decision.Act != tc.want {
 				t.Fatalf("the teardown with %s queued after the release's rows = %s (%s), %v; want %s", tc.name, decision.Act, decision.Cause, err, tc.want)
