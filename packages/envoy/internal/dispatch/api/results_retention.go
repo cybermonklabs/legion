@@ -496,10 +496,10 @@ type retentionAnswers struct {
 // A repository's opening reads and its pairs' pull-request reads run under pullsCtx, whose
 // deadline comes before ctx's, so a pass whose pull-request reads run out of time still has the
 // rest of ctx's time to close the bracket of the repository it was reading and place the pairs
-// read whole before the cut. A pair whose read a deadline cut counts as read without a whole
-// answer, as a read that failed does, and so do the pairs of a repository whose opening or closing
-// reads it cut: a later pass reads every pair no pass has read yet before them, so a read that
-// never fits in the time cannot hold the others back. A pair the pass did not reach stays unread.
+// read whole before the cut. A pair counts as read as soon as its pull-request read starts,
+// even if the read fails or a deadline cuts it short. If the bracket fails to open, every pair
+// in that repository counts as read. All other pairs stay unread and take priority in a later
+// pass, so a read that never fits in the time cannot hold them back.
 func (s *server) readRetentionPairs(
 	ctx, pullsCtx context.Context, pool *store.Pool, pairs []retentionPair, names map[retentionPair]string,
 	logger *slog.Logger,
@@ -534,6 +534,7 @@ func (s *server) readRetentionPairs(
 				break
 			}
 			pullRepo := names[pair]
+			answers.read[pair] = true
 			pulls, err := s.deps.Attributor.ReadCommitPulls(pullsCtx, pool, s.deps.GitHub, pullRepo, pair.commit, s.resultsNow())
 			if pullsCtx.Err() == nil {
 				if _, storeErr := delivery.StoreCommitPulls(ctx, pool, s.deps.Events, pulls); err == nil {
@@ -545,7 +546,6 @@ func (s *server) readRetentionPairs(
 					"repo", pullRepo, "commit", pair.commit, "error", err)
 			}
 			if pullsCtx.Err() != nil {
-				answers.read[pair] = true
 				break
 			}
 			if err == nil && pulls.Complete && pulls.Pages == 1 {
@@ -553,7 +553,6 @@ func (s *server) readRetentionPairs(
 				complete = append(complete, pair)
 				continue
 			}
-			answers.read[pair] = true
 			if err == nil && pulls.Complete && pulls.Pages > 1 {
 				answers.settled[pair] = true
 			}
@@ -563,19 +562,15 @@ func (s *server) readRetentionPairs(
 			continue
 		}
 		bracket.Close(ctx)
-		for i, pair := range complete {
+		for _, pair := range complete {
 			answer, err := bracket.Commit(ctx, pair.commit)
 			if err != nil {
 				logger.Info("dispatch: the check result retention could not place a commit against the default branch",
 					"repo", repo, "commit", pair.commit, "error", err)
 			}
 			if ctx.Err() != nil {
-				for _, unplaced := range complete[i:] {
-					answers.read[unplaced] = true
-				}
 				return answers
 			}
-			answers.read[pair] = true
 			switch answer {
 			case delivery.OffDefaultBranch:
 				answers.off[pair] = true

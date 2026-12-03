@@ -277,8 +277,8 @@ func TestEveryDeleteOfAnExpiredKeyLogsWhatItHeld(t *testing.T) {
 		status    int
 		response  *string
 	}{
-		// A round trip's success stored with its body, which this build never writes and a key the
-		// table holds can still carry: its bytes are counted in no_write_answer_bytes.
+		// Keyed writes do not store successful round-trip response bodies. Seed one directly to
+		// check that the sweep counts its bytes in no_write_answer_bytes.
 		{"rt-a", "/api/v1/markdown/round-trip", minute.Add(5 * time.Second), http.StatusOK, new(strings.Repeat("r", 300))},
 		{"rt-b", "/api/v2/markdown-round-trips", minute.Add(59 * time.Second), http.StatusOK, nil},
 		// A round trip's refusal is kept as any route's, and its bytes are in answer_bytes alone.

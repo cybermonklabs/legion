@@ -2225,8 +2225,8 @@ func TestAMergeWhoseBranchSeedCannotBeWrittenStoresNoHead(t *testing.T) {
 			merged.Repo, merged.Number, rows)
 	}
 
-	// A write with nothing to pair runs its one statement on the pool and opens no transaction,
-	// so the table being gone costs it nothing at all.
+	// An open head write still takes the advisory lock in its transaction, but it can commit
+	// without branch_commits because it writes no branch seed.
 	open := merged
 	open.Number, open.State, open.MergeCommitSHA = 96, "open", ""
 	if err := UpsertPullRequestHead(ctx, pool, nil, open); err != nil {
