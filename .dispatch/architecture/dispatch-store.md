@@ -23,7 +23,7 @@ At the default sizes, `api` and `api,rooms` each budget 89 connections; `rooms` 
 
 | Pool or listener | Roles | Default | Floor | PostgreSQL `application_name` |
 | --- | --- | ---: | ---: | --- |
-| Shared | Any | 64 | 1 | Base name from connection configuration |
+| Shared | Any | 64 | 2 | Base name from connection configuration |
 | Health | Any | 1 | Fixed | `dispatch-health` |
 | Registry | Any | 1 | Fixed | `dispatch-registry` |
 | Event horizon | `api`, `worker` | 2 | 1 | `dispatch-horizon` |
@@ -53,7 +53,7 @@ The server calls `store.Open` with `store.WithRoles`, `store.WithPoolSizes` and 
 The lease pool opens on first use, not at reservation time.
 An override or a request to open a pool outside the selected roles returns `store.ErrPoolOutsideRoles`.
 The server's `DISPATCH_POOL_SIZE_*` settings supply the overrides; `DATABASE_URL` cannot set `pool_max_conns`.
-
+The shared pool's floor is 2, because the decision step holds one shared connection for its session lock while the statements of its pass take another.
 
 It holds the near-copy gate's record too: one `near_copy_checks` row for each answer the gate gives an issue create, unless the create is then refused for another reason or the row cannot be written (`20261115182525_near_copy_checks`), with the outcome, the reason a check was not made, the candidates it read with their scores, the two bars and the build's commit, how long the gate's read took and the step it was in when it answered or ended (`20261125005337_near_copy_checks_read_time`; both null on older rows), and the spec of a refused create alone, which no issue holds. A refusal's row is written before its `409`, a create's row after its commit or, for a refusal whose row could not be confirmed, in the create's own transaction, where it replaces a refused row under the same id; table checks keep a refused row free of an issue and every other row free of a spec.
 

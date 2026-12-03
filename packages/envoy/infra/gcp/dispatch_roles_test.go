@@ -226,7 +226,7 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 			}),
 		}))
 		m, _, err := constructDispatch(t, inputs, true)
-		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 1`)
+		require.ErrorContains(t, err, `roles[0] "example-dispatch": pool shared (DISPATCH_POOL_SIZE_SHARED) size 0 is below its floor of 2`)
 		require.Empty(t, m.Types())
 	})
 	t.Run("Construct refuses a nested fractional pool size", func(t *testing.T) {

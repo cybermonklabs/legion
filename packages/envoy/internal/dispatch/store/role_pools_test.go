@@ -179,7 +179,7 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 		set   roles.Set
 		floor int
 	}{
-		{sharedPool, roles.All, 1},
+		{sharedPool, roles.All, 2},
 		{roomsPool, roles.All, 1},
 		{roomAppendsPool, roles.All, 1},
 		{compactionPool, roles.All, 1},

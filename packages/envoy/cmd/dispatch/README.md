@@ -1922,7 +1922,7 @@ The floor is the smallest accepted configured size; a dash means that the size i
 
 | Pool or listener | Roles | Default connections | Floor | Setting |
 | --- | --- | ---: | ---: | --- |
-| Shared | Any | 64 | 1 | `DISPATCH_POOL_SIZE_SHARED` |
+| Shared | Any | 64 | 2 | `DISPATCH_POOL_SIZE_SHARED` |
 | Health | Any | 1 | — | — |
 | Registry | Any | 1 | — | — |
 | Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` |

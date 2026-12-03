@@ -60,8 +60,12 @@ const (
 	poolKindCount
 )
 
+// The shared pool's floor is 2, not 1: the decision step holds one shared connection for its
+// session lock (docs.DecisionStep's acquireStepConn, which marks nothing on its context) while the
+// statements of its pass take a second, so at one connection the step waits on itself and every
+// other caller of the pool waits behind it.
 var poolTable = [poolKindCount]PoolRow{
-	sharedPool:             {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 1, "pool", ""},
+	sharedPool:             {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", ""},
 	healthPool:             {"health", roles.All, false, "", healthPoolSize, 0, "health", healthApplicationName},
 	registryPool:           {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "dispatch-registry"},
 	horizonPool:            {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "dispatch-horizon"},

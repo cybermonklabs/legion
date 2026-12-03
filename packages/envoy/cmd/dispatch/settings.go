@@ -51,7 +51,7 @@ var settings = []setting{
 	{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
 		Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
 	{Name: "DISPATCH_POOL_SIZE_SHARED", Default: "`64`", Required: "no",
-		Description: "Shared pool size, default 64 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+		Description: "Shared pool size, default 64 and minimum 2: the decision step holds one shared connection for its lock while its statements take another. A size for a pool the process's roles do not open refuses startup."},
 	{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
 		Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
 	{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no",

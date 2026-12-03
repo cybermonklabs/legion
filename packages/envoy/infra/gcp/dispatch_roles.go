@@ -208,7 +208,7 @@ type dispatchPoolRow struct {
 
 // dispatchPoolTable mirrors store.PoolTable without linking the server store into the plugin.
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 64, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 64, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
 	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
