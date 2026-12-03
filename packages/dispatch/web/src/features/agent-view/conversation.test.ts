@@ -66,6 +66,42 @@ describe("the live conversation", () => {
     expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["u10", "a90"]);
   });
 
+  test("equal timestamps follow publisher order even when the latest snapshot arrives first", () => {
+    const reply = message(19, "a50", 50, "done", false);
+    if (reply.kind !== "message") throw new Error("expected a message frame");
+    const orderedReply = { ...reply, message: { ...reply.message, order: 14 } };
+    const announcement = {
+      kind: "message",
+      message: {
+        at: 50,
+        id: "z50",
+        order: 13,
+        parts: [{ text: "Oh My Pi background result:", type: "text" }],
+        role: "user",
+        streaming: false,
+      },
+      seq: 13,
+      v: 1,
+    } satisfies AgentStreamFrame;
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      orderedReply,
+      announcement,
+      { ...orderedReply, seq: 20, message: { ...orderedReply.message, streaming: true } },
+    ]);
+    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["z50", "a50"]);
+    expect(toThreadMessages(state)[0]?.content).toEqual(announcement.message.parts);
+    expect(state.messages.at(-1)?.streaming).toBe(false);
+  });
+
+  test("equal timestamps in old version-1 frames keep arrival order across updates", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      message(1, "z50", 50, "first draft", true),
+      message(2, "a50", 50, "second", false),
+      message(3, "z50", 50, "first", false),
+    ]);
+    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["z50", "a50"]);
+  });
+
   test("a tool result finds its call whichever order the two arrive in", () => {
     const call: AgentStreamFrame = {
       kind: "message",
@@ -162,6 +198,12 @@ describe("a frame this build cannot render", () => {
         message: { at: 40, id: "a40", parts: [], role: "assistant" },
         seq: 5,
         v: 2,
+      },
+      {
+        kind: "message",
+        message: { at: 50, id: "a50", order: "unknown", parts: [], role: "assistant" },
+        seq: 6,
+        v: 1,
       },
     ] as unknown as AgentStreamFrame[];
     const state = applyFrames(EMPTY_CONVERSATION, bad);

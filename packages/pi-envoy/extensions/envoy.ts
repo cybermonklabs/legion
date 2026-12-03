@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   AGENT_STREAM_WATCH_INTERVAL_MS,
@@ -252,6 +253,7 @@ import {
   ANSWERS_SENT_ENTRY,
   type CarriedAnswers,
   carriedAnswers,
+  isPrivateContextRequest,
   withSessionAnswers,
 } from "../src/session-answers-context";
 import { type SessionInbound, sessionInbound } from "../src/session-inbound";
@@ -264,7 +266,12 @@ import { sideTurn } from "../src/side-turn";
 import { followBoundMs, startTradeBoundMs } from "../src/start-bound";
 import { gatedLogger } from "../src/stop-gates";
 import { stepWasRefused, taskWasAbandoned } from "../src/task-queue";
-import { transcriptMessages } from "../src/transcript-messages";
+import {
+  ordinaryStreamMessage,
+  transcriptEntryId,
+  transcriptEvent,
+  transcriptMessages,
+} from "../src/transcript-messages";
 import { TypedPictures } from "../src/typed-pictures";
 import {
   MOVED_SESSION_REASON,
@@ -3136,6 +3143,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  alone does not say so: the host can record a turn under a session before a pass has taken
    *  that session up, and that ring holds the one turn and none before it. */
   const restoredAgentStreams = new Set<string>();
+  /** Last branch entry inspected for events without an ordinary message frame. */
+  const agentStreamBranchTip = new WeakMap<AgentStreamPublisher, string>();
+  /** Dispatch-first is prompt-only. Show its origin once, not on every request that repeats it. */
+  const agentStreamDispatchFirst = new WeakSet<AgentStreamPublisher>();
   /** Forgets the ring of every session but the `kept` ones, and those a viewer still watches. */
   const pruneAgentStreams = (...kept: string[]): void => {
     for (const [session, ring] of agentStreams) {
@@ -3174,11 +3185,71 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (session === "" || restoredAgentStreams.has(session)) return;
     restoredAgentStreams.add(session);
     const handled = handledMessages(entries);
-    agentStreamOf(session).restore(transcriptMessages(live), (message) => {
+    const stream = agentStreamOf(session);
+    const tip = transcriptEntryId(live.at(-1));
+    if (tip !== undefined) agentStreamBranchTip.set(stream, tip);
+    stream.restore(transcriptMessages(live), (message) => {
       const tag = messageTag(message);
       return tag !== undefined && handled.has(tag) ? tag : undefined;
     });
   };
+
+  /** Some context records have no message lifecycle notification. Read only new entries on the
+   *  active branch, in host order. A rewritten branch falls back to its retained tail. */
+  const recordStreamBranchEvents = (session: string, context: SessionContext): void => {
+    if (sessionID === "" || session === "" || context.sessionManager.getSessionId() !== session) {
+      return;
+    }
+    try {
+      const branch = context.sessionManager.getBranch?.() ?? [];
+      const tip = transcriptEntryId(branch.at(-1));
+      if (tip === undefined) return;
+      const stream = agentStreamOf(session);
+      const previous = agentStreamBranchTip.get(stream);
+      if (tip === previous) return;
+      const from =
+        previous === undefined
+          ? -1
+          : branch.findLastIndex((entry) => transcriptEntryId(entry) === previous);
+      const subject = agentStreamFramesSubject(session);
+      const entries = from === -1 ? liveContext(branch) : branch;
+      for (let index = from + 1; index < entries.length; index += 1) {
+        const event = transcriptEvent(entries[index]);
+        if (event !== undefined) stream.record(subject, event, false);
+      }
+      agentStreamBranchTip.set(stream, tip);
+    } catch (error) {
+      // A live-view failure must not change the context the hook returns to the host.
+      logger.warn("envoy: could not stream agent conversation events", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
+  const recordStreamDispatchFirst = (session: string): void => {
+    const stream = agentStreamOf(session);
+    if (agentStreamDispatchFirst.has(stream)) return;
+    agentStreamDispatchFirst.add(stream);
+    try {
+      stream.record(
+        agentStreamFramesSubject(session),
+        {
+          id: "omp:dispatch-first",
+          origin: "Envoy Dispatch instructions",
+          role: "event",
+          timestamp: Date.now(),
+        },
+        false
+      );
+    } catch (error) {
+      logger.warn("envoy: could not stream the Dispatch instructions origin", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  };
+
   // The control subscription this session currently holds, and the id it was opened for.
   let agentStreamControl: InboundSubscription | undefined;
   let agentStreamControlSession = "";
@@ -3504,14 +3575,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
    *  the host records the message under, read from the event's own context: this instance's
    *  `sessionID` trails a move with no event (a rollback) until the next pass, and a message kept
    *  under it would be replayed to a viewer of a session it is not part of. */
-  const recordAgentStreamMessage = (message: unknown, streaming: boolean, host: string): void => {
-    if (sessionID === "" || host === "") return;
+  const recordAgentStreamMessage = (
+    message: unknown,
+    streaming: boolean,
+    host: string
+  ): boolean => {
+    if (sessionID === "" || host === "" || !ordinaryStreamMessage(message)) return false;
     agentStreamOf(host).record(
       agentStreamFramesSubject(host),
       message,
       streaming,
       matchInjectedUserTurn(host, message)
     );
+    return true;
   };
   /** The session the host is on as an event reports it, else as this instance last saw it. */
   const eventSessionID = (context: SessionContext | undefined): string =>
@@ -3538,7 +3614,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const { message } = event;
     if (!shuttingDown) cardWake.messageEnd(message, context);
     const host = eventSessionID(context);
-    recordAgentStreamMessage(message, false, host);
+    if (!recordAgentStreamMessage(message, false, host)) {
+      // Let the host's queued synchronous writes settle, even for an idle batch with no next
+      // request. The context hook also reads committed entries before the next response.
+      await setImmediate();
+      recordStreamBranchEvents(host, context);
+    }
     // Every message of a turn moves the context window's filling, and this is where the host has
     // finished one.
     refreshAgentStreamContext(host);
@@ -3559,6 +3640,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // own tool calls carry, which a task subagent's instance knows too.
   pi.on("session_compact", async (_event, context) => {
     cardWake.noteIfIdle(context);
+    recordStreamBranchEvents(eventSessionID(context), context);
     refreshAgentStreamContext(eventSessionID(context));
     const shown = shownPictures(context.sessionManager.getSessionId());
     shown.clear();
@@ -5327,7 +5409,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return rebindDispatch(event.reason, context);
   });
   pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
-  pi.on("session_tree", (_event, context) => rebind(undefined, context));
+  pi.on("session_tree", (_event, context) => {
+    recordStreamBranchEvents(eventSessionID(context), context);
+    return rebind(undefined, context);
+  });
   // Oh My Pi emits these before it moves its session manager: the session the host leaves and
   // why, which the next pass reads once the host has moved (`noteMove`). A subagent's instance and
   // a session the host has yet to give an id have nothing to leave. A switch another extension
@@ -5586,6 +5671,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // another session while the read waits, and an answers message this request sent, like the
       // branch it reads again after the read, belongs to this one alone.
       const id = context.sessionManager.getSessionId();
+      const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
+      if (mainContext) recordStreamBranchEvents(id, context);
       const aged = cardAges.annotate(
         event.messages,
         () => context.sessionManager.getBranch?.() ?? [],
@@ -5593,6 +5680,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
       const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
+      if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id);
       const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
         // The session's branch, read before the read and again after it: undefined once the host
         // is on another session than `id`, whose branch is not this request's, and the request
@@ -5639,7 +5727,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               "envoy: the message of people's answers this request sent could not be recorded in the session file",
               { error: messageFor(error) }
             );
+            return;
           }
+          if (mainContext) recordStreamBranchEvents(id, context);
         },
         // The first failed read of a failure episode, which runs until a read Dispatch answers,
         // whether the request shows the model a message for it (the failure line, or the cached

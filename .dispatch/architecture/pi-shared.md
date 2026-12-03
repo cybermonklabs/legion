@@ -6,4 +6,11 @@ paths: [packages/pi-shared]
 ---
 The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`): the versioned in-process interface the Envoy plugin publishes and the Legion plugin reads, and the modules both entries inline — the role-claim bridge, the injected-user-turn record, the subagent check, the host types, the jj session attribution overlay every harness's pane commits through — with the real-binary test harness and the shared skills-guard and cross-import rules.
 
+`src/agent-stream.ts` keeps a bounded conversation ring in the session process. Runtime adapters
+can give it a settled event with a stable source ID, a source label, and optional public content.
+The ring sends the label as the first text part, caps the event body, and substitutes placeholders
+for images and other non-text parts. It does not serialize host details or change the protocol
+version. New message snapshots carry the ring slot's first position separately from their later
+update sequence.
+
 The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of its own: its caller passes the `User-Agent` it sends, so a harness's `legion` tool names itself. That read still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and which ends at the instant a deployment sets in `DISPATCH_API_V1_END`; the `User-Agent` is how Dispatch's access log tells such a caller apart until it moves.

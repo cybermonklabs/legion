@@ -28,6 +28,8 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import {
+  type AgentStreamFrame,
+  type AgentStreamReplay,
   canonicalTopic,
   type Envelope,
   EnvelopeSchema,
@@ -18080,7 +18082,7 @@ console.log(JSON.stringify(args));
 
     /** The frames the session answers a replay with, as the Dispatch relay asks for it: the
      *  history, and the settings, context and command frames of its tail. */
-    const replayedFrames = async (inbox: string): Promise<readonly { kind: string }[]> => {
+    const replayedFrames = async (inbox: string): Promise<readonly AgentStreamFrame[]> => {
       const control = natsState.controls.get("agentstream.ses_delivery.control");
       if (control === undefined) throw new Error("the agent stream's control was not subscribed");
       const answered = Promise.withResolvers<void>();
@@ -18090,11 +18092,123 @@ console.log(JSON.stringify(args));
       control.push(JSON.stringify({ type: "replay", v: 1 }), inbox);
       await answered.promise;
       const published = natsState.published.findLast((each) => each.subject === inbox);
-      const replay: { readonly frames: readonly { kind: string }[] } = JSON.parse(
-        new TextDecoder().decode(published?.data)
-      );
+      const replay: AgentStreamReplay = JSON.parse(new TextDecoder().decode(published?.data));
       return replay.frames;
     };
+
+    test("replays background and plug-in events once before their answer, including after resume", async () => {
+      const at = 10;
+      const timestamp = new Date(at).toISOString();
+      const branch: unknown[] = [];
+      const boot = (suffix: string) =>
+        bootDirectSession(`conversation-event-${suffix}`, { branch, entries: branch });
+      const { context, fixture } = await boot("live");
+      await attachViewer();
+
+      for (const item of [
+        {
+          content: [
+            { type: "text", text: "Background job finished." },
+            { type: "image", data: "private image bytes" },
+          ],
+          customType: "async-result",
+          details: {
+            jobs: [{ jobId: "job", schema: { credential: "private details" } }],
+            meta: { source: { type: "report", value: "background job delivery" } },
+          },
+          id: "21c4a3d5",
+        },
+        {
+          content: "The workspace was recreated.",
+          customType: "legion-workspace-recreated",
+          id: "1a503345",
+        },
+        {
+          content: "The tool roster changed.",
+          customType: "tool-roster-notice",
+          id: "99327c11",
+        },
+      ]) {
+        const { id, ...custom } = item;
+        const input = { ...custom, display: true };
+        const live = { ...input, role: "custom", timestamp: at };
+        await fixture.handlers.get("message_start")?.({ message: live }, context);
+        branch.push({ ...input, id, timestamp, type: "custom_message" });
+        await fixture.handlers.get("message_end")?.({ message: structuredClone(live) }, context);
+      }
+
+      const developer = {
+        content: "private developer context",
+        role: "developer",
+        timestamp: at,
+      };
+      branch.push(
+        {
+          content: "private hidden notice",
+          customType: "envoy-message",
+          display: false,
+          id: "c1269466",
+          timestamp,
+          type: "custom_message",
+        },
+        {
+          customType: "envoy-message",
+          details: { dispatchMessageId: "already-stored" },
+          display: true,
+          id: "73859dcf",
+          timestamp,
+          type: "custom_message",
+        },
+        { id: "11e8e2c3", message: developer, timestamp, type: "message" },
+        {
+          customType: "envoy-answers-sent",
+          data: { after: "developer@10", blocks: [sessionAnswersFailureLine("private error")] },
+          id: "75936617",
+          timestamp,
+          type: "custom",
+        },
+        {
+          id: "04637df3",
+          message: { content: "private system prompt", role: "system", timestamp: at },
+          timestamp,
+          type: "message",
+        }
+      );
+      await fixture.handlers.get("context")?.({ messages: [developer] }, context);
+
+      const answer = { content: "Acknowledged.", role: "assistant", timestamp: at };
+      branch.push({ id: "9e3bdb07", message: answer, timestamp, type: "message" });
+      await fixture.handlers.get("message_end")?.({ message: answer }, context);
+
+      const conversation = (frames: readonly AgentStreamFrame[]) =>
+        frames.flatMap((frame) =>
+          frame.kind === "message" && frame.message.id !== "e:omp:dispatch-first"
+            ? [[frame.message.id, frame.message.parts.map((part) => "text" in part && part.text)]]
+            : []
+        );
+      const expected = [
+        ["e:omp:21c4a3d5", ["Oh My Pi background result:", "Background job finished.", "[image]"]],
+        ["e:omp:1a503345", ["Legion workspace notice:", "The workspace was recreated."]],
+        ["e:omp:99327c11", ["Oh My Pi tool roster notice:", "The tool roster changed."]],
+        ["e:omp:c1269466", ["Envoy notice:"]],
+        ["e:omp:11e8e2c3", ["Oh My Pi developer context:"]],
+        ["e:omp:75936617", ["Envoy Dispatch answers context:"]],
+        ["a10", ["Acknowledged."]],
+      ];
+      const liveFrames = natsState.published
+        .filter((item) => item.subject === framesSubject)
+        .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      expect(conversation(liveFrames)).toEqual(expected);
+      expect(conversation(await replayedFrames("inbox-conversation-live"))).toEqual(expected);
+      expect(JSON.stringify(liveFrames)).not.toContain("private ");
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+
+      await boot("resumed");
+      await attachViewer();
+      const resumed = await replayedFrames("inbox-conversation-resumed");
+      expect(conversation(resumed)).toEqual(expected);
+      expect(JSON.stringify(resumed)).not.toContain("private ");
+    });
 
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The Dispatch live view shows Oh My Pi background results, workspace notices, and tool roster
+  notices before the responses they precede. It identifies hidden and model-only inputs without
+  sending their private text or metadata. Replay restores the events from the retained transcript.

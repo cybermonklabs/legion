@@ -78,6 +78,13 @@ function isSideTurn(messages: readonly unknown[]): boolean {
   return false;
 }
 
+/** These requests have their own conversation, not a new row in the main live view. */
+export function isPrivateContextRequest(messages: readonly unknown[]): boolean {
+  return (
+    isSideTurn(messages) || hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
+  );
+}
+
 /**
  * The context message a branch entry becomes, as far as matching reads it, or undefined for an
  * entry that becomes none. Oh My Pi builds a compaction's messages from the branch with
@@ -408,7 +415,7 @@ function isTexts(value: unknown): value is readonly string[] {
 /** Whether `data` reads as an answers message sent (`AnswersSent`): `after` a string, `blocks`
  *  strings of which there is at least one and the first is a list or the failure line
  *  (`isSessionAnswersText`), and `words`, when set, strings. */
-function isAnswersSent(data: unknown): data is AnswersSent {
+export function isAnswersSent(data: unknown): data is AnswersSent {
   if (typeof data !== "object" || data === null) return false;
   if (!("after" in data) || typeof data.after !== "string") return false;
   if (!("blocks" in data) || !isTexts(data.blocks)) return false;
@@ -712,10 +719,7 @@ export async function withSessionAnswers(
   if (decided.has(messages)) return undefined;
   decided.add(messages);
   if (endsWithSessionAnswers(messages)) return placedLegacy(messages, request);
-  if (
-    isSideTurn(messages) ||
-    hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true
-  ) {
+  if (isPrivateContextRequest(messages)) {
     return undefined;
   }
   const entries = request.branch() ?? [];

@@ -37,9 +37,8 @@ import type { ContextUsage } from "@legion/pi-shared/pi-types";
  * at 1.2 s of main-thread CPU for a 100 KB call in a session nobody was even watching. Frames are
  * built where they are actually needed: at a publish the throttle allows, and at a replay.
  *
- * Ordering never depends on the host's delivery order, because there isn't one to depend on.
- * Oh My Pi 18.3.2 hands `message_update` to extensions through its own queue while
- * `message_start` and `message_end` are emitted directly, so a message's last few updates arrive
+ * Oh My Pi hands `message_update` to extensions through its own queue while `message_start`
+ * and `message_end` are emitted directly, so a message's last few updates arrive
  * *after* it has already settled. A settled message is therefore final here: once a key holds
  * one, a later streaming record for it is dropped outright — no ring write, no sequence number —
  * so a finished turn can never be left looking like a running one.
@@ -50,7 +49,23 @@ import type { ContextUsage } from "@legion/pi-shared/pi-types";
  * the live view shows the conversation the terminal shows (dispatch://INFRA-5271). A card that
  * delivers a Dispatch message to the session is the one left out: Dispatch stores that message
  * for the session, and the live view draws it from there (`DispatchMessageCardDetails`).
+ * Runtime adapters can also pass an `AgentStreamEvent` with a source label and optional public
+ * content. It uses a settled version-1 message with a heading, not a new wire role.
  */
+
+/**
+ * A conversation event normalized by its runtime adapter. `id` identifies the source record
+ * across reconnects and restarts; `origin` names the source, not the sender of a human turn.
+ * The adapter must leave `content` absent for private input. Only plain text and placeholders
+ * for non-text parts can go on the wire.
+ */
+export interface AgentStreamEvent {
+  readonly role: "event";
+  readonly id: string;
+  readonly timestamp: number;
+  readonly origin: string;
+  readonly content?: unknown;
+}
 
 /**
  * A message and its content parts as an Oh My Pi `message_*` handler receives them. Every field
@@ -70,6 +85,8 @@ interface HostMessage {
   readonly customType?: unknown;
   readonly display?: unknown;
   readonly details?: unknown;
+  readonly id?: unknown;
+  readonly origin?: unknown;
 }
 
 interface HostPart {
@@ -109,6 +126,7 @@ interface RingEntry {
   readonly key: string;
   readonly at: number;
   readonly seq: number;
+  readonly order: number;
   /** False once the host has settled this message; a settled entry is never replaced. */
   readonly streaming: boolean;
   readonly message: ReadableMessage;
@@ -211,7 +229,13 @@ function readMessage(raw: unknown): ReadableMessage | null {
   const message = raw as HostMessage;
   // A message with no host timestamp has no identity that survives its own stream, and the
   // viewer orders the conversation by it. The host stamps every message it keeps.
-  if (typeof message.role !== "string" || typeof message.timestamp !== "number") return null;
+  if (
+    typeof message.role !== "string" ||
+    typeof message.timestamp !== "number" ||
+    !Number.isFinite(message.timestamp)
+  ) {
+    return null;
+  }
   return {
     host: message,
     isError: message.isError === true,
@@ -253,6 +277,12 @@ function keyFor(message: ReadableMessage): string | null {
     return message.toolCallId === undefined ? null : `t:${message.toolCallId}`;
   }
   if (message.role === "assistant") return `m:a${message.timestamp}`;
+  if (message.role === "event") {
+    const { id, origin } = message.host;
+    return typeof id === "string" && id !== "" && typeof origin === "string" && origin !== ""
+      ? `m:e:${id}`
+      : null;
+  }
   if (message.role === "custom") {
     if (!streamedCard(message.host)) return null;
     const { details } = message.host;
@@ -421,6 +451,33 @@ function cardParts(content: unknown): AgentStreamPart[] {
   return parts;
 }
 
+/** Unlike ordinary messages, an event may carry neither reasoning nor tool calls. */
+function eventParts(host: HostMessage): AgentStreamPart[] {
+  const { partChars } = AGENT_STREAM_LIMITS;
+  const parts: AgentStreamPart[] = [
+    { text: capAgentStreamText(`${host.origin}:`, partChars), type: "text" },
+  ];
+  const { content } = host;
+  if (typeof content === "string" && content !== "") {
+    parts.push({ text: capAgentStreamText(content, partChars), type: "text" });
+  } else if (Array.isArray(content)) {
+    let remaining = partChars;
+    for (const raw of content) {
+      if (typeof raw !== "object" || raw === null) continue;
+      const part = raw as HostPart;
+      const text =
+        part.type === "text" && typeof part.text === "string"
+          ? part.text
+          : blockPlaceholder(part.type === "image" ? "image" : "unknown");
+      if (text === "") continue;
+      parts.push({ text: capAgentStreamText(text, remaining), type: "text" });
+      remaining -= text.length;
+      if (remaining <= 0) break;
+    }
+  }
+  return parts;
+}
+
 /** The frame a ring entry becomes, which is where a frame reads a message's content. Two other
  *  places read it: `keyFor`, for the text of a card that names no id, and `restore`, which copies
  *  each message its bound kept (`detached`). */
@@ -443,15 +500,16 @@ function frameFor(entry: RingEntry): AgentStreamFrame {
       v: AGENT_STREAM_PROTOCOL,
     };
   }
-  if (message.role === "custom") {
-    // A card is no person's turn, so it names no Dispatch message, which the live view would
-    // read as one (`dispatchTurns`).
+  if (message.role === "custom" || message.role === "event") {
+    // Neither a card nor a runtime event is a person's turn matched to a Dispatch message.
     return {
       kind: "message",
       message: {
         at: message.timestamp,
         id: entry.key.slice(2),
-        parts: cardParts(message.host.content),
+        order: entry.order,
+        parts:
+          message.role === "event" ? eventParts(message.host) : cardParts(message.host.content),
         role: "user",
         streaming: false,
       },
@@ -464,6 +522,7 @@ function frameFor(entry: RingEntry): AgentStreamFrame {
     message: {
       at: message.timestamp,
       id: entry.key.slice(2),
+      order: entry.order,
       parts: conversationParts(message.host.content),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
@@ -810,10 +869,14 @@ export class AgentStreamPublisher {
     }
     const held = new Map(this.#history);
     this.#history.clear();
+    const firstHeld = held.values().next().value;
+    // A restore can follow a live notification. Give the backfilled slots positions before
+    // those already sent without changing any published message's position.
+    let order = firstHeld === undefined ? this.#seq + 1 : firstHeld.order - slots.size;
     for (const [key, index] of slots) {
       if (held.has(key)) continue;
       const raw = messages[index];
-      this.#keep(detached(raw), false, dispatchMessageIdOf(raw));
+      this.#keep(detached(raw), false, dispatchMessageIdOf(raw), order++);
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
@@ -825,21 +888,24 @@ export class AgentStreamPublisher {
   #keep(
     raw: unknown,
     streaming: boolean,
-    dispatchMessageId: string | undefined
+    dispatchMessageId: string | undefined,
+    restoredOrder?: number
   ): RingEntry | undefined {
     const message = readMessage(raw);
     if (message === null) return undefined;
     const key = keyFor(message);
     if (key === null) return undefined;
     const stillStreaming = message.role === "assistant" && streaming;
-    // The host's updates outlive its own `message_end`, so a settled message is final.
-    if (stillStreaming && this.#settled.has(key)) return undefined;
+    // The host's updates outlive its own `message_end`. Runtime events are immutable.
+    if ((stillStreaming || message.role === "event") && this.#settled.has(key)) return undefined;
+    const previous = this.#history.get(key);
     this.#seq += 1;
     const entry: RingEntry = {
       at: message.timestamp,
-      dispatchMessageId: dispatchMessageId ?? this.#history.get(key)?.dispatchMessageId,
+      dispatchMessageId: dispatchMessageId ?? previous?.dispatchMessageId,
       key,
       message,
+      order: previous?.order ?? restoredOrder ?? this.#seq,
       seq: this.#seq,
       streaming: stillStreaming,
     };
@@ -879,7 +945,7 @@ export class AgentStreamPublisher {
   replay(sessionID: string): AgentStreamReplay {
     if (!this.watched) return { frames: [], session_id: sessionID, v: AGENT_STREAM_PROTOCOL };
     const ordered = [...this.#history.values()].sort((left, right) =>
-      left.at === right.at ? left.seq - right.seq : left.at - right.at
+      left.at === right.at ? left.order - right.order : left.at - right.at
     );
     // The settings, the context slot (a reading or the clearing frame) and then the command list
     // ride last, in that order, and are paid for first, so a full history never crowds them out;

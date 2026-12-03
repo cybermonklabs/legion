@@ -73,8 +73,11 @@ export type AgentStreamPart =
 export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
-  /** The host's own timestamp for the message, in epoch milliseconds: the conversation order. */
+  /** The host's own timestamp for the message, in epoch milliseconds. */
   readonly at: number;
+  /** The publisher's insertion order for equal timestamps, unchanged across snapshots.
+   *  Older version-1 publishers omit it. Unlike `seq`, this is not a freshness counter. */
+  readonly order?: number;
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
   /**

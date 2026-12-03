@@ -30,8 +30,9 @@ export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context
  *
  * Every frame is a whole snapshot of one message, so applying them is last-writer-wins by the
  * session's monotonic `seq`: a frame that lost a race is dropped rather than overwriting a newer
- * snapshot of the same message. Order in the thread is the host's own message timestamp, never
- * arrival order.
+ * snapshot of the same message. Order in the thread is the host's timestamp, then the
+ * publisher's insertion order. Older publishers have no tie-breaker; preserve their arrival
+ * order for ties, including when a snapshot replaces an earlier one.
  */
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
@@ -185,6 +186,7 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   const { message } = frame;
   if (message === undefined || message === null) return false;
   if (typeof message.id !== "string" || typeof message.at !== "number") return false;
+  if (message.order !== undefined && !Number.isSafeInteger(message.order)) return false;
   if (message.role !== "user" && message.role !== "assistant") return false;
   if (message.model !== undefined && typeof message.model !== "string") return false;
   if (!Array.isArray(message.parts)) return false;
@@ -255,15 +257,15 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   // hands the extension a message's last few `message_update`s after its `message_end`, so the
   // late streaming snapshot is the one with the higher number; letting it win would leave a
   // finished turn rendered as still streaming.
-  const settled = state.messages.find(
-    (message) => message.id === frame.message.id && !message.streaming
-  );
-  if (settled !== undefined && frame.message.streaming) {
+  const index = state.messages.findIndex((message) => message.id === frame.message.id);
+  if (state.messages[index]?.streaming === false && frame.message.streaming) {
     return { ...state, applied: { ...state.applied, [key]: frame.seq } };
   }
-  const others = state.messages.filter((message) => message.id !== frame.message.id);
-  const messages = [...others, frame.message].sort((left, right) =>
-    left.at === right.at ? left.id.localeCompare(right.id) : left.at - right.at
+  const messages = [...state.messages];
+  if (index === -1) messages.push(frame.message);
+  else messages[index] = frame.message;
+  messages.sort((left, right) =>
+    left.at === right.at ? (left.order ?? 0) - (right.order ?? 0) : left.at - right.at
   );
   return {
     ...state,

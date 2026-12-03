@@ -1,0 +1,4 @@
+kind: Added
+body: |-
+  Version 1 agent stream messages can include an optional position to order messages with equal
+  timestamps. The frame sequence still identifies the newest update to each message.

@@ -11,6 +11,7 @@ import { renderInbound } from "@legion/envoy-client/delivery";
 
 import {
   type AgentStreamContextTiming,
+  type AgentStreamEvent,
   AgentStreamPublisher,
   type AgentStreamSettingsState,
 } from "./agent-stream";
@@ -76,6 +77,39 @@ describe("AgentStreamPublisher", () => {
     expect(last?.kind === "message" && last.message.parts).toEqual([
       { text: "Hello", type: "text" },
     ]);
+  });
+
+  test("equal timestamps keep the first insertion order through delayed snapshots and backfill", () => {
+    const { advance, published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, assistant(50, []), true);
+    const event = {
+      id: "z",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    publisher.record(SUBJECT, event, false);
+    advance(AGENT_STREAM_LIMITS.snapshotIntervalMs);
+    publisher.record(SUBJECT, assistant(50, [{ text: "Hello", type: "text" }]), true);
+    publisher.record(SUBJECT, assistant(50, [{ text: "Hello there", type: "text" }]), false);
+    expect(published.map((frame) => frame.kind === "message" && frame.message.order)).toEqual([
+      SEQ_START + 1,
+      SEQ_START + 2,
+      SEQ_START + 1,
+      SEQ_START + 1,
+    ]);
+    expect(publisher.replay("s1").frames).toEqual([published[3], published[1]]);
+
+    const resumed = harness();
+    resumed.publisher.record(SUBJECT, assistant(50, []), true);
+    resumed.publisher.restore([event]);
+    resumed.publisher.noteViewer();
+    expect(
+      resumed.publisher
+        .replay("s1")
+        .frames.map((frame) => frame.kind === "message" && frame.message.id)
+    ).toEqual(["e:z", "a50"]);
   });
 
   // The Agents page's guard on what a streamed row may say of a person's message reads this one
@@ -1347,6 +1381,7 @@ describe("an Envoy card the session displays", () => {
     expect(frame?.kind === "message" && frame.message).toEqual({
       at: 20,
       id: "c20:card-1",
+      order: SEQ_START + 1,
       parts: [{ text: `Envoy message from envoy:\n\n${BRIEF}`, type: "text" }],
       role: "user",
       streaming: false,
@@ -1467,9 +1502,7 @@ describe("an Envoy card the session displays", () => {
     const ids = published.map((frame) => (frame.kind === "message" ? frame.message.id : ""));
     expect(ids[0]).not.toBe(ids[1]);
     expect(ids[2]).toBe(ids[0]);
-    // The replay orders cards of one millisecond by their newest record, which the second
-    // record of the first one moved, so the two are compared as a set.
-    expect(publisher.replay("s1").frames.map(textOf).sort()).toEqual([
+    expect(publisher.replay("s1").frames.map(textOf)).toEqual([
       "Envoy message:\n\n```\nfirst notice\n```",
       "Envoy message:\n\n```\nsecond notice\n```",
     ]);
@@ -1510,25 +1543,53 @@ describe("an Envoy card the session displays", () => {
     expect(publisher.replay("s1").frames).toEqual([]);
   });
 
-  test("is left out when the session does not display it, as is any other custom message", () => {
+  test("a runtime event is a single version-1 text message with a separate origin", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();
-
-    expect(publisher.record(SUBJECT, card(10, "hidden", {}, false), false)).toBe(false);
-    expect(
-      publisher.record(
-        SUBJECT,
-        {
-          content: "a rule",
-          customType: "ttsr-injection",
-          display: true,
-          role: "custom",
-          timestamp: 20,
-        },
-        false
-      )
-    ).toBe(false);
-    expect(published).toEqual([]);
+    const event = {
+      content: [
+        { type: "text", text: "Background job finished." },
+        { type: "image", data: "private-image-bytes" },
+        { type: "private-block-name", text: "opaque-private-bytes" },
+        { type: "toolCall", id: "not-a-conversation-call", arguments: { secret: "private-key" } },
+      ],
+      id: "omp:21c4a3d5",
+      origin: "Oh My Pi background result",
+      role: "event",
+      timestamp: 50,
+    } satisfies AgentStreamEvent;
+    expect(publisher.record(SUBJECT, event, false, "stored-message")).toBe(true);
+    expect(publisher.record(SUBJECT, { ...event }, false)).toBe(false);
+    expect(published).toHaveLength(1);
+    expect(published[0]).toMatchObject({
+      kind: "message",
+      message: {
+        at: 50,
+        id: "e:omp:21c4a3d5",
+        parts: [
+          { text: "Oh My Pi background result:", type: "text" },
+          { text: "Background job finished.", type: "text" },
+          { text: PICTURE_PLACEHOLDER, type: "text" },
+          { text: expect.any(String), type: "text" },
+          { text: expect.any(String), type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+      },
+      v: 1,
+    });
+    const serialized = JSON.stringify(published[0]);
+    for (const privateValue of [
+      "private-image-bytes",
+      "private-block-name",
+      "opaque-private-bytes",
+      "not-a-conversation-call",
+      "private-key",
+      "stored-message",
+    ]) {
+      expect(serialized).not.toContain(privateValue);
+    }
+    expect(publisher.replay("s1").frames).toEqual(published);
   });
 });
 
@@ -1574,10 +1635,12 @@ describe("a session this process takes up with turns already in its transcript",
     resumed.publisher.noteViewer();
     const after = resumed.publisher.replay("s1").frames;
 
-    // Each process numbers its own frames, so the two are compared without their numbers.
-    expect(after.map(({ seq: _seq, ...frame }) => frame)).toEqual(
-      before.map(({ seq: _seq, ...frame }) => frame)
-    );
+    // Each process numbers frames independently. The order within a replay is the same.
+    const withoutSequence = ({ seq: _seq, ...frame }: AgentStreamFrame) =>
+      frame.kind === "message"
+        ? { ...frame, message: { ...frame.message, order: undefined } }
+        : frame;
+    expect(after.map(withoutSequence)).toEqual(before.map(withoutSequence));
     expect(dispatchIds(after)[0]).toBe("m-1");
   });
 
