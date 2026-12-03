@@ -1,40 +1,36 @@
 import type { DispatchReadingForm } from "@legion/contracts";
-import {
-  answerAsk,
-  createAsk,
-  createComment,
-  createIssueArtifact,
-  requestApproval,
-  withOpenedAsk,
-} from "./api";
+import { answerAsk, createAsk, createComment } from "./api";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId, seedMessageThread } from "./inbox-threads";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import {
   expectReadsReferences,
   firstLineForms,
-  formsOfSurface,
   READING_SESSION_ID,
   type ReadingWorld,
-  readingQuestionBlock,
   readingSession,
   readingText,
-  scopedTo,
   seedReadingWorld,
 } from "./reading-rows";
 import { expect, test } from "./test";
 
 /**
  * The reading list's walk (`e2e/reading-rows.ts`) across the Inbox's questions
- * and threads: a reply under an ask, an approval's question in the reading column, a thread
- * turn's body in the reading column, a thread row's title, and a thread row's newest reply on
- * the phone layout. Each is a record a reader meets on `/`, so each must draw every form a stored
- * text names a node by through the one renderer (R6): as its node's current name, the party as
- * `@` and its current name, and none left as the characters written.
+ * and threads: a reply under an ask, a thread turn's body in the reading column, a thread row's
+ * title, and a thread row's newest reply on the phone layout. Each is a record a reader meets on
+ * `/`, so each must draw every form a stored text names a node by through the one renderer (R6):
+ * as its node's current name, the party as `@` and its current name, and none left as the
+ * characters written.
  *
- * Four of the five are records a reader reads, where each reference is a link. The other, a
+ * Three of the four are records a reader reads, where each reference is a link. The other, a
  * thread row's title, is the link the row's `o` follows (`ThreadTitle.tsx`), so the references
  * in it draw as their names and link nothing.
+ *
+ * An approval's question in the reading column is no row here: the column draws no question of
+ * its own, the shared ask card draws it through `ask-body/ask-text.tsx`, and that text is
+ * `ask-card-question`, whose one driver is `reading-inbox-asks.e2e.ts`'s row. The reading list
+ * holds one driver per surface (`e2e/__tests__/reading-walk.test.ts`), and a second row reading
+ * the same renderer through another host proves nothing the first does not.
  *
  * Every row runs at the `chromium` project's 1280 px, above the split width
  * (`e2e/reading-pane.ts`'s `SPLIT_WIDTH`), where the Inbox draws its reading column, since that
@@ -106,43 +102,6 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
   const reply = card.getByTestId(`thread-${ask.id}`).locator("li[data-reply]");
   await expect(reply).toHaveCount(1);
   await expectReadsReferences(reply, world, "link");
-});
-
-// SLOW(>=2s): a database reset, the reading world, a document and its approval request, and the
-// Inbox opened on that request's reading column, which reads the document under the question.
-// The column draws no question of its own now: the shared ask card draws it, under the test id
-// the column hands it, so this row reads the card's question where the approval stands and the
-// reading list holds no `approval-ask-question` row. It claims no surface of its own: the one
-// driver of `ask-card-question` is `reading-inbox-asks.e2e.ts`'s row, and the guard of
-// `e2e/__tests__/reading-walk.test.ts` holds each surface to one
-// (`packages/contracts/src/dispatch-reading-surfaces.ts`).
-test("an approval's question in the reading column draws every form of a stored reference through the renderer", async ({
-  page,
-}) => {
-  // The column draws the shared ask card, so this row reads what `ask-card-question` carries
-  // without driving that surface, whose one driver is `reading-inbox-asks.e2e.ts`'s row.
-  const seeded = await seedReadingWorld(formsOfSurface("ask-card-question"));
-  // The approval's question is read against the document it asks about, so that document
-  // declares the question a `#id` in the question names, and the world is scoped to it.
-  const notes = await createIssueArtifact(
-    seeded.host.key,
-    {
-      content: `# Cache notes\n\nThe cache warms before the queue drains.\n\n${readingQuestionBlock()}\n`,
-      name: "cache-notes.md",
-    },
-    readingAgent
-  );
-  const world = await scopedTo(seeded, notes.artifact.id);
-  // The server writes the question as its own `Approve …?` and then the summary, so the summary
-  // is where the stored text goes.
-  const approval = withOpenedAsk(
-    await requestApproval(notes.artifact.id, { summary: readingText(world) }, readingAgent)
-  );
-
-  await page.goto("/");
-  await selectRow(page, approval.ask.id);
-  const question = inboxPane(page).getByTestId("pane-approval-question");
-  await expectReadsReferences(question, world, "link");
 });
 
 // SLOW(>=2s): a database reset, the reading world, a comment thread, and the Inbox opened on that

@@ -270,10 +270,12 @@ export function DueDateControl({
   const textMark = dueDate === null ? page?.pageChrome : page?.authorText;
   return (
     <div className={`flex ${layout.line} items-center gap-2 text-sm ${lineText}`}>
-      {/* `relative` places the clear control today's box lays over its right end. */}
+      {/* `relative` places the clear control today's box lays over its right end, and
+          `ds-press` carries the 44 px press square for the box inside it: a field draws no
+          `::after` of its own (`styles.css`; the design's Part 5, 22.3). */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role. */}
       <span
-        className={`relative ${showsText ? TEXT_PLACE : layout.place} items-center`}
+        className={`ds-press relative ${showsText ? TEXT_PLACE : layout.place} items-center`}
         onKeyDown={
           page === null || showsText
             ? undefined

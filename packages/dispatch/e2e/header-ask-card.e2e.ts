@@ -562,6 +562,14 @@ const AUDITED_CONTROLS = [
   ...ROOTS.flatMap((root) => [`${root} :is(${CONTROLS})`, `${root}:is(${CONTROLS})`]),
 ].join(", ");
 
+/** Every control the press-square audit reads: those above, and the phone reading view's strip
+ *  - Back, the item's steps and More where it draws one. The strip is no part of the height
+ *  audit's roots (it is dispatch://INFRA-6781's control bar), but its squares stand over the
+ *  card's head below it, so a head control whose square reaches into one of theirs is named as
+ *  an overlap here rather than only as a press that lands on the strip (INFRA-6758's
+ *  architect's ruling of 2026-12-03). */
+const PRESSED_CONTROLS = `${AUDITED_CONTROLS}, [data-inbox-reading-bar] :is(${CONTROLS})`;
+
 /** The design's one icon size (Part 5, 21.2 rule 3), which a checkbox or a radio is held to. */
 const MARK_SIZE = 16;
 
@@ -645,50 +653,65 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
     const findings: string[] = [];
     const dialog = document.querySelector('[aria-modal="true"]');
     const named = (element: Element) =>
-      `${element.tagName.toLowerCase()} "${element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""}"`;
-    /** The element whose press square answers for a control: the label around a field carries
-     *  the square for it (`styles.css`). */
-    const ownerOf = (element: Element) => element.closest("label") ?? element;
+      `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "").slice(0, 40)}"`;
+    /** The box every part of a press area stands in. */
+    const around = (parts: readonly DOMRect[]) => {
+      const left = Math.min(...parts.map((part) => part.left));
+      const top = Math.min(...parts.map((part) => part.top));
+      return new DOMRect(
+        left,
+        top,
+        Math.max(...parts.map((part) => part.right)) - left,
+        Math.max(...parts.map((part) => part.bottom)) - top
+      );
+    };
+    /** The element whose press square answers for a control: the box around a field or a native
+     *  select carries it, since neither draws an `::after` of its own - a design control's
+     *  label, or the box marked `ds-press` (`styles.css`). */
+    const ownerOf = (element: Element) =>
+      element.closest("label.ds-control, .ds-press") ?? element.closest("label") ?? element;
     /** The press square of `owner`, in the window's own coordinates. */
     const squareOf = (owner: Element) => {
       const box = owner.getBoundingClientRect();
+      const parts = [box];
       const after = getComputedStyle(owner, "::after");
-      if (after.content === "none" || after.position !== "absolute") return box;
       const px = (value: string, whole: number) =>
         value.endsWith("%") ? (Number.parseFloat(value) / 100) * whole : Number.parseFloat(value);
-      const width = px(after.width, box.width);
-      const height = px(after.height, box.height);
-      if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
-      // The square is laid against the control's own box, which is its containing block: the
-      // control is `position: relative` wherever it draws a square.
-      const left =
-        after.left !== "auto"
-          ? box.left + px(after.left, box.width)
-          : after.right !== "auto"
-            ? box.right - px(after.right, box.width) - width
-            : box.left;
-      const top =
-        after.top !== "auto"
-          ? box.top + px(after.top, box.height)
-          : after.bottom !== "auto"
-            ? box.bottom - px(after.bottom, box.height) - height
-            : box.top;
-      // `translate(-50%, -50%)` centres the square on that place; the computed transform is a
-      // matrix whose last two numbers are the move in px.
-      const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
-        ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
-        : [0, 0];
-      // The press square takes the control's own box with it: the box answers a press of its
-      // own wherever the `::after` does not reach, and a decorative `::after` - an icon, a
-      // rule - is no smaller press area than the control it is drawn in.
-      const square = new DOMRect(left + (moveX ?? 0), top + (moveY ?? 0), width, height);
-      const edges = {
-        bottom: Math.max(square.bottom, box.bottom),
-        left: Math.min(square.left, box.left),
-        right: Math.max(square.right, box.right),
-        top: Math.min(square.top, box.top),
-      };
-      return new DOMRect(edges.left, edges.top, edges.right - edges.left, edges.bottom - edges.top);
+      if (after.content !== "none" && after.position === "absolute") {
+        const width = px(after.width, box.width);
+        const height = px(after.height, box.height);
+        if (Number.isFinite(width) && Number.isFinite(height)) {
+          // The square is laid against the control's own box, which is its containing block: the
+          // control is `position: relative` wherever it draws a square.
+          const left =
+            after.left !== "auto"
+              ? box.left + px(after.left, box.width)
+              : after.right !== "auto"
+                ? box.right - px(after.right, box.width) - width
+                : box.left;
+          const top =
+            after.top !== "auto"
+              ? box.top + px(after.top, box.height)
+              : after.bottom !== "auto"
+                ? box.bottom - px(after.bottom, box.height) - height
+                : box.top;
+          // `translate(-50%, -50%)` centres the square on that place; the computed transform is
+          // a matrix whose last two numbers are the move in px.
+          const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
+            ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
+            : [0, 0];
+          parts.push(new DOMRect(left + (moveX ?? 0), top + (moveY ?? 0), width, height));
+        }
+      }
+      // A native control laid invisibly over a design control's box takes the presses on that
+      // box, and `styles.css` holds it to 44 px under a finger (`ds-overlay`): the box's press
+      // square is that one's.
+      const overlay = owner.querySelector(":scope > .ds-overlay");
+      if (overlay !== null) parts.push(overlay.getBoundingClientRect());
+      // The press area takes the control's own box with it: the box answers a press of its own
+      // wherever neither reaches, and an `::after` drawn for something else - an icon, a rule -
+      // is no smaller press area than the control it stands in.
+      return around(parts);
     };
     const read = [...document.querySelectorAll<HTMLElement>(controls)].filter(
       (element) =>
@@ -705,9 +728,21 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
         const box = element.getBoundingClientRect();
         return box.bottom > 0 && box.top < window.innerHeight;
       });
+    // The two lines that stand one under the other at a fixed distance: the phone reading
+    // view's strip, which lies over the item, and the frame head of the card right under it.
+    // Their squares may share the one pixel `styles.css` gives them and no more (the head's
+    // square starts one pixel above the strip's foot). Every other pair moves with the item's
+    // own scroll - a control the reader scrolls under the strip is covered by it, not clashing
+    // with it - and the presses below are what say whether each control can still be pressed
+    // where it is owed.
+    const lines = (one: Element, other: Element) =>
+      (one.closest("[data-inbox-reading-bar]") !== null &&
+        other.closest("[data-ask-card-head]") !== null) ||
+      (other.closest("[data-inbox-reading-bar]") !== null &&
+        one.closest("[data-ask-card-head]") !== null);
     for (const [at, one] of squares.entries()) {
       for (const other of squares.slice(at + 1)) {
-        if (one.owner.contains(other.owner) || other.owner.contains(one.owner)) continue;
+        if (!lines(one.element, other.element)) continue;
         const across =
           Math.min(one.square.right, other.square.right) -
           Math.max(one.square.left, other.square.left);
@@ -743,11 +778,21 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       }
       const middleX = (square.left + square.right) / 2;
       const middleY = (square.top + square.bottom) / 2;
+      // A rounded corner is no part of a press area: a press one pixel inside the corner of a
+      // 44 px box with an 8 px radius lands on whatever stands under it, which is the browser's
+      // own reading of the shape and not a fault of the layout. Where the square is the box's
+      // own, each corner is pressed inside that radius; where it is the `::after`'s, which is
+      // drawn square, one pixel in is inside it.
+      const rounded =
+        square.width <= box.width + 0.5 && square.height <= box.height + 0.5
+          ? Number.parseFloat(getComputedStyle(owner).borderTopLeftRadius)
+          : 0;
+      const inset = Math.max(1, Math.ceil(Number.isFinite(rounded) ? rounded : 0));
       for (const [x, y] of [
-        [square.left + 1, square.top + 1],
-        [square.right - 1, square.top + 1],
-        [square.left + 1, square.bottom - 1],
-        [square.right - 1, square.bottom - 1],
+        [square.left + inset, square.top + inset],
+        [square.right - inset, square.top + inset],
+        [square.left + inset, square.bottom - inset],
+        [square.right - inset, square.bottom - inset],
         [middleX, square.top + 1],
         [middleX, square.bottom - 1],
         [square.left + 1, middleY],
@@ -756,7 +801,7 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
         const hit = document.elementFromPoint(x, y);
         if (hit === null || !(owner.contains(hit) || hit.contains(owner))) {
           findings.push(
-            `${named(element)}: a press at ${Math.round(x)},${Math.round(y)} in its press square misses it`
+            `${named(element)}: a press at ${Math.round(x)},${Math.round(y)} in its press square (${Math.round(square.left)},${Math.round(square.top)} ${Math.round(square.width)} by ${Math.round(square.height)} px) lands on ${hit === null ? "nothing" : named(hit)} and misses it`
           );
         }
       }
@@ -3374,7 +3419,7 @@ for (const width of WIDTHS) {
       if (touch) {
         expect
           .soft(
-            await hitTargetsOf(page, AUDITED_CONTROLS),
+            await hitTargetsOf(page, PRESSED_CONTROLS),
             `${surface.name} at ${width} px: presses beside a control that miss it`
           )
           .toEqual([]);

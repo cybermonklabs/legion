@@ -363,19 +363,24 @@ function VersionControl({
 }): ReactNode {
   if (versions.length === 0) return null;
   return (
-    <select
-      aria-label={`Version ${shown}`}
-      className={`ds-control mb-2 h-7 max-w-56 min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 ${borderDefault}`}
-      data-approval-version=""
-      onChange={(event) => onPick(Number(event.target.value))}
-      value={shown}
-    >
-      {versions.map((version) => (
-        <option key={version.number} value={version.number}>
-          {`Version ${version.number}`}
-        </option>
-      ))}
-    </select>
+    // The select is a replaced element and draws no `::after`, so the press square a finger is
+    // owed stands on the box around it (`ds-press`, `styles.css`; the design's Part 5, 22.3,
+    // read by the hit-target audit of `e2e/header-ask-card.e2e.ts`).
+    <span className="ds-press mb-2 inline-flex max-w-56 min-w-0">
+      <select
+        aria-label={`Version ${shown}`}
+        className={`ds-control h-7 w-full min-w-0 truncate rounded-md border px-2 text-sm max-md:h-9 ${borderDefault}`}
+        data-approval-version=""
+        onChange={(event) => onPick(Number(event.target.value))}
+        value={shown}
+      >
+        {versions.map((version) => (
+          <option key={version.number} value={version.number}>
+            {`Version ${version.number}`}
+          </option>
+        ))}
+      </select>
+    </span>
   );
 }
 

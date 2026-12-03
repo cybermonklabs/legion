@@ -14,17 +14,19 @@ function item(): { box: HTMLElement; words: HTMLElement } {
 
 /** A finger's event as the browser sends it: happy-dom builds no `TouchEvent` with a touch list,
  *  and the rule reads the places of the touches alone, so the row dispatches an event carrying
- *  that one list. */
+ *  that one list. A move is cancelable, as the browser's own is, so a row can read whether the
+ *  rule took it from the browser. Hands back the event it sent. */
 function finger(
   on: HTMLElement,
   type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
   ...points: readonly (readonly [across: number, down: number])[]
-): void {
-  const event = new Event(type, { bubbles: true });
+): Event {
+  const event = new Event(type, { bubbles: true, cancelable: type === "touchmove" });
   Object.defineProperty(event, "touches", {
     value: points.map(([across, down]) => ({ clientX: across, clientY: down })),
   });
   on.dispatchEvent(event);
+  return event;
 }
 
 /** The steps a swipe takes, and what it took: the view hands its two steps in at the lift. */
@@ -119,6 +121,32 @@ test("a finger that lands in a block that pans sideways pans it and opens no ite
     finger(code, "touchmove", [240, 400]);
     finger(code, "touchend");
     expect(taken).toEqual([]);
+  } finally {
+    stop();
+    box.remove();
+  }
+});
+
+// The browser's own history gesture: a sideways move is taken from it as soon as the rule reads
+// the gesture as this one's (`swipeTaken`), since neither `overscroll-behavior-x: none` nor
+// `touch-action: pan-y pinch-zoom` kept Chromium off a swipe on an item that scrolls nowhere
+// (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). A scroll down is left to
+// the browser, which is what scrolls the item under the finger.
+test("a sideways move is taken from the browser, and a move down is left to it", () => {
+  const { box, words } = item();
+  const { both } = steps();
+  const stop = swipeBetweenItems(box, () => both);
+  try {
+    finger(words, "touchstart", [320, 400]);
+    // Under the travel the rule reads: the browser still has it.
+    expect(finger(words, "touchmove", [310, 400]).defaultPrevented).toBe(false);
+    expect(finger(words, "touchmove", [280, 404]).defaultPrevented).toBe(true);
+    finger(words, "touchend");
+
+    finger(words, "touchstart", [200, 600]);
+    expect(finger(words, "touchmove", [170, 440]).defaultPrevented).toBe(false);
+    expect(finger(words, "touchmove", [140, 280]).defaultPrevented).toBe(false);
+    finger(words, "touchend");
   } finally {
     stop();
     box.remove();

@@ -621,11 +621,42 @@ html:has([data-issue-page]) {
     transform: translate(-50%, -50%);
   }
 
-  /* A field inside its design control's label, whose box the label carries, stands above the
-     label's target, so a press on the field lands on the field itself and one beside it on the
-     label, which hands it on to the field (dispatch://INFRA-6758). */
-  label.ds-control > :is(input, textarea) {
+  /* The box a field or a native select stands in, marked `ds-press` where no label carries it:
+     a replaced element draws no `::after`, so it took no square of its own and answered a press
+     in its 36 px line alone (the audit of `e2e/header-ask-card.e2e.ts` at 390 px: the Due date
+     and Repository boxes, and the reading column's version select). The square stands on that
+     box, as a design control's label carries it for the field inside it. */
+  .ds-press {
     position: relative;
+  }
+
+  .ds-press::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 44px);
+    height: max(100%, 44px);
+    transform: translate(-50%, -50%);
+  }
+
+  /* A field inside the box that carries its square - its design control's label, or a box
+     marked `ds-press` - stands above that square, so a press on the field lands on the field
+     itself and one beside it on the box, which hands it on to the field
+     (dispatch://INFRA-6758). A native select takes the lift in a `ds-press` box, where it
+     stands in the line; inside a label it is left alone, since the select a label holds is the
+     invisible one laid over a design control's box (`ds-overlay`), and a position of its own
+     would put it back in the line and move everything beside it. */
+  label.ds-control > :is(input, textarea),
+  .ds-press > :is(input, textarea, select) {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* A control the same box draws over the field - the clear control at a box's right end
+     (`issue/RepoControl.tsx`, `issue/DueDateControl.tsx`) - is positioned already, so it takes
+     the lift alone: a position of its own would put it back in the line and move the box. */
+  :is(label.ds-control, .ds-press) > :is(button, a, [role]) {
     z-index: 1;
   }
 }
@@ -634,22 +665,25 @@ html:has([data-issue-page]) {
    A square centred on a 36 px control there would reach into the strip's own, which is what held
    the card's head 47 px down and its words 58 px from the window's top. So the head's controls
    take a square that is not centred on them: it starts one pixel above the strip's foot and runs
-   45 px down, and the head's line stands 2 px higher, with its words within the 56 px
+   44 px down, and the head's line stands 2 px higher, with its words within the 56 px
    Verification v65 holds them to (row 15 of `e2e/header-ask-card.e2e.ts`;
    `inbox/PhoneReadingView.tsx` says the arithmetic).
 
-   45 px, not 44: a press 21 px above a control's centre is a press the control owes an answer
-   (WCAG 2.5.5, read by the audit of `e2e/header-ask-card.e2e.ts`), and with the head's line at
-   46 px that press lands at 43. The strip over it draws no More where its panel holds nothing
-   (`PhoneReadingView`), so the one pixel the two squares share carries no control of the strip's
-   at the x of the head's own. */
+   The square starts at 43 and the head's line at 46, so a press 21 px above a control's centre
+   - a press the control owes an answer (WCAG 2.5.5, read by the audit of
+   `e2e/header-ask-card.e2e.ts`) - lands inside it. 44 px and not 45: the head wraps to a second
+   line on a narrow screen, and a square that ran 45 px down shared its last pixel with the
+   square of the control under it, where a press at that pixel landed on the control below
+   (the audit's reading at 390 px, 2026-12-03). The strip over the head draws no More where its
+   panel holds nothing (`PhoneReadingView`), so the pixel the head's square shares with the
+   strip's carries no control of the strip's at the x of the head's own. */
 @media (any-pointer: coarse) {
   [data-testid="inbox-reading-view"]
     [data-ask-card-head]
     .ds-control:is(a, button, label, [role])::after,
   [data-testid="inbox-reading-view"] [data-ask-card-head] select.ds-control.ds-overlay {
     top: -3px;
-    height: 45px;
+    height: 44px;
     transform: translateX(-50%);
   }
 }

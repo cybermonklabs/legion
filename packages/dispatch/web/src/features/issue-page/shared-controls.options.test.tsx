@@ -2083,7 +2083,7 @@ test("the default shapes keep their recorded class strings", async () => {
     // the refusal of a value that is not owner/name.
     "RepoControl line":
       "flex w-full min-w-0 flex-wrap items-center gap-2 text-sm text-slate-700 dark:text-slate-300",
-    "RepoControl wrapper": "relative inline-flex w-full min-w-0 max-w-md items-center",
+    "RepoControl wrapper": "ds-press relative inline-flex w-full min-w-0 max-w-md items-center",
     "RepoControl box, its own":
       "ds-control h-7 w-full min-w-0 text-ellipsis rounded-sm border px-2 font-mono text-xs outline-none focus-visible:ring-2 disabled:opacity-50 max-md:h-9 pr-8 border-slate-300 bg-white focus:border-sky-600 dark:border-slate-700 dark:bg-slate-900 dark:focus:border-sky-400 focus-visible:ring-sky-600 dark:focus-visible:ring-sky-400",
     "RepoControl box, inherited":

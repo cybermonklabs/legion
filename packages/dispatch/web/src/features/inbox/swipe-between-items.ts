@@ -12,16 +12,25 @@
  * block, a table or the board; and any pointer that is not a finger, which sends no touch at
  * all.
  *
- * Every listener is passive and none calls `preventDefault`, so the browser scrolls under the
- * finger as it always did: the item scrolls down, and a code block, a table or the board keeps
- * its own sideways pan (the layout rules' point 4, `web/src/AGENTS.md`). What the view takes
- * away is the sideways pan the browser would otherwise take for itself: the pane's scroller
- * wears `touch-action: pan-y pinch-zoom` (`PhoneReadingView`), since at 1022 px in a desktop
- * Chromium with touch a swipe to the right was read as the browser's own back gesture and
- * carried the reader out of the Inbox, and `overscroll-behavior-x: none` did not stop it
- * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775). A scroller no finger
- * pans sideways is no sideways block to this rule, however much it holds across, and
- * `pansSideways` stops before `item` as well: a pan of the item is the swipe itself.
+ * The move listener is the one that is not passive: once the finger has travelled far enough
+ * across for the gesture to be this one's - `SWIPE_READ` px, and `SWIPE_SLOPE` times as far
+ * across as down, the rule the step itself reads - the move is taken from the browser with
+ * `preventDefault`, so a sideways gesture never reaches its own history navigation. At 1022 px
+ * in a desktop Chromium with touch a swipe to the right was read as the browser's back gesture
+ * and carried the reader out of the Inbox; neither `overscroll-behavior-x: none` nor
+ * `touch-action: pan-y pinch-zoom` stopped it where the item scrolled nowhere, since a scroller
+ * that takes no pan is no part of the chain the browser reads
+ * (dispatch://INFRA-6758/comment/97381ee6-f55a-4ab6-a83d-38ef3baaa775; the reading of
+ * 2026-12-03, where the finger's chain held both rules and the gesture ran all the same).
+ *
+ * Nothing else is taken: a move the rule has not read as sideways is left to the browser, so
+ * the item scrolls down under the finger as it always did; a finger that lands in a code block,
+ * a table or the board is not read at all (`pansSideways`), so each keeps its own sideways pan
+ * (the layout rules' point 4, `web/src/AGENTS.md`); and the pane's scroller keeps
+ * `touch-action: pan-y pinch-zoom` (`PhoneReadingView`), which is what holds the gesture off
+ * before the finger has travelled far enough to be read. A scroller no finger pans sideways is
+ * no sideways block to this rule, however much it holds across, and `pansSideways` stops before
+ * `item` as well: a pan of the item is the swipe itself.
  */
 import { type RefObject, useEffect, useRef } from "react";
 
@@ -40,6 +49,18 @@ export const SWIPE_TRAVEL = 48;
 /** How much farther across than up or down a swipe runs: twice, so the arc a thumb draws as it
  *  scrolls the item down - as much as 60 px across over 320 px down - is no swipe. */
 export const SWIPE_SLOPE = 2;
+
+/** How far across a finger must have travelled before the move is taken from the browser: a
+ *  quarter of the travel a step needs, which is past a tap's own slop and short enough that
+ *  the browser has not begun a gesture of its own. The slope is read with it, so a thumb
+ *  scrolling the item down is never taken. */
+export const SWIPE_READ = SWIPE_TRAVEL / 4;
+
+/** Whether a finger's travel so far is this gesture's rather than the browser's: far enough
+ *  across to be read, and farther across than down by the step's own slope. */
+export function swipeTaken(across: number, down: number): boolean {
+  return Math.abs(across) >= SWIPE_READ && Math.abs(across) >= SWIPE_SLOPE * Math.abs(down);
+}
 
 /** Which item a finger's travel opens, in px across and down the screen, or none. */
 export function swipeStep(across: number, down: number): "next" | "previous" | undefined {
@@ -84,9 +105,12 @@ export function pansSideways(target: EventTarget | null, item: Element): boolean
   return false;
 }
 
-/** Captured and passive: the swipe is read wherever in the item the finger lands, even under a
- *  block that stops the event going up, and the browser never waits on this listener to scroll. */
+/** Captured: the swipe is read wherever in the item the finger lands, even under a block that
+ *  stops the event going up. The start, the lift and a cancel are passive - they read and never
+ *  take anything - and the move is not, since a move the rule reads as sideways is taken from
+ *  the browser with `preventDefault` (the header says why). */
 const LISTENER = { capture: true, passive: true } as const;
+const MOVE_LISTENER = { capture: true, passive: false } as const;
 
 /** Where a finger stands on the screen. */
 interface Finger {
@@ -128,7 +152,14 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
       forget();
       return;
     }
-    moved = fingerAt(event.touches[0]) ?? moved;
+    const at = fingerAt(event.touches[0]) ?? moved;
+    moved = at;
+    // The gesture is this one's from here on, so the browser takes no history navigation from
+    // it. A move it has already read as a scroll down is left alone (`swipeTaken`), and a move
+    // the browser will not give up is not cancelled (`cancelable`).
+    if (at !== null && swipeTaken(at.across - landed.across, at.down - landed.down)) {
+      if (event.cancelable) event.preventDefault();
+    }
   };
   const onEnd = () => {
     const from = landed;
@@ -141,12 +172,12 @@ export function swipeBetweenItems(item: HTMLElement, steps: () => SwipeSteps): (
     go?.();
   };
   item.addEventListener("touchstart", onStart, LISTENER);
-  item.addEventListener("touchmove", onMove, LISTENER);
+  item.addEventListener("touchmove", onMove, MOVE_LISTENER);
   item.addEventListener("touchend", onEnd, LISTENER);
   item.addEventListener("touchcancel", forget, LISTENER);
   return () => {
     item.removeEventListener("touchstart", onStart, LISTENER);
-    item.removeEventListener("touchmove", onMove, LISTENER);
+    item.removeEventListener("touchmove", onMove, MOVE_LISTENER);
     item.removeEventListener("touchend", onEnd, LISTENER);
     item.removeEventListener("touchcancel", forget, LISTENER);
   };

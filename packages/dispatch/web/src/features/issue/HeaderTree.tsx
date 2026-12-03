@@ -73,8 +73,11 @@ export function HeaderTree({ issue }: { issue: IssueDetails }): ReactNode {
         </span>
       ))}
       <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue.key}</span>
+      {/* `ds-control` gives the 36 px box the 44 px press square a finger is owed, which the
+          floors the sizes below override carried (the design's Part 5, 22.3, read by the
+          hit-target audit of `e2e/header-ask-card.e2e.ts`). */}
       <CopyRefButton
-        className="size-7 min-h-7! min-w-7! max-md:size-9 max-md:min-h-9! max-md:min-w-9!"
+        className="ds-control size-7 min-h-7! min-w-7! max-md:size-9 max-md:min-h-9! max-md:min-w-9!"
         primary={{ label: `issue key ${issue.key}`, value: issue.key }}
         route={{ key: issue.key, kind: "issue" }}
       />

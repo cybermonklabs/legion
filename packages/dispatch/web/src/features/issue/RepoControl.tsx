@@ -442,9 +442,15 @@ export function RepoControl({
         // `relative` is load-bearing: the description is `sr-only`, which is absolutely
         // positioned, and with no positioned ancestor it is laid out against the page and makes
         // it as wide as its own text at a phone width.
+        //
+        // The place carries the press square for the box inside it (`ds-press`): a field draws
+        // no `::after` of its own, so the 44 px square a finger is owed stands on the box
+        // around it (`styles.css`; the design's Part 5, 22.3, read by the hit-target audit of
+        // `e2e/header-ask-card.e2e.ts`). The box and the clear control over it keep their own
+        // presses above that square.
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.
         <span
-          className={`relative ${placeLayout} items-center`}
+          className={`ds-press relative ${placeLayout} items-center`}
           onKeyDown={
             page === null || showsText
               ? undefined

@@ -132,9 +132,11 @@ export function IssueIdentityRow({
         </span>
         {/* The design language's control height at each width (Part 3, 15.1), as row one's
             other controls are, so the row keeps one height. `!` wins over the shared control's
-            own floors, 44 px and 32 px from `md`. */}
+            own floors, 44 px and 32 px from `md`; `ds-control` gives the 36 px box back the
+            44 px press square a finger is owed, which the floors it overrides carried (Part 5,
+            22.3, read by the hit-target audit of `e2e/header-ask-card.e2e.ts`). */}
         <CopyRefButton
-          className="size-7 min-h-7! min-w-7! max-md:size-9 max-md:min-h-9! max-md:min-w-9!"
+          className="ds-control size-7 min-h-7! min-w-7! max-md:size-9 max-md:min-h-9! max-md:min-w-9!"
           primary={{ label: `issue key ${issueKey}`, value: issueKey }}
           route={{ key: issueKey, kind: "issue" }}
         />
