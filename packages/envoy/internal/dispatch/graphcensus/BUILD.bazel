@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "graphcensus",
@@ -81,7 +82,7 @@ go_test(
         "store_drives_test.go",
     ],
     data = [
-        "//packages/envoy/cmd/dispatch-seed",  # keep
+        ":commands_go_srcs",  # keep
     ],
     embed = [":graphcensus"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -122,5 +123,16 @@ go_test(
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_reearth_ygo//crdt",
+    ],
+)
+
+# The command store_drives_test.go builds with the host go (cmd/dispatch-seed, through
+# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
+# a run of graphcensus_test compiles nothing of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/dispatch-seed",
     ],
 )

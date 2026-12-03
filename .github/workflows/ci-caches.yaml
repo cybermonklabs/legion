@@ -991,6 +991,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: |
+            .github
+            bazel
           persist-credentials: false
       - id: units
         run: echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
@@ -1077,9 +1080,5 @@ jobs:
           REF: ${{ github.ref }}
         run: |
           set -euo pipefail
-          mapfile -t pairs < <(jq -r '.[] | "\(.os)-\(.arch)-[\(.job)]"' <<<"$MATRIX")
-          for pair in "${pairs[@]}"; do
-            for family in bazel-repository bazel-disk; do
-              KEEP="$family-$pair-$SHA" .github/scripts/cache-superseded.sh commit "$family-$pair"
-            done
-          done
+          jq -r '.[] | "\(.os)-\(.arch)-[\(.job)]" | "bazel-repository-\(.)", "bazel-disk-\(.)"' <<<"$MATRIX" \
+            | .github/scripts/cache-superseded.sh commit-batch bazel-

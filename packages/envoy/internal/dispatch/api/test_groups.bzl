@@ -1471,7 +1471,6 @@ GROUPS = [
         "TestEveryWriteRouteChecksWhoPressedIt",
         "TestEveryWriteThatAddsToADeletedPostIsRefused",
         "TestEveryWriteThatMovesNoTextStandsOnADeletedPost",
-        "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
         "TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites",
         "TestExternalIssueCreationReusesPullRequestLink",
         "TestFileReplacementWithNoTokenIsTakenCountedAndLogged",

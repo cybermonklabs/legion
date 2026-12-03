@@ -281,10 +281,12 @@ def loaded(path: Path) -> object:
     return documents[path]
 
 
-def check_folded_keys(path: Path, root: object) -> None:
+def check_folded_keys(path: Path, root: object) -> bool:
     """Every mapping reachable from the document, sequences included: two keys equal after
     upper-casing are two keys GitHub's parser reads as one, and it refuses the file. Each node is
-    visited once, so a mapping an alias repeats is reported once and a recursive alias ends."""
+    visited once, so a mapping an alias repeats is reported once and a recursive alias ends.
+    Returns True when any repeated key was found."""
+    found = False
     stack = [root]
     seen: set[int] = set()
     while stack:
@@ -294,6 +296,7 @@ def check_folded_keys(path: Path, root: object) -> None:
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             for first, name in repeated_keys(node, lambda key: key.value.upper()):
+                found = True
                 line = name.start_mark.line + 1
                 problem(
                     path,
@@ -310,7 +313,7 @@ def check_folded_keys(path: Path, root: object) -> None:
                 stack.append(value)
         elif isinstance(node, yaml.SequenceNode):
             stack.extend(node.value)
-
+    return found
 
 def local_callee(uses: str) -> Path | None:
     """A call this repository holds the file for, which is followed; anything else (an
@@ -888,7 +891,7 @@ SCOPE = ({ROUTER} | {Path(called) for called in unique_callees(ROUTER) if Path(c
          if ROUTER.is_file() else set())
 census = Census()
 
-
+bad_workflow_yaml = False
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -913,6 +916,7 @@ for path in targets:
 
     node, error = composed(path)
     if error is not None:
+        bad_workflow_yaml = True
         if isinstance(error, yaml.YAMLError):
             problem(
                 path,
@@ -924,9 +928,11 @@ for path in targets:
             problem(path, f"{path} could not be read: {one_line(error)}." + limits(path))
         continue
     if node is None:
+        documents[path] = {}
         continue
 
-    check_folded_keys(path, node)
+    if check_folded_keys(path, node):
+        bad_workflow_yaml = True
     check_timeout_variables(path, node, REACHERS)
     check_postgres_services(path, node, COMMAND)
     if path in SCOPE:
@@ -944,6 +950,8 @@ for path in targets:
     # Rules 8 and 9 read the file's jobs as values, loaded once; the file composed above, so a
     # load that still fails (a tag no constructor takes) leaves them nothing to read.
     document = loaded(path)
+    if document is None:
+        bad_workflow_yaml = True
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if isinstance(jobs, dict):
         check_call_permissions(path, document, jobs)
@@ -959,8 +967,17 @@ if census.jobs:
     check_upload_action(problem)
 
 # Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
-# names the file it is about, as every refusal above does.
-router_problems, router_report = ci_workflow_rules.check()
+# names the file it is about, as every refusal above does. Reuse the already-parsed workflow
+# documents when every workflow file parsed cleanly with no repeated keys.
+preloaded = (
+    {path.as_posix(): documents[path] for path in targets}
+    if not bad_workflow_yaml
+    and WORKFLOWS.is_dir()
+    and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
+    and all(path in documents for path in targets)
+    else None
+)
+router_problems, router_report = ci_workflow_rules.check(documents=preloaded)
 for annotation in router_problems:
     location = f" file={escape_property(annotation.file)}" if annotation.file else ""
     problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")

@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
@@ -373,9 +374,8 @@ go_test(
         anchored(ALONE + BACKEND_COUNT),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        ":cipher",  # keep
+        ":commands_go_srcs",  # keep
         "//packages/contracts:fixtures/short-thumbprint.json",  # keep
-        "//packages/envoy/cmd/cipherd",  # keep
         "//packages/envoy/internal/cipher/api:all_files",  # keep
     ],
     embed = [":cipher_lib"],
@@ -571,5 +571,17 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The commands the tests build with the host go (this package and cmd/cipherd, through
+# cmdtest.BuildCommand / requireModules), as their sources (bazel/go:srcs.bzl): no test runs a
+# binary Bazel built, so a run of cipher_test or of a part of it compiles none of them.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        ":cipher",
+        "//packages/envoy/cmd/cipherd",
     ],
 )

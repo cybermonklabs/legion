@@ -212,7 +212,7 @@ go_test(
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
-        "//packages/daemon/cmd/legion",  # keep
+        "//packages/daemon:legion_go_srcs",  # keep
     ],
     embed = [":sandbox"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

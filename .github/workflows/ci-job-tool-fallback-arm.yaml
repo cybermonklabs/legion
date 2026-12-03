@@ -344,7 +344,7 @@ jobs:
         with:
           job: tool-fallback-arm
           bazel-diff: "true"
-
+          restore-cache: "false"
       - name: Read the bazelisk, Bazel and bazel-diff the release assets served
         run: |
           set -euo pipefail
@@ -382,7 +382,7 @@ jobs:
         with:
           job: tool-fallback-arm
           bazel-diff: "true"
-
+          restore-cache: "false"
       - name: Read the bazelisk, Bazel and bazel-diff the copies served
         run: |
           set -euo pipefail

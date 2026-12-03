@@ -100,7 +100,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-bun
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: ./.github/actions/setup-bun
       # Astro runs on Node.js (22.12 or newer).
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -108,6 +109,7 @@ jobs:
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
       # the screenshots step builds the Dispatch server; both modules name the same Go.
       - id: setup-go
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -124,6 +126,7 @@ jobs:
       # entry, and that caller is docs-pages.yaml.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -131,10 +134,12 @@ jobs:
             ~/.cache/go-build
           key: go-docs-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-docs-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - run: bun install --frozen-lockfile
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        run: bun install --frozen-lockfile
       # The screenshots' Chromium, under the runner's HOME, which the site's target reads
       # (--test_env=HOME below).
       - name: Install Playwright Chromium
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         # No apt in this step at all. Playwright's `chromium` entry in its ubuntu24.04-x64 table
         # adds no package this GitHub ubuntu-24.04 image lacks, so `--with-deps` installed only
         # Playwright's `tools` list: the CJK, Thai and Cyrillic font packages and xvfb. Measured
@@ -158,6 +163,7 @@ jobs:
       # waits at most 5 s for it: dispatch-browser.yaml's multiprocess job failed so, a read mark
       # holding user_document_reads while the disk was slow. This reads the settings back.
       - name: Read the service's settings back
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
         timeout-minutes: 2
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Set up Bazel
@@ -165,8 +171,8 @@ jobs:
         with:
           job: docs
           # The generator's builds of six Go commands are the host go's, outside the sandbox: they
-          # read the go-docs entry restored above.
-          export-go-env: 'true'
+          # read the go-docs entry restored above (only needed when the site unit runs).
+          export-go-env: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == '' }}
       - name: Typecheck the docs site with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
         uses: ./.github/actions/bazel-test

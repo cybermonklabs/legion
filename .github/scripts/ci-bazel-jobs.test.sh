@@ -86,6 +86,7 @@ source "$script_dir/test-lib.sh"
 export BAZEL=${BAZEL:-bazel}
 
 read -r -d '' PROGRAM <<'PY' || true
+from functools import cache
 import json
 import os
 import re
@@ -101,17 +102,27 @@ from bazel_patterns import Graph, expression, path_of  # noqa: E402
 from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
 
 BAZEL = os.environ["BAZEL"]
-mode = sys.argv[1]
+out_dir = Path(sys.argv[1])
+modes = sys.argv[2:]
 problems: list[str] = []
-TRACKED = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 F1 = Path("bazel/testdata/f1")
 BUN_RUNNER = "//bazel/bun:runner.sh"
 BUN_TARGETS = f'attr(srcs, "{re.escape(BUN_RUNNER)}", tests(//...))'
-SHELL_PINS = [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin"] + sorted(
-    path for path in TRACKED if path == "lean-toolchain" or path.endswith("/lean-toolchain")
-)
 
 
+@cache
+def tracked():
+    return set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
+
+
+@cache
+def shell_pins():
+    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin"] + sorted(
+        path for path in tracked() if path == "lean-toolchain" or path.endswith("/lean-toolchain")
+    )
+
+
+@cache
 def load(path):
     return yaml.safe_load(Path(path).read_text())
 
@@ -124,6 +135,7 @@ def query(text):
         return None, error.reason
 
 
+@cache
 def graph(text):
     """A Graph of the labels bazel query prints for an expression, or None when it fails."""
     found, _ = query(text)
@@ -144,6 +156,7 @@ def unit_targets(units, rules):
         held |= unit
     return held
 
+
 def label_of(path):
     """The label of a tracked file: its name under the nearest directory with a BUILD file."""
     parts = path.split("/")
@@ -154,29 +167,36 @@ def label_of(path):
     raise AssertionError(path)
 
 
-ci = load(".github/workflows/ci.yaml")
-jobs = ci["jobs"]
+@cache
+def ci_context():
+    ci = load(".github/workflows/ci.yaml")
+    ci_jobs = ci["jobs"]
+    ci_classes = classes(ci)
+    # The jobs the tool models: each job an output of changes selects.
+    ci_modelled = [name for name in ci_jobs if name in ci_classes["selected_by"]]
+    return ci_jobs, ci_classes, ci_modelled
 
-CLASSES = classes(ci)
-# The jobs the tool models: each job an output of changes selects.
-modelled = [name for name in jobs if name in CLASSES["selected_by"]]
 
-
-def ci_units():
-    """{job: {unit: {legs, patterns, runs}}}, as bazel/bazel-select.sh's units verb reads them."""
+@cache
+def _ci_units_raw():
+    """({job: {unit: {legs, patterns, runs}}}, error), as bazel/bazel-select.sh's units verb reads them."""
     run = subprocess.run(["bazel/bazel-select.sh", "units"], capture_output=True, text=True)
     if run.returncode != 0:
         lines = [line for line in run.stderr.splitlines() if line.strip()]
-        problems.append(f"bazel/bazel-select.sh units fails: {lines[-1] if lines else f'exit {run.returncode}'}")
-        return {}
-    return json.loads(run.stdout)
+        return {}, f"bazel/bazel-select.sh units fails: {lines[-1] if lines else f'exit {run.returncode}'}"
+    return json.loads(run.stdout), None
 
 
-UNITS = ci_units()
+def ci_units():
+    units, error = _ci_units_raw()
+    if error:
+        problems.append(error)
+    return units
 
 
 def where_units(name):
     """Where the units of ci.yaml's job name are written, for a message."""
+    jobs, _, _ = ci_context()
     uses = jobs[name].get("uses")
     return f"a sub-job of {uses[2:]}" if isinstance(uses, str) and uses.startswith("./") else "its env:"
 
@@ -213,6 +233,7 @@ def named_paths(text, directory=None, working_dir=None):
     named alone names itself."""
     if directory is not None:
         text = OWN_DIRECTORY.sub(lambda _: directory, text)
+    tracked_files = tracked()
     found = set()
     for match in TOKEN.finditer(text):
         word = match.group(0).rstrip(".")
@@ -220,10 +241,10 @@ def named_paths(text, directory=None, working_dir=None):
             if word.startswith("."):
                 if working_dir:
                     candidate = os.path.normpath(os.path.join(working_dir, word)).removeprefix("./")
-                    if candidate in TRACKED:
+                    if candidate in tracked_files:
                         found.add(candidate)
                         continue
-                if word in TRACKED:
+                if word in tracked_files:
                     found.add(word)
             continue
         candidates = []
@@ -233,7 +254,7 @@ def named_paths(text, directory=None, working_dir=None):
         candidates += [word[at + 1 :] for at, char in enumerate(word) if char == "/"]
         for candidate in candidates:
             candidate = candidate.removeprefix("./")
-            if candidate in TRACKED:
+            if candidate in tracked_files:
                 found.add(candidate)
                 break
     return found
@@ -267,13 +288,14 @@ def code_text(path):
             elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 imported.append(node.module)
         modules = [os.path.join(os.path.dirname(path), name.replace(".", "/") + ".py") for name in imported]
+        tracked_files = tracked()
         return "\n".join(
             [
                 node.value
                 for node in ast.walk(tree)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
             ]
-            + [module for module in modules if module in TRACKED]
+            + [module for module in modules if module in tracked_files]
         )
     if path.endswith((".yml", ".yaml")):
         try:
@@ -354,8 +376,11 @@ def step_files(name):
             if path.startswith((".github/scripts/", ".github/actions/")):
                 queue.append(path)
 
+    jobs, _, _ = ci_context()
+    tracked_files = tracked()
+
     def add_action(directory, reason):
-        for path in sorted(TRACKED):
+        for path in sorted(tracked_files):
             if path.startswith(directory + "/"):
                 add(path, reason)
 
@@ -390,18 +415,20 @@ def step_files(name):
 
 
 def every_job_has_a_class():
+    _, ci_classes, modelled = ci_context()
+    units_by_job = ci_units()
     configs = bazelrc_configs()
     named = set()
     # Two queries read every pattern of every unit: the tests and the rules of the whole graph. A
     # pattern they hold nothing for is asked of Bazel on its own, so what this case says of it is
     # what `bazel query` says (a test_suite's tests, a file, an error).
     every_test, every_rule = graph("tests(//...)"), graph("//...")
-    for name, outputs in sorted(CLASSES["unclassified"].items()):
+    for name, outputs in sorted(ci_classes["unclassified"].items()):
         problems.append(f"{name}: ci-ok reads no one class off its if:, which tests the outputs {', '.join(outputs) or 'none'}")
     for name in modelled:
-        units = UNITS.get(name) or {}
+        units = units_by_job.get(name) or {}
         if not units:
-            problems.append(f"{name}: the output {CLASSES['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
+            problems.append(f"{name}: the output {ci_classes['selected_by'][name]} of changes selects it, and no BAZEL_UNIT of {where_units(name)} names it")
             continue
         steps_target = f"//.github/ci/jobs:{name}_steps"
         for unit, entry in sorted(units.items()):
@@ -462,6 +489,7 @@ def closures(roots):
 
 
 def every_step_file_declared():
+    jobs, _, modelled = ci_context()
     package, error = query("//.github/ci/jobs:all")
     declared = set(package or [])
     # A job ci-ok exempts may still be modelled (dispatch-references, plan D9): its _steps target,
@@ -487,34 +515,41 @@ def every_step_file_declared():
                 problems.append(f"{name}: {path} is no source file of {target} ({reason})")
 
 
-def bun_targets():
+@cache
+def _bun_targets_raw():
     found, error = query(BUN_TARGETS)
     if found is None:
-        problems.append(f"the Bun test targets cannot be listed: {error}")
-        return None
+        return None, f"the Bun test targets cannot be listed: {error}"
     if not found:
-        problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
-        return None
+        return None, f"no test target runs {BUN_RUNNER}, so no Bun test target exists"
+    return found, None
+
+
+def bun_targets():
+    found, error = _bun_targets_raw()
+    if error:
+        problems.append(error)
     return found
 
 
 def held_by(inputs, universe, what):
     """Each path of inputs is an input of every target of universe. One query asks it of every
     path at once; only where some target misses one does a query a path say which."""
-    tracked = []
+    tracked_files = tracked()
+    matched = []
     for path in inputs:
-        if path not in TRACKED:
+        if path not in tracked_files:
             problems.append(f"{path}: git tracks no such file")
             continue
-        tracked.append(path)
-    if not tracked:
+        matched.append(path)
+    if not matched:
         return
     # Quoted: a file's name may hold a character the query language does not read bare (%).
-    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in tracked)
+    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in matched)
     missing, _ = query(f"let u = {universe} in $u except ({every})")
     if missing == []:
         return
-    for path in tracked:
+    for path in matched:
         label = label_of(path)
         missing, error = query(f'({universe}) except rdeps({universe}, "{label}")')
         if missing is None:
@@ -535,7 +570,7 @@ def f1(name):
     if not changed:
         problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
         return
-    if changed not in TRACKED:
+    if changed not in tracked():
         problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
     expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
     answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
@@ -556,7 +591,7 @@ def workspace_inputs():
             for spec in (data.get(field) or {}).values():
                 if isinstance(spec, str) and spec.startswith("file:"):
                     inputs.append(os.path.normpath(f"{workspace}/{spec[len('file:'):]}"))
-    inputs += sorted(path for path in TRACKED if path.startswith("patches/"))
+    inputs += sorted(path for path in tracked() if path.startswith("patches/"))
     return inputs
 
 
@@ -570,6 +605,8 @@ def lock_inputs():
 
 
 def pin_inputs():
+    _, _, modelled = ci_context()
+    units_by_job = ci_units()
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
@@ -578,12 +615,12 @@ def pin_inputs():
     # a holder costs no query. A job they find none for is asked of Bazel on its own, as the
     # message it gets says.
     rules = graph("//...")
-    for pin in SHELL_PINS:
+    for pin in shell_pins():
         readers = {}
         for name in modelled:
             if pin not in step_files(name):
                 continue
-            units = UNITS.get(name) or {}
+            units = units_by_job.get(name) or {}
             if not units:
                 problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
                 continue
@@ -591,9 +628,10 @@ def pin_inputs():
         if not readers:
             continue
         holders, _ = query(f'rdeps({" + ".join(readers.values())}, "{label_of(pin)}")')
+        holder_set = set(holders) if holders is not None else None
         for name, targets in readers.items():
-            held = unit_targets(UNITS[name], rules)
-            if holders is not None and held and held & set(holders):
+            held = unit_targets(units_by_job[name], rules)
+            if holder_set is not None and held and held & holder_set:
                 continue
             found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
             if found is None:
@@ -603,15 +641,17 @@ def pin_inputs():
     f1("go-work-go-line.txt")
 
 
-{
+CASES = {
     "every-job-has-a-class": every_job_has_a_class,
     "every-step-file-declared": every_step_file_declared,
     "lock-inputs": lock_inputs,
     "pin-inputs": pin_inputs,
-}[mode]()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+}
+for mode in modes:
+    problems.clear()
+    CASES[mode]()
+    (out_dir / f"{mode}.out").write_text("\n".join(problems) + ("\n" if problems else ""))
+    (out_dir / f"{mode}.status").write_text("1" if problems else "0")
 PY
 
 # run_case <case> <command…>: runs one case, prints what it found, and counts it.
@@ -633,18 +673,54 @@ cases=("$@")
 if [ "${#cases[@]}" -eq 0 ]; then
   cases=(every-job-has-a-class every-step-file-declared every-test-file-in-a-target tree-aggregates-complete lock-inputs pin-inputs go-name-lists)
 fi
+
+py_cases=()
+for name in "${cases[@]}"; do
+  case "$name" in
+    every-test-file-in-a-target | tree-aggregates-complete | go-name-lists) ;;
+    every-job-has-a-class | every-step-file-declared | lock-inputs | pin-inputs)
+      py_cases+=("$name")
+      ;;
+    *)
+      echo "unknown case: $name" >&2
+      exit 2
+      ;;
+  esac
+done
+
+py_dir=""
+py_err=""
+py_rc=0
+if [ "${#py_cases[@]}" -gt 0 ]; then
+  py_dir=$(mktemp -d)
+  trap 'rm -rf "$py_dir"' EXIT
+  # All requested Python cases run in one process, sharing tracked files, units, step files and
+  # graph queries; PYTHONDONTWRITEBYTECODE leaves no __pycache__ in .github/scripts or bazel.
+  set +e
+  py_err=$(env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$py_dir" "${py_cases[@]}" 2>&1)
+  py_rc=$?
+  set -e
+fi
+
 for name in "${cases[@]}"; do
   case "$name" in
     every-test-file-in-a-target) run_case "$name" bazel/test-inventory.sh ;;
     tree-aggregates-complete) run_case "$name" bazel/tree-aggregates.sh --check ;;
     go-name-lists) run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 .github/scripts/go_name_lists.py ;;
     every-job-has-a-class | every-step-file-declared | lock-inputs | pin-inputs)
-      # The program imports ci_ok_classes.py from .github/scripts; no __pycache__ is left there.
-      run_case "$name" env PYTHONDONTWRITEBYTECODE=1 python3 -c "$PROGRAM" "$name"
-      ;;
-    *)
-      echo "unknown case: $name" >&2
-      exit 2
+      echo "case: $name"
+      if [ -f "$py_dir/$name.status" ]; then
+        out=$(cat "$py_dir/$name.out")
+        status=$(cat "$py_dir/$name.status")
+      else
+        out=$py_err
+        status=${py_rc:-1}
+        [ "$status" -ne 0 ] || status=1
+      fi
+      if [ -n "$out" ]; then
+        sed 's/^/    /' <<< "$out"
+      fi
+      check "$name" "$(is "$status" 0)"
       ;;
   esac
 done

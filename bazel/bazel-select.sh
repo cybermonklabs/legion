@@ -256,18 +256,22 @@ def read_units(runs=None):
 
 
 def run_of(path, sub_id, sub, unit):
-    """Where a sub-job runs a unit: its runner, whether it sets Bazel up, and each bazel-test step
-    of it whose `unit` is this unit, with that step's command and flags."""
+    """Where a sub-job runs a unit: its runner, whether it sets Bazel up and restores its Actions
+    caches, and each bazel-test step of it whose `unit` is this unit, with that step's command and
+    flags."""
     steps = [step for step in (sub.get("steps") or []) if isinstance(step, dict)]
-    uses = [str(step.get("uses", "")) for step in steps]
+    setup_steps = [step for step in steps if str(step.get("uses", "")).endswith("/actions/setup-bazel")]
     runs_unit = []
     for step in steps:
         given = step.get("with") or {}
         if str(step.get("uses", "")).endswith("/actions/bazel-test") and str(given.get("unit", "")) == unit:
             runs_unit.append({"command": str(given.get("command") or "test"), "flags": str(given.get("flags") or "").split()})
+    restore_cache = any(
+        str((step.get("with") or {}).get("restore-cache", "true")).strip().lower() != "false"
+        for step in setup_steps
+    )
     return {"workflow": str(path), "job": sub_id, "runs_on": str(sub.get("runs-on", "")),
-            "setup_bazel": any(use.endswith("/actions/setup-bazel") for use in uses), "steps": runs_unit}
-
+            "setup_bazel": bool(setup_steps), "restore_cache": restore_cache, "steps": runs_unit}
 
 def outputs_of_ci():
     """The outputs of the changes job this script answers, in the file's order, and the job each

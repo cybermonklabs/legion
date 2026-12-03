@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "listenerwire",
@@ -23,11 +24,11 @@ go_test(
         "outage_test.go",
     ],
     data = [
+        ":commands_go_srcs",  # keep
         "//packages/daemon/internal/controller",  # keep
         "//packages/daemon/internal/notify",  # keep
         "//packages/envoy/internal/cipher/wake",  # keep
         "//packages/envoy/internal/dispatch/envoy",  # keep
-        "//packages/envoy/internal/testnats/cmd/refillrig",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/loadtest/listenerclient",  # keep
     ],
@@ -50,4 +51,15 @@ filegroup(
     name = "reads_contracts",
     srcs = ["envelope_generated.go"],
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The refillrig command clients_test.go inspects with the host go (wirecheck.Check), as its
+# sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of listenerwire_test
+# compiles nothing of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/internal/testnats/cmd/refillrig",
+    ],
 )

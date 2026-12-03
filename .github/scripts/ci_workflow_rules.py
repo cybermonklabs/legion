@@ -102,12 +102,11 @@ def load_repository_yaml(path: Path):
         raise RepositoryInputError(repository_path(path), exc) from exc
 
 
-def load_workflow(path: Path) -> dict:
-    """A workflow file as the rules read it: a mapping, whose `jobs` is a mapping of mappings.
+def normalize_workflow(document) -> dict:
+    """Normalize a parsed YAML workflow document to a mapping whose `jobs` is a mapping of mappings.
     A file of comments alone, a list, a `jobs:` that is a list or a string, and a job that is no
     mapping read as nothing: GitHub refuses such a file, check-workflow-files.sh's own rules read
     it as declaring nothing, and no rule here has a job in it to hold."""
-    document = load_repository_yaml(path)
     if not isinstance(document, dict):
         return {}
     jobs = document.get("jobs")
@@ -116,6 +115,10 @@ def load_workflow(path: Path) -> dict:
         document = {**document, "jobs": kept}
     return document
 
+
+def load_workflow(path: Path) -> dict:
+    """A workflow file as the rules read it: parsed and normalized."""
+    return normalize_workflow(load_repository_yaml(path))
 
 # ---------------------------------------------------------------- the workflow documents
 # The prefix of a `uses:` that names a reusable workflow of this repository. A job of ci.yaml
@@ -152,20 +155,24 @@ def called_job_owners(callers: list, name: str) -> list:
     return [name] if len(callers) > 1 and name in callers else list(callers)
 
 
-def workflow_documents(problems: list) -> dict:
+def workflow_documents(problems: list, workflows: dict | None = None) -> dict:
     """ci.yaml and every workflow its jobs call, keyed by repository-relative path, ci.yaml
     first and the called ones in the order the jobs name them. A `uses:` naming a file this
     repository does not have is a problem of its own: the steps of that job are then nowhere,
-    and every rule below would pass over them in silence."""
-    documents = {WORKFLOW: load_workflow(REPO / WORKFLOW)}
+    and every rule below would pass over them in silence. Reuses already-parsed entries from
+    `workflows` (directory_workflows()) instead of re-reading them from disk."""
+    cached = directory_workflows() if workflows is None else workflows
+    documents = {WORKFLOW: cached[WORKFLOW] if WORKFLOW in cached else load_workflow(REPO / WORKFLOW)}
     for path, job_id in called_workflows(documents[WORKFLOW]).items():
+        if path in cached:
+            documents[path] = cached[path]
+            continue
         if not (REPO / path).is_file():
             problems.append(error(WORKFLOW, f"job {job_id} calls {path}, which is not in the repository, "
                                             f"so the steps it runs are read by nothing here"))
             continue
         documents[path] = load_workflow(REPO / path)
     return documents
-
 
 # ---------------------------------------------------------------- what a step says and runs
 def step_label(step: dict) -> str:
@@ -384,20 +391,29 @@ WORKFLOW_DIR = ".github/workflows"
 WORKFLOW_SUFFIXES = (".yaml", ".yml")
 
 
+_PRELOADED_WORKFLOWS: dict | None = None
+
+
 @cache
-def directory_workflows() -> dict:
-    """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The five rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule, the merge-group rule, the report rule
-    (check_report_steps) and the results-workflow rule (check_ci_results_workflow) - read this
-    one answer: parsing each file for each of them is a second read of every workflow in the
-    repository."""
+def _read_directory_workflows() -> dict:
     try:
         paths = sorted(p for p in (REPO / WORKFLOW_DIR).iterdir() if p.suffix in WORKFLOW_SUFFIXES)
     except Exception as exc:
         raise RepositoryInputError(WORKFLOW_DIR, exc) from exc
     return {f"{WORKFLOW_DIR}/{path.name}": load_workflow(path) for path in paths}
 
+
+def directory_workflows() -> dict:
+    """Every workflow of this repository, as {its repository-relative path: the parsed document},
+    in path order. The five rules that walk the directory - the push-condition rule (through
+    ci_only_documents), the cache rule, the merge-group rule, the report rule
+    (check_report_steps) and the results-workflow rule (check_ci_results_workflow) - read this
+    one answer: parsing each file for each of them is a second read of every workflow in the
+    repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
+    reused directly without re-parsing from disk."""
+    if _PRELOADED_WORKFLOWS is not None:
+        return _PRELOADED_WORKFLOWS
+    return _read_directory_workflows()
 
 def ci_only_documents(documents: dict) -> dict:
     """Of the document set, the files whose every run is a run of ci.yaml: ci.yaml itself, and
@@ -724,7 +740,8 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     another workflow restores is still a fill ci.yaml does not read. A family a composite action
     restores for a job of ci.yaml's run counts as read there (action_restores says why its key is
     not paired)."""
-    fills = {path: load_repository_yaml(REPO / path) or {} for path in CACHE_WORKFLOWS if (REPO / path).is_file()}
+    workflows = directory_workflows()
+    fills = {path: workflows[path] for path in CACHE_WORKFLOWS if path in workflows}
     if not fills:
         return
     restores = restores_of(documents)
@@ -995,23 +1012,24 @@ def check_binaries_fill(fills: list, problems: list) -> None:
 
     The table is an argument, so a test can hold the rule to an entry of its own; check() passes
     BINARIES_FILLS."""
-    if not (REPO / CACHE_WORKFLOW).is_file():
+    workflows = directory_workflows()
+    if CACHE_WORKFLOW not in workflows and not (REPO / CACHE_WORKFLOW).is_file():
         return
-    caches = load_workflow(REPO / CACHE_WORKFLOW)
+    caches = workflows[CACHE_WORKFLOW] if CACHE_WORKFLOW in workflows else load_workflow(REPO / CACHE_WORKFLOW)
     for fill_job, reader_path, reader_job, workdir, pairs in fills:
-        if fill_job not in caches.get("jobs", {}) and not (REPO / reader_path).is_file():
+        if fill_job not in caches.get("jobs", {}) and reader_path not in workflows and not (REPO / reader_path).is_file():
             continue
         if not pairs or any(not str(text).strip() for _, _, text in pairs):
             problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names no step pair, or a pair "
                                          f"whose text is empty, so rule 17 would hold that fill to nothing; give each "
                                          f"pair the text both its steps run"))
             continue
-        if not (REPO / reader_path).is_file():
+        if reader_path not in workflows and not (REPO / reader_path).is_file():
             problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names {reader_path}, which this "
                                          f"repository does not have, so rule 17 would hold that fill to nothing; name "
                                          f"the workflow whose job restores the family, or drop the entry with the fill"))
             continue
-        reader = load_repository_yaml(REPO / reader_path) or {}
+        reader = workflows[reader_path] if reader_path in workflows else (load_repository_yaml(REPO / reader_path) or {})
         directory = clean_dir(workdir)
         # What a step on another Go costs, and where a go-version-file both jobs can share is.
         why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
@@ -2105,23 +2123,29 @@ def check_ci_ok(documents: dict, problems: list) -> None:
 
 
 # ------------------------------------------------- what check-workflow-files.sh runs
-def check() -> tuple:
+def check(documents: dict | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). The rules that hold the router (ROUTER_RULES: 12, 13, 14, 16 and 17) read
     ci.yaml and every workflow its jobs call, and run where ci.yaml holds ROUTER_JOB; the
     others (15, 18 and 19) read the workflow directory, and run on every tree. A workflow that
     cannot be read, or holds a key twice, is refused by check-workflow-files.sh's rules 3 and 4,
     and every rule here passes over a tree that holds one: what it would read of that file is
-    unknown, and a second refusal of the same fault would say nothing more."""
+    unknown, and a second refusal of the same fault would say nothing more. When `documents` is
+    given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
+    reuse those already-parsed mappings instead of re-reading and re-parsing every workflow."""
+    global _PRELOADED_WORKFLOWS
     problems: list = []
     report: list = []
+    previous = _PRELOADED_WORKFLOWS
+    if documents is not None:
+        _PRELOADED_WORKFLOWS = {path: normalize_workflow(doc) for path, doc in documents.items()}
     try:
         workflows = directory_workflows()
         router = workflows.get(WORKFLOW)
         if isinstance(router, dict) and ROUTER_JOB in (router.get("jobs") or {}):
-            documents = workflow_documents(problems)
+            router_docs = workflow_documents(problems, workflows=workflows)
             for rule in ROUTER_RULES:
-                rule(documents, problems)
+                rule(router_docs, problems)
         check_one_merge_group_workflow(problems)
         report += check_report_steps(workflows, problems)
         check_ci_results_workflow(problems)
@@ -2129,8 +2153,9 @@ def check() -> tuple:
         if refusal.path.startswith(f"{WORKFLOW_DIR}/") or refusal.path.startswith(f"{ACTIONS_DIR}/"):
             return [], report
         return [refusal.annotation()], report
+    finally:
+        _PRELOADED_WORKFLOWS = previous
     return list(dict.fromkeys(problems)), report
-
 
 ROUTER_RULES = (
     check_push_conditions,

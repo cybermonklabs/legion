@@ -141,8 +141,8 @@ go_test(
         "tailnet_service_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "//packages/envoy:listener_go_srcs",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
-        "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":gcp"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

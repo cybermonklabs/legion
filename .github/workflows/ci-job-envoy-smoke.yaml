@@ -161,6 +161,7 @@ jobs:
       # PULUMI_HOME of their own, so the CLI downloads none.
       - name: Download the docker provider plugin the live tests install
         id: docker-plugin
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         uses: ./.github/actions/install-docker-plugin
       # The live tests build container images on this runner's disk, and a job that runs out of
       # space says only that it did. The pair around the step measures it, and measures the two

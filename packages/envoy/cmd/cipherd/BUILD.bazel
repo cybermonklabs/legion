@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "cipherd_lib",
@@ -152,8 +153,8 @@ go_test(
         "workflow_exchange_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        "//packages/envoy/cmd/cipher",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
@@ -316,5 +317,16 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
+# The command outage_test.go builds with the host go (cmd/cipher, through cmdtest.BuildCommand), as
+# its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of cipherd_test
+# compiles nothing of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/cipher",
     ],
 )

@@ -710,13 +710,31 @@ check "it exits 0" "$(is "$units_status" 0)"
 check "a unit's legs and patterns are the answer's" \
   "$(is "$(jq -c '.["daemon-go"].legs | [.legs, .patterns]' <<<"$units_out")" '[3,["//packages/daemon/...","-//packages/daemon/internal/lookpath/..."]]')"
 check "  with the sub-job that writes it: its workflow, job id, runs-on and setup-bazel" \
-  "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.workflow, .job, .runs_on, .setup_bazel])' <<<"$units_out")" '[[".github/workflows/ci-job-daemon-go.yaml","daemon-go-legs","ubuntu-24.04",true]]')"
+  "$(is "$(jq -c '.["daemon-go"].legs.runs | map([.workflow, .job, .runs_on, .setup_bazel, .restore_cache])' <<<"$units_out")" '[[".github/workflows/ci-job-daemon-go.yaml","daemon-go-legs","ubuntu-24.04",true,true]]')"
 check "  and the bazel-test step that runs it, its flags as words" \
   "$(is "$(jq -c '.["daemon-go"].legs.runs[0].steps' <<<"$units_out")" '[{"command":"test","flags":["--config=race","--test_timeout=60"]}]')"
 check "a second unit of the sub-job gets its own step, a build" \
   "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
 check "an inline job of ci.yaml that sets no Bazel up says so, and runs its unit with no step" \
-  "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,[]]]')"
+  "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .restore_cache, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,false,[]]]')"
+# setup-bazel with restore-cache: 'false' reports setup_bazel=true and restore_cache=false.
+cat > "$root/.github/workflows/ci-job-tool-fallback.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  tool-fallback:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: tool-fallback/tool-fallback
+      BAZEL_TARGETS: //.github/ci/jobs:tool-fallback_steps
+    steps:
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: tool-fallback
+          restore-cache: "false"
+YAML
+units_out=$(cd "$root" && "$select_script" units)
+check "setup-bazel with restore-cache: 'false' sets restore_cache to false" \
+  "$(is "$(jq -c '.["tool-fallback"]["tool-fallback"].runs | map([.setup_bazel, .restore_cache])' <<<"$units_out")" '[[true,false]]')"
 printf '      - uses: ./.github/actions/bazel-test\n        with:\n          job: daemon-go\n          unit: typo\n' >> "$root/.github/workflows/ci-job-daemon-go.yaml"
 units_status=0
 units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_status=$?

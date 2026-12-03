@@ -5,31 +5,36 @@
 # is in no job that builds code
 # (.github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own).
 #
-#   commit <family>  refill-superseded, bazel-superseded and ci-caches-changes.yaml's superseded
-#                    job: KEEP is the key a fill saved, the readers' key followed by `-$SHA` (a
-#                    Bazel entry's readers' key ends in its job's id in brackets, so no job's key
-#                    starts another's). Deletes every entry of REF
-#                    created before KEEP's whose key is the readers' key or starts with it and a
-#                    `-`. ci-caches.yaml's fills run one at a time, so there no entry is newer and
-#                    every other one goes. ci-caches-changes.yaml's runs can overlap, and there the
-#                    entry saved last stays, whichever commit it is: the one the readers' restore
-#                    picks, as it takes the newest entry by prefix.
-#   hash <family>    envoy-infra-superseded: KEEP is a key holding a 64-hex hash of module files.
-#                    Deletes every other entry of REF of the family whose key is KEEP but for that
-#                    hash, whatever its age: the same runner and Go, other module files, the
-#                    hashless key included.
-#   build            dispatch-builds-superseded: KEEP is a Dispatch build's key, the build, the
-#                    runner's OS and architecture, the script's 64-hex hash and the 40-hex commit.
-#                    Deletes REF's entries of that build, OS and architecture created before
-#                    KEEP's, and every one of any other ref, whatever its age.
+#   commit <family>        refill-superseded and ci-caches-changes.yaml's superseded job: KEEP is
+#                          the key a fill saved, the readers' key followed by `-$SHA`. Deletes
+#                          every entry of REF created before KEEP's whose key is the readers' key
+#                          or starts with it and a `-`. ci-caches.yaml's fills run one at a time,
+#                          so there no entry is newer and every other one goes.
+#                          ci-caches-changes.yaml's runs can overlap, and there the entry saved
+#                          last stays, whichever commit it is: the one the readers' restore picks,
+#                          as it takes the newest entry by prefix.
+#   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
+#                          (each ending in its job's id in brackets, so no job's key starts
+#                          another's), lists every entry of REF under `<prefix>` in one paginated
+#                          call, and applies the commit-mode rule to each `<base>` (keeping
+#                          `<base>-$SHA`).
+#   hash <family>          envoy-infra-superseded: KEEP is a key holding a 64-hex hash of module
+#                          files. Deletes every other entry of REF of the family whose key is KEEP
+#                          but for that hash, whatever its age: the same runner and Go, other
+#                          module files, the hashless key included.
+#   build                  dispatch-builds-superseded: KEEP is a Dispatch build's key, the build,
+#                          the runner's OS and architecture, the script's 64-hex hash and the
+#                          40-hex commit. Deletes REF's entries of that build, OS and architecture
+#                          created before KEEP's, and every one of any other ref, whatever its age.
 #
-# Its environment: KEEP; REF, the ref whose new entry is kept (github.ref), whose entries alone the
-# commit and hash modes read, where build mode reads every ref's; SHA (commit mode, github.sha);
-# and GH_TOKEN and GH_REPO for gh. None is deleted unless KEEP is among REF's entries, so a save
-# that did not land leaves the old entries in place. A cache key is text any build that saves on a
-# ref chose, so no key is split or printed raw: the list stays JSON, jq selects the numeric ids to
-# delete, and each id is checked to be a number before `gh cache delete` gets it, so a key holding
-# a newline cannot add a line of its own, such as `--all`, to that list. Each gh call waits out a
+# Its environment: KEEP (commit, hash, build); REF, the ref whose new entry is kept (github.ref),
+# whose entries alone the commit, commit-batch and hash modes read, where build mode reads every
+# ref's; SHA (commit and commit-batch modes, github.sha); and GH_TOKEN and GH_REPO for gh. None is
+# deleted unless KEEP is among REF's entries, so a save that did not land leaves the old entries
+# in place. A cache key is text any build that saves on a ref chose, so no key is split or printed
+# raw: the list stays JSON, jq selects the numeric ids to delete, and each id is checked to be a
+# number before `gh cache delete` gets it, so a key holding a newline cannot add a line of its own,
+# such as `--all`, to that list. Each gh call waits out a
 # spent API budget within the job's limit (JOB_TIMEOUT_MINUTES) and fails by name past it
 # (gh-read.sh). A mode it does not know, or one missing its family, exits 2 naming the usage.
 set -euo pipefail
@@ -39,13 +44,16 @@ source "$(dirname "$0")/gh-read.sh"
 mode=${1:-}
 family=${2:-}
 case "$mode:$family" in
-  commit:?* | hash:?* | build:) ;;
+  commit:?* | commit-batch:?* | hash:?* | build:) ;;
   *)
-    echo "::error::usage: cache-superseded.sh commit|hash <family>, or cache-superseded.sh build" >&2
+    echo "::error::usage: cache-superseded.sh commit|hash <family>, cache-superseded.sh commit-batch <prefix>, or cache-superseded.sh build" >&2
     exit 2
     ;;
 esac
-: "${KEEP:?KEEP must name the key the fill saved}" "${REF:?REF must name the ref whose new entry is kept}"
+: "${REF:?REF must name the ref whose new entry is kept}"
+if [ "$mode" != commit-batch ]; then
+  : "${KEEP:?KEEP must name the key the fill saved}"
+fi
 
 # delete <what> <why>: deletes each id read on stdin, refusing one that is not a number.
 delete() {
@@ -86,6 +94,44 @@ case "$mode" in
     jq -r --arg keep "$KEEP" --arg base "$base" --arg ref "$REF" \
       "$INDEXED"' | select(.ref == $ref and $at > $kept and (.key == $base or (.key | startswith($base + "-")))) | .id' \
       <<<"$entries" | delete "$family" "which the new entry supersedes"
+    ;;
+  commit-batch)
+    : "${SHA:?SHA must name the commit the fill saved under}"
+    mapfile -t bases
+    [ "${#bases[@]}" -gt 0 ] || exit 0
+    # One paginated list for every entry under the prefix, newest first by GitHub's creation
+    # order, rather than one gh cache list per pair.
+    entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
+    bases_json=$(printf '%s\n' "${bases[@]}" | jq -R 'select(length > 0)' | jq -s .)
+    while IFS=$'\t' read -r action base id; do
+      case "$action" in
+        missing)
+          echo "::warning::the new $base entry is not among this ref's entries, so none is deleted"
+          ;;
+        delete)
+          delete "$base" "which the new entry supersedes" <<<"$id"
+          ;;
+        *)
+          echo "::error::the cache list gave an id that is not a number, so nothing more is deleted"
+          exit 1
+          ;;
+      esac
+    done < <(jq -r --arg ref "$REF" --arg sha "$SHA" --argjson bases "$bases_json" '
+      . as $entries
+      | $bases[] as $base
+      | ($base + "-" + $sha) as $keep
+      | ($entries | map(.key == $keep and .ref == $ref) | index(true)) as $kept
+      | if $kept == null then
+          "missing\t\($base)\t"
+        else
+          $entries | to_entries[] | select(.key > $kept) | .value
+          | select(.ref == $ref and (.key == $base or (.key | startswith($base + "-"))))
+          | if (.id | tostring | test("^[0-9]+$")) then
+              "delete\t\($base)\t\(.id)"
+            else
+              "bad\t\($base)\tbad"
+            end
+        end' <<<"$entries")
     ;;
   hash)
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family-" --limit 100 --json id,key,ref)

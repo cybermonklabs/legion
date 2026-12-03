@@ -748,14 +748,11 @@ go_test(
         anchored(GROUPS[0] + GROUPS[1] + PLUGIN_PACK),
     ],  # keep
     data = glob(["testdata/**"]) + [
-        "//:bun.lock",  # keep
-        "//:package.json",  # keep
-        "//packages/claude-envoy:tree",  # keep
+        ":commands_go_srcs",  # keep
         "//packages/contracts:files_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:fixtures/capability-redaction.json",  # keep
-        "//packages/daemon/cmd/legion",  # keep
         "//packages/daemon/internal/api:state_golden_test.go",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
@@ -763,19 +760,7 @@ go_test(
         "//packages/daemon/internal/stream:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/supervise:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
-        "//packages/envoy-client:tree",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
-        "//packages/pi-envoy:tree",  # keep
-        "//packages/pi-legion:tree",  # keep
-        "//packages/pi-shared:tree",  # keep
-        "//patches:tree",  # keep
-        "//scripts:e2e/step-models-check.sh",  # keep
-        "//scripts:pi-plugin-prepack.sh",  # keep
-        "//scripts:third-party-notices.ts",  # keep
-        "//scripts/e2e/lib:dispatch-read.sh",  # keep
-        "//scripts/e2e/lib:pack-plugin.sh",  # keep
-        "//scripts/e2e/lib:step-models-check.ts",  # keep
-        "//skills:tree",  # keep
+        "//packages/pi-shared:src/workspace-recreated.ts",  # keep
     ],
     embed = [":daemon"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
@@ -928,7 +913,9 @@ go_test_part(
 )
 
 # The plugin-pack job's tests (ci-job-plugin-pack.yaml, plugin-pack): the real Oh My Pi over the
-# packed plugins.
+# packed plugins (`packedPlugin` in promptreferences_omp_test.go and `shippedPromptPlugin` in
+# agentmodels_omp_test.go). Kept off daemon_test so Bun/plugin/skill edits do not start
+# daemon-go's three 75-minute race legs.
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
@@ -937,9 +924,23 @@ go_test_part(
         "-test.run",
         anchored(PLUGIN_PACK),
     ],
+    data = glob(["testdata/**"]) + [
+        "//:bun.lock",
+        "//:package.json",
+        "//packages/contracts:files_all",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//patches:tree",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
 )
 
-# The step-models-chain job's live tests, which only --config=e2e compiles.
+# The step-models-chain job's live tests, which only --config=e2e compiles (`step_models_live_test.go`
+# and `live_agent_proof_test.go`'s `installProofPlugins`). Kept off daemon_test for the same reason.
 # keep
 go_test_part(
     name = "daemon_step_models_chain_test",
@@ -948,6 +949,25 @@ go_test_part(
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
         "-test.v",
+    ],
+    data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",
+        "//:bun.lock",
+        "//:package.json",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:files_all",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:tree",
+        "//packages/pi-shared:tree",
+        "//patches:tree",
+        "//scripts:e2e/step-models-check.sh",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//scripts/e2e/lib:dispatch-read.sh",
+        "//scripts/e2e/lib:pack-plugin.sh",
+        "//scripts/e2e/lib:step-models-check.ts",
+        "//skills:tree",
     ],
 )
 
@@ -1002,4 +1022,16 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
+)
+
+# The commands the tests build with the host go (cmd/legion with `go build`, the Envoy module's
+# cmd/dispatch through testbuild.EnvoyBinary), as their sources (bazel/go:srcs.bzl): no test runs
+# a binary Bazel built, so a run of daemon_test or of a part of it compiles none of them.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy/cmd/dispatch",
+    ],
 )

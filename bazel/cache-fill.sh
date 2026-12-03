@@ -18,15 +18,16 @@
 #   build <job> <runner>
 #       Builds what the job's sub-jobs on that runner run with Bazel, with --config=ci as their
 #       steps run it: each unit a .github/actions/bazel-test step runs (test or build), with each
-#       --config=<x> of that step's flags, one `bazel build` a step; and each unit of a sub-job
-#       that sets Bazel up and runs no such step (a step gate's unit, which its job's queries
-#       read) analysed with --nobuild, which fetches the repositories those queries load. The
-#       first job builds //:gazelle (its Gazelle diff) and analyses //... (bazel-diff's
-#       queries and bazel/test-inventory.sh's queries), and lint analyses //... after its unit
-#       (its steps query the whole graph: check-image-trigger-paths.sh, ci-bazel-jobs.test.sh).
-#       Each build runs with --keep_going, so a
-#       failure reports every target that fails; any failure exits 1, and the workflow then saves
-#       nothing, so the restore keeps main's last good fill.
+#       --config=<x> of that step's flags, batched into one `bazel build` per distinct
+#       (configs, nobuild) pair; and each unit of a sub-job that sets Bazel up (with cache restore
+#       enabled) and runs no such step (a step gate's unit, which its job's queries read) analysed
+#       with --nobuild, which fetches the repositories those queries load. The first job builds
+#       //:gazelle (its Gazelle diff) and analyses //... (bazel-diff's queries and
+#       bazel/test-inventory.sh's queries), and lint analyses //... alone (a strict superset of
+#       its own --nobuild unit, for check-image-trigger-paths.sh and ci-bazel-jobs.test.sh).
+#       Each build runs with --keep_going, so a failure reports every target that fails; any
+#       failure exits 1, and the workflow then saves nothing, so the restore keeps main's last
+#       good fill.
 #       Then it keeps only what this run's Bazel used: Bazel touches a disk cache entry and a
 #       repository cache entry on each read and writes each new one, so every disk cache file,
 #       and every repository cache entry whose file, is older than the moment this verb started
@@ -46,7 +47,7 @@ case "${1:-}" in
     [ "$#" -eq 1 ] || { echo "usage: bazel/cache-fill.sh matrix" >&2; exit 2; }
     first=$(python3 -c 'import yaml; print(yaml.safe_load(open(".github/workflows/ci.yaml"))["jobs"]["changes"]["runs-on"])')
     "$script_dir/bazel-select.sh" units | jq -c --arg first "$first" '
-      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel) | {job: $job, runner: .runs_on}]
+      [to_entries[] | .key as $job | .value[] | .runs[] | select(.setup_bazel and .restore_cache != false) | {job: $job, runner: .runs_on}]
       + [{job: "changes", runner: $first}]
       | unique
       | map(if (.runner | test("^ubuntu-[0-9.]+(-arm)?$")) then
@@ -83,17 +84,114 @@ case "${1:-}" in
       build graph --nobuild //...
     else
       "$script_dir/bazel-select.sh" units > "$work/units.json"
-      # One line a build: the unit, its configurations, whether it only loads, and its patterns.
-      jq -c --arg job "$job" --arg runner "$runner" '
-        (.[$job] // {}) | to_entries[] | .key as $unit | .value.patterns as $patterns
-        | .value.runs[] | select(.runs_on == $runner and .setup_bazel)
-        | if (.steps | length) == 0 then {unit: $unit, configs: [], nobuild: true, patterns: $patterns}
-          else .steps[] | {unit: $unit, configs: [.flags[] | select(startswith("--config="))], nobuild: false, patterns: $patterns}
-          end' "$work/units.json" | sort -u > "$work/builds.jsonl"
-      if [ ! -s "$work/builds.jsonl" ]; then
-        echo "::error::cache-fill: no sub-job of $job sets Bazel up on $runner, so there is nothing to fill" >&2
-        exit 1
-      fi
+      # Batch units that share identical (configs, nobuild) into one `bazel build`, preserving each
+      # unit's exact target set (no unit's `-pattern` subtracts another unit's targets). For lint,
+      # skip redundant --nobuild passes with no extra config because `build graph --nobuild //...`
+      # below is a strict superset.
+      PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" BAZEL="$bazel" \
+        python3 - "$work/units.json" "$job" "$runner" "$work/builds.jsonl" <<'PY'
+import json
+import sys
+from collections import defaultdict
+
+import bazel_patterns
+
+units_path, job, runner, out_path = sys.argv[1:5]
+units_by_job = json.load(open(units_path))
+raw_entries = []
+seen = set()
+for unit, entry in sorted((units_by_job.get(job) or {}).items()):
+    patterns = list(entry["patterns"])
+    for run in entry["runs"]:
+        if run["runs_on"] != runner or not run["setup_bazel"] or not run.get("restore_cache", True):
+            continue
+        if not run["steps"]:
+            key = (unit, (), True, tuple(patterns))
+            if key not in seen:
+                seen.add(key)
+                raw_entries.append((unit, [], True, patterns))
+        else:
+            for step in run["steps"]:
+                configs = sorted(f for f in step["flags"] if f.startswith("--config="))
+                key = (unit, tuple(configs), False, tuple(patterns))
+                if key not in seen:
+                    seen.add(key)
+                    raw_entries.append((unit, configs, False, patterns))
+
+if not raw_entries:
+    sys.stderr.write(
+        f"::error::cache-fill: no sub-job of {job} sets Bazel up on {runner}, so there is nothing to fill\n"
+    )
+    sys.exit(1)
+
+groups = defaultdict(list)
+for unit, configs, nobuild, patterns in raw_entries:
+    if job == "lint" and nobuild and not configs:
+        continue
+    groups[(tuple(configs), nobuild)].append((unit, patterns))
+
+batches = []
+for (configs, nobuild), items in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+    neg = [(u, p) for u, p in items if any(x.startswith("-") for x in p)]
+    pos = [(u, p) for u, p in items if not any(x.startswith("-") for x in p)]
+    pos_pats = list(dict.fromkeys(x for _, p in pos for x in p))
+    if len(neg) == 0:
+        batches.append({
+            "name": ",".join(u for u, _ in pos),
+            "configs": list(configs),
+            "nobuild": nobuild,
+            "patterns": pos_pats,
+        })
+    elif len(neg) == 1:
+        # Bazel evaluates target patterns left-to-right: placing the single unit with `-pattern`s
+        # first and positive-only units after it yields the exact union without any subtraction
+        # crossing unit boundaries.
+        neg_u, neg_p = neg[0]
+        batches.append({
+            "name": ",".join([neg_u] + [u for u, _ in pos]),
+            "configs": list(configs),
+            "nobuild": nobuild,
+            "patterns": neg_p + pos_pats,
+        })
+    else:
+        # Multiple units with `-pattern`s: resolve each via `bazel query` so one unit's
+        # subtraction cannot remove another unit's target; fall back to separate builds on failure.
+        resolved = []
+        fallback = []
+        for u, p in neg:
+            try:
+                resolved.append((u, bazel_patterns.query(bazel_patterns.expression(p))))
+            except bazel_patterns.QueryFailed:
+                fallback.append((u, p))
+        if not fallback:
+            combined = list(dict.fromkeys([t for _, ts in resolved for t in ts] + pos_pats))
+            batches.append({
+                "name": ",".join([u for u, _ in resolved] + [u for u, _ in pos]),
+                "configs": list(configs),
+                "nobuild": nobuild,
+                "patterns": combined,
+            })
+        else:
+            first_u, first_p = fallback[0]
+            lead = list(first_p) + list(dict.fromkeys([t for _, ts in resolved for t in ts] + pos_pats))
+            batches.append({
+                "name": ",".join([first_u] + [u for u, _ in resolved] + [u for u, _ in pos]),
+                "configs": list(configs),
+                "nobuild": nobuild,
+                "patterns": lead,
+            })
+            for u, p in fallback[1:]:
+                batches.append({
+                    "name": u,
+                    "configs": list(configs),
+                    "nobuild": nobuild,
+                    "patterns": p,
+                })
+
+with open(out_path, "w") as out:
+    for batch in batches:
+        out.write(json.dumps(batch) + "\n")
+PY
       mapfile -t lines < "$work/builds.jsonl"
       n=0
       for line in "${lines[@]}"; do
@@ -102,7 +200,7 @@ case "${1:-}" in
         mapfile -t configs < <(jq -r '.configs[]' <<<"$line")
         nobuild=()
         [ "$(jq -r .nobuild <<<"$line")" = false ] || nobuild=(--nobuild)
-        build "$(jq -r .unit <<<"$line")" "${configs[@]}" "${nobuild[@]}" --target_pattern_file="$work/patterns-$n.txt"
+        build "$(jq -r .name <<<"$line")" "${configs[@]}" "${nobuild[@]}" --target_pattern_file="$work/patterns-$n.txt"
       done
       if [ "$job" = lint ]; then
         build graph --nobuild //...

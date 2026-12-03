@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":test_groups.bzl", "GROUPS")  # keep
 
 go_library(
@@ -741,6 +742,14 @@ REPOSITORY_WALKS = [
     "TestEveryGateNameACommentNamesExists",
     "TestNoProjectionRowIsWrittenWithoutTheStore",
     "TestTheStoreAddsNoReachAndNoReadChangesShape",
+]
+
+# The untagged module-wide source scans (moduleSources in module_source_test.go) that walk
+# packages/envoy: run in api_source_guards_test beside the //go:build !race source guards so
+# api_test and its race legs do not carry //packages/envoy:tree.
+MODULE_SOURCE_GUARDS = [
+    "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
+    "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
 ]
 
 go_test(
@@ -1492,12 +1501,13 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks.
+    # repository walks and module-wide source guards (both run by text-checks).
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_live_any",  # keep
@@ -1509,17 +1519,27 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi.json",  # keep
         "//packages/contracts:schemas/dispatch-openapi-v2.json",  # keep
-        "//packages/envoy:tree",  # keep
         "//packages/envoy/cmd/cipher:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/cmd/cipher-refgen",  # keep
         "//packages/envoy/cmd/cipherd:files_any_go_but_all_any_test_go",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
+        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/internal/cipher/config:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/cipher/helper:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/cipher/proxy:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/cipher/secretstore/backends:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/cipher/secretstore/gcp:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/dispatch/delivery:files_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        "//packages/envoy/internal/dispatch/legion:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/dispatch/legion/legiontest:legiontest.go",  # keep
+        "//packages/envoy/internal/dispatch/legion/metrics:grow.go",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:close.go",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:facts.go",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:store.go",  # keep
+        "//packages/envoy/internal/dispatch/legionfacts:stored_numbers.go",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/routes:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":api"],
     embedsrcs = [
@@ -1773,7 +1793,10 @@ go_test_part(
     ],
 )
 
-# The source guards text-checks runs (ci-job-text-checks.yaml), most in //go:build !race files.
+# The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
+# the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
+# here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
+# api_test parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -1806,7 +1829,11 @@ go_test_part(
             "TestTheRouteWriterGuardSeesAPlantedWriter",
             "TestTheSpecWriterExemptionsStillHold",
             "TestTheSpecWriterGuardSeesAPlantedWriter",
-        ]),
+        ] + MODULE_SOURCE_GUARDS),
+    ],
+    data = [
+        ":commands_go_srcs",
+        "//packages/envoy:tree",
     ],
 )
 
@@ -1850,4 +1877,16 @@ filegroup(
         exclude = ["*_test.go"],
     ),
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The commands the tests run or inspect with the host go (cmd/cipher-refgen via `go run`,
+# cmd/dispatch via `go list` + type-checking), as their sources (bazel/go:srcs.bzl): no test runs
+# a binary Bazel built, so a run of api_test or of a part of it compiles none of them.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/cipher-refgen",
+        "//packages/envoy/cmd/dispatch",
+    ],
 )

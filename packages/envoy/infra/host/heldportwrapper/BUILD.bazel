@@ -33,7 +33,7 @@ go_test(
         "receive_linux_test.go",
     ],
     data = [
-        "//packages/envoy/cmd/listener",  # keep
+        "//packages/envoy:listener_go_srcs",  # keep
     ],
     embed = [":heldportwrapper_lib"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.

@@ -1063,6 +1063,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",

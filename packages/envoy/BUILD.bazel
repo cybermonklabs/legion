@@ -445,9 +445,10 @@ exports_files(
 # step's build: the root context through its .dockerignore, this Dockerfile, loaded into the
 # runner's Docker under the job's tag (--test_env=MERGE_WINDOW_IMAGE). The job publishes nothing,
 # so this target is the job's build. Its data are the Dockerfile, the .dockerignore and each COPY
-# source: the two notices scripts, go.mod and go.sum, and the three directories the command's
-# build reads, which the command's go_binary declares (the non-test Go files of each, the files
-# the .dockerignore keeps), so a test file of them reaches no image build.
+# source: the two notices scripts, go.mod and go.sum, and the directories the command's build
+# reads, which the command's go_srcs declares (the non-test Go files of each, the files the
+# .dockerignore keeps), so a test file of them reaches no image build and Bazel compiles nothing
+# of the command on the host before Docker compiles it inside the image.
 # .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile.
 # keep
 step_test(
@@ -469,8 +470,8 @@ step_test(
         "docker/merge-window.Dockerfile",
         "go.mod",
         "go.sum",
+        ":merge_window_go_srcs",
         "//:.dockerignore",
-        "//packages/envoy/cmd/merge-window",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
@@ -792,12 +793,25 @@ go_srcs(
     ],
 )
 
-# The listener alone (scripts/e2e/lib/held-port.test.ts).
+# The listener alone (scripts/e2e/lib/held-port.test.ts and the tests of infra/gcp and
+# infra/host/heldportwrapper, which build it with the host go).
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = ["//scripts/e2e/lib:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
     deps = ["//packages/envoy/cmd/listener"],
+)
+
+# The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
+# the image, so Bazel compiles nothing of it on the host).
+# keep
+go_srcs(
+    name = "merge_window_go_srcs",
+    deps = ["//packages/envoy/cmd/merge-window"],
 )
 
 # What packages/pi-legion/scripts/skill-scenarios/rig.sh builds: the listener, the connections

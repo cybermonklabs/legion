@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 # The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
 # keep
@@ -216,10 +217,10 @@ go_test(
         anchored(ALONE),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        ":commands_go_srcs",  # keep
         "//packages/cipher-client:tree",  # keep
         "//packages/envoy-client:bin/dispatch.ts",  # keep
         "//packages/envoy-client:tree",  # keep
-        "//packages/envoy/cmd/dev-oidc-issuer",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         "//packages/envoy/internal/dispatch/docs:all_files",  # keep
@@ -368,6 +369,7 @@ exports_files(
         "README.md",
     ],
     visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/delivery:__pkg__",
         "//packages/envoy/internal/dispatch/processes:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
@@ -396,4 +398,15 @@ filegroup(
     name = "reads_scripts_guides",
     srcs = ["README.md"],
     visibility = ["//scripts:__pkg__"],
+)
+
+# The command served_addresses_e2e_test.go builds with the host go (cmd/dev-oidc-issuer, through
+# cmdtest.BuildCommand), as its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so
+# a run of dispatch_test compiles nothing of it.
+# keep
+go_srcs(
+    name = "commands_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/dev-oidc-issuer",
+    ],
 )
