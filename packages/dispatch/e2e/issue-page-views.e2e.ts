@@ -3764,6 +3764,11 @@ test("A28 a cold load of Dashboard or Threads draws the controls with their name
 
 // SLOW(>=2s): the views seed, then at four sizes two cold loads of a view with the reads held until
 // the names alone have stood, then let go, the row read frame by frame; Threads' header is read.
+// The rows share one seed and one reader, and every row that draws the outline with the reader's
+// newest reply on the screen reads that thread (`outline-thread-read.tsx`), so which rows ran
+// before this one, in which worker, decides whether a reply waits for the reader. The row leaves
+// the reader one before each load (`keepNewReply`, as A16 does), so Threads' count is the same
+// in any order the rows run in.
 test("A28 the names alone under Dashboard or Threads get every count in one frame, each control after the first that gains one moves once and none moves after @views", async ({
   browser,
 }) => {
@@ -3775,6 +3780,7 @@ test("A28 the names alone under Dashboard or Threads get every count in one fram
       await recordViewRow(page);
       for (const preset of ["dashboard", "threads"] as const) {
         const where = `${preset} at ${sizeName(size)}`;
+        await keepNewReply(seed);
         const release = await holdReads(page, [treeReads(seed.key), WAITING_READ]);
         const traffic = watchApiRequests(page);
         try {

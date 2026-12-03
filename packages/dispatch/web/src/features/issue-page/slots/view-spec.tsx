@@ -89,7 +89,7 @@ export function ViewSpecSlot({ acts, issue, onAddressDrawn, route }: ViewSlotPro
   }, [onAddressDrawn, revealed, tells, view.root]);
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
-  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
+  const firstFrame = useFirstFrame();
   return (
     <NoTooltips>
       {/* The view's measure: the width every view draws its content at (`pageColumn`), on a

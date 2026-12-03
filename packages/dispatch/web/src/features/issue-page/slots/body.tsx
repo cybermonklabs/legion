@@ -68,7 +68,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // line's place. With no filter on the line reads no words, and does not wait on the names.
   // What the page publishes of its batched names read the tree hands its rows and crumbs in the
   // render that draws them (`published`), so none of them reads a reference the page asks for.
-  const { failed, names, namesHeld, published, reads, readsHeld, readsSettled, root } =
+  const { failed, namesHeld, published, reads, readsHeld, readsSettled, root } =
     useOutlineReads(issue);
   const key = issue.key;
   // The conversation's current point (R12), read from the whole tree so a filter does not move it.
@@ -157,7 +157,7 @@ export function BodySlot({ acts: given, issue, route }: BodySlotProps): ReactNod
   // the body draws for the row to take onto its own stage (`useOutlineEditing`).
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
-  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
+  const firstFrame = useFirstFrame();
   return (
     <NoTooltips>
       {given === undefined && <ReaderActsWatch into={own} key={following} />}

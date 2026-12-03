@@ -66,6 +66,7 @@ import {
 import { publishedChips, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
 import { ProvidersSlot } from "./slots/providers";
+import { stubReads } from "./slots/stage-fixtures";
 import { targetNaming, treeContext } from "./target-naming";
 import { nodesInOrder } from "./tree-keys";
 import { treeDocumentIds, useIssueTree } from "./useIssueTree";
@@ -2235,6 +2236,9 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
   ]) {
     queryClient.setQueryData(key, []);
   }
+  // The rest of the tree's reads, which the page's providers make (`ProvidersSlot`) though the
+  // case draws one row.
+  const reads = stubReads();
   const view = render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
@@ -2255,6 +2259,7 @@ test("a chip in a node's words draws its target's plain words, a numbered step's
     });
   } finally {
     view.unmount();
+    for (const read of reads) read.mockRestore();
   }
 });
 

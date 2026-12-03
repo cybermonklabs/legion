@@ -45,14 +45,7 @@ export function ViewPlanSlot({
   // (`published`), so none of them reads a reference the page asks for; and the outline's names
   // line while those reads stand failed (`names`), which the body draws over its tree, since
   // every reference its bars and steps draw waits on those names.
-  const {
-    failed: refusedLines,
-    names,
-    namesHeld,
-    published,
-    readsSettled,
-    root,
-  } = useOutlineReads(issue);
+  const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
   // The view waits on the reads of the two documents it draws from, and on no other: the plan's
   // blocks, which are its tasks, and the spec's, which are the statements a task serves. It is
   // these two reads and not `useIssueTree`'s `blocksHeld`, which counts the Verification and
@@ -156,7 +149,7 @@ export function ViewPlanSlot({
   // for the row to take onto its own stage: `IssuePresetPanels.tsx`'s `useOutlineEditing`, as the
   // outline's body reads it (`slots/body.tsx`).
   const { onEditing, panels } = useOutlineEditing(issue);
-  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
+  const firstFrame = useFirstFrame();
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>

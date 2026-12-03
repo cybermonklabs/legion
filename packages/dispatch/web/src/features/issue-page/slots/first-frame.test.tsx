@@ -1,9 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { act, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock } from "../../../api/types";
 import { decision } from "../../decision-card/decision-fixture";
@@ -161,3 +163,51 @@ test.each(["conversation", "spec", "verification", "plan", "decisions"] as const
     }
   }
 );
+
+// The page's first frame is one answer, computed once for the page (`ProvidersSlot`), so a view
+// turned on after the row has drawn its controls draws at once, as the row keeps its controls.
+// With each slot computing it from its own reads, the new view's reads were read as they stood
+// as it mounted: the decisions read had been refused, a new observer of a read that holds no
+// answer asks it again as it mounts (TanStack Query puts it back in `pending`), and the view
+// drew nothing for as long as that read stayed out, under a row that stood drawn: the row and
+// the view split by every frame the read took.
+test("a view turned on after the page's first frame draws in the frame it is turned on, with the read it asks again as it mounts still out", async () => {
+  const reads = stubReads();
+  const widthBefore = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
+  // The decisions read, refused when the page loads and held out when the view asks it again.
+  let asked = 0;
+  reads.push(
+    spyOn(api, "getIssueDecisions").mockImplementation((() => {
+      asked += 1;
+      return asked === 1 ? Promise.reject(new Error("refused")) : new Promise(() => {});
+    }) as never)
+  );
+  restore = () => {
+    testWindow.happyDOM.setViewport({ width: widthBefore });
+    for (const read of reads) read.mockRestore();
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/conversation`]}>
+      <AppProviders client={client}>
+        <Page />
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    // The page's first frame: the row draws its controls with the decisions read refused.
+    await waitFor(() => expect(held(view).controls, "the row drew no control").toBeGreaterThan(0));
+    expect(asked, "the decisions read was asked once").toBe(1);
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Decisions" }));
+    await waitFor(() => expect(asked, "the Decisions view did not ask the read again").toBe(2));
+    await act(() => nextFrame());
+    expect(
+      view.container.querySelector("[data-decisions-body]"),
+      "the Decisions view drew no body while the row stands drawn and the read it asked again is out"
+    ).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});

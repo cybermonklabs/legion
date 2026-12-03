@@ -43,13 +43,15 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * differ. It is never drawn at 0 or while that read has not answered.
  *
  * The row hands its counts over in one frame (design part 5, "A count that comes after the first
- * paint"), at the page's first frame (`useFirstFrame`, `first-frame.ts`): once the tree's reads,
- * the reader's login and, under `?q=`, the names have answered or failed and the page's typeface
- * has arrived. Each view's own slot waits on the same gate before it draws a row (`view-spec.tsx`,
- * `view-plan.tsx`, `view-verification.tsx`, `view-decisions.tsx`, `body.tsx`), so under
- * Conversation and the four filters the row draws its controls, with their counts, in the frame
- * in which the view's rows first draw, whichever reads each view's body draws from; until then
- * its line stands empty at its height with no control at all, the Outline control, the
+ * paint"), at the page's first frame (`useFirstFrame`, `first-frame.ts`), which `ProvidersSlot`
+ * computes once for the page: once the tree's reads, the reader's login and, under `?q=`, the
+ * names have answered or failed and the page's typeface has arrived. Each view's own slot reads
+ * the same value before it draws a row (`view-spec.tsx`, `view-plan.tsx`,
+ * `view-verification.tsx`, `view-decisions.tsx`, `body.tsx`), so under Conversation and the four
+ * filters the row draws its controls, with their counts, in the frame in which the view's rows
+ * first draw, whichever reads each view's body draws from, and a view turned on after that frame
+ * draws at once; until then the row's line stands empty at its height with no control at all, the
+ * Outline control, the
  * Filter control and Keys included (`IssuePresets`'s `held`). Under Dashboard and Threads the
  * controls stand at the first paint with their names alone, so the reader can leave at once, and
  * every count, Threads' too, comes in one frame once the waiting read has answered or failed as
@@ -83,7 +85,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { names, namesHeld, readsHeld, readsSettled, root } = useOutlineReads(issue);
+  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
   useWatchReaderPlace(useAddressTarget(root, address).reveal?.at(-1)?.id);
   // The reader's login: the tree marks no decision `waiting` until it answers.
   const login = useQuery(whoAmIQuery());
@@ -104,7 +106,7 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   // leaves them at once; the other views' rows wait for the first frame (`useFirstFrame`), the
   // one gate the view's own rows wait on too, and draw the row in it.
   const standsAtOnce = on === "dashboard" || on === "threads";
-  const firstFrame = useFirstFrame({ names, namesHeld, readsSettled }, address.filter);
+  const firstFrame = useFirstFrame();
   const counted = useOnceTrue(firstFrame && (!standsAtOnce || waitingSettled));
   const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);

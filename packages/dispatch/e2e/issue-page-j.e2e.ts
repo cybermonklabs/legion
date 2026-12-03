@@ -20,6 +20,7 @@ import {
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import { TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { pageFocusedRow } from "../web/src/theme/classes";
 import {
   answerAsk,
@@ -2042,6 +2043,42 @@ async function fromSettings(page: Page, address: string, what = address): Promis
   return traffic;
 }
 
+/** The first answer the page gets to a read of `path`, taken from the page before the load that
+ *  asks for it, so a load that is quicker is not missed. */
+function readAnswered(page: Page, path: string): Promise<unknown> {
+  const answered = page.waitForResponse((response) => new URL(response.url()).pathname === path);
+  // A row that fails before it waits on this leaves it to end with the page.
+  answered.catch(() => undefined);
+  return answered;
+}
+
+/**
+ * Fails unless the Spec view stands with no row drawn while the coverage and the spec's blocks
+ * are held. The view's first rows draw only once every read of the tree has answered, those two
+ * among them (design part 5, "The view row's counts, state by state"; `useFirstFrame`), so the
+ * comment's row, whose own read is not held, is not drawn either. The view row's line stands, so
+ * the page has drawn its first frame, and the comments' read has answered, so a view that drew
+ * its rows from the reads that had answered would have drawn the comment's by now. The rows are
+ * read once two reads a poll apart agree.
+ */
+async function expectNoRowWhileHeld(
+  page: Page,
+  rows: Locator,
+  commentsAnswered: Promise<unknown>,
+  what: string
+): Promise<void> {
+  await expect(
+    page.locator("[data-issue-page] [data-filter-row]"),
+    `${what}: the page draws no line of the view row while the coverage and the spec's blocks are held`
+  ).toBeVisible();
+  await commentsAnswered;
+  const drawn = await settledValue(`${what}: the rows of the Spec view`, () => rows.count());
+  expect(
+    drawn,
+    `${what}: the Spec view draws ${drawn} rows while the coverage and the spec's blocks are held`
+  ).toBe(0);
+}
+
 // An address on the Spec view, loaded whole from another page as a reader who follows a link to
 // it loads it, lands on the row it names with that row inside the viewport once the page has
 // gone quiet: a statement, a comment the view draws, and a comment the issue holds none of. Each
@@ -2056,22 +2093,20 @@ async function fromSettings(page: Page, address: string, what = address): Promis
 //
 // A comment of the issue is an address beside the view that the view draws a row for, after its
 // statements. The statements come from the coverage read (`tree-drafts.ts`'s `addRequirements`),
-// and from the spec's blocks read where it answers first, so both reads are held until the
-// comment's row is drawn and then let go together: the statements are drawn above a row that
-// already stands, as on a large issue whose coverage answers after its comments. While that row
-// is the only one drawn the stage may put the focus on it; the view lands on it again once its
-// reads have settled, which brings it on screen. A view that lands on the comment's row before
-// the statements are drawn, and does not hold it on screen, leaves it below the screen once they
-// are drawn above it, and fails this case's check of the viewport. A page that draws no Spec view
-// fails its first check.
+// and from the spec's blocks read where it answers first, and the view draws no row before every
+// read of the tree has answered (design part 5, "The view row's counts, state by state",
+// `useFirstFrame`): with the coverage read and the spec's blocks read held, no row of the view
+// is drawn, the comment's among them, though the comments read it comes from has answered. Once
+// the reads are let go the statements and the comment's row are drawn together, the comment's row
+// takes the focus and is on the screen. A page that draws no Spec view fails its first check, and
+// a view that draws the comment's row with the reads held fails the check of the rows.
 //
-// A key during that load: with both reads held the comment's row, drawn alone, holds the focus,
-// and the reader presses End on it, which leaves the focus on that row, the view's last. The
-// landing then does nothing, since the reader has acted, and the row the key left the reader on
-// stays on screen once the statements are drawn above it. A view that holds nothing after a key
-// leaves the row where the statements pushed it, below the screen, since at the page's top the
-// browser's scroll anchoring holds the header still and not the row, and fails this case's check
-// of the viewport.
+// A key during that load: with both reads held no row is drawn, and the reader presses End. The
+// key is the reader's first act since they followed the address, so the view's landing does
+// nothing (design part 3.3 and part 5.1, C1: after the reader's first scroll, wheel, touch or
+// key the page does not move back to a row; `SpecFilterBody.tsx`'s tab stop): once the reads are
+// let go the statements and the comment's row are drawn, and the focus is on the view's tab stop
+// and not on the comment's row, which the address would have put it on.
 //
 // A comment id of the right shape that no comment of the issue has draws the outline's line for
 // it in the view's place, with the focus on that line's heading, which stands in view.
@@ -2103,24 +2138,24 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     ).toBeFocused();
     await expectOnScreen(statement, "the last statement's fragment");
 
-    // A comment of the issue, with the coverage read and the spec's blocks read held until the
-    // comment's row is drawn.
+    // A comment of the issue, with the coverage read and the spec's blocks read held: no row of
+    // the view is drawn while they are, and once they answer the comment's row is drawn.
+    const rows = body.locator("[data-node-row]");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
     const heldPaths = new Set([
       `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
       `/api/v1/issues/${seeded.key}/coverage`,
     ]);
     const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const commentsPath = `/api/v1/issues/${seeded.key}/comments`;
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
       await route.continue();
     });
+    const commentsAnswered = readAnswered(page, commentsPath);
     const traffic = await fromSettings(page, `${spec}?comment=${seeded.commentId}`);
-    await expect(
-      comment,
-      "the comment's address draws no row of the Spec view for it while the coverage and the spec's blocks are held"
-    ).toBeVisible();
+    await expectNoRowWhileHeld(page, rows, commentsAnswered, "the comment's address");
     held.resolve();
     await expectLoadSettled(traffic);
     await expect(
@@ -2134,37 +2169,31 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     await expectOnScreen(comment, "the comment's address, its statements drawn above it");
     await page.unroute(heldRead);
 
-    // A key during that load: End on the comment's row, with the coverage read and the spec's
-    // blocks read held until the key is pressed.
+    // A key during that load: End with no row drawn, the coverage read and the spec's blocks read
+    // held until the key is pressed.
     const keyHeld = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await keyHeld.promise;
       await route.continue();
     });
+    const keyAnswered = readAnswered(page, commentsPath);
     const keyTraffic = await fromSettings(page, `${spec}?comment=${seeded.commentId}`);
-    await expect(
-      comment,
-      "the comment's address draws no row of the Spec view for it while the coverage and the spec's blocks are held, before End"
-    ).toBeVisible();
-    await expect(
-      comment,
-      "the comment's row does not hold the focus while the coverage and the spec's blocks are held, before End"
-    ).toBeFocused();
+    await expectNoRowWhileHeld(page, rows, keyAnswered, "the comment's address, before End");
     await page.keyboard.press("End");
     keyHeld.resolve();
     await expectLoadSettled(keyTraffic);
     await expect(
       statements,
-      "the comment's address, End pressed on its row during the load, does not draw every statement of the spec once the coverage and the spec's blocks answer"
+      "the comment's address, End pressed during the load, does not draw every statement of the spec once the coverage and the spec's blocks answer"
     ).toHaveCount(seeded.requirements.length);
-    await expectOnScreen(
-      comment,
-      "End on the comment's row during the load, its statements drawn above it"
-    );
+    await expect(
+      body.locator(TAB_STOP_ROW),
+      "End pressed while the Spec view drew no row leaves the focus off the view's tab stop once the rows are drawn"
+    ).toBeFocused();
     await expect(
       comment,
-      "End on the comment's row during the load leaves the focus off that row once the statements are drawn above it"
-    ).toBeFocused();
+      "End pressed while the Spec view drew no row leaves the focus on the comment's row, which the reader's key ended the landing on"
+    ).not.toBeFocused();
     await page.unroute(heldRead);
 
     // A comment the issue holds none of.
@@ -2180,18 +2209,19 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
 });
 
 // The tester's finding at cf7e601c: at 390 px, the row a key left the reader on stays on screen
-// once the statements are drawn above it, as it does at 1440 px (the row above). The comment's
-// address is loaded from Settings with the coverage read and the spec's blocks read held, so the
-// comment's row is drawn alone and holds the focus; the reader presses End, then ArrowDown, on
-// it, each on a load of its own, and the reads are let go. At cf7e601c the view's hold scrolls
-// the page as the statements are drawn above the row, but takes a scroll it did not make as
-// where the row stands, so on a large issue's copy at 390 x 844 the row ended 38 906, 45 947 and
-// 1 655 px below the screen's top in 8 of 12 such loads (End, ArrowDown and a press), and on
-// screen in each of 4 loads with no act. At 32ff1e43, whose hold was the outline's
-// (`holdInPlaceOf`), the row stood on screen after each key.
+// once the statements are drawn above it, as it does at 1440 px. At cf7e601c the view drew its
+// rows as its reads answered, so the comment's row stood alone and the statements were drawn
+// above it, and a hold that took a scroll it did not make as where the row stands left the row
+// 38 906, 45 947 and 1 655 px below the screen's top in 8 of 12 loads (End, ArrowDown and a
+// press). The view now draws no row before every read of the tree has answered, and then draws
+// the statements and the comment's row together (design part 5, `useFirstFrame`), so no row
+// stands with statements drawn above it afterwards. What a key pressed at 390 px while no row is
+// drawn leaves is the focus: End and ArrowDown are each the reader's first act since they
+// followed the address, which ends the landing (C1), so once the statements are drawn the focus
+// is on the view's tab stop and the comment's row, which the address names, does not take it.
 // SLOW(>=2s): a seeded issue of sixty statements, then two loads of Settings and two of the Spec
-// view, each read once every statement is drawn and the page has stopped moving.
-test("at 390 px the row a key left the reader on during the Spec view's load stays on screen once the statements are drawn above it", async ({
+// view, each read once every statement is drawn.
+test("at 390 px a key pressed while the Spec view draws no row leaves the focus on its tab stop once the statements are drawn, and not on the comment's row", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2206,42 +2236,39 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
       `/api/v1/issues/${seeded.key}/coverage`,
     ]);
     const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const rows = body.locator("[data-node-row]");
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
         await keyHeld.promise;
         await route.continue();
       });
+      const commentsAnswered = readAnswered(page, `/api/v1/issues/${seeded.key}/comments`);
       await fromSettings(
         page,
         `${spec}?comment=${seeded.commentId}`,
         `the comment's address (for ${key})`
       );
-      await expect(
-        comment,
-        `the comment's address draws no row of the Spec view for it while the coverage and the spec's blocks are held, before ${key}`
-      ).toBeVisible();
-      await expect(
-        comment,
-        `the comment's row does not hold the focus while the coverage and the spec's blocks are held, before ${key}`
-      ).toBeFocused();
+      await expectNoRowWhileHeld(
+        page,
+        rows,
+        commentsAnswered,
+        `the comment's address, before ${key}`
+      );
       await page.keyboard.press(key);
       keyHeld.resolve();
       await expect(
         statements,
-        `the comment's address, ${key} pressed on its row during the load, does not draw every statement of the spec once the coverage and the spec's blocks answer`
+        `the comment's address, ${key} pressed during the load, does not draw every statement of the spec once the coverage and the spec's blocks answer`
       ).toHaveCount(seeded.requirements.length);
-      // Every statement is drawn above the row, and the page is read once it has stopped moving,
-      // so the hold has done what it does with the rows drawn above.
-      await settledScrollTop(page);
+      await expect(
+        body.locator(TAB_STOP_ROW),
+        `${key} pressed while the Spec view drew no row leaves the focus off the view's tab stop once the statements are drawn`
+      ).toBeFocused();
       await expect(
         comment,
-        `${key} on the comment's row during the load leaves the focus off that row once the statements are drawn above it`
-      ).toBeFocused();
-      await expectOnScreen(
-        comment,
-        `${key} on the comment's row during the load at 390 px, its statements drawn above it`
-      );
+        `${key} pressed while the Spec view drew no row leaves the focus on the comment's row, which the reader's key ended the landing on`
+      ).not.toBeFocused();
       await page.unroute(heldRead);
     }
   });

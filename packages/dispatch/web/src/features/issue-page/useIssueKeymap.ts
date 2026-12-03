@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { placeInView } from "../doc/readers-place";
@@ -8,6 +9,7 @@ import { FILTER_CONTROL, WORDS_BOX } from "./IssuePresets";
 import { bringOnScreen, FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { issueAddress, presetPath, wordsQuery } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
+import { READER_ACTS } from "./reader-acts";
 import { focusAsOpening } from "./tree-focus";
 
 /**
@@ -31,11 +33,6 @@ const TAKES_FOCUS: Readonly<Record<keyof typeof PARTS, string | undefined>> = {
   filter: undefined,
   tree: '[data-node-row][tabindex="0"]',
 };
-
-/** How many frames a chord waits for the page to draw what its address opened before it gives
- *  up on putting the focus there: a navigation renders on the next frame, and a panel that
- *  mounts its content takes a few more. */
-const DRAWING_FRAMES = 20;
 
 /**
  * How many frames a chord keeps what it showed on screen after it showed it. What a chord
@@ -84,22 +81,73 @@ function openFilterMenuWhenDrawn(): void {
   look();
 }
 
+/** The wait of the chord that reached for a part the page had not drawn yet, if one waits: a
+ *  chord pressed while one waits takes its place, and the reader's next act, or the row going,
+ *  ends it. */
+let reaching: AbortController | undefined;
+
+function stopReaching(): void {
+  reaching?.abort();
+}
+
+/** The element of `part` the page has drawn, or null while it has not: a part mounted inside a
+ *  hidden element is not drawn yet either, and a hidden control takes no focus. */
+function drawnPart(part: keyof typeof PARTS): HTMLElement | null {
+  const found = document.querySelector<HTMLElement>(PARTS[part]);
+  return found === null || found.closest("[hidden]") !== null ? null : found;
+}
+
 /**
  * Brings the part of the page `part` names on screen and puts the focus in it, once the page
  * has drawn it: a chord navigates, and what it opens is on the page a frame or two later (R9,
- * c-keyboard, which reads both the box and the focus). A part that is mounted inside a hidden
- * element is not drawn yet either, and a hidden control takes no focus. A page that draws no
+ * c-keyboard, which reads both the box and the focus), or as long after as the reads its view
+ * draws from take (the view draws nothing before the page's first frame, `slots/first-frame.ts`).
+ * A part not drawn yet is waited for by what the page tells: the document changing, in which the
+ * part is drawn or its hidden mark goes. No count of frames ends the wait, since no count says how
+ * long a read takes; the reader's next act (`READER_ACTS`) does, as it ends the page's own placing
+ * of the focus, and so does a chord pressed after, or the view row going. A page that draws no
  * such part leaves the focus where it was. A chord that turns a view on (`opensView`) shows
  * nothing: the view opens at the top of the page (part N's R1, `slots/stage.tsx`'s `ViewStage`),
  * and the focus the chord puts in its tree is the view's opening focus (`focusAsOpening`), on
  * the tab-stop row or on the tree itself, which places nothing on screen.
  */
-function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES, opensView = false): void {
-  const found = document.querySelector<HTMLElement>(PARTS[part]);
-  if (found === null || found.closest("[hidden]") !== null) {
-    if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1, opensView));
+function reachPart(part: keyof typeof PARTS, opensView = false): void {
+  stopReaching();
+  const found = drawnPart(part);
+  if (found !== null) {
+    focusPart(found, part, opensView);
     return;
   }
+  const waiting = new AbortController();
+  reaching = waiting;
+  const drawing = new MutationObserver(() => {
+    const arrived = drawnPart(part);
+    if (arrived === null) return;
+    waiting.abort();
+    focusPart(arrived, part, opensView);
+  });
+  waiting.signal.addEventListener("abort", () => {
+    drawing.disconnect();
+    if (reaching === waiting) reaching = undefined;
+  });
+  drawing.observe(document.body, {
+    attributeFilter: ["hidden"],
+    attributes: true,
+    childList: true,
+    subtree: true,
+  });
+  // The press that started the chord is the one being handled now, which a listener added now
+  // does not hear; the next act is the reader's.
+  for (const type of READER_ACTS) {
+    window.addEventListener(type, () => waiting.abort(), {
+      capture: true,
+      signal: waiting.signal,
+    });
+  }
+}
+
+/** Puts the focus in `found`, the drawn element of `part`, as the chord asks. */
+function focusPart(found: HTMLElement, part: keyof typeof PARTS, opensView: boolean): void {
   // The menu is a layer over the page, under the control that opened it, which no scroll of the
   // page brings nearer: the box takes the caret where it stands.
   if (part === "filter") {
@@ -232,6 +280,8 @@ export function useIssueKeymap(issueKey: string): void {
   const active =
     route === undefined ? "conversation" : issueAddress(route, search, hash, undefined).preset;
   useKeymapScope("issue");
+  // The wait of a chord for a part not drawn yet goes with the row that binds it.
+  useEffect(() => stopReaching, []);
   useKeymap(
     "issue",
     CHORDS.map(({ keys, label, part, path, tab }) => ({
@@ -241,6 +291,8 @@ export function useIssueKeymap(issueKey: string): void {
       keys,
       label,
       run: () => {
+        // A chord pressed before the last one found its part is the reader's later intent.
+        stopReaching();
         const to = path(issueKey, active);
         navigate(to);
         // The part is looked for once the address has drawn: the outline is the same element
@@ -249,7 +301,7 @@ export function useIssueKeymap(issueKey: string): void {
         // chord that turns a view on reaches its tree as the view opens, at the page's top.
         const opensView = to !== presetPath(issueKey, "conversation");
         if (part !== undefined) {
-          requestAnimationFrame(() => reachPart(part, DRAWING_FRAMES, opensView));
+          requestAnimationFrame(() => reachPart(part, opensView));
         }
       },
     }))

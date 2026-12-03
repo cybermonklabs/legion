@@ -5,11 +5,13 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
+import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { parseIssuePath } from "../refs/page-routes";
 import { artifact, issueDetails } from "./decisions-filter/decisions-fixtures";
+import { CONTROL_LABELS } from "./page-words";
 import { ProvidersSlot } from "./slots/providers";
 import { StageSlot } from "./slots/stage";
 import { AppProviders, stubReads } from "./slots/stage-fixtures";
@@ -131,6 +133,80 @@ test("t f pressed while the row draws no control opens the Filter menu once the 
       expect(within(menu).getByRole("searchbox", { name: "Filter" })).toHaveFocus()
     );
     expect(screen.getByTestId("where").textContent).toBe("/issues/CORE-1/spec");
+  } finally {
+    asks.resolve([]);
+    view.unmount();
+    restore();
+    restore = () => {};
+  }
+});
+
+/** More frames than any count a chord could wait for the view it opens: the frames the page
+ *  draws while a read keeps the view's first frame back. */
+const FRAMES_WAITED = 40;
+
+/** The tree the Spec view draws, which the chord `t s` puts the focus in. */
+function specTree(view: RenderResult): HTMLElement | null {
+  return view.container.querySelector<HTMLElement>(
+    `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`
+  );
+}
+
+/** Lets the page draw `FRAMES_WAITED` frames. */
+async function drawFrames(): Promise<void> {
+  for (let frame = 0; frame < FRAMES_WAITED; frame += 1) await act(() => nextFrame());
+}
+
+// A view draws nothing before the page's first frame, which waits for every read of the tree
+// (`slots/first-frame.ts`), and no count of frames says how long a read takes. The chord that
+// opens a view waits for what it opens by what the page tells, so a view drawn long after the
+// chord is still the focus's place.
+test("t s pressed while a read keeps the page's first frame back puts the focus in the Spec view's tree once the view draws it, however many frames later", async () => {
+  const user = userEvent.setup();
+  const asks = Promise.withResolvers<never[]>();
+  const view = drawRow("/issues/CORE-1/conversation", asks.promise);
+  try {
+    await user.keyboard("ts");
+    await waitFor(() =>
+      expect(screen.getByTestId("where").textContent).toBe("/issues/CORE-1/spec")
+    );
+    await drawFrames();
+    expect(specTree(view), "the Spec view drew its tree with a read out").toBeNull();
+    await act(async () => asks.resolve([]));
+    await waitFor(() =>
+      expect(
+        specTree(view)?.contains(document.activeElement),
+        "the chord left the focus off the Spec view's tree, drawn after the frames it could wait"
+      ).toBe(true)
+    );
+  } finally {
+    asks.resolve([]);
+    view.unmount();
+    restore();
+    restore = () => {};
+  }
+});
+
+// The chord's wait ends with the reader's next act: a turn of the wheel while the view is not
+// drawn is the later intent, and the focus stays where the reader left it.
+test("a turn of the wheel after t s, before the Spec view draws its tree, keeps the focus out of it", async () => {
+  const user = userEvent.setup();
+  const asks = Promise.withResolvers<never[]>();
+  const view = drawRow("/issues/CORE-1/conversation", asks.promise);
+  try {
+    await user.keyboard("ts");
+    await waitFor(() =>
+      expect(screen.getByTestId("where").textContent).toBe("/issues/CORE-1/spec")
+    );
+    await act(() => nextFrame());
+    await act(async () => window.dispatchEvent(new Event("wheel")));
+    await act(async () => asks.resolve([]));
+    await waitFor(() => expect(specTree(view), "the Spec view drew no tree").not.toBeNull());
+    await drawFrames();
+    expect(
+      specTree(view)?.contains(document.activeElement),
+      "the chord took the focus into the tree after the reader's wheel"
+    ).toBe(false);
   } finally {
     asks.resolve([]);
     view.unmount();

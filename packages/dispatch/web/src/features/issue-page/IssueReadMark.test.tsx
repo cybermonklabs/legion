@@ -16,6 +16,7 @@ import { answerIssueStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { CommentWithTrees, DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { IssueReadMark } from "./IssueReadMark";
+import { FirstFrameProvider } from "./slots/first-frame";
 
 afterEach(() => {
   cleanup();
@@ -43,11 +44,23 @@ function issueState(lastReadSeq: number): UserIssueState {
  *  (`useIssueTree.ts`), which the end waits on. */
 const OUTLINE_READS = ["asks", "comments", "issue-messages"] as const;
 
+/** The page the mark stands on, whose first frame (`slots/first-frame.ts`) has come where
+ *  `firstFrame` says. */
+function Page({ client, firstFrame }: { client: QueryClient; firstFrame: boolean }) {
+  return (
+    <QueryClientProvider client={client}>
+      <FirstFrameProvider value={firstFrame}>
+        <IssueReadMark issueKey="CORE-1" />
+      </FirstFrameProvider>
+    </QueryClientProvider>
+  );
+}
+
 /** Draws the mark for CORE-1 on a page of its own, signed in as alice, and hands back the mark's
  *  element; the reads it makes are the test's to answer. The outline's reads hold their answers
  *  before it mounts, as the outline drawn above it holds them, save those `unanswered` names:
- *  the test answers those. */
-function drawMark(unanswered: readonly (typeof OUTLINE_READS)[number][] = []) {
+ *  the test answers those. The page's first frame has come unless `firstFrame` says it has not. */
+function drawMark(unanswered: readonly (typeof OUTLINE_READS)[number][] = [], firstFrame = true) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -56,11 +69,7 @@ function drawMark(unanswered: readonly (typeof OUTLINE_READS)[number][] = []) {
   for (const read of OUTLINE_READS) {
     if (!unanswered.includes(read)) client.setQueryData([read, "CORE-1"], []);
   }
-  const view = render(
-    <QueryClientProvider client={client}>
-      <IssueReadMark issueKey="CORE-1" />
-    </QueryClientProvider>
-  );
+  const view = render(<Page client={client} firstFrame={firstFrame} />);
   const mark = view.container.querySelector("[data-outline-end]");
   if (mark === null) throw new Error("expected the end of the outline");
   return { client, mark, view };
@@ -173,6 +182,53 @@ test("the end on screen writes nothing until the outline holds its reads, and th
     getMyState.mockRestore();
     getIssueEvents.mockRestore();
     listComments.mockRestore();
+    putIssueState.mockRestore();
+    viewport.restore();
+  }
+});
+
+// The outline draws no row before the page's first frame, which waits for every read of the tree
+// and the page's typeface, so with the outline's three reads held the end can stand on screen
+// under no row at all. The reader has seen none of the conversation then: the end on screen
+// writes nothing until the frame in which the rows are drawn, and then once.
+test("the end on screen writes nothing before the page's first frame, and then once", async () => {
+  const viewport = installIntersectionObserver();
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState(1) });
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([headEvent(7)]);
+  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
+    issueState(input.last_read_seq ?? 0)
+  );
+  try {
+    const page = drawMark([], false);
+    await waitFor(() =>
+      expect(page.client.getQueryData<UserState>(["user-state"])?.["CORE-1"]?.last_read_seq).toBe(1)
+    );
+    await waitFor(() => expect(getIssueEvents).toHaveBeenCalledTimes(1));
+    jest.useFakeTimers();
+    try {
+      // The end on screen for two seconds while the page's first frame has not come.
+      await dwellOn(viewport, page.mark, { height: 1 });
+      await jump(1_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState).not.toHaveBeenCalled();
+
+    page.view.rerender(<Page client={page.client} firstFrame />);
+    await waitFor(() => expect(viewport.observed()).toContain(page.mark));
+    jest.useFakeTimers();
+    try {
+      await dwellOn(viewport, page.mark, { height: 1 });
+      expect(putIssueState.mock.calls).toEqual([["CORE-1", { last_read_seq: 7 }, keyedAttempt]]);
+      await dwellOn(viewport, page.mark, { height: 1 });
+      await jump(2_000);
+    } finally {
+      realClock();
+    }
+    expect(putIssueState).toHaveBeenCalledTimes(1);
+  } finally {
+    getMyState.mockRestore();
+    getIssueEvents.mockRestore();
     putIssueState.mockRestore();
     viewport.restore();
   }

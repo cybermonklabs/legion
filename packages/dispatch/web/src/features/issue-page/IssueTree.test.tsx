@@ -13253,6 +13253,9 @@ test("a failed read of an id written short, of an ask and of a message draws a R
 test("under a view whose slot is not filled, the view's own address and an address of it that opens a document draw the view, not the body", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The page's providers read the tree's documents themselves (`ProvidersSlot`), whatever the
+  // stand-in views draw.
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   const issue = issueDetails();
   const specSlug = primarySpec(issue)?.slug;
   // The addresses read here that open a document, across every view.
@@ -13287,6 +13290,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
     expect(opening, "no view's address read here opens a document").not.toEqual([]);
   } finally {
     names.mockRestore();
+    blocks.mockRestore();
   }
 });
 
@@ -13297,6 +13301,7 @@ test("under a view whose slot is not filled, the view's own address and an addre
 test("a block of the spec on the Spec view's address draws the Spec view and no body while its slot is not filled", async () => {
   setViewport(1440);
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
   try {
     const body = renderStage(`/issues/${KEY}/spec#b-r1`, "spec", false, issueDetails());
     await nextFrame();
@@ -13311,5 +13316,6 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
     body.view.unmount();
   } finally {
     names.mockRestore();
+    blocks.mockRestore();
   }
 });
