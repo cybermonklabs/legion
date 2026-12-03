@@ -21,7 +21,16 @@ package api
 //
 // This entry also records the completion changes of the same part: a completion's event key on
 // `POST /legion/v1/handoff/complete` names the completing task, and the wording of
-// `HANDOFF_ALREADY_RECORDED` now names that task.
+// `HANDOFF_ALREADY_RECORDED` now names that task. The route answers
+// `409 HANDOFF_NOT_CURRENT_PHASE`, before any fact and so recording nothing, to a completion of a
+// task of a plan of several tasks that is done, or that left the workflow, while its issue runs its
+// other tasks, in words that name the task and say it is done or left the workflow
+// (`finishedTaskCompletion`). It answers the same code, before any fact and so recording nothing,
+// to a completion of no task of the plan (its agent works no running step, and neither the latest
+// phases row that names its claim nor the task that merges gives a task of the plan), saying that
+// the role's agent runs no step of any task of the plan, so the completion completes no phase
+// (`intake.NoStepOfPlan`), and the workflow's handoff refuses such a completion the same way on
+// its own read of the record, moving no task.
 //
 // A request with no `task` is byte for byte the request of the release before (`omitempty`), so a
 // plugin built before this entry speaks to this daemon as it always has while at most one task
