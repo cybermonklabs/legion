@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/searchterms"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -36,13 +37,6 @@ const (
 	// small project, where a tenth of its items is a handful, still has terms.
 	relatedCommonFloor = 10
 )
-
-// SearchTermStatsInterval is how often RunSearchTermStatsRefresh brings every project's term
-// statistics up to date: it applies the items 20261101182522's triggers queued since the last
-// pass, and counts every item of a project again only where no pass of this build has counted
-// it. A lexeme written since the last pass is probed live (relatedProbeLimit), so a stale table
-// costs probes, not results.
-const SearchTermStatsInterval = 10 * time.Minute
 
 // searchTermStatsLease names the lease one refresh pass runs under, as the suggestion-outcome
 // sweep's does: two processes rebuilding the same rows would be the same work twice.
@@ -427,7 +421,7 @@ func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval t
 // the project anyway.
 func (s *server) ensureSearchTermStats(project string) <-chan singleflight.Result {
 	return s.termStats.DoChan(project, func() (any, error) {
-		ctx, cancel := context.WithTimeout(s.lifetime, SearchTermStatsInterval)
+		ctx, cancel := context.WithTimeout(s.lifetime, searchterms.StatsInterval)
 		defer cancel()
 		started := time.Now()
 		result, err := refreshSearchTermStats(ctx, s.deps.Store.Pool, project)

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/searchterms"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -33,7 +34,7 @@ import (
 //	which the 5% ceiling leaves out. The pairs the corpus names are always marked.
 //
 // The project's term statistics are refreshed on the corpus's own clock, every
-// SearchTermStatsInterval of replayed time, which is the cadence a live server keeps
+// searchterms.StatsInterval of replayed time, which is the cadence a live server keeps
 // (RunSearchTermStatsRefresh). Refreshing by a count of creates instead lets the statistics lag
 // a create meets in production: INFRA's window holds about one create every twenty minutes,
 // so a create there meets current statistics, and a replay that lags refuses a pair the
@@ -280,10 +281,10 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	var refreshedAt time.Time
 	refreshes := 0
 	for _, event := range nearCopyTimeline(corpus) {
-		// The statistics as a live server keeps them: rebuilt every SearchTermStatsInterval of
+		// The statistics as a live server keeps them: rebuilt every searchterms.StatsInterval of
 		// the corpus's own time, before the create that first passes the interval, so each
 		// replayed create meets statistics no older than production's.
-		if refreshedAt.IsZero() || event.at.Sub(refreshedAt) >= SearchTermStatsInterval {
+		if refreshedAt.IsZero() || event.at.Sub(refreshedAt) >= searchterms.StatsInterval {
 			refreshNearCopyStats(t, ctx, database, corpus.project)
 			refreshedAt = event.at
 			refreshes++
@@ -318,7 +319,7 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	}
 	refreshNearCopyStats(t, ctx, database, corpus.project)
 	t.Logf("replayed %d creates over %d issues in %v (term statistics refreshed %d times, every %v of replayed time)",
-		len(scores), len(corpus.issues), time.Since(started).Round(time.Second), refreshes, SearchTermStatsInterval)
+		len(scores), len(corpus.issues), time.Since(started).Round(time.Second), refreshes, searchterms.StatsInterval)
 
 	measureNearCopyGate(t, ctx, srv, database, corpus)
 	reportNearCopyReplay(t, corpus, scores, marked, refreshes)
@@ -665,7 +666,7 @@ func reportNearCopyReplay(
 			bar, duplicateRefuseScore, nudged, 100*float64(nudged)/float64(total), total)
 	}
 	t.Logf("corpus: %s; creates replayed: %d; marked duplicates: %d; term statistics refreshed %d times, every %v of replayed time",
-		os.Getenv("DISPATCH_NEARCOPY_CORPUS"), total, len(marked), refreshes, SearchTermStatsInterval)
+		os.Getenv("DISPATCH_NEARCOPY_CORPUS"), total, len(marked), refreshes, searchterms.StatsInterval)
 	t.Logf("distortions a later reader must know: in a project with no term statistics the gate prices every "+
 		"lexeme at document frequency 1, nothing being priced, and reads N as 0, since it prices rather than probes; "+
 		"document frequency is counted per project while the index scan is not; every lexeme an issue key "+
