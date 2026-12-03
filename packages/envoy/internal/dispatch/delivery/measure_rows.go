@@ -265,7 +265,7 @@ func ReadHistoryRows(ctx context.Context, pool *store.Pool, deployRepos []string
 
 // ReadPullRequestsMergedBefore reads HistoryRows' pull requests alone: every population pull
 // request merged before to, in ListPullRequestsInWindow's order, for a reader that attributes them
-// beside its read of the deploy runs (ReadDeployHistory).
+// beside its read of the deploy runs (ReadDeployHistoryForContainment).
 func ReadPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
 	return listPullRequestsMergedBefore(ctx, pool, to)
 }
@@ -284,6 +284,70 @@ func ReadPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time
 // answers too how long the lists of the runs took, the jobs of their last runs being read after
 // them.
 func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names []string, readers, runsPerRead int) (map[string]RunsWithJobs, time.Duration, error) {
+	return readDeployHistory(ctx, pool, deployRepos, names, readers, runsPerRead, RunColumns, func(string) func(pgx.Row) (DeliveryRun, error) {
+		return ScanRun
+	})
+}
+
+// ReadDeployHistoryForContainment is ReadDeployHistory with each run's fields the day-row
+// refresher's rewrite of a settings change (evals' rewriteSettings, its one reader) reads alone,
+// and every other field zero: at ten times INFRA's run rate, 40,000 deploy runs on main, the list's
+// statement took 69 to 73 ms of a 169 to 170 ms read on an AMD EPYC 7B13, and the rest was moving
+// every column of each run over the connection and scanning it. Its lists select
+// containmentRunColumns alone and fill in the fields the list's filter (deployRunsOnMain) fixes
+// (containmentRunScanner). Of a run, the
+// rewrite (containmentOf, historyOf, keepPushRuns, movedDeliveryDays, repoHistory.deliveryDay,
+// historyOwners, and the attribution and the day builders they call: delivery.ProductionApplies,
+// ShippingIndex, measures.DeployJobsDay, DeployFrequencyDay and DeployRunSuccessDay) reads:
+//
+//   - RunID: the key of its jobs, its apply (Apply.RunID) and its member (RunMember);
+//   - StartedAt: the day it counts on (historyOf), which is the day of the deploy of a pull
+//     request it ships (attribution.pullRequest), and the lists' order;
+//   - CreatedAt: when GitHub created it, StartedAt where it is nil (DeliveryRun.Created), which
+//     decides the pull requests its apply can ship (Apply.CreatedAt);
+//   - Conclusion: deploy-run-success's concluded and cancelled runs (attribution.deploy's
+//     measures.Run), and whether a run with no production job is unmatched (ProductionApplies);
+//   - Event: which runs are the push runs the deploy cards and the CI family count (historyOf,
+//     keepPushRuns);
+//   - Repo: its member and the repository its rows and members are cut by (attribution.deploy and
+//     pushRuns, DeliveryDay.Rows), the repository the list reads;
+//   - Kind and HeadBranch: deploy and main, which the filter fixes. Nothing the rewrite calls reads
+//     them, but they are set as ReadDeployHistory reads them, so no run reads as another kind or
+//     branch than it is.
+//
+// It reads none of the rest: CompletedAt (an apply completes when its production job does,
+// Apply.CompletedAt), HeadSHA, HeadCommitAt, URL, RunAttempt, and PRNumber, a PR-checks run's
+// (attribution.check), which the deploy runs on main are not.
+func ReadDeployHistoryForContainment(ctx context.Context, pool *store.Pool, deployRepos, names []string, readers, runsPerRead int) (map[string]RunsWithJobs, time.Duration, error) {
+	return readDeployHistory(ctx, pool, deployRepos, names, readers, runsPerRead, containmentRunColumns, containmentRunScanner)
+}
+
+// containmentRunColumns is the delivery_runs select list containmentRunScanner reads, in scan
+// order: the fields ReadDeployHistoryForContainment reads.
+const containmentRunColumns = `run_id, started_at, created_at, conclusion, event`
+
+// containmentRunScanner is the scan of one containmentRunColumns row of a deploy run on main of
+// repo into a DeliveryRun (ReadDeployHistoryForContainment): those columns' fields, and Repo, Kind
+// and HeadBranch as the filter fixes them, every run sharing one HeadBranch. Every row is scanned
+// into one run, and the scan answers a copy of it, so a row allocates neither its list of targets
+// nor a run of its own, only the value of each pointer field it holds (pgx's, a new one each row;
+// nil for NULL).
+func containmentRunScanner(repo string) func(pgx.Row) (DeliveryRun, error) {
+	branch := "main"
+	run := DeliveryRun{Repo: repo, Kind: DeliveryRunKindDeploy, HeadBranch: &branch}
+	dest := []any{&run.RunID, &run.StartedAt, &run.CreatedAt, &run.Conclusion, &run.Event}
+	return func(row pgx.Row) (DeliveryRun, error) {
+		if err := row.Scan(dest...); err != nil {
+			return DeliveryRun{}, err
+		}
+		return run, nil
+	}
+}
+
+// readDeployHistory is ReadDeployHistory with each repository's list selecting columns of
+// delivery_runs and scanning each row by the scan scanner makes for the repository, once a list.
+func readDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names []string, readers, runsPerRead int,
+	columns string, scanner func(repo string) func(pgx.Row) (DeliveryRun, error)) (map[string]RunsWithJobs, time.Duration, error) {
 	began := time.Now()
 	type read struct {
 		repo int
@@ -318,13 +382,14 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 				ready.Signal()
 				ids = nil
 			}
-			rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
+			scan := scanner(repo)
+			rows, err := pool.Query(ctx, `select `+columns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
 			if err != nil {
 				return err
 			}
 			defer rows.Close()
 			for rows.Next() {
-				run, err := ScanRun(rows)
+				run, err := scan(rows)
 				if err != nil {
 					return err
 				}

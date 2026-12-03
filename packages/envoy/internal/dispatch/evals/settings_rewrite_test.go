@@ -974,6 +974,122 @@ func TestAProductionRuleChangeSendsOnlyTheDayRowsItMoves(t *testing.T) {
 		len(moved), len(gone), standing, len(before))
 }
 
+// TestTheDeployHistoryReadForContainmentBuildsEveryDayTheFullReadBuilds: a settings rewrite reads
+// of each deploy run the fields it reads alone (delivery.ReadDeployHistoryForContainment), and
+// builds of them what it builds of the whole runs ReadHistoryRows reads of the same history. Over
+// a settled history whose deploy runs hold runs stored before created_at or event were, runs run
+// by hand, re-run after their creation and in progress, under the rule before the apply step is
+// named and the rule after: the same containment (historyOf: each run's apply, each pull request's
+// first shipping apply), the same owner keys (historyOwners), and each day's rows and members of
+// each project or owner key either day counts an item for (repoHistory.deliveryDay,
+// deliveryRead.Rows); and between the two rules, the same days moved (movedDeliveryDays) and the
+// same stored members kept as push runs (keepPushRuns).
+func TestTheDeployHistoryReadForContainmentBuildsEveryDayTheFullReadBuilds(t *testing.T) {
+	t.Parallel()
+	r, deliveries := newSettingsRig(t, walkBatch)
+	ctx, pool, repo := t.Context(), r.database.Pool, deliveries.DeployRepo
+	for _, edit := range []struct{ what, statement string }{
+		{"store some runs before created_at was", `update delivery_runs set created_at = null where repo = $1 and kind = 'deploy' and run_id % 7 = 1`},
+		{"run some by hand", `update delivery_runs set event = 'workflow_dispatch' where repo = $1 and kind = 'deploy' and run_id % 7 = 2`},
+		{"store some before event was", `update delivery_runs set event = null where repo = $1 and kind = 'deploy' and run_id % 7 = 3`},
+		{"re-run some after their creation", `update delivery_runs set started_at = started_at + interval '90 minutes' where repo = $1 and kind = 'deploy' and run_id % 7 = 4`},
+		{"leave some in progress", `update delivery_runs set completed_at = null, conclusion = null where repo = $1 and kind = 'deploy' and run_id % 7 = 5`},
+	} {
+		r.exec(t, edit.what, edit.statement, repo)
+	}
+	settings := deliveries.Settings
+	stepped := settings
+	stepped.ProductionApplyStepName = new(settingsApplyStep)
+	before, after := measures.DeployCards(settings), measures.DeployCards(stepped)
+	// The names rewriteSettings reads the jobs of for this change.
+	judged := slices.Compact(slices.Sorted(slices.Values(slices.Concat(settings.Production().JudgedJobNames(), stepped.Production().JudgedJobNames(),
+		measures.DeployCardJobNames(before), measures.DeployCardJobNames(after)))))
+	full, err := delivery.ReadHistoryRows(ctx, pool, []string{repo}, judged, refresherToday.AddDate(0, 0, 1))
+	if err != nil {
+		t.Fatalf("read the whole history: %v", err)
+	}
+	narrow, _, err := delivery.ReadDeployHistoryForContainment(ctx, pool, []string{repo}, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+	if err != nil {
+		t.Fatalf("read the history for containment: %v", err)
+	}
+	prs := full.PullRequests
+	attribute, err := readAttribution(ctx, r.registry, prs, nil)
+	if err != nil {
+		t.Fatalf("read the attribution of the history's pull requests: %v", err)
+	}
+	kept, err := readDeployRepos(ctx, pool)
+	if err != nil {
+		t.Fatalf("read the kept repositories: %v", err)
+	}
+	at := slices.IndexFunc(kept, func(one keptRepo) bool { return one.rule.DeployRepo == repo && one.deploys })
+	if at < 0 {
+		t.Fatalf("no kept repository is %s with its deploy runs: %+v", repo, kept)
+	}
+	since, byDay := kept[at].since, prsByMergeDay(prs)
+	var got, want [2]repoHistory
+	for i, rule := range []delivery.DeliverySettings{settings, stepped} {
+		one := keptRepo{deploys: true, since: since, rule: rule}
+		got[i], want[i] = historyOf(one, narrow[repo], prs), historyOf(one, full.Deploys[repo], prs)
+		if len(want[i].applied) == 0 || !slices.ContainsFunc(want[i].containing, func(apply *delivery.Apply) bool { return apply != nil }) || len(want[i].pushesByDay) == 0 {
+			t.Fatalf("under rule %d the whole history holds %d deploys, %d of them shipping pull requests, and %d days of push runs: want some of each",
+				i, len(want[i].applied), len(want[i].shipped), len(want[i].pushesByDay))
+		}
+		if !reflect.DeepEqual(got[i].containment, want[i].containment) {
+			t.Errorf("under rule %d the history for containment judges the deploys %v, the whole history %v", i, got[i].applied, want[i].applied)
+		}
+		if owners, wantOwners := historyOwners(&got[i], prs, attribute), historyOwners(&want[i], prs, attribute); !slices.Equal(owners, wantOwners) {
+			t.Errorf("under rule %d the history for containment counts the owner keys %v, the whole history %v", i, owners, wantOwners)
+		}
+		rows, members := 0, 0
+		for day := since; !day.After(refresherToday); day = day.AddDate(0, 0, 1) {
+			days := []DeliveryDay{got[i].deliveryDay(day, prs, byDay, attribute), want[i].deliveryDay(day, prs, byDay, attribute)}
+			for _, project := range dayProjects(deliveryRead{days: days}) {
+				built := deliveryRead{Day: day, rules: []delivery.DeliverySettings{rule}, days: days[:1]}.Rows(project)
+				wantBuilt := deliveryRead{Day: day, rules: []delivery.DeliverySettings{rule}, days: days[1:]}.Rows(project)
+				if !reflect.DeepEqual(built, wantBuilt) {
+					t.Errorf("under rule %d %s's day %s of the history for containment builds\n%+v\nof the whole history\n%+v",
+						i, project, day.Format(time.DateOnly), built, wantBuilt)
+				}
+				rows, members = rows+len(wantBuilt.Rows), members+len(wantBuilt.Members)
+			}
+		}
+		if rows == 0 || members == 0 {
+			t.Fatalf("under rule %d the whole history's days build %d rows and %d members: want some of each", i, rows, members)
+		}
+	}
+	slugs, _ := settingsMoves(settings, stepped)
+	movedOf := func(history repoHistory, deploys delivery.RunsWithJobs) []time.Time {
+		was := containmentOf(repo, deploys, prs, settings.Production())
+		return movedDeliveryDays(&history, was, prs, before, after, slugs, since, refresherToday)
+	}
+	moved, wantMoved := movedOf(got[1], narrow[repo]), movedOf(want[1], full.Deploys[repo])
+	if len(wantMoved) == 0 {
+		t.Fatal("naming the apply step moves no day of the whole history: want some moved")
+	}
+	if !slices.Equal(moved, wantMoved) {
+		t.Errorf("naming the apply step moves the days %v of the history for containment, %v of the whole history", moved, wantMoved)
+	}
+	// The CI family's stored members of every deploy run, and of a run no deploy run is (a PR-checks
+	// run's).
+	stored := map[memberKey]memberAt{}
+	member := func(runID int64, started time.Time) {
+		stored[memberKey{project: deliveries.Project, family: KindCI, deployRepo: repo, rowKey: RunMember(repo, runID)}] = memberAt{day: measures.Midnight(started), repo: repo}
+	}
+	for _, run := range full.Deploys[repo].Runs {
+		member(run.RunID, run.StartedAt)
+	}
+	member(1, refresherToday)
+	pushes, wantPushes := maps.Clone(stored), maps.Clone(stored)
+	keepPushRuns(pushes, narrow)
+	keepPushRuns(wantPushes, full.Deploys)
+	if len(wantPushes) == 0 || len(wantPushes) == len(stored) {
+		t.Fatalf("the whole history keeps %d of %d stored members as push runs: want some kept and some dropped", len(wantPushes), len(stored))
+	}
+	if !maps.Equal(pushes, wantPushes) {
+		t.Errorf("the history for containment keeps %d stored members as push runs, the whole history %d", len(pushes), len(wantPushes))
+	}
+}
+
 // TestOnlyTheSettingsRewritesEvalDaysChangesCarryItsMark: over a settled history, the eval_days
 // changes of the passes that walked it carry no cause in run_kind, but the changes of no eval
 // with which the first page publishes the projects' default repositories, which carry that
@@ -1047,9 +1163,9 @@ func TestOnlyTheSettingsRewritesEvalDaysChangesCarryItsMark(t *testing.T) {
 }
 
 // historyJobReads is a tracer (storetest.Traced) that records each read of the history's jobs on
-// the pool it traces: delivery.ReadDeployHistory's read of the jobs of a repository's deploy runs
-// by their ids (ListRunJobsForRuns), one statement for every rewriteRunsPerRead runs, with the job
-// names it asks for and the rows it answers.
+// the pool it traces: delivery.ReadDeployHistoryForContainment's read of the jobs of a
+// repository's deploy runs by their ids (ListRunJobsForRuns), one statement for every
+// rewriteRunsPerRead runs, with the job names it asks for and the rows it answers.
 type historyJobReads struct {
 	mu    sync.Mutex
 	reads []historyJobRead

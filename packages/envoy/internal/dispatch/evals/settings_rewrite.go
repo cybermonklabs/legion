@@ -618,7 +618,8 @@ const rewriteWorkers = 16
 const memberParts = 4
 
 // rewriteHistoryReaders is how many statements read the jobs of the history's deploy runs at once,
-// each of rewriteRunsPerRead runs, on a connection of its own (delivery.ReadDeployHistory).
+// each of rewriteRunsPerRead runs, on a connection of its own
+// (delivery.ReadDeployHistoryForContainment).
 const (
 	rewriteHistoryReaders = 4
 	rewriteRunsPerRead    = 500
@@ -747,9 +748,10 @@ func keepOtherPullRequests(stored map[memberKey]memberAt, repo string) {
 // with no field of its rule, and its rows and members are left as they are:
 //
 //   - the serving record (servingNext), which says whether the stored delivery rows are whole
-//     through today; then the reads, side by side: every deploy run on main of the repository with
-//     its jobs of the names either rule judges by and each card the change moves follows under
-//     either settings (delivery.ReadDeployHistory); the population pull requests, read apart, of
+//     through today; then the reads, side by side: every deploy run on main of the repository, of
+//     its fields those the parts below read alone, with its jobs of the names either rule judges
+//     by and each card the change moves follows under either settings
+//     (delivery.ReadDeployHistoryForContainment); the population pull requests, read apart, of
 //     the repository alone where the stored rows are whole through today (one of another
 //     repository adds nothing to the repository's rows there but its member, which stands as
 //     stored: keepOtherPullRequests), of every repository where they are not, and then their
@@ -913,21 +915,21 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	partTimes := make([]time.Duration, parts)
 	// The reads side by side, each on a connection of its own. The pull requests are read apart
 	// from the deploy runs, so their attribution, which reads them alone, is read beside the deploy
-	// runs and their jobs, the slowest read (delivery.ReadDeployHistory, which reads the jobs by
-	// the runs' ids and not by a subselect over every run of the repository): of the repository's
-	// own pull requests where the rows are whole, of every one where they are not. The stored rows
-	// of the moved evals are read of every day (readSettingsRows), which the days the rewrite writes
-	// are among, whichever it finds to build, and the stored members of every day they can stand
-	// on, in parts of the days (readMembers): a member stands on one day, so no two parts read it,
-	// and one stored on a day the rewrite does not build is read and left alone. Only the refresher
-	// writes the computation's rows and members, one pass at a time (RefresherLease), so what it
-	// reads here is what its transaction then writes over, as a span's write reads it
-	// (compareSpan), and what the publication's first paints fold of the rows it does not write
-	// (rewrittenRows).
+	// runs and their jobs, the slowest read (delivery.ReadDeployHistoryForContainment, which reads
+	// the jobs by the runs' ids and not by a subselect over every run of the repository, and of each
+	// run the columns the rewrite reads alone): of the repository's own pull requests where the rows
+	// are whole, of every one where they are not. The stored rows of the moved evals are read of
+	// every day (readSettingsRows), which the days the rewrite writes are among, whichever it finds
+	// to build, and the stored members of every day they can stand on, in parts of the days
+	// (readMembers): a member stands on one day, so no two parts read it, and one stored on a day
+	// the rewrite does not build is read and left alone. Only the refresher writes the
+	// computation's rows and members, one pass at a time (RefresherLease), so what it reads here is
+	// what its transaction then writes over, as a span's write reads it (compareSpan), and what the
+	// publication's first paints fold of the rows it does not write (rewrittenRows).
 	reads := []func(context.Context) error{
 		func(ctx context.Context) (err error) {
 			began := time.Now()
-			deploys, times.deployRunsRead, err = delivery.ReadDeployHistory(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
+			deploys, times.deployRunsRead, err = delivery.ReadDeployHistoryForContainment(ctx, pool, names, judged, rewriteHistoryReaders, rewriteRunsPerRead)
 			times.deploysRead = time.Since(began)
 			return err
 		},
