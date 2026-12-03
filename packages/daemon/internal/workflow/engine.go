@@ -3766,13 +3766,6 @@ func (w stepWorkers) of(role claim.Role) (claim.Token, error) {
 	return record.WorkerClaim(w.project, w.issue, role, w.rows)
 }
 
-// row is role's phases row as read, stamped as Engine.phaseRow stamps it.
-func (w stepWorkers) row(role claim.Role) record.PhaseRow {
-	row := record.PhaseRowOf(w.rows, role)
-	row.Issue, row.Role = w.issue, role
-	return row
-}
-
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
 // (claim.IssueBranch) and each task's branch (claim.TaskBranch) are the issue's, whether or not a
 // task of its plan holds that branch now, which pullRequestOpened judges. It answers the issue
