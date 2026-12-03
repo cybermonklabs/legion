@@ -244,10 +244,13 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		storedPayload = `jsonb_set(` + storedPayload + `, '{closed_at}', ` + ownerClosedAtJSON + `)`
 		storedClosedAt = `(payload->>'closed_at')::timestamptz`
 	}
+	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
+	// outbox lease holder during a roll, so settle it in the insert without a destination.
 	batch.Queue("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify)
-			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,

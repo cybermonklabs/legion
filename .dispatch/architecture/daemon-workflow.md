@@ -17,7 +17,8 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
-Durable intake acknowledges `message.withdrawn` on an issue topic without applying a workflow fact or recording an intake failure. It treats the withdrawal as an additive receipt. Catch-up through the event log also produces no fact. A stop does not change the daemon's policy for a stopped worker.
+`message.withdrawn` stays in Dispatch's event log and browser feed, not on an Envoy issue topic.
+The daemon's catch-up read of the log does not turn a withdrawal into a workflow fact.
 
 Intake and the workflow engine read the deployment's repository equivalence (`repository_renames`, `config.Config.RepositoryRenames`, a `ghrepo.Renames`) at the sites below, so a transfer that renames a repository leaves the trees already recorded under the old name running:
 in intake, `ConsumerSpec.Renames` carries the pair into the consumer's `recordedPullRequest` read;

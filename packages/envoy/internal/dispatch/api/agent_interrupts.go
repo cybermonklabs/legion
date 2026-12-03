@@ -49,11 +49,8 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var input agentInterruptInput
 	if requestAPIVersion(r) == apiV2 {
 		input = v2Body[agentInterruptInput](r)
-	} else if r.ContentLength != 0 {
-		if err := decodeJSON(r, &input); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	} else if !s.decodeOptionalJSON(w, r, &input) {
+		return
 	}
 	if !agentstream.ValidTurnID(input.TurnID) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
@@ -74,7 +71,10 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var counts withdrawalCounts
 	var recordError bool
 	defer func() {
-		s.logAgentStop(ctx, actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
+		logCtx := detachedFrom(ctx)
+		s.detached.goDetached(func() {
+			s.logAgentStop(logCtx, actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
+		})
 	}()
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
@@ -99,8 +99,15 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
+		// The session already stopped. Keep its receipt even if an unkeyed client left.
+		write := outlivingTheClient(r)
+		if write.Done() == nil {
+			var cancelWrite context.CancelFunc
+			write, cancelWrite = clock.WithTimeout(write, s.keyedRunLimit())
+			defer cancelWrite()
+		}
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(ctx, actor, sessionID, input.TurnID, answer.Withdrawn)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn)
 		if err != nil {
 			recordError = true
 			s.writeHandlerError(w, r, err)
@@ -119,7 +126,7 @@ func (s *server) logAgentStop(ctx context.Context, actor model.Actor, sessionID,
 		callerKind, actingSession = "agent", actor.Act.Session
 	}
 	plugin, version, pluginError := "", "", "listener not configured"
-	// This is telemetry only. Never hold a transaction for a listener call, or log its answer body.
+	// The listener client's call window bounds this lookup. Never log its response body.
 	if s.deps.Envoy != nil {
 		var err error
 		plugin, version, err = s.deps.Envoy.SessionPlugin(ctx, sessionID)
@@ -251,7 +258,6 @@ func (s *server) recordWithdrawals(ctx context.Context, actor model.Actor, sessi
 		update message_deliveries d set withdrawn_at = now()
 		from unnest($1::uuid[], $2::int[]) as wanted(id, attempt)
 		where d.message_id = wanted.id and d.attempt = wanted.attempt and d.withdrawn_at is null
-		returning d.message_id
 	`, changeIDs, attempts)
 	if err != nil {
 		return nil, withdrawalCounts{}, fmt.Errorf("record message withdrawals: %w", err)

@@ -9,6 +9,7 @@
 package agentstream
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,17 +99,26 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	withdrawn, hasWithdrawn := fields["withdrawn"]
 	switch answer.Outcome {
 	case Stopped:
-		var ids []*string
-		if hasReason || json.Unmarshal(withdrawn, &ids) != nil || ids == nil ||
-			len(ids) > contracts.AgentStreamWithdrawnMessages {
+		if hasReason {
 			return InterruptAnswer{}, false
 		}
-		answer.Withdrawn = make([]string, 0, len(ids))
-		for _, id := range ids {
-			if id == nil {
+		decoder := json.NewDecoder(bytes.NewReader(withdrawn))
+		if open, err := decoder.Token(); err != nil || open != json.Delim('[') {
+			return InterruptAnswer{}, false
+		}
+		// The shortest n-element array takes 3*n+1 bytes. Reserve at most the
+		// wire limit in one slice, preserving a non-nil [] for an empty array.
+		answer.Withdrawn = make([]string, 0, min(len(withdrawn)/3, contracts.AgentStreamWithdrawnMessages))
+		for decoder.More() {
+			if len(answer.Withdrawn) == contracts.AgentStreamWithdrawnMessages {
 				return InterruptAnswer{}, false
 			}
-			answer.Withdrawn = append(answer.Withdrawn, *id)
+			token, err := decoder.Token()
+			id, ok := token.(string)
+			if err != nil || !ok {
+				return InterruptAnswer{}, false
+			}
+			answer.Withdrawn = append(answer.Withdrawn, id)
 		}
 	case NothingToStop:
 		if hasReason || hasWithdrawn {
@@ -202,7 +212,16 @@ func (n *NATS) requestControl(ctx context.Context, sessionID string, body []byte
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = subscription.Unsubscribe() }()
+	replied := false
+	defer func() {
+		if replied {
+			_ = subscription.Unsubscribe()
+			return
+		}
+		// As in bus.endReplies, a failed or timed-out request must not wait on
+		// the connection lock, which nats.go can hold through a reconnect handshake.
+		go func() { _ = subscription.Unsubscribe() }()
+	}()
 	if err := n.conn.PublishRequest(contracts.AgentStreamControlSubject(sessionID), reply, body); err != nil {
 		return nil, err
 	}
@@ -211,6 +230,7 @@ func (n *NATS) requestControl(ctx context.Context, sessionID string, body []byte
 		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 			return nil, ErrNoResponder
 		}
+		replied = true
 		frame := make(Frame, len(answer.Data))
 		copy(frame, answer.Data)
 		return frame, nil

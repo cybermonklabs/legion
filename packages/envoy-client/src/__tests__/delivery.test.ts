@@ -2292,28 +2292,6 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({ skip: true, content: "" });
   });
 
-  test("a quiet message.withdrawn frame on an issue topic is skipped", () => {
-    const type = "message.withdrawn";
-    expect(
-      renderInbound(
-        dispatchEvent(
-          type,
-          {
-            message_id: "11111111-1111-4111-8111-111111111111",
-            attempt: 1,
-            session_id: "ses_target",
-            target: "session:ses_target",
-            turn_id: "turn-1",
-          },
-          { kind: "user", id: "alice" },
-          { notify: false, quiet: true }
-        ),
-        reader,
-        legacyDispatchIssueSubject("DSP-1", type)
-      )
-    ).toMatchObject({ skip: true, content: "" });
-  });
-
   // The stream holds 72 hours of frames published before Dispatch stated `quiet`, and a replay
   // of those must not start showing their receipts and autosaves.
   test("judges a frame published before `quiet` by its notify flag", () => {

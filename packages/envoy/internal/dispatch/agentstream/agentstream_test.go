@@ -208,8 +208,15 @@ func checkInterruptRoundTrip(t *testing.T, source *agentstream.NATS, sub *natsgo
 
 func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	const sessionID = "ses_silent"
-	uri, dispatch, seeds := agentstreamtest.Hub(t, sessionID)
+	uri, _, seeds := agentstreamtest.Hub(t, sessionID)
 	silent := interruptSubscription(t, uri, seeds[sessionID], sessionID)
+	hold := testnats.StartHandshakeHold(t, uri)
+	dispatch, err := natsgo.Connect(hold.URL(), natsgo.UserInfo("dispatch", "dispatch"))
+	if err != nil {
+		t.Fatalf("connect Dispatch through the handshake hold: %v", err)
+	}
+	t.Cleanup(dispatch.Close)
+	t.Cleanup(hold.Release)
 	source := agentstream.NewNATS(dispatch)
 	ctx := testwait.Context(t)
 	if reply, err := source.Interrupt(ctx, "ses_nobody", "turn-1"); reply != nil || !errors.Is(err, agentstream.ErrNoResponder) {
@@ -226,10 +233,13 @@ func TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	if _, err := silent.NextMsgWithContext(ctx); err != nil {
 		t.Fatalf("the silent session never received the request: %v", err)
 	}
+	// The request is waiting for a reply. Hold the connection lock before ending its wait.
+	hold.HoldReconnectUntilEnded(t, dispatch)
 	fake.Set(fake.Now().Add(time.Second))
 	if err := testwait.Receive(t, "the stop deadline", result); !errors.Is(err, agentstream.ErrNoAnswer) {
 		t.Fatalf("Interrupt with a silent subscriber = %v, want no answer", err)
 	}
+	testnats.RequireLockHeld(t, dispatch)
 }
 
 func TestTheStopShapesAreTheContractsFixtures(t *testing.T) {

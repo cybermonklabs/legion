@@ -22,7 +22,7 @@ An experiment's `roles` (`readExperimentRoles`, onto `config.Experiment.Roles`) 
 The daemon's Dispatch client (`internal/dispatch`, `dispatch.New`) calls `/api/v1` for every read and write but the read of one issue, which it makes on `/api/v2` (`IssueRow`, below in `daemon-workflow.md`); `/api/v1` is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`. The client names itself in a `User-Agent` as `legion-daemon/<release>`: `cmd/legion`'s release, else its revision, else `(devel)`.
 
 Stopping a turn from the live view does not change an issue's phase or retire a worker's claim.
-The daemon's intake acknowledges the `message.withdrawn` receipt without applying a workflow fact (`daemon-workflow.md`).
+Dispatch does not send withdrawal receipts to the daemon's intake.
 
 When `dispatch_token_broker` is on, a controller registration, replacement capability mint, or daemon boot queues a project controller publication.
 The board lane reads the current controller record and sends the session or `null` to `PUT /api/v1/projects/{key}/controller`.

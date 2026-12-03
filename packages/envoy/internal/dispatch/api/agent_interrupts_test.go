@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -378,16 +379,22 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 }
 
 type withdrawalEventRow struct {
-	Payload model.MessageWithdrawnEventPayload
-	Actor   model.Actor
-	Issue   *string
-	Seq     int
-	Notify  bool
+	ID           int64
+	Payload      model.MessageWithdrawnEventPayload
+	Actor        model.Actor
+	Issue        *string
+	Seq          int
+	Notify       bool
+	PublishedAt  *time.Time
+	Destinations []string
 }
 
 func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select payload, actor, issue_key, seq, notify from events where type = 'message.withdrawn' order by id`)
+	rows, err := database.Pool.Query(t.Context(), `
+		select id, payload, actor, issue_key, seq, notify, published_at, published_destinations
+		from events where type = 'message.withdrawn' order by id
+	`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +402,7 @@ func withdrawalEvents(t *testing.T, database *store.Store) []withdrawalEventRow 
 	var recorded []withdrawalEventRow
 	for rows.Next() {
 		var event withdrawalEventRow
-		if err := rows.Scan(&event.Payload, &event.Actor, &event.Issue, &event.Seq, &event.Notify); err != nil {
+		if err := rows.Scan(&event.ID, &event.Payload, &event.Actor, &event.Issue, &event.Seq, &event.Notify, &event.PublishedAt, &event.Destinations); err != nil {
 			t.Fatal(err)
 		}
 		recorded = append(recorded, event)
@@ -454,7 +461,7 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
 	// This row captures the process's default logger.
 	stream := agentstream.NewMemory()
-	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	other := sendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
 	setStopped(t, stream, interruptTestSession, other.ID, uuid.NewString(), "not-a-uuid")
 	logs := captureLog(t)
@@ -465,6 +472,7 @@ func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T)
 	if got := readWithdrawnMessage(t, handler, other.ID).Deliveries[0].WithdrawnAt; got != nil {
 		t.Fatalf("attempt to another session was withdrawn at %v", got)
 	}
+	served.detached.wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 1 || !strings.Contains(lines[0], "withdrawn_recorded=0 withdrawn_skipped=3") {
 		t.Fatalf("stop logs = %v, want zero recorded and three skipped", lines)
@@ -510,7 +518,7 @@ func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.
 		for _, statement := range transaction.Statements {
 			sql := strings.ToLower(statement.SQL)
 			if strings.Contains(sql, "insert into events") {
-				// Exclude the append batch's own locks: both must already be held.
+				// Both locks must be held before the first event insert.
 				beforeAppend = statements.String()
 				break
 			}
@@ -518,14 +526,20 @@ func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.
 			statements.WriteByte('\n')
 		}
 	}
-	if !strings.Contains(beforeAppend, "public.owner_lock('exclusive'") ||
-		!strings.Contains(beforeAppend, "order by id for no key update") {
-		t.Fatalf("statements before first append = %s, want owner and ordered message locks", beforeAppend)
+	ownerLock := strings.Index(beforeAppend, "public.owner_lock('exclusive'")
+	messageLock := strings.Index(beforeAppend, "order by id for no key update")
+	if ownerLock < 0 || messageLock <= ownerLock {
+		t.Fatalf("statements before first append = %s, want owner lock before ordered message lock", beforeAppend)
 	}
 	got := withdrawalEvents(t, database)
 	if len(got) != 2 || got[0].Issue != nil || got[0].Seq != 0 || got[0].Notify ||
 		got[1].Issue == nil || *got[1].Issue != issue.Key || got[1].Seq == 0 || got[1].Notify {
 		t.Fatalf("withdrawal event ownership = %+v; want a quiet direct event and a quiet issue event", got)
+	}
+	for _, event := range got {
+		if event.PublishedAt == nil || len(event.Destinations) != 0 {
+			t.Errorf("withdrawal event %d: published_at=%v destinations=%v, want settled without any Envoy destination", event.ID, event.PublishedAt, event.Destinations)
+		}
 	}
 }
 
@@ -563,12 +577,19 @@ func (w interruptCommitObserver) WriteHeader(status int) {
 
 func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	t.Parallel()
+	client, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
 	stream := agentstream.NewMemory()
-	handler, database, deps := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
+	source := interruptSource{Memory: stream, answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
+		frame, err := stream.Interrupt(ctx, session, turn)
+		// The session has answered. Cut the unkeyed request before the handler can write.
+		disconnect()
+		return frame, err
+	}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, envoyURL: withdrawalListenerURL(t)})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	setStopped(t, stream, interruptTestSession, message.ID)
-	feed, closeFeed := deps.Events.Subscribe()
-	defer closeFeed()
+	feed, _, _ := subscribeRelay(t, served.eventRelay)
 	response := httptest.NewRecorder()
 	writer := interruptCommitObserver{ResponseWriter: response, beforeOK: func() {
 		// A pool read from another connection must see the mark as soon as the
@@ -580,13 +601,15 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 			t.Errorf("withdrawal at WriteHeader(200) = %v (%v), want a committed timestamp", withdrawnAt, err)
 		}
 	}}
-	handler.ServeHTTP(writer, newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice"))
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "turn"}, "alice")
+	handler.ServeHTTP(writer, request.WithContext(client))
 	expectInterrupt(t, response, "turn", agentstream.Stopped, []string{message.ID}, "")
-	if broadcast := testwait.Receive(t, "the committed withdrawal on the event feed", feed); broadcast.Type != "message.withdrawn" {
-		t.Fatalf("published event = %+v, want message.withdrawn", broadcast)
-	}
-	if got := withdrawalEvents(t, database); len(got) != 1 {
+	got := withdrawalEvents(t, database)
+	if len(got) != 1 {
 		t.Fatalf("committed events = %+v, want one", got)
+	}
+	if broadcast := testwait.Receive(t, "the committed withdrawal on the live event feed", feed).Event; broadcast.Type != "message.withdrawn" || broadcast.ID != got[0].ID {
+		t.Fatalf("live event = %+v, want message.withdrawn event %d", broadcast, got[0].ID)
 	}
 }
 
@@ -597,13 +620,23 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
 		return stream.Interrupt(ctx, session, turn)
 	}}
-	var registryDown atomic.Bool
+	var holdRegistry, registryDown atomic.Bool
+	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseRegistry) })
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/registry/"+interruptTestSession {
 			http.NotFound(w, r)
 			return
 		}
 		fake.Set(fake.Now().Add(time.Second))
+		if holdRegistry.Swap(false) {
+			close(registryStarted)
+			select {
+			case <-releaseRegistry:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		if registryDown.Load() {
 			http.Error(w, "private registry diagnostic", http.StatusServiceUnavailable)
 			return
@@ -611,21 +644,36 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		_, _ = io.WriteString(w, `{"plugin":"@legion/stand-in","plugin_version":"123.4.5"}`)
 	}))
 	defer listener.Close()
-	handler, database, _ := newTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
+	defer release()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	rejected := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	setStopped(t, stream, interruptTestSession, message.ID, "bad-message-id")
 	token := personalTokenHolding(t, database, model.ScopePerson)
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
-	expectInterrupt(t, postInterrupt(t, handler, "person-turn"), "person-turn", agentstream.Stopped, []string{message.ID}, "")
+	holdRegistry.Store(true)
+	personRequest := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "person-turn"}, "alice")
+	personResponse := httptest.NewRecorder()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		handler.ServeHTTP(personResponse, personRequest)
+	}()
+	testwait.Receive(t, "the registry lookup to enter the held GET", registryStarted)
+	testwait.Receive(t, "the Stop handler to return while the registry GET is held", returned)
+	expectInterrupt(t, personResponse, "person-turn", agentstream.Stopped, []string{message.ID}, "")
+	release()
+	served.detached.wait()
 	request := brokerRequest(t, http.MethodPost, "/api/v2"+interruptTestPath+"?session=acting-session", agentInterruptInput{TurnID: "agent-turn"}, "Bearer "+token, "")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	expectInterrupt(t, response, "agent-turn", agentstream.Stopped, []string{message.ID}, "")
+	served.detached.wait()
 	registryDown.Store(true)
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":2,"outcome":"stopped"}`))
 	expectStopRefusal(t, postInterrupt(t, handler, "bad-answer"), apicode.AgentNoAnswer, "invalid stop answer")
+	served.detached.wait()
 	registryDown.Store(false)
 	seedExec(t, database, "an attempt that refuses its withdrawal update", `
 		alter table message_deliveries add constraint test_withdrawal_refused
@@ -638,6 +686,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: "refused-turn"}, ""); response.Code < 400 {
 		t.Fatalf("unauthenticated stop reached the relay: %d %s", response.Code, response.Body)
 	}
+	served.detached.wait()
 	lines := slices.Collect(strings.Lines(logs.Lines("dispatch: agent stop")))
 	if len(lines) != 4 || strings.Contains(logs.String(), message.Body) || strings.Contains(logs.String(), "private registry diagnostic") {
 		t.Fatalf("expected four stop lines without message or registry bodies: %v", lines)
