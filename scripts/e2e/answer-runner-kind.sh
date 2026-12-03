@@ -21,6 +21,7 @@
 # ANSWER_RUNNER_KIND_EXPECT_IMAGE so the controls check that digest. Do not set it yourself.
 # The script keeps ANSWER_RUNNER_EVIDENCE_DIR, or a fresh directory under TMPDIR. No external
 # credentials or model endpoint are needed.
+# The evidence includes timestamped EndpointSlice watch events and sampled Service GET statuses.
 #
 # The hosted timeout is 170 minutes: 40 for isolation, 5 for its watch leg, 33 for the no-sidecar
 # arm, 33 for the watch-off arm, 34 for the unready-runner arm (same setup, OOM and Service only),
@@ -40,6 +41,8 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/answer-runner-kind-reads.sh
+. "$root/scripts/e2e/lib/answer-runner-kind-reads.sh"
 
 started=$SECONDS
 check=setup
@@ -62,6 +65,9 @@ socket=/run/legion-answers/runner.sock
 answer_volume=${socket%/*}
 runner_limit=$((4 * 1024 * 1024 * 1024))
 hog_pid=
+endpoint_watch_pid=
+endpoint_events="$evidence/endpoint-watch.jsonl"
+service_samples="$evidence/service-readiness.log"
 disk_pid=
 disk_samples="$evidence/disk-samples.tsv"
 pod_ready_previous=
@@ -109,8 +115,19 @@ release_resources() (
   docker rm -fv "$rig" "$pg" >/dev/null 2>&1
   rm -rf -- "$work"
 )
+stop_endpoint_watch() {
+  [ -n "$endpoint_watch_pid" ] || return 0
+  local watch_status=0 read_status=0
+  kill "$endpoint_watch_pid" 2>/dev/null || :
+  wait "$endpoint_watch_pid" 2>/dev/null || watch_status=$?
+  # Drain events already sent by kubectl before judging the watch log.
+  wait "$endpoint_reader_pid" || read_status=$?
+  endpoint_watch_pid=
+  [[ $watch_status == 143 && $read_status == 0 ]]
+}
 cleanup() {
   local rc=$?
+  stop_endpoint_watch || :
   stop_disk_sampling || :
   report_pod_ready
   report_service_ready
@@ -687,15 +704,22 @@ sample_daemon() {
   [ "$restarts" = "$daemon_before" ] || fail "$restart_failure $daemon_before to $restarts"
   [ "$ready" = true ] || fail "$readiness_failure"
 }
+start_endpoint_watch() {
+  local fd
+  exec {fd}< <(watch_service_endpoints "$kind_kubeconfig" "$kind_context" "$daemon_service" \
+    2>"$evidence/endpoint-watch-errors.log")
+  endpoint_watch_pid=$!
+  record_service_endpoint_events "$pod_uid" <&"$fd" >"$endpoint_events" \
+    2>>"$evidence/endpoint-watch-errors.log" &
+  endpoint_reader_pid=$!
+  exec {fd}<&-
+}
 health_status() {
   local code
   code=$(timeout 2s kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" -n legion exec "$service_client" -c client -- \
     curl -q --noproxy '*' -sS --max-time 0.6 -o /dev/null -w '%{http_code}' "http://$1:$daemon_port/healthz" \
     2>>"$evidence/service-probe-errors.log") || :
-  # curl prints 000 if it got no HTTP response. No code at all is a failed probe, not evidence
-  # that the Service is down (for example, kubectl could not exec into the client).
-  [[ $code =~ ^[0-9]{3}$ ]] || return 1
-  printf '%s\n' "$code"
+  service_http_status "$code"
 }
 sample_service() {
   local current=$1 uid slices runner_status now
@@ -722,7 +746,7 @@ sample_service() {
   service_sample_at=$now
   printf '%s runner.ready=%s runner.started=%s runner.restartCount=%s endpoint.ready=%s GET /healthz HTTP %s\n' \
     "$(date -u +%FT%T.%3NZ)" "$runner_ready" "$runner_started" "$runner_restarts" "$endpoint_ready" "$service_http" |
-    tee -a "$evidence/service-readiness.log"
+    tee -a "$service_samples"
   if [[ $control == 3 && ( $runner_ready != false || $endpoint_ready != false || $service_http == 200 ) ]]; then
     fail 'expected the runner and endpoint to stay unready and the Service GET /healthz not to answer 200'
   fi
@@ -889,6 +913,7 @@ if [ "$control" = 3 ]; then
   note 'client got HTTP 200 directly from the daemon pod'
 fi
 read_restart_baselines
+if [[ $control == [03] ]]; then : >"$service_samples"; fi
 sample_oom "$snapshot"
 if [[ $control == 0 && $service_available != true ]]; then
   fail "Service was not routing before the overrun: endpoint.ready=$endpoint_ready, GET /healthz HTTP $service_http"
@@ -896,8 +921,16 @@ fi
 pass
 
 begin "$oom_check"
+if [ "$control" = 0 ]; then
+  # The native sidecar can restart between polls. Start the watch before the kill and
+  # require its initial ready endpoint so that it cannot miss the removal.
+  start_endpoint_watch
+  await 15 'a ready endpoint in the Service watch (see endpoint-watch-errors.log)' \
+    jq -ne 'any(inputs; .endpoint_ready == true)' "$endpoint_events" >/dev/null
+fi
 note "triggering cgroup OOM in $target: Python touches each page of anonymous mappings up to 5Gi"
 # Keep the pressure bounded. Use the same command with and without the sidecar.
+oom_started_at=${EPOCHREALTIME/./}
 exec_in "$target" python3 -u -c '
 import mmap
 import os
@@ -932,12 +965,14 @@ note "$target restartCount $(restart_count "$target" <<<"$snapshot") (was $targe
 pass
 
 begin "$service_check"
-# In the normal arm the loop ended at the first pod status sample where the replacement was
-# ready. In control 3 readiness never turns true: observe a separate 30s window after it starts.
-recovery_from=$pod_sample_at
+service_recovered=false
 if [ "$control" = 0 ]; then
-  note "runner first read ready after its restart; waiting up to ${service_wait}s from that sample for the Service"
+  recovery_from=$(runner_ready_at_us "$snapshot" "$target_before") ||
+    fail 'could not read the replacement runner ready transition from pod status'
+  note "waiting up to ${service_wait}s from the replacement runner ready transition in pod status"
 else
+  # Control 3 has no ready transition. Observe the replacement from the first running sample.
+  recovery_from=$pod_sample_at
   note "replacement runner started but is unready; observing the Service for ${service_wait}s"
   replacement_restarts=$runner_restarts
 fi
@@ -946,7 +981,8 @@ while :; do
   if [[ $control == 3 && ( $runner_started != true || $runner_restarts != "$replacement_restarts" ) ]]; then
     fail 'replacement runner stopped while the Service was under observation'
   fi
-  if [[ $runner_ready == true && $service_available == true ]] && (( elapsed <= service_wait * 1000000 )); then
+  if [[ $runner_ready == true && $service_available == true ]] && service_recovered_on_time "$elapsed" "$service_wait"; then
+    service_recovered=true
     break
   fi
   if (( elapsed >= service_wait * 1000000 )); then
@@ -954,11 +990,15 @@ while :; do
     if [ "$control" = 3 ]; then
       fail "$unready_failure after ${service_wait}s with the replacement running: $observed"
     fi
-    fail "Service did not have a ready endpoint and GET /healthz HTTP 200 within ${service_wait}s of runner readiness (waited $((elapsed / 1000000))s; last sample: $observed)"
+    break
   fi
   sample_next_oom
 done
-(( service_unavailable_us > 0 )) || fail 'no sample showed the Service leaving the daemon out during the overrun'
+stop_endpoint_watch || fail 'EndpointSlice watch ended early or could not be read; see endpoint-watch-errors.log'
+endpoint_failure=$(require_endpoint_slice_drop "$endpoint_events" "$oom_started_at") || fail "$endpoint_failure"
+get_failure=$(require_service_get_drop "$service_samples") || fail "$get_failure"
+[ "$service_recovered" = true ] ||
+  fail "Service did not have a ready endpoint and GET /healthz HTTP 200 within ${service_wait}s of runner readiness (elapsed $((elapsed / 1000000))s; last sample: $observed)"
 note "Service endpoint ready and GET /healthz HTTP 200 after $((elapsed / 1000000))s from runner readiness"
 report_pod_ready
 report_service_ready
