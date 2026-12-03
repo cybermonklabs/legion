@@ -655,6 +655,14 @@ case $verb in
           done
         fi
         ;;
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream info ENVOY_NOTIFICATIONS --json")
+        if [ -f "$FAKE_DIR/stream-not-ready" ]; then
+          rm -- "$FAKE_DIR/stream-not-ready"
+          echo "nats: stream not found" >&2
+          exit 1
+        fi
+        echo '{"config":{"num_replicas":3}}'
+        ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names") echo ENVOY_NOTIFICATIONS ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
@@ -1916,9 +1924,23 @@ guarded_by_lock_read() {
     END { exit (index(before, "get configmap dispatch-loadtest-lock") ? 0 : 1) }' "$fake/kubectl-calls.log"
 }
 
+# Check the most recent startup: one failed stream read and one successful read after scaling
+# the listener, and both before Dispatch scales up.
+stream_wait_before_dispatch() {
+  awk '
+    / scale deployment listener --replicas 1$/ { probes = 0; starting = 1 }
+    starting && / stream info ENVOY_NOTIFICATIONS --json$/ { probes++ }
+    starting && / scale deployment dispatch --replicas 1$/ { starting = 0; waited = probes }
+    END { exit !(waited == 2) }
+  ' "$fake/kubectl.log"
+}
+
 reset_fake
+: >"$fake/stream-not-ready"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC"
+stream_wait_before_dispatch || fail "up did not retry stream info before scaling Dispatch"
+pass "up waits for ENVOY_NOTIFICATIONS before scaling Dispatch, even when the first stream read fails"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 [ "$(jq -r '.data."holder-pod"' "$fake/lock.json")" = test-worker-0 ] || fail "the lock does not name this pod"
@@ -2187,8 +2209,11 @@ grep -qx -- "-n $ns exec runner -c runner -- rm -rf /work/steps/smoke /work/meta
   fail "step smoke's directory and copy-meta file were not removed from the runner once copied back"
 pass "a step's reset looks up the nats-box pod once, seed.json goes into the runner only when it lacks it, and a step's directory leaves the runner once copied back"
 
+: >"$fake/stream-not-ready"
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare exited $RC"
+stream_wait_before_dispatch || fail "replay-prepare did not retry stream info before scaling Dispatch"
+pass "replay-prepare waits for ENVOY_NOTIFICATIONS before scaling Dispatch on the restored seed"
 for slug in fake-replay-tar-zst-part00 fake-replay-tar-zst-part01 fake-seed-dump-part00; do
   grep -q "/api/v1/issues/INFRA-639/artifacts/$slug/versions/1\$" "$fake/curl.log" || fail "replay-prepare did not download $slug"
 done

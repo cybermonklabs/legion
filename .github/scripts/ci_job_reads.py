@@ -2662,7 +2662,9 @@ DISPATCH_SERVER_BUILD = "flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e .
 # them in a container and so run no go command of their own (that file says why).
 BROKER_PKGS = ["./cmd/cipherd", "./cmd/dev-oidc-issuer", "./internal/cipher/ciphertest/requestseed"]
 # The bus the alone job's chromium-bus leg starts for its stack (packages/dispatch/e2e/harness-bus.ts),
-# built in the same job for the same reason.
+# built in the same job for the same reason. natsd provisions the notification stream itself
+# (-envoy-stream), so its closure, which the run's go list -deps reads, holds internal/bus and
+# testnatsstream.
 BUS_PKGS = ["./internal/testnats/cmd/natsd"]
 # The steps of .github/workflows/dispatch-browser.yaml this table cites by name.
 BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"

@@ -104,6 +104,7 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -780,9 +781,9 @@ adds role-less sessions, one of them stopped, and a role's holder to and puts ba
 optional. Its delivery checks need the server to have a bus: `bun run dispatch:local` leaves NATS
 off, and without `DISPATCH_E2E_NATS_URLS` (which `e2e/run-server.sh` hands the server as its
 `NATS_URLS`) the publisher writes no `delivered_to` tuple and those checks wait out their 30 s
-poll. Start a JetStream NATS of your own (`nats-server -js`) and name it when you start the
-instance, `DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local`; then, against
-it:
+poll. Start a JetStream NATS of your own and provision `ENVOY_NOTIFICATIONS` with the listener or
+`natsd -envoy-stream`, as above. Name that bus when you start the instance:
+`DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local`. Then, against it:
 
 ```bash
 DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e FAKE_ENVOY_PORT=9023 \

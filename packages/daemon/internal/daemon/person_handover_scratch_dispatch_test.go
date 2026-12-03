@@ -452,9 +452,8 @@ const personHandoverSpec = "# Plan\n\nThe service ships behind a flag.\n"
 // boot proof writes to Dispatch before the first boot. admissionCap is the daemon's cap.
 func newPersonHandoverRig(t *testing.T, admissionCap int) *personHandoverRig {
 	t.Helper()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts, and the daemon consumes from it.
 	return newPersonHandoverRigOn(t, scratchDispatchOptions{natsURL: testnats.URL(t)}, admissionCap)
 }
 

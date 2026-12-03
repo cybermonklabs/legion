@@ -1722,6 +1722,17 @@ wait_dispatch_healthy() {
   done
 }
 
+# wait_notification_stream: a listener's rollout can complete while it is still starting.
+# Dispatch needs the stream itself, so wait for JetStream to answer before scaling Dispatch up.
+wait_notification_stream() {
+  local deadline=$((EPOCHSECONDS + 180))
+  until nats_box stream info ENVOY_NOTIFICATIONS --json >/dev/null 2>&1; do
+    ((EPOCHSECONDS < deadline)) ||
+      die "JetStream did not report ENVOY_NOTIFICATIONS within 180 s; kubectl -n $NS logs deployment/listener says why"
+    sleep 3
+  done
+}
+
 # check_stream_replicas: ENVOY_NOTIFICATIONS must run on 3 replicas, else no step starts.
 check_stream_replicas() {
   local info n
@@ -1771,6 +1782,7 @@ kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed";
 # Dispatch, until /healthz reports ok and nats; then the replica check.
 start_copy() {
   scale_to listener 1
+  wait_notification_stream
   scale_to dispatch 1
   wait_dispatch_healthy
   check_stream_replicas
@@ -3411,6 +3423,7 @@ replay_prepare_run() {
   t0=$EPOCHREALTIME
   nats_purge
   scale_to listener 1
+  wait_notification_stream
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   scale_to dispatch 1 1800
   wait_dispatch_healthy 1800

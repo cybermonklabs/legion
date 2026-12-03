@@ -166,6 +166,8 @@ shared_listener_token="listener-shared-$RANDOM$RANDOM"
 # credentials land there and never in the box's ~/.local/share/dispatch, and the working
 # directory is the scratch dir so no repo .envoy/envoy.json is picked up. Neither names a port:
 # the half-pair refusals below exit before any bind, and the boots serve on held sockets.
+# Dispatch's refusal, absent-issuer and live-issuer rows use only HTTP authentication and never
+# publish or read notifications. The listener still uses NATS for its session routes.
 dispatch_env=(
   env -i PATH="$PATH" HOME="$work/home"
   DATABASE_URL="$database_url"
@@ -173,7 +175,7 @@ dispatch_env=(
   DISPATCH_IDENTITY=header:X-Dispatch-User
   DISPATCH_IDENTITY_HEADER_TRUSTED=1
   DISPATCH_LISTEN_HOST=127.0.0.1
-  NATS_URLS="nats://127.0.0.1:$nats_port"
+  DISPATCH_NATS_DISABLED=1
 )
 listener_env=(
   env -i PATH="$PATH" HOME="$work/home"
