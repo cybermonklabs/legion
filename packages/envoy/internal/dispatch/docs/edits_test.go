@@ -1302,6 +1302,196 @@ func TestApplyOperationReplaceOfOneParagraphStaysInline(t *testing.T) {
 	}
 }
 
+// A `with` that holds a link reference definition is written as every write of a document's
+// markdown reads it: each link and image that names the definition is spelled inline, and the
+// definition is not stored. One paragraph and its definitions continue the text around the match
+// wherever the definitions stand - after the paragraph, ahead of it, or on its first lines - and
+// two paragraphs are written as blocks. A `with` of definitions alone renders to no text, and is
+// refused as whitespace alone is. Each spelling is charged to the batch, so a batch spells no
+// more than one write may hold. A `with` that holds no definition is written as it was: a use
+// that names no definition, and a label and a colon that define nothing, stay text. This is
+// INFRA-7437.
+func TestAReplaceWithAReferenceLinkIsSpelledInline(t *testing.T) {
+	t.Parallel()
+	const document = "Hello world.\n"
+	for _, test := range []struct{ name, markdown, find, with, want string }{
+		{
+			name:     "a use, and its definition after it",
+			markdown: document,
+			find:     "world",
+			with:     "[text][ref]\n\n[ref]: https://example.com/a\n",
+			want:     "Hello [text](https://example.com/a).\n",
+		},
+		{
+			name:     "a sentence over a whole paragraph",
+			markdown: "Body.\n",
+			find:     "Body.",
+			with:     "See [text][ref].\n\n[ref]: https://example.com/a\n",
+			want:     "See [text](https://example.com/a).\n",
+		},
+		{
+			name:     "a definition ahead of its use",
+			markdown: document,
+			find:     "world",
+			with:     "[ref]: https://example.com/a\n\n[text][ref]",
+			want:     "Hello [text](https://example.com/a).\n",
+		},
+		{
+			name:     "a definition on the first line of the paragraph that uses it",
+			markdown: document,
+			find:     "world",
+			with:     "[r]: /u\n[a][r]",
+			want:     "Hello [a](/u).\n",
+		},
+		{
+			name:     "a collapsed use, a shortcut use and a title",
+			markdown: document,
+			find:     "world",
+			with:     "[a][] and [a]\n\n[a]: /u 'the title'\n",
+			want:     "Hello [a](/u \"the title\") and [a](/u \"the title\").\n",
+		},
+		{
+			name:     "a reference image",
+			markdown: document,
+			find:     "world",
+			with:     "![alt][r]\n\n[r]: /i.png \"t\"\n",
+			want:     "Hello ![alt](/i.png \"t\").\n",
+		},
+		{
+			name:     "a definition no use names",
+			markdown: document,
+			find:     "world",
+			with:     "there\n\n[ref]: /u\n",
+			want:     "Hello there.\n",
+		},
+		{
+			name:     "a space ahead of the use continues the text before the match",
+			markdown: "Hello,world.\n",
+			find:     ",",
+			with:     " [and][r]\n\n[r]: /u\n",
+			want:     "Hello [and](/u)world.\n",
+		},
+		{
+			name:     "in a heading, which holds no block",
+			markdown: "# Hello world\n",
+			find:     "world",
+			with:     "[text][ref]\n\n[ref]: /u\n",
+			want:     "# Hello [text](/u)\n",
+		},
+		{
+			name:     "two paragraphs and a definition are blocks",
+			markdown: "Intro.\n\nBody.\n\nAfter.\n",
+			find:     "Body.",
+			with:     "[a][r]\n\nmore\n\n[r]: /u\n",
+			want:     "Intro.\n\n[a](/u)\n\nmore\n\nAfter.\n",
+		},
+		{
+			name:     "no definition: an inline link",
+			markdown: document,
+			find:     "world",
+			with:     "[text](https://example.com/a)",
+			want:     "Hello [text](https://example.com/a).\n",
+		},
+		{
+			name:     "no definition: a use that names none stays text",
+			markdown: document,
+			find:     "world",
+			with:     "[text][ref]",
+			want:     "Hello [text][ref].\n",
+		},
+		{
+			name:     "no definition: a label and a colon inside a line",
+			markdown: document,
+			find:     "world",
+			with:     "d[k]: v",
+			want:     "Hello d\\[k]: v.\n",
+		},
+		{
+			name:     "no definition: a label and a colon after the paragraph's first line",
+			markdown: document,
+			find:     "world",
+			with:     "[a]\n[a]: /u",
+			want:     "Hello [a] \\[a]: /u.\n",
+		},
+		{
+			name:     "no definition: an escaped label",
+			markdown: "Body.\n",
+			find:     "Body.",
+			with:     "\\[r]: /u",
+			want:     "\\[r]: /u\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
+			if err != nil {
+				t.Fatalf("replace with %q: %v", test.with, err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown != test.want {
+				t.Fatalf("replace with %q = %q, want %q", test.with, markdown, test.want)
+			}
+		})
+	}
+	for _, test := range []struct{ name, with string }{
+		{name: "one definition alone", with: "[ref]: https://example.com/a\n"},
+		{name: "two definitions alone", with: "[r]: /u\n\n[s]: /v\n"},
+		{name: "a definition between whitespace", with: " \n[r]: /u\n  "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "world", With: test.with})
+			var invalid *ErrInvalidOp
+			if !errors.As(err, &invalid) || invalid.Field != "with" {
+				t.Fatalf("replace with %q = %v, want invalid with rather than a silent deletion or the definition's text", test.with, err)
+			}
+			t.Logf("refusal: %s", invalid.Reason)
+			if !strings.Contains(invalid.Reason, "link reference definitions and no text") {
+				t.Fatalf("reason = %q, want it to name the definitions", invalid.Reason)
+			}
+			if markdown, err := renderTree(tree); err != nil || markdown != document {
+				t.Fatalf("the document reads %q (%v), want the matched text kept", markdown, err)
+			}
+		})
+	}
+	t.Run("a batch pays for each spelling", func(t *testing.T) {
+		// One replace spells just over half of what one write may add, so one is stored and
+		// the second of two in one batch passes the bound.
+		address := "https://example.com/" + strings.Repeat("a", 980)
+		uses := pmdoc.MaxDocumentBytes/len(address)/2 + 1
+		with := strings.Repeat("[r] ", uses) + "\n\n[r]: " + address + "\n"
+		tree, err := parseInput("First.\n\nSecond.\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := model.EditOp{Op: "replace", Find: "First.", With: with}
+		batch, err := applyOperations(tree, []model.EditOp{first})
+		if err != nil {
+			t.Fatalf("one replace spelling %d uses of a %d-byte address: %v", uses, len(address), err)
+		}
+		markdown, err := renderTree(batch.tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spelled := strings.Count(markdown, "[r]("+address+")"); spelled != uses {
+			t.Fatalf("one replace spelled %d uses inline, want %d", spelled, uses)
+		}
+		_, err = applyOperations(tree, []model.EditOp{first, {Op: "replace", Find: "Second.", With: with}})
+		if !errors.Is(err, pmdoc.ErrTooManyElements) {
+			t.Fatalf("two replaces spelling %d uses each = %v, want the batch refused as too large to store", uses, err)
+		}
+	})
+}
+
 // A `with` the caller wrote that renders to nothing is refused, since splicing nothing over the
 // match would delete their text and report the batch applied. Whitespace alone is the whole of
 // that text now: a line indented four spaces or a tab is a code block, which the replacement

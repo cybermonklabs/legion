@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2199,7 +2200,8 @@ func blockID(block *pmdoc.Node) string {
 // The `with` goes one of two ways, and the arm stands apart from the operation switch because the
 // two ways meet again in the steps that follow the splice: a `with` naming blocks of its own is
 // written as blocks over the match (blockReplacement), and one of a single paragraph continues the
-// textblock the match sits in (inlineReplacement).
+// textblock the match sits in (inlineReplacement, or spelledReplacement where the `with` holds a
+// link reference definition).
 func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	if op.Find == "" {
 		return nil, invalidOp("find")
@@ -2216,7 +2218,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 	var with *pmdoc.Node
 	// blocks says `with` names blocks of its own, which are written over the match by the
 	// rules the fit applies (blockReplacement), where one paragraph of text continues the
-	// textblock the match sits in (inlineReplacement).
+	// textblock the match sits in (inlineReplacement, spelledReplacement).
 	blocks := false
 	level := 0
 	var tick *bool
@@ -2259,30 +2261,47 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 		// caller's to read, as an insert's markdown is: the parse's own refusal says which,
 		// since the name uploadedInput gives it does not carry the refusal it wraps.
 		//
-		// This parse says which of the two ways the `with` goes and nothing else, so it spends
-		// a budget of its own: the batch's budget is charged by the parse whose tree the
-		// document keeps, the inline path's parse of the same text or the second parse below.
+		// The inline path's parse reads no link reference definition, where this one takes
+		// each out of the text and writes its address into every link and image that names
+		// it, as every write of a document's markdown does. A `with` of one paragraph, or of
+		// none, that holds a definition (holdsLinkDefinition) is therefore written as this
+		// parse reads it, with those four kept (spelledReplacement): the inline path's parse
+		// would refuse a definition a blank line parts from the paragraph as a second
+		// paragraph, and write one on the paragraph's own lines as the paragraph's text.
+		//
+		// This parse says which way the `with` goes and nothing else, so it spends a budget
+		// of its own: the batch's budget is charged by the parse whose tree the document
+		// keeps, the inline path's parse of the same text or one of the second parses below.
 		// A write's elements are counted across every parse of its markdown (pmdoc's
 		// elementCount), so charging this parse as well would halve the `with` one operation
 		// may send. The cost is one uncharged parse an operation, bounded by a budget of its
 		// own as every other parse is.
 		opens := opensDocument(tree.node, r.From)
 		parsed, parseErr := pmdoc.ParseFragmentHolding(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
+		// definitions says a `with` that names no blocks holds a link reference definition,
+		// which the parse above read and the inline path's would not (holdsLinkDefinition).
+		definitions := false
 		switch {
 		case parseErr == nil:
 			// Which way the `with` goes is its blocks' types and nothing else, so this tree is
 			// read as the parse left it rather than copied as an upload (asUploaded).
 			blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
+			definitions = !blocks && holdsLinkDefinition(replacement, parsed.Children[0])
 		case !errors.Is(parseErr, pmdoc.ErrBlockHTML):
 			_, refusal := uploadedInput(parsed, parseErr)
 			return nil, invalidMarkdownOp("with", refusal)
 		}
-		if blocks {
+		switch {
+		case blocks:
 			// The blocks the document keeps are the second parse's, the one the batch pays for.
-			if with, err = parseFragmentInput(replacement, opens, budget, tree.node); err != nil {
-				return nil, invalidMarkdownOp("with", err)
-			}
-		} else if with, err = inlineReplacement(replacement, edgesOf(at, r), budget); err != nil {
+			with, err = parseFragmentInput(replacement, opens, budget, tree.node)
+			err = invalidMarkdownOp("with", err)
+		case definitions:
+			with, err = spelledReplacement(replacement, edgesOf(at, r), opens, budget, tree.node)
+		default:
+			with, err = inlineReplacement(replacement, edgesOf(at, r), budget)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -2374,10 +2393,12 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget) (
 // inlineReplacement parses replace's `with` as one textblock's inline content, which is what a
 // `with` of one paragraph writes: it continues the text around the match, so its edge whitespace
 // is kept (continueText) and a leading list or heading marker is text, never a new block. A `with`
-// that names blocks of its own is written by blockReplacement instead. Its ErrSchema refusal
-// names the `with` as HTML that opens a block, which is true of the text it can be given and of
-// no other: its caller must reach it only for a `with` the block parser (pmdoc.ParseFragmentHolding)
-// refused with pmdoc.ErrBlockHTML, or read as one paragraph or as nothing, which is what
+// that names blocks of its own is written by blockReplacement instead, and one that holds a link
+// reference definition by spelledReplacement, since this parse reads no definition. Its ErrSchema
+// refusal names the `with` as HTML that opens a block, which is true of the text it can be given
+// and of no other: its caller must reach it only for a `with` the block parser
+// (pmdoc.ParseFragmentHolding) refused with pmdoc.ErrBlockHTML, or read as one paragraph or as
+// nothing and took no link reference definition out of (holdsLinkDefinition), which is what
 // applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
 // definition, a link reference definition or two paragraphs across a blank line, none of them
 // HTML. The elements it makes are spent from budget, the batch's.
@@ -2405,6 +2426,51 @@ func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudg
 	paragraph := &pmdoc.Node{Type: "paragraph", Children: inline}
 	continueText(paragraph, markdown, edges)
 	return pmdoc.StripAnchorMarks(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraph}}), nil
+}
+
+// holdsLinkDefinition reports whether markdown, a `with` the write parse read as paragraph - one
+// paragraph of inline content, or the empty paragraph of a `with` it read as nothing - holds a
+// link reference definition, which that parse took out of it (pmdoc.ParseFragmentHolding). pmdoc
+// does not say which text it took one out of, so this reads markdown as inlineReplacement does
+// (pmdoc.ParseInline), with a parse that reads no definition: one on the paragraph's own lines
+// is that paragraph's text to it, and one a blank line parts from the paragraph is a second
+// paragraph, which it refuses. The two parses read a paragraph's inline content alike (pmdoc's
+// inlineMarkdown), so it reads what paragraph holds exactly where markdown holds no definition.
+// A definition's label closes with `]:`, so markdown without those two characters holds none
+// and is not parsed again. The parse spends a budget of its own, as the one that read paragraph
+// did.
+func holdsLinkDefinition(markdown string, paragraph *pmdoc.Node) bool {
+	if !strings.Contains(markdown, "]:") {
+		return false
+	}
+	inline, err := pmdoc.ParseInline(markdown, pmdoc.NewWriteBudget())
+	if err != nil {
+		return errors.Is(err, pmdoc.ErrSchema)
+	}
+	return !slices.EqualFunc(inline, paragraph.Children, (*pmdoc.Node).Equal)
+}
+
+// spelledReplacement is inlineReplacement for a `with` that holds a link reference definition
+// (holdsLinkDefinition). It writes the paragraph the write parse makes of the `with`, as an
+// accepted suggestion's text is written (inlineAware): each link and image that names a
+// definition is spelled inline and the definition is left out, as an insert or an upload of the
+// same text stores them, the whitespace at the `with`'s own edges is kept, and its anchor marks
+// are stripped. That parse is the one the batch pays for, and what it charges budget includes
+// the bytes each spelling adds (pmdoc.WriteBudget), so a batch spells no more than one write may
+// hold. A `with` of definitions alone renders to no text and is refused, as whitespace alone is:
+// only an empty `with` deletes the match.
+func spelledReplacement(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	with, err := inlineAware(markdown, edges, opensDocument, budget, live)
+	if err != nil {
+		return nil, invalidMarkdownOp("with", err)
+	}
+	if pmdoc.EmptyDocument(with) {
+		return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
+			"with %q holds link reference definitions and no text, and a definition is not stored: its address is written into each link that names it, so there would be nothing to put in the match's place; write the new text, or pass an empty with to delete the matched text",
+			markdown,
+		)}
+	}
+	return with, nil
 }
 
 // blockReplacement writes the blocks a `with` names over the match, fitted by the rules
@@ -2751,10 +2817,11 @@ func hasHardBreak(with *pmdoc.Node) bool {
 	return false
 }
 
-// inlineAware parses a suggestion's replacement as blocks written into live, the document the
-// accept started from (parseFragmentInput), keeping the edge whitespace of a replacement that
+// inlineAware parses a replacement - an accepted suggestion's, or a replace's `with` that holds a
+// link reference definition (spelledReplacement) - as blocks written into live, the document its
+// write started from (parseFragmentInput), keeping the edge whitespace of a replacement that
 // stays inline. opensDocument says whether the replacement lands where the document begins; its
-// tables are padded on budget, the accept's.
+// tables are padded on budget, its write's.
 func inlineAware(markdown string, edges textEdges, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
 	tree, err := parseFragmentInput(markdown, opensDocument, budget, live)
 	if err != nil {
