@@ -1,13 +1,15 @@
-name: INFRA-7577 scratch, the G1 PostgreSQL crash with the late state held on arm64
+name: INFRA-7577 scratch, approach A4, the G1 PostgreSQL crash on arm64 at scale
 
 # A scratch workflow of INFRA-7577 (Dispatch), on a branch of its own that no pull request names:
-# approach A2 of dispatch://INFRA-7577/artifact/plan-md (version 12), the hypothesis H-STATE. It is
-# approach A1's workflow with one arm, `package`, whose test step runs the whole package of CI's job
-# 139182217230 three times in a row on the same server, with no restart between, so the server
-# spends most of the job past that job's 21 minutes of uptime and 2.3 GB of WAL. Before each pass
-# the step logs `infra-7577 pass <k> start` in the server log, so each line of it has its pass.
-# The diagnostics, the self-cancel at a recurrence (scanner signature g1 or enlarge) and the rule
-# that a job fails only on a hit are A1's.
+# approach A4 of dispatch://INFRA-7577/artifact/plan-md (version 13), by the decision at
+# dispatch://INFRA-7577/comment/b06cd811-e245-4909-8790-8b0623470c9a: about 370 complete runs of the
+# whole package at the crash head 63ddabc1 on ubuntu-24.04-arm, under CI job 139182217230's server
+# settings, at most 10 jobs at once. Each job runs the package six times in a row on one server
+# (A2's late-state form); in the `forcing` arm each pass also carries INFRA-7443's horizon-cancel
+# test for its first 20 minutes (A1's forcing form). After each pass the job captures the server's
+# log and scans it, and it starts no further pass after a hit or when a pass could not end before
+# the job's bound; at a recurrence (signature g1 or enlarge) the job's last steps keep the evidence
+# and cancel this run. A job fails only on a hit of any signature.
 #
 # The branch's commit stands on main, not on 63ddabc1, so the push carries only this file and
 # .github/infra-7577/; the job checks out 63ddabc1 at the workspace's root and this branch beside
@@ -31,13 +33,13 @@ jobs:
   arm:
     name: ${{ matrix.arm }} ${{ matrix.n }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 150
+    timeout-minutes: 340
     strategy:
       fail-fast: false
       max-parallel: 10
       matrix:
-        arm: [package]
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        arm: [package, forcing]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     services:
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -78,6 +80,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Add the forcing test
+        if: matrix.arm == 'forcing'
+        run: cp infra-7577-tools/.github/infra-7577/forcing/horizon_cancel_scratch_test.go packages/envoy/internal/dispatch/api/
       - name: Set the diagnostics' server settings
         run: infra-7577-tools/.github/infra-7577/diag-start.sh alter "${{ job.services.postgres.id }}"
       - name: Size the service for this lane's Dispatch processes
@@ -86,23 +91,40 @@ jobs:
         run: infra-7577-tools/.github/infra-7577/diag-start.sh show "${{ job.services.postgres.id }}"
       - name: Sample the service's connections and loaded modules while the API's tests run
         run: nohup infra-7577-tools/.github/infra-7577/diag-sampler.sh "${{ job.services.postgres.id }}" "$RUNNER_TEMP/infra-7577" >/dev/null 2>&1 &
-      - name: Race-test the Dispatch API three times on one server
+      - name: Race-test the Dispatch API six times on one server
         working-directory: packages/envoy
         env:
           PG: ${{ job.services.postgres.id }}
+          TOOLS: ${{ github.workspace }}/infra-7577-tools/.github/infra-7577
         run: |
           set +e
-          mkdir -p "$RUNNER_TEMP/infra-7577"
-          : > "$RUNNER_TEMP/infra-7577/go.txt"
-          for k in 1 2 3; do
+          dir=$RUNNER_TEMP/infra-7577
+          mkdir -p "$dir"
+          : > "$dir/go.txt"
+          started=$SECONDS
+          for k in 1 2 3 4 5 6; do
+            # A pass takes 25 to 45 minutes; start none that could not end, and be scanned, inside the
+            # job's 340 minutes (setup takes about 10 before this step, and the steps after it about 10).
+            if [ $((SECONDS - started)) -gt $(( (340 - 25 - 75) * 60 )) ]; then
+              echo "infra-7577: arm=${{ matrix.arm }} n=${{ matrix.n }} no pass $k: the job's bound is near"
+              break
+            fi
             docker exec "$PG" psql -U postgres -c "do \$\$ begin raise log 'infra-7577 pass % start', $k; end \$\$" >/dev/null
-            echo "infra-7577: pass $k start $(date -u +%FT%TZ)" | tee -a "$RUNNER_TEMP/infra-7577/go.txt"
-            scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/ > "$RUNNER_TEMP/infra-7577/go-$k.txt" 2>&1
+            echo "infra-7577: pass $k start $(date -u +%FT%TZ)" | tee -a "$dir/go.txt"
+            scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/ > "$dir/go-$k.txt" 2>&1
             code=$?
-            cat "$RUNNER_TEMP/infra-7577/go-$k.txt" >> "$RUNNER_TEMP/infra-7577/go.txt"
-            echo "$k $code" >> "$RUNNER_TEMP/infra-7577/go-exit.txt"
-            tail -n 30 "$RUNNER_TEMP/infra-7577/go-$k.txt"
-            echo "infra-7577: arm=${{ matrix.arm }} n=${{ matrix.n }} pass=$k go_test_exit=${code} fails=$(grep -c -E -- '--- FAIL|^FAIL github.com/[^ ]+ Test' "$RUNNER_TEMP/infra-7577/go-$k.txt") end=$(date -u +%FT%TZ)"
+            cat "$dir/go-$k.txt" >> "$dir/go.txt"
+            echo "$k $code" >> "$dir/go-exit.txt"
+            tail -n 20 "$dir/go-$k.txt"
+            timed_out=no; grep -q 'panic: test timed out after' "$dir/go-$k.txt" && timed_out=yes
+            grep -h 'infra-7577 forcing:' "$dir/go-$k.txt"
+            "$TOOLS/diag-log.sh" "$PG" "$dir/pg-pass$k.log" "${{ github.run_id }}-${{ matrix.arm }}-${{ matrix.n }}-pass$k" > /dev/null 2>&1
+            line=$(grep 'server=job' "$dir/pg-pass$k.scan.txt" | tail -n 1)
+            echo "infra-7577: arm=${{ matrix.arm }} n=${{ matrix.n }} pass=$k go_test_exit=${code} timed_out=${timed_out} fails=$(grep -c -E -- '--- FAIL|^FAIL github.com/[^ ]+ Test' "$dir/go-$k.txt") end=$(date -u +%FT%TZ) ${line}"
+            rm -f "$dir/pg-pass$k.log"
+            case "$line" in
+              *verdict=hit*) echo "infra-7577: a hit after pass $k; no further pass"; break ;;
+            esac
           done
       - name: Report the service's peak connections
         if: always()
