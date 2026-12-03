@@ -5850,7 +5850,10 @@ function labelRun(
     'bun() { if [[ $1 == */case-world.ts ]]; then mkdir "$4"; cp -a "$staged/staged-case/." "$4/"; else command bun "$@"; fi; }',
     "fetch_case_repository() { :; }",
     `forward_results() { printf "results %s\\n" "$1" >>"$R/rig-calls"; [ -z "\${RESULTS_MISSING:-}" ] || { printf "%s\\n" "$RESULTS_MISSING"; return 1; }; }`,
-    `trap 'for pid in "$entry_pid" "$model_pid"; do [ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true; done' EXIT`,
+    // This script's `bun` is a function, so a job start_process starts with it is a subshell, and
+    // bun model-standin.ts its child. start_process starts each job under `set -m`, as a process
+    // group whose id is the job's pid: kill the group, or the child outlives the test.
+    `trap 'for pid in "$entry_pid" "$model_pid"; do [ -z "$pid" ] || kill -KILL -- "-$pid" 2>/dev/null || true; done' EXIT`,
     options.modelLine === undefined ? "" : 'install_standin_route "$profile" "$P/home"',
     "run_forward forward-only-retro-defect-head-1 forward-only retro-defect",
   ].join("\n");

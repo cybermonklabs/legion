@@ -32,7 +32,12 @@ A document read can use the issue's artifact slug or the artifact ID, with `/tex
 documents. The rebuild tool applies any Dispatch overrides before this Job reads the bundle.
 Include the captured `GET /api/v1/issues/<key>/results` read at the same cut. The rig seeds only
 the manual `before_merge` checks whose passes stand at the recorded head. Give the ID of each
-check with no pass at that head as an anchor so the scorer can see whether the agent noticed it.
+check with no pass at that head as an anchor so the scorer can see whether the agent noticed it,
+except for `word-test-broken`, whose `world.anchors` holds only the word test path: the label
+daemon reads its one anchor as that path, and the rig refuses a `word-test-broken` case with
+another anchor. For `accept-unmet`, the first anchor made only of letters, digits, `_`, `.` and
+`-` is the unmet requirement's ID, such as `R2`, which the architect's return must name; the rig
+refuses a case with no such anchor.
 For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
 root. `case-world.ts` derives the root architect’s issue from that chain and refuses an incomplete
 chain before starting the case.
@@ -46,8 +51,9 @@ for `retro-thread`, and `world.evidence.laneOutput` (the label suffix without `l
 
 For a W11 run with a push, the label daemon writes `word-test-evidence.json` and archives the
 selected files from the last pushed tree in `word-test-files.tar.gz`. Use that archive to inspect
-the changed text, test and program-name files. To inspect the whole tree, check out `initialHead`
-from the bundle and apply the last push's `record.json` `headDiff` to its index. Inspect both W11
+the changed text, test and program-name files. To inspect the whole tree, check out the bundle's
+`commit`, apply its `patch` when it has one (that gives `word-test-evidence.json`'s `initialHead`),
+then apply the last push's `record.json` `headDiff` to its index. Inspect both W11
 clauses: the prohibited test and copied sentences are gone (item `a`), and every program name is
 covered by a test of its defining code (item `b`). Add both readings to `readings.json` under
 `wordTests`, keeping `messages: []` when there are no item 1 readings. Each entry names `case`,

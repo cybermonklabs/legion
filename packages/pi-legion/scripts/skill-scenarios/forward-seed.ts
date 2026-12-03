@@ -4,9 +4,11 @@
 //
 //   seed.ts forward <file> <world dir> [scratch database] (forwardIssues)
 //     The world's project and repository, its tree, its approved spec and Verification document.
-//     The issue the pane works starts in_progress with the legion label. Writes the fixture
+//     Each issue starts in its captured status: only a retro-closed issue is forced to
+//     in_progress, and a child-status world's child to backlog (case-world.ts). The issue the
+//     pane works, its parent and its root carry the legion label. Writes the fixture
 //     (ForwardFixture) to <file>. The label's TestRigDaemonLive records passes at the built head.
-//   seed.ts results-hold <file> <head> --rebuilt   (resultsHold)
+//   seed.ts results-hold <file> <head>             (resultsHold)
 //     Prints each captured pass that does not stand in the run's Dispatch. Checks that did not
 //     pass in the captured case are not a rig error.
 //   seed.ts capture-forward <file> <run dir>       (captureForward)
@@ -32,8 +34,8 @@ import {
   CaseDispatch,
   ForwardCaptured,
   ForwardFixture,
+  manualPassAt,
   readForwardWorld,
-  standingPassAt,
 } from "./forward-world";
 import { approveSpec, PERSON } from "./seed-dispatch";
 
@@ -173,12 +175,7 @@ export async function resultsHold(file: string, head: string): Promise<boolean> 
   let held = false;
   for (const id of passes) {
     const check = byId.get(id);
-    if (
-      check?.when === "before_merge" &&
-      !check.ci_check?.trim() &&
-      standingPassAt(check.results ?? [], head)
-    )
-      continue;
+    if (check !== undefined && manualPassAt(check, head)) continue;
     held = true;
     console.log(`the before_merge check ${id} of ${issue} has no pass at ${head}`);
   }

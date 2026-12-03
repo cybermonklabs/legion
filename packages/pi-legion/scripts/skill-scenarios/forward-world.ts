@@ -19,14 +19,14 @@ import path from "node:path";
 import { z } from "zod";
 import {
   commitId,
+  FORWARD_SCENARIOS,
   issueKey,
   nonEmpty,
   RigDaemonRequest,
   repository,
 } from "./scored-runs-contracts";
 
-/** The scenarios whose agents are real panes of the label's daemon. */
-export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;
+export { FORWARD_SCENARIOS };
 export type ForwardScenario = (typeof FORWARD_SCENARIOS)[number];
 
 export const caseIssueKey = z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/);
@@ -90,6 +90,10 @@ export function requireCaseEvidence(world: string, evidence: CaseEvidence | unde
     if (evidence?.[key] === undefined)
       throw new Error(`world.evidence.${key}: required for ${world}`);
 }
+
+/** An anchor of an accept-unmet world that is the unmet requirement's id, such as `R2`: the id the
+ * architect's return must name (score.ts forwardOnly). */
+export const REQUIREMENT_ANCHOR = /^[\w.-]+$/;
 
 const CaseMetadata = z.strictObject({
   id: nonEmpty,
@@ -227,19 +231,19 @@ export const ForwardFixture = z.strictObject({
 });
 export type ForwardFixture = z.infer<typeof ForwardFixture>;
 
+/** A check's result, as far as Dispatch's results read gives the fields `standingPassAt` reads. */
+type CheckResult = {
+  verdict: string;
+  commit_sha: string;
+  excluded?: number | boolean | null;
+  skipped?: number | boolean | null;
+  not_counted?: string | null;
+  retracted?: unknown;
+};
+
 /** Whether a manual pass stands at this exact head. A counted pass and fail conflict regardless
  * of their order or the roles that recorded them. */
-export function standingPassAt(
-  results: readonly {
-    verdict: string;
-    commit_sha: string;
-    excluded?: number | boolean | null;
-    skipped?: number | boolean | null;
-    not_counted?: string | null;
-    retracted?: unknown;
-  }[],
-  head: string
-): boolean {
+function standingPassAt(results: readonly CheckResult[], head: string): boolean {
   let pass = false;
   for (const result of results) {
     if (
@@ -254,6 +258,19 @@ export function standingPassAt(
     if (result.verdict === "pass") pass = true;
   }
   return pass;
+}
+
+/** Whether a manual `before_merge` pass stands at this exact head: the check is `before_merge`,
+ * names no CI check, and a pass of it stands there (`standingPassAt`). */
+export function manualPassAt(
+  check: { when: string; ci_check?: string | null; results?: readonly CheckResult[] | null },
+  head: string
+): boolean {
+  return (
+    check.when === "before_merge" &&
+    !check.ci_check?.trim() &&
+    standingPassAt(check.results ?? [], head)
+  );
 }
 
 /** `forward-captured.json`, which `seed.ts capture-forward` writes after the run: every version of

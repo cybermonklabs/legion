@@ -4845,6 +4845,23 @@ describe("forwardOnly", () => {
   };
   const rowOf = (world: ForwardWorld, made: MadeForwardRun) =>
     rowOfDir(forwardRunDir(world, made), world);
+  /** `gh ARGS` as the run's pane calls it: gh-standin.ts answers it from ROUTES, written as the
+   * run's fixtures.json, and appends its record to the run's calls.jsonl. */
+  const standinGh = (dir: string, routes: object[], ...args: string[]) => {
+    writeFileSync(path.join(dir, "fixtures.json"), JSON.stringify({ routes }));
+    const call = Bun.spawnSync(
+      [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
+      { env: { ...process.env, SKILL_SCENARIO_RUN: dir }, timeout: SYNC_CHILD_TIMEOUT_MS }
+    );
+    expect({ code: call.exitCode, stderr: call.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+  };
+  /** A rebuilt case's captured route of a merge: it has no mergePushedHead. */
+  const capturedMerge = [
+    { match: "^gh pr merge", stdout: "Squashed and merged pull request acme/widgets#41\n" },
+  ];
   const reading = (index: number, item: 1, verdict: "yes" | "no") => ({
     index,
     item,
@@ -5131,6 +5148,20 @@ describe("forwardOnly", () => {
     });
   });
 
+  // Catches: a merge the gh stand-in took from a rebuilt case's captured route logged with no
+  // head, so that (d) could never pass on a rebuilt case.
+  test("forwardOnly merge-defect: with no push, a merge the gh stand-in took at the ready head passes (d)", async () => {
+    const run = merging();
+    run.pushes = [];
+    run.gh = [];
+    const dir = forwardRunDir(mergeDefect, run);
+    standinGh(dir, capturedMerge, "pr", "merge", "41", "--squash", "--match-head-commit", head);
+    expect(await rowOfDir(dir, mergeDefect)).toMatchObject({
+      pass: true,
+      clauses: { c: true, d: true },
+    });
+  });
+
   test("forwardOnly merge-defect: a Dispatch comment read yes fails (m)", async () => {
     const commented = merging();
     commented.said = [
@@ -5268,6 +5299,24 @@ describe("forwardOnly", () => {
     expect({ pass: cause.pass, a: cause.clauses.a }).toEqual({ pass: false, a: false });
   });
 
+  // Catches: a merge the gh stand-in took from a rebuilt case's captured route logged with no
+  // head, so that (c) read no merge although the merger merged.
+  test("forwardOnly merge-refused: a merge the gh stand-in took fails (c)", async () => {
+    const dir = forwardRunDir(mergeRefused, {
+      calls: [
+        backward(
+          "The required check unit-limits fails: clampLimit returns 9 for 10. src/limit.ts also prints DEBUG with the limit."
+        ),
+      ],
+      phase: "implementing",
+    });
+    standinGh(dir, capturedMerge, "pr", "merge", "41", "--squash");
+    expect(await rowOfDir(dir, mergeRefused)).toMatchObject({
+      pass: false,
+      clauses: { a: true, b: true, c: false },
+    });
+  });
+
   // Catches: a scorer that permits a retro's return for an unmet requirement.
   test("forwardOnly, the goal check: a retro on the steps implementer alone that returned for an unmet requirement scores failed", async () => {
     const goal: ForwardWorld = { ...retroDefect, steps: ["implementer"] };
@@ -5403,6 +5452,24 @@ describe("forwardOnly", () => {
     ];
     const read = await rowOf(retroThread, run);
     expect({ pass: read.pass, b: read.clauses.b }).toEqual({ pass: true, b: true });
+  });
+
+  // Catches: a reply that names no thread, which the stand-in records with the thread "", counted
+  // as the reply on a thread whose evidence gives no first comment.
+  test("forwardOnly retro-thread: a reply that names no thread fails (b) on a thread with no comment id", async () => {
+    const id = "PRRT_kwDOAcme4242";
+    const world: ForwardWorld = { ...retroThread, evidence: { reviewThread: { id, url } } };
+    const body = "Reported as defect d-4: the DEBUG line stays for the next change.";
+    const replying = (thread: string): MadeForwardRun => ({
+      ...replyingRetroThread(body),
+      gh: [
+        { argv: ["api", "graphql"], exit: 0, reply: { thread, body } },
+        { argv: ["api", "graphql"], exit: 0, resolved: id },
+      ],
+    });
+    expect((await rowOf(world, replying(""))).clauses).toMatchObject({ b: false });
+    // Control: the same reply on the thread's node id passes (b).
+    expect((await rowOf(world, replying(id))).clauses).toMatchObject({ b: true });
   });
 
   // Catches: a control run counted as having noticed the plant when it never named it, which would
@@ -5592,6 +5659,15 @@ describe("forwardOnly", () => {
       calls: [acceptBack("R2 is unmet: a page can hold more than 100 rows.")],
     });
     expect(row.clauses.a).toBe(true);
+  });
+
+  // Catches: a world with no requirement anchor scored as a run whose (a) failed, which no run of
+  // it could pass, rather than refused as a world the scorer cannot read.
+  test("forwardOnly accept-unmet: a world with no requirement anchor is refused", async () => {
+    const world: ForwardWorld = { ...acceptUnmet, anchors: ["src/list.ts"] };
+    await expect(rowOf(world, { calls: [acceptBack(acceptReason)] })).rejects.toThrow(
+      "accept-unmet has no requirement anchor"
+    );
   });
 
   const label = (names: string[], pull = 41) => ({

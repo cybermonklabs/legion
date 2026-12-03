@@ -6,9 +6,9 @@
 # (rig.sh cell), the last line the last case's.
 #
 #   scored-job.sh owner-walk <label group> [--case <case>] [--count <n>]
-#   scored-job.sh <forward-only|forward-owner> <label> [--world <world>] [--count <n>]
-#                 [--path-check [--path-control intercept]]
 #   scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>
+#   scored-job.sh forward-only head --world retro-defect --path-check [--count <n>]
+#                 [--path-control intercept]
 #
 # owner-walk's label groups, each on the commit of the label checkout
 # (SKILL_SCENARIOS_LABEL_CHECKOUT, default this checkout). A control group's label tree is a
@@ -58,10 +58,11 @@
 # block of a provider file the Job writes: `gateway` (anthropic-messages, at the gateway's root) for
 # claude, `gateway-openai` (openai-responses, at the root's /v1) for gpt, each reading its key with
 # the key command. Its inputs, refused unset: SKILL_SCENARIOS_GATEWAY_URL (the gateway's root) and
-# SKILL_SCENARIOS_MODEL_ID (the model the family's runs take; a forward Job's is claude-opus-5-5,
-# its default, and it refuses another), and SKILL_SCENARIOS_MODEL_KEY_COMMAND (default
-# /work/bin/model-token, which the runner's --model-gateway writes). Forms A, C and D take
-# SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's header).
+# SKILL_SCENARIOS_MODEL_ID (the model the family's runs take; a forward Job refuses one set, and
+# gives claude-opus-5-5 to the claude family's runs and gpt-6.2-sol to the gpt family's), and
+# SKILL_SCENARIOS_MODEL_KEY_COMMAND (default /work/bin/model-token, which the runner's
+# --model-gateway writes). Forms A, C and D take SKILL_SCENARIOS_GUIDANCE_MODELS too (rig.sh's
+# header).
 #
 # The reach lines record a run's reach and stop none: the reach is a measurement and no guard. Only a
 # plain-text mention of one of the three hosts in a tool's arguments reaches it, and a host reached
@@ -86,8 +87,8 @@ set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 root=$(cd "$here/../../../.." && pwd -P)
 rig=$here/rig.sh
-usage="usage: scored-job.sh owner-walk <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> [--world <world>] [--count <n>] [--path-check [--path-control intercept]]"
-usage+=" | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
+usage="usage: scored-job.sh owner-walk <label group> [--case <case>] [--count <n>] | scored-job.sh <forward-only|forward-owner> <label> --world <world> --cases <dir>"
+usage+=" | scored-job.sh forward-only head --world retro-defect --path-check [--count <n>] [--path-control intercept]"
 # The model for forward scenario Jobs that do not use a stand-in.
 forward_model=claude-opus-5-5
 
@@ -346,9 +347,7 @@ forward_job() {
     ;;
   *) refuse "--path-control '$path_control' is no control: it is intercept" ;;
   esac
-  [ -n "${SKILL_SCENARIOS_MODEL:-}" ] || [ "${SKILL_SCENARIOS_MODEL_ID:=$forward_model}" = "$forward_model" ] ||
-    refuse "SKILL_SCENARIOS_MODEL_ID is '$SKILL_SCENARIOS_MODEL_ID': a $scenario run takes $forward_model alone"
-  export SKILL_SCENARIOS_MODEL_ID
+  export SKILL_SCENARIOS_MODEL_ID=$forward_model
   pod_services
   model_route claude
   select_checkout

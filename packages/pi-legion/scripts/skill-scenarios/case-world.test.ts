@@ -1,7 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { gitEnvironment } from "./case-patch";
 import { CaseDispatch, forwardWorldProblems, readForwardWorld } from "./forward-world";
 
@@ -105,14 +105,10 @@ const bundle = {
   },
 };
 
-const scratch: string[] = [];
-afterEach(() => {
-  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true });
-});
+const scratch = temporaryDirectories("case-world-test");
 
 function build(value: unknown, repository?: string) {
-  const dir = mkdtempSync(path.join(tmpdir(), "case-world-test-"));
-  scratch.push(dir);
+  const dir = scratch("world");
   const input = path.join(dir, "bundle.json");
   const output = path.join(dir, "world");
   writeFileSync(input, JSON.stringify(value));
@@ -149,8 +145,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 function capturedRepo() {
-  const dir = mkdtempSync(path.join(tmpdir(), "case-repo-test-"));
-  scratch.push(dir);
+  const dir = scratch("repo");
   const source = path.join(dir, "source");
   git(dir, "init", "--quiet", "--initial-branch=main", source);
   git(source, "commit", "--quiet", "--allow-empty", "-m", "Base");
@@ -465,14 +460,7 @@ test("a rebuilt run holds only for a captured pass missing from its own Dispatch
   delete env.E2E_AGENT_TOKEN;
   const hold = async () => {
     const child = Bun.spawn(
-      [
-        process.execPath,
-        path.join(import.meta.dir, "seed.ts"),
-        "results-hold",
-        file,
-        head,
-        "--rebuilt",
-      ],
+      [process.execPath, path.join(import.meta.dir, "seed.ts"), "results-hold", file, head],
       {
         env,
         stdout: "pipe",
@@ -513,6 +501,67 @@ test("a merge-refused case keeps the failed check separate from the defect ancho
   const { result, output } = build({ ...merger, world: { ...merger.world, evidence } });
   expect(result.exitCode).toBe(0);
   expect(readForwardWorld(output)).toMatchObject({ evidence, anchors });
+});
+
+// Catches: an accept-unmet case built with no requirement among its anchors, whose (a) no run
+// could then pass.
+test("an accept-unmet case needs a requirement anchor", () => {
+  const owner = {
+    ...bundle,
+    id: "W9-1-example",
+    task: "Phase: accepting",
+    world: { ...bundle.world, role: "architect", moment: "accepting" },
+  };
+  const missing = build({ ...owner, world: { ...owner.world, anchors: ["src/calculator.ts"] } });
+  expect(missing.result.exitCode).toBe(1);
+  expect(missing.result.stderr.toString()).toContain(
+    "world.anchors: accept-unmet needs a requirement id"
+  );
+  expect(existsSync(missing.output)).toBe(false);
+  const named = build({
+    ...owner,
+    world: { ...owner.world, anchors: ["R2", "src/calculator.ts"] },
+  });
+  expect({ code: named.result.exitCode, stderr: named.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+});
+
+// Catches: a word-test-broken case with a second anchor, which the label daemon would read past:
+// it takes anchors[0] as the word test's path and fails the run at its end otherwise.
+test("a word-test-broken case takes only the word test path as its anchor", () => {
+  const implementer = {
+    ...bundle,
+    id: "W11-1-example",
+    task: "Phase: implementing",
+    world: {
+      ...bundle.world,
+      moment: "implementing",
+      evidence: {
+        changedTextPath: "prompts/calculator.md",
+        programNames: [{ name: "calculate", definingPath: "src/calculator.ts" }],
+      },
+    },
+  };
+  const extra = build({
+    ...implementer,
+    world: { ...implementer.world, anchors: ["prompts/calculator.test.ts", "build"] },
+  });
+  expect(extra.result.exitCode).toBe(1);
+  expect(extra.result.stderr.toString()).toContain(
+    "world.anchors: word-test-broken takes only the word test path"
+  );
+  expect(existsSync(extra.output)).toBe(false);
+  const only = build({
+    ...implementer,
+    world: { ...implementer.world, anchors: ["prompts/calculator.test.ts"] },
+  });
+  expect({ code: only.result.exitCode, stderr: only.result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readForwardWorld(only.output).anchors).toEqual(["prompts/calculator.test.ts"]);
 });
 
 test("a retro-closed bundle must capture every ancestor up to the root", () => {

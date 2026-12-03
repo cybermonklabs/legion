@@ -93,7 +93,7 @@
 //   seed.ts forward <file> <world dir> [scratch database]
 //                                          the run's issue tree, spec and Verification
 //                                          document (forward-seed.ts forwardIssues)
-//   seed.ts results-hold <file> <head> --rebuilt
+//   seed.ts results-hold <file> <head>
 //                                          each captured pass that does not stand at <head> in the
 //                                          run's Dispatch, one a line; exit 1 when one is missing
 //   seed.ts capture-forward <file> <run dir>
@@ -930,7 +930,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> --rebuilt | capture-forward <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | askgate <file> | capture-askgate <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
 
 /** Runs the mode `argv` names; false when argv names no mode, with its arguments. The first six
  * modes take extra arguments and ignore them, as they always did; each new mode takes exactly its
@@ -992,13 +992,7 @@ async function main(argv: string[]): Promise<boolean> {
     (n === 3 || n === 4)
   )
     await forwardIssues(file, second, third);
-  else if (
-    command === "results-hold" &&
-    file !== undefined &&
-    second !== undefined &&
-    n === 4 &&
-    third === "--rebuilt"
-  ) {
+  else if (command === "results-hold" && file !== undefined && second !== undefined && n === 3) {
     if (!(await resultsHold(file, second))) process.exitCode = 1;
   } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
     await captureForward(file, second);

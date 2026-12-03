@@ -26,8 +26,11 @@ const httpStatus = z.number().int().min(100).max(599);
 export const commitId = z.string().regex(/^[0-9a-f]{40}$/);
 /** A Dispatch issue key, `<PROJECT>-<n>` (zero is used by the forward rig's parent issues). */
 export const issueKey = z.string().regex(/^[A-Z][A-Z0-9]*-(?:0|[1-9]\d*)$/);
-/** A GitHub repository, `<owner>/<name>`. */
-export const repository = z.string().regex(/^[^/\s]+\/[^/\s]+$/);
+/** A GitHub repository, `<owner>/<name>`, as rig.sh's fetch_case_repository takes it: each part
+ * of letters, digits, `_`, `-` and `.`, and not starting with `.`. */
+export const repository = z
+  .string()
+  .regex(/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/);
 /** A JSON object whose fields belong to another program: the label's, or a request's. */
 const jsonObject = z.record(z.string(), z.unknown());
 
@@ -136,7 +139,9 @@ export const Score = z.strictObject({
 export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
- * fails and a clause waits for its judgment, and `true` when every clause passes. */
+ * fails and a clause waits for its judgment, and `true` when every clause passes. With
+ * `pendingFirst`, as a forward run's row takes it, a clause that waits makes the run `"pending"`
+ * even when another clause fails. */
 export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): ClausePass {
   if (pendingFirst && clauses.some((clause) => clause.pass === "pending")) return "pending";
   if (clauses.some((clause) => clause.pass === false)) return false;
@@ -144,7 +149,11 @@ export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): 
   return true;
 }
 
-/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`), and its reach. */
+/** The scenarios whose agents are real panes of the label's daemon (forward-world.ts). */
+export const FORWARD_SCENARIOS = ["forward-only", "forward-owner"] as const;
+
+/** `row.json` of a scored run: its clauses, its verdict over them (`runPass`, with `pendingFirst`
+ * for a forward scenario's run), and its reach. */
 export const ScoredRow = z
   .strictObject({
     outcome: z.literal("scored"),
@@ -159,7 +168,7 @@ export const ScoredRow = z
   .superRefine((row, context) => {
     const pass = runPass(
       row.clauses,
-      row.scenario === "forward-only" || row.scenario === "forward-owner"
+      (FORWARD_SCENARIOS as readonly string[]).includes(row.scenario)
     );
     if (row.pass !== pass) {
       context.addIssue({

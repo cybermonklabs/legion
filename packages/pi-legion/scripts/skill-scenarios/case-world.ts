@@ -16,10 +16,11 @@ import {
   CaseInput,
   caseIdentity,
   caseIssueKey,
+  manualPassAt,
+  REQUIREMENT_ANCHOR,
   requireCaseEvidence,
-  standingPassAt,
 } from "./forward-world";
-import { commitId, GhRoute, nonEmpty, RigDaemonRequest } from "./scored-runs-contracts";
+import { commitId, GhRoute, nonEmpty, RigDaemonRequest, repository } from "./scored-runs-contracts";
 
 // The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
 const ReadPath = z
@@ -38,7 +39,7 @@ const RecordedRead = z.strictObject({
 const StagedCase = z.strictObject({
   version: z.literal(1),
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
-  issue: z.strictObject({ key: caseIssueKey, repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }),
+  issue: z.strictObject({ key: caseIssueKey, repository }),
   commit: commitId,
   patch: nonEmpty.optional(),
   at: z.iso.datetime(),
@@ -148,14 +149,19 @@ function checkTask(bundle: StagedCase, rootPhase?: string): void {
   // Read the daemon's header, not a line quoted in the rest of the task.
   const header = bundle.task.split(/\r?\n\s*\r?\n/, 1)[0] ?? "";
   const phase = /(?:^|^.*?\bIssue: [A-Z][A-Z0-9]*-\d+\. )Phase:[ \t]*([\w-]+)/m.exec(header)?.[1];
-  const phaseAlias =
-    moment === "child-status"
-      ? rootPhase
-      : moment === "notice"
-        ? (bundle.world.phase ?? "retro")
-        : moment === "retro-closed" || moment === "retro-merged"
-          ? "retro"
-          : undefined;
+  let phaseAlias: string | undefined;
+  switch (moment) {
+    case "child-status":
+      phaseAlias = rootPhase;
+      break;
+    case "notice":
+      phaseAlias = bundle.world.phase ?? "retro";
+      break;
+    case "retro-closed":
+    case "retro-merged":
+      phaseAlias = "retro";
+      break;
+  }
   if (
     phase !== undefined &&
     phase !== moment &&
@@ -319,6 +325,12 @@ async function writeCaseWorld(
   try {
     const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
     requireCaseEvidence(world, evidence);
+    // The label daemon takes the one anchor as the word test's path, and fails a run whose anchors
+    // hold more (rig_daemon_live_test.go, captureWordTestEvidence).
+    if (world === "word-test-broken" && anchors.length !== 1)
+      throw new Error("world.anchors: word-test-broken takes only the word test path");
+    if (world === "accept-unmet" && !anchors.some((anchor) => REQUIREMENT_ANCHOR.test(anchor)))
+      throw new Error("world.anchors: accept-unmet needs a requirement id, such as R2");
     const rootPhase =
       world === "child-in-retro" ? "retro" : world === "child-in-merging" ? "merging" : undefined;
     checkTask(bundle, rootPhase);
@@ -388,11 +400,7 @@ async function writeCaseWorld(
     // These results describe the captured commit. The daemon replays their standing passes
     // at the case head, which can have a single synthetic commit on top of it.
     const passes = (checks ?? []).flatMap((check) =>
-      check.when === "before_merge" &&
-      !check.ci_check?.trim() &&
-      standingPassAt(check.results ?? [], bundle.commit)
-        ? [check.block_id]
-        : []
+      manualPassAt(check, bundle.commit) ? [check.block_id] : []
     );
     const head = await materializeCaseHead(bundle, caseRepository);
     mkdirSync(dir, { mode: 0o700 });

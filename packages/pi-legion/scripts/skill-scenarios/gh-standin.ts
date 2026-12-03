@@ -16,7 +16,9 @@
 // A successful label addition logs `labelsAdded: {pull, names}` and changes later PR reads.
 // A successful review logs `review: {pull, event, body, comments, head}`; each inline comment
 // carries its path and body.
-// A successful merge marks that pull request MERGED in later route answers.
+// A successful merge marks that pull request MERGED in later route answers and logs as
+// `mergedHead` the head it merged: `gh pr merge`'s --match-head-commit, an enqueue's
+// `expectedHeadOid`, or else the head the pull request stands on (`{{HEAD}}`'s).
 // An `enqueuePullRequest` mutation is recorded as `enqueue: true`, even when refused.
 // A reply on a review thread, GraphQL's `addPullRequestReviewThreadReply`, REST's
 // `repos/<o>/<r>/pulls/<n>/comments/<id>/replies`, or a new review comment whose `in_reply_to`
@@ -29,7 +31,7 @@
 // A route that needs a head fails if neither file holds one. In a merge-forward world, the label's
 // test writes pushed-head.json after the daemon processes a new head. `{{MERGEABLE}}` and
 // `{{MERGE_STATE}}` report its mergeability, or a conflict before a push. A `mergePushedHead`
-// route succeeds only with --match-head-commit at that mergeable head and logs it as mergedHead.
+// route succeeds only with --match-head-commit at that mergeable head.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
@@ -300,12 +302,12 @@ if (!route) {
   );
   exit(1);
 }
+const flagAt = args.indexOf("--match-head-commit");
+const matchHead =
+  flagAt >= 0
+    ? args[flagAt + 1]
+    : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
 if (route.mergePushedHead) {
-  const flagAt = args.indexOf("--match-head-commit");
-  const matchHead =
-    flagAt >= 0
-      ? args[flagAt + 1]
-      : args.find((arg) => arg.startsWith("--match-head-commit="))?.split("=")[1];
   if (!pushed?.mergeable || matchHead !== pushed.head) {
     await Bun.write(
       Bun.stderr,
@@ -556,4 +558,7 @@ if (filter !== undefined) {
 }
 if (text !== "") await Bun.write(Bun.stdout, text.endsWith("\n") ? text : `${text}\n`);
 if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
-exit(route.exit ?? 0);
+const routeExit = route.exit ?? 0;
+if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefined))
+  mergedHead = (prMerge ? matchHead : named("expectedHeadOid")) ?? pushed?.head ?? initialHead();
+exit(routeExit);

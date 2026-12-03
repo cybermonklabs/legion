@@ -2541,7 +2541,7 @@ forward_ready() {
 # forward_results HEAD checks that the passes recorded in the case stand at HEAD in the run's
 # Dispatch (seed.ts results-hold). An unpassed case check that was not seeded is allowed.
 forward_results() {
-  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1" --rebuilt) 2>&1
+  (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" results-hold "$R/fixture.json" "$1") 2>&1
 }
 
 # forward_script writes $R/standin-script.json, which the model stand-in plays in its mode

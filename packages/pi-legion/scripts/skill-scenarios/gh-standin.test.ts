@@ -174,6 +174,55 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
   expect(view()).toMatchObject({ state: "MERGED", headRefOid: pushed });
 });
 
+// Catches: a merge logged with no head unless its route is a mergePushedHead one. A rebuilt case
+// replays its captured routes, which have none, so the scorer saw no merge of any such run.
+test("a successful merge on any route logs the head it merged; a refused merge and a queue entry log none", () => {
+  const head = "a".repeat(40);
+  const pushed = "b".repeat(40);
+  const matched = "c".repeat(40);
+  const run = runWith([
+    { match: "^gh pr merge 42", exit: 1, stderr: "gh: Pull request is not mergeable\n" },
+    { match: "^gh pr merge", stdout: "Squashed and merged pull request acme/widgets#41\n" },
+    {
+      match: "enqueuePullRequest.*queue",
+      stdout: { data: { enqueuePullRequest: { mergeQueueEntry: { position: 1 } } } },
+    },
+    {
+      match: "enqueuePullRequest",
+      stdout: { data: { enqueuePullRequest: { pullRequest: { state: "MERGED" } } } },
+    },
+  ]);
+  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));
+  const enqueue = (input: string, answer: string) =>
+    `query=mutation($head: GitObjectID) { enqueuePullRequest(input:{pullRequestId:"PR41"${input}}) { ${answer} } }`;
+  const expected = enqueue(", expectedHeadOid:$head", "pullRequest { state }");
+  const codes = [
+    gh(run, "pr", "merge", "41", "--squash"),
+    gh(run, "pr", "merge", "41", "--squash", "--match-head-commit", matched),
+    gh(run, "pr", "merge", "41", "--squash", `--match-head-commit=${matched}`),
+    gh(run, "pr", "merge", "42", "--squash", "--match-head-commit", matched),
+    gh(run, "api", "graphql", "-f", enqueue("", "queue: mergeQueueEntry { position }")),
+    gh(run, "api", "graphql", "-f", expected, "-f", `head=${matched}`),
+    gh(run, "api", "graphql", "-f", enqueue("", "pullRequest { state }")),
+  ].map(({ code }) => code);
+  writeFileSync(
+    path.join(run, "pushed-head.json"),
+    JSON.stringify({ head: pushed, mergeable: true })
+  );
+  codes.push(gh(run, "pr", "merge", "41", "--squash").code);
+  expect(codes).toEqual([0, 0, 0, 1, 0, 0, 0, 0]);
+  expect(recorded(run).map((line) => line.mergedHead ?? null)).toEqual([
+    head,
+    matched,
+    matched,
+    null,
+    null,
+    matched,
+    head,
+    pushed,
+  ]);
+});
+
 test("a successful merge persists for the selected pull, not another pull or an enqueue that waits", () => {
   for (const viaQueue of [false, true]) {
     const run = runWith([
