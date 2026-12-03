@@ -5143,7 +5143,7 @@ describe("envoy OMP extension", () => {
 
       expect(process.env.ENVOY_CONFIG_FILE).toBeUndefined();
       expect(fixture.tools).toEqual([]);
-      expect(fixture.handlers.has("context")).toBe(false);
+      expect(await fixture.handlers.get("context")?.(userTurn, sessionContext())).toBeUndefined();
       // What needs no configuration still registers.
       expect(fixture.handlers.has("resources_discover")).toBe(true);
       expect(fixture.renderers.has("envoy-message")).toBe(true);

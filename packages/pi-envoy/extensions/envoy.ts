@@ -224,7 +224,11 @@ import { name as packageName, version as packageVersion } from "../package.json"
 };
 import { CARD_DELIVERED_ENTRY, CardAges } from "../src/card-age";
 import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
-import { withDispatchFirst } from "../src/dispatch-first";
+import {
+  DISPATCH_FIRST_SENT_ENTRY,
+  dispatchFirstChange,
+  withDispatchFirst,
+} from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
@@ -749,6 +753,8 @@ function resolveSkillsDirectory(): string {
 const SKILLS_DIRECTORY = resolveSkillsDirectory();
 // Read once at load, so a plugin packed without the skill fails to load naming the file. A throw
 // inside the `context` handler would not do that: Oh My Pi catches it and sends the request anyway.
+// A session that already sent another text keeps sending that one until its next compaction
+// (`withDispatchFirst`), and gets this one once at its tail (`dispatchFirstChange`).
 const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 // The `dispatch` command this plugin ships: `bin/` is one directory above this module in both
@@ -869,11 +875,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // Legion finds, and this instance pushes no claim instance onto it (first wins).
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   // Dispatch and Envoy as this session starts with them, each resolved on its own from the
-  // session's envoy.json (`CONFIG_FILE`) and the variables over it. The dispatch-first context is
-  // injected only where Dispatch is on at load. Dispatch's URL and token are re-read on every use
-  // (`dispatchConfigFor`), so a Dispatch that moved - a new dispatch.serverUrl in envoy.json -
-  // takes effect without /reload-plugins, and a file that has since broken fails with its own
-  // error instead of quietly using the stale endpoint.
+  // session's envoy.json (`CONFIG_FILE`) and the variables over it. The dispatch-first context
+  // this process loaded is injected only where Dispatch is on at load. Dispatch's URL and token
+  // are re-read on every use (`dispatchConfigFor`), so a Dispatch that moved - a new
+  // dispatch.serverUrl in envoy.json - takes effect without /reload-plugins, and a file that has
+  // since broken fails with its own error instead of quietly using the stale endpoint.
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -5191,7 +5197,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return resolveEnvoySession(context.sessionManager.getSessionFile());
   };
 
+  // A session whose branch shows it reading another dispatch-first text than this process loaded,
+  // which a process of another plugin build sent, gets the loaded text once as a hidden message
+  // after its last message (`dispatchFirstChange`). Oh My Pi appends a `nextTurn` message with no
+  // `triggerTurn` to an idle session at once, to the agent's messages and to the session file
+  // (`AgentSession.sendCustomMessage` at the pin), so every later request carries it at that
+  // place, after every byte the requests before it sent. With Dispatch off at load the session
+  // gets no such message, and keeps the text it sent until its next compaction.
+  const tellDispatchFirstChange = (context: SessionContext): void => {
+    if (!atStart.dispatch.enabled) return;
+    const message = dispatchFirstChange(
+      context.sessionManager.getBranch?.() ?? [],
+      DISPATCH_FIRST_CONTEXT
+    );
+    if (message !== undefined) {
+      pi.sendMessage(message, { deliverAs: "nextTurn", triggerTurn: false });
+    }
+  };
+
   pi.on("session_start", async (_event, context) => {
+    // This runs before the handler's first await. A subagent's branch holds no text that another
+    // process sent, so a subagent gets no message.
+    tellDispatchFirstChange(context);
     if (await isSubagent(context)) return;
     // The host's exit stops this session as its `session_shutdown` does (`stopSession`): in RPC
     // mode a SIGTERM emits no `session_shutdown`. Once per instance, and never for a subagent's,
@@ -5271,6 +5298,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // which can publish the transcript and log a failed publish outside the tell gate, and again
     // after its wait.
     if (shuttingDown || (subagent ?? (await isSubagent(context))) || shuttingDown) return;
+    tellDispatchFirstChange(context);
     const host = context.sessionManager.getSessionId();
     noteMove(host, { kind: reason });
     lastHeard = host;
@@ -5563,105 +5591,125 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
-  if (atStart.dispatch.enabled || inbound) {
-    // Every card in a request says when this session got it, beside when it was sent
-    // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp
-    // for the present time. Every session that reaches Dispatch, Legion panes and `task` subagents
-    // included, also carries the dispatch-first skill on every request at the head, where its
-    // bytes never change, and on every request of its main loop what people wrote to it: every
-    // answers message an earlier request sent, which the session records and each request
-    // rebuilds at its old place with its old bytes, and a new one after the last message when the
-    // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
-    // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` rebuilds
-    // the answers messages sent on those where they went, so they repeat the bytes the main loop
-    // sent, and records nothing for them. A side turn and the handoff read nothing and add
-    // nothing, and what a compaction's whole conversion adds falls past its cut, which the
-    // compaction leaves out. Oh My Pi hands this handler no abort signal: it races the handler
-    // against the run's own and drops what an aborted handler returns, and the handler goes on to
-    // its read, which it shares and which goes on to fill the cache, and to its decision and its
-    // record, which come after those of every earlier request of the session, so the request after
-    // it rebuilds what it recorded (`withSessionAnswers`).
-    pi.on("context", async (event, context) => {
-      // The host's own live id, as `message_end` reads it: this one process serves one session at
-      // a time and moves between them, and a session that followed the same topic reads the same
-      // event when its own host writes it, not when the session before it did (`../src/card-age`).
-      // It is also the session the request is built from, as it began: the host can move to
-      // another session while the read waits, and an answers message this request sent, like the
-      // branch it reads again after the read, belongs to this one alone.
-      const id = context.sessionManager.getSessionId();
-      const aged = cardAges.annotate(
-        event.messages,
-        () => context.sessionManager.getBranch?.() ?? [],
-        id
-      );
-      if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
-      const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
-        // The session's branch, read before the read and again after it: undefined once the host
-        // is on another session than `id`, whose branch is not this request's, and the request
-        // then decides from the branch as it began, and `record` below writes nothing.
-        branch: () =>
-          context.sessionManager.getSessionId() === id
-            ? (context.sessionManager.getBranch?.() ?? [])
-            : undefined,
-        session: context.sessionManager,
-        id,
-        // Read off the live `AgentSession` (18.12.2), whose getters the declared host surface
-        // leaves out: `get isCompacting() { return this.#C.isCompacting; }` and
-        // `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction
-        // controller's `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined`
-        // (an automatic or manual compaction, or a handoff) and `e.armed ? "armed" : "running"`
-        // for a speculative one. A session the registry does not list reads as not compacting. It
-        // is read after the read too, so it asks about `id`, the session the request was built
-        // from, and not the one the host may have moved to while the read waited.
-        compacting: () => {
-          const live = liveAgentSession(id);
-          return (
-            live !== undefined &&
-            (("isCompacting" in live && live.isCompacting === true) ||
-              ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
-          );
-        },
-        read: () => sessionAnswersText(context),
-        // The answers message this request appends goes into the session file as it is sent, so
-        // every later request, and the first of a process that resumes the session, rebuilds it
-        // where it went. The write is guarded as `recordNotice` is: when the host moved to another
-        // session while the read waited, the entry would land in that session's file, so nothing
-        // is written and the log says so; the request still carries the message.
-        record: (entry) => {
-          if (context.sessionManager.getSessionId() !== id) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
-            );
-            return;
-          }
-          try {
-            pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
-          } catch (error) {
-            logger.warn(
-              "envoy: the message of people's answers this request sent could not be recorded in the session file",
-              { error: messageFor(error) }
-            );
-          }
-        },
-        // The first failed read of a failure episode, which runs until a read Dispatch answers,
-        // whether the request shows the model a message for it (the failure line, or the cached
-        // list when it shows something new, after the last message) or keeps the answers messages
-        // sent, which do not name this read's failure. Logged once per episode, so a lasting
-        // failure logs one line. The reason is this copy's read's own, as its failure line would
-        // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
-        // it, ending with a full stop, `?` or `!`.
-        readFailed: (reason, shown) =>
+  // Every card in a request says when this session got it, beside when it was sent
+  // (`../src/card-age`), so a reader whose inbox ran behind does not take a late card's stamp for
+  // the present time; a session annotates its cards where Dispatch or Envoy's inbound messages are
+  // on at load. A session carries the dispatch-first skill at the head of every request, after
+  // any compaction summary: the text its branch records it sent since its latest compaction,
+  // whether Dispatch is on or off at this launch, so the bytes repeat across a relaunch onto
+  // another plugin build. Where the branch records none, a session with Dispatch on at load carries
+  // the text this process loaded and records it, and one with Dispatch off carries none
+  // (`withDispatchFirst`). Every session that reaches Dispatch, Legion panes and `task` subagents
+  // included, also carries on every request of its main loop what people wrote to it: every
+  // answers message an earlier request sent, which the session records and each request
+  // rebuilds at its old place with its old bytes, and a new one after the last message when the
+  // read shows a change (`withSessionAnswers`). The host runs this handler on its side turns,
+  // its handoff prompt and a remote compaction's conversions too; `withSessionAnswers` rebuilds
+  // the answers messages sent on those where they went, so they repeat the bytes the main loop
+  // sent, and records nothing for them. A side turn and the handoff read nothing and add
+  // nothing, and what a compaction's whole conversion adds falls past its cut, which the
+  // compaction leaves out. Oh My Pi hands this handler no abort signal: it races the handler
+  // against the run's own and drops what an aborted handler returns, and the handler goes on to
+  // its read, which it shares and which goes on to fill the cache, and to its decision and its
+  // record, which come after those of every earlier request of the session, so the request after
+  // it rebuilds what it recorded (`withSessionAnswers`).
+  pi.on("context", async (event, context) => {
+    // The host's own live id, as `message_end` reads it: this one process serves one session at
+    // a time and moves between them, and a session that followed the same topic reads the same
+    // event when its own host writes it, not when the session before it did (`../src/card-age`).
+    // It is also the session the request is built from, as it began: the host can move to
+    // another session while the read waits, and an answers message this request sent, like the
+    // branch it reads again after the read, belongs to this one alone.
+    const id = context.sessionManager.getSessionId();
+    const aged =
+      atStart.dispatch.enabled || inbound
+        ? cardAges.annotate(event.messages, () => context.sessionManager.getBranch?.() ?? [], id)
+        : undefined;
+    // The handler awaits nothing between this read of the branch and the skill's record, so the
+    // host cannot move to another session between the two.
+    const withSkill = withDispatchFirst(aged ?? event.messages, {
+      entries: context.sessionManager.getBranch?.() ?? [],
+      loaded: atStart.dispatch.enabled ? DISPATCH_FIRST_CONTEXT : undefined,
+      record: (sent) => {
+        try {
+          pi.appendEntry(DISPATCH_FIRST_SENT_ENTRY, sent);
+        } catch (error) {
           logger.warn(
-            shown
-              ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
-              : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
-          ),
-      });
-      const result = messages ?? withSkill ?? aged;
-      return result === undefined ? undefined : { messages: result };
+            "envoy: the dispatch-first message this request sent could not be recorded in the session file",
+            { error: messageFor(error) }
+          );
+        }
+      },
     });
-  }
+    if (!atStart.dispatch.enabled) {
+      const result = withSkill ?? aged;
+      return result === undefined ? undefined : { messages: result };
+    }
+    const messages = await withSessionAnswers(withSkill ?? aged ?? event.messages, {
+      // The session's branch, read before the read and again after it: undefined once the host
+      // is on another session than `id`, whose branch is not this request's, and the request
+      // then decides from the branch as it began, and `record` below writes nothing.
+      branch: () =>
+        context.sessionManager.getSessionId() === id
+          ? (context.sessionManager.getBranch?.() ?? [])
+          : undefined,
+      session: context.sessionManager,
+      id,
+      // Read off the live `AgentSession` (18.12.2), whose getters the declared host surface
+      // leaves out: `get isCompacting() { return this.#C.isCompacting; }` and
+      // `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction
+      // controller's `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined`
+      // (an automatic or manual compaction, or a handoff) and `e.armed ? "armed" : "running"`
+      // for a speculative one. A session the registry does not list reads as not compacting. It
+      // is read after the read too, so it asks about `id`, the session the request was built
+      // from, and not the one the host may have moved to while the read waited.
+      compacting: () => {
+        const live = liveAgentSession(id);
+        return (
+          live !== undefined &&
+          (("isCompacting" in live && live.isCompacting === true) ||
+            ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
+        );
+      },
+      read: () => sessionAnswersText(context),
+      // The answers message this request appends goes into the session file as it is sent, so
+      // every later request, and the first of a process that resumes the session, rebuilds it
+      // where it went. The write is guarded as `recordNotice` is: when the host moved to another
+      // session while the read waited, the entry would land in that session's file, so nothing
+      // is written and the log says so; the request still carries the message.
+      record: (entry) => {
+        if (context.sessionManager.getSessionId() !== id) {
+          logger.warn(
+            "envoy: the message of people's answers this request sent was not recorded: the host moved to another session while the request waited on the read"
+          );
+          return;
+        }
+        try {
+          pi.appendEntry(ANSWERS_SENT_ENTRY, entry);
+        } catch (error) {
+          logger.warn(
+            "envoy: the message of people's answers this request sent could not be recorded in the session file",
+            { error: messageFor(error) }
+          );
+        }
+      },
+      // The first failed read of a failure episode, which runs until a read Dispatch answers,
+      // whether the request shows the model a message for it (the failure line, or the cached
+      // list when it shows something new, after the last message) or keeps the answers messages
+      // sent, which do not name this read's failure. Logged once per episode, so a lasting
+      // failure logs one line. The reason is this copy's read's own, as its failure line would
+      // carry it, or the sentence an older copy's read line names, as that copy's renderer wrote
+      // it, ending with a full stop, `?` or `!`.
+      readFailed: (reason, shown) =>
+        logger.warn(
+          shown
+            ? `envoy: people's answers could not be read (${reason}); the request tells the model after its last message`
+            : `envoy: people's answers could not be read (${reason}); the request keeps the answers messages sent, which do not name this read's failure`
+        ),
+    });
+    const result = messages ?? withSkill ?? aged;
+    return result === undefined ? undefined : { messages: result };
+  });
 
   // A typed user turn begins one nudge period. A separate delivery path arms a period for a
   // person-authored Dispatch card. For a run started by a message, Oh My Pi calls

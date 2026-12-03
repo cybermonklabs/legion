@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A session now sends the `dispatch-first` skill with the text its first request sent, until its
+  next compaction, also after a relaunch onto a plugin build whose skill text differs, and also at
+  a launch with Dispatch off (dispatch://INFRA-6536). The session file records that text. Each
+  request sent the text its own process loaded before, so the first request after such a
+  relaunch differed from the one before it at the head, and the provider wrote the whole
+  conversation to its cache again. The changed text now reaches the model once, in a hidden
+  message after the session's last message that says it replaces the earlier text.
+time: 2026-12-03T23:38:39Z
+custom:
+  Issue: INFRA-6536
