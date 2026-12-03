@@ -45,7 +45,7 @@
   - TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing  # 0.1 s
   - TestACheckStartOnAHeldImplementerEndsTheLook  # 0.3 s
   - TestACheckStartResumesTheSuspendedImplementerUnderALingeringRoot  # 0.1 s
-  - TestAChildArchitectThatStartsNoTurnPastTheBoundIsReported  # 1.0 s
+  - TestAChildArchitectThatStartsNoTurnPastTheBoundIsReported
   - TestAChildClosedDoneDeletesItsSandboxWhileItsParentRuns  # 1.1 s
   - TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain  # 6.0 s
   - TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools  # 0.2 s
@@ -754,6 +754,7 @@
   - TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderForm  # 0.1 s
   - TestANewsOnlyStartIsQueuedForALiveReviewer  # 0.1 s
   - TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce  # 1.9 s
+  - TestANoticeForARootArchitectItsOwnExitSuspendedResumesIt
   - TestANoticeForAnOperatorSuspendedRootIsHeldUntilItHoldsItsRoleAgain  # 0.1 s
   - TestANoticeHeldForOneArchitectHoldsNoOtherArchitectsNotice  # 0.1 s
   - TestANoticeIsRoutedWhileItsArchitectLaunches  # 0.1 s
@@ -1506,6 +1507,7 @@
   - TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing  # 1.1 s
   - TestAStandInAnswersARequestWithoutTheDaemonsCredential404  # 2.2 s
   - TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGivenBack  # 0.2 s
+  - TestAStartForARootArchitectItsOwnExitSuspendedResumesIt
   - TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch  # 0.0 s
   - TestAStartWaitsForTheOperatorToResumeAClaimItSuspended  # 0.1 s
   - TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands  # 0.0 s

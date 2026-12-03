@@ -1028,6 +1028,7 @@
   - TestAJobBrokerTokenWritesAsItsSessionForItsService  # 0.3 s
   - TestAJobTokenWritesOnlyAsItsOwnSession  # 0.8 s
   - TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept  # 1.2 s
+  - TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent
   - TestAKeyPastItsWindowIsUnusedAgain  # 0.2 s
   - TestAKeyReusedForAnotherRequestIsRefused  # 0.9 s
   - TestAKeyThatLeftIsNull  # 0.0 s
@@ -1149,6 +1150,7 @@
   - TestAReviewReasonHoldingADecisionBlockIsStored  # 2.2 s
   - TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest  # 2.5 s
   - TestARewordlessHandBackKeepsTheQuestionsRevision  # 1.9 s
+  - TestARoleMessageAndARoleMentionOfAStoppedRoleGoToItsNewestSession
   - TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraining  # 0.6 s
   - TestARootInBothCandidateBranchesIsListedOnce  # 1.2 s
   - TestARootsDirectReplyIsReferencedOnce  # 1.1 s
@@ -1692,6 +1694,7 @@
   - TestResultAtACommitTheRepositoryHoldsIsStored  # 1.0 s
   - TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck  # 1.0 s
   - TestRetryInAnotherModeSupersedesTheStrandedAttempt  # 1.6 s
+  - TestRoleMessageToARoleWithNoEntryIsKeptForItsFirstHolder
   - TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt  # 0.0 s
   - TestRouteStatusIsUnknownWhenTheListenerDoesNotAnswer  # 0.7 s
   - TestRouteStatusIsUnknownWithoutAConfiguredListener  # 0.7 s
@@ -2107,6 +2110,7 @@
   - TestAReviewNamingNoVersionOfTheDocumentIsRefusedWithNothingWritten  # 0.8 s
   - TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames  # 1.0 s
   - TestARevokedBearerClosesItsSocketWithPolicyViolation  # 3.3 s
+  - TestARoleMentionWithNoHolderIsKeptAndHandedToLegion
   - TestARouteStatusPageIsStillCutAfterTheRosterFilter  # 1.8 s
   - TestARouteWhoseOwnLookupGoesUnansweredIsSuppressedForTheSessionItNames  # 1.1 s
   - TestARunPastItsLimitStopsRenewingItsLease  # 3.1 s

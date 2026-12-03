@@ -589,6 +589,8 @@
   - TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing  # 1.0 s
   - TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf  # 0.6 s
   - TestADeliveredSendAndADeafHoldersSendBothKeepNothing  # 0.3 s
+  - TestADispatchDeliveryToARolesFirstHolderIsKeptOnDispatchsPrincipalAlone
+  - TestADispatchDeliverysKeptCopyForwardedToAHolderSendsANoticeToDispatch
   - TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole  # 38.9 s
   - TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix  # 0.0 s
   - TestADottedMachineIDStartsAndDelivers  # 2.4 s
