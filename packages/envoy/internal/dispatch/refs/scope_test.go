@@ -3,10 +3,11 @@ package refs
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -568,5 +569,273 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 				t.Errorf("question map of %s = %#v; want %#v", row.queued.id, got, row.want)
 			}
 		})
+	}
+}
+
+// walkedCommentScope is the base's iterative walk of a comment's chain of parents, kept here as
+// the oracle the single recursive scope statement must agree with on every shape (Part D5).
+func walkedCommentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
+	seen := map[string]struct{}{}
+	for {
+		if _, loops := seen[id]; loops {
+			return "", nil
+		}
+		seen[id] = struct{}{}
+		own, parent, spec, err := walkedCommentScopeRow(ctx, q, who, id)
+		if err != nil {
+			return "", err
+		}
+		scope, next, resolved := scopeStep(own, parent, spec)
+		if resolved {
+			return scope, nil
+		}
+		id = next
+	}
+}
+
+func walkedCommentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
+	var ownVisible, specVisible bool
+	var args queryArgs
+	key := args.param(id)
+	query := commentScopeSelect + `, ` + args.visible(who, "artifact", `own.ref_key`) + `, ` + args.visible(who, "artifact", `cs.ref_key`) + `
+		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+		left join artifacts own on own.id = ` + commentOwnScope + `
+		where c.id = ` + key + args.andVisible(who, "comment", `c.id::text`)
+	err = q.QueryRow(ctx, query, args.values...).Scan(&own, &parent, &spec, &ownVisible, &specVisible)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("walk the scope of comment %s: %w", id, err)
+	}
+	none := ""
+	if own != nil && !ownVisible {
+		own = &none
+	}
+	if spec != nil && !specVisible {
+		spec = &none
+	}
+	return own, parent, spec, nil
+}
+
+// The recursive scope statement and the base's iterative walk answer the same document (or none)
+// for both alice and bob across every reply-chain shape: depths 1, 5 and 50 with no earlier own
+// scope; a document named at depth 3; a reply to an ask at the root; a reply to an ask naming no
+// document on an issue with no spec, below a comment that names a document; a middle comment and
+// an own document reserved for alice (where a hidden own document must stop the walk as none
+// rather than falling through to a visible ancestor); a cycle; a missing parent; an issue with no
+// spec; and the cross-owner shapes of Part D3 (a middle comment on another issue, and a reply to
+// an ask of another issue), where the statement also reports that the walk left the source's
+// owner. Each call sends exactly one statement.
+func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// Drop the reply_to FK inside this rolled-back transaction before inserting comments so the
+	// missing-parent shape below can point at a nonexistent comment without pending trigger events.
+	if _, err := tx.Exec(ctx, `alter table comments drop constraint comments_reply_to_fkey`); err != nil {
+		t.Fatalf("drop reply_to fk: %v", err)
+	}
+
+	createReferenceProject(t, tx, "ACME")
+	createReferenceIssue(t, tx, "ACME-1", "ACME")
+	createReferenceProject(t, tx, "BETA")
+	createReferenceIssue(t, tx, "BETA-1", "BETA")
+	createReferenceProject(t, tx, "NOSPEC")
+	createReferenceIssue(t, tx, "NOSPEC-1", "NOSPEC")
+
+	spec := insertScopeDocument(t, tx, "ACME-1", "spec", true)
+	notes := insertScopeDocument(t, tx, "ACME-1", "notes", false)
+	secretDoc := insertScopeDocument(t, tx, "ACME-1", "secret", false)
+	var secretRefKey string
+	if err := tx.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, secretDoc).Scan(&secretRefKey); err != nil {
+		t.Fatalf("read secret ref_key: %v", err)
+	}
+	reserveForAuthor(t, tx, "artifact", secretRefKey)
+
+	spec2 := insertScopeDocument(t, tx, "BETA-1", "spec", true)
+	notes2 := insertScopeDocument(t, tx, "BETA-1", "notes", false)
+	nospecDoc := insertScopeDocument(t, tx, "NOSPEC-1", "notes", false)
+
+	insertComment := func(issueKey string, anchor, askID, replyTo *string) string {
+		return insertScopeRow(t, tx, "comment", `
+			insert into comments (issue_key, author, body, anchor, ask_id, reply_to)
+			values ($1, '{"kind":"user","id":"alice"}', 'c',
+			        case when $2::text is not null then jsonb_build_object('artifact_id', $2::text, 'mark_id', 'm') end,
+			        $3::uuid, $4::uuid)
+			returning id::text
+		`, issueKey, anchor, askID, replyTo)
+	}
+
+	// 1. Plain reply chain of depth 50 with no earlier own scope (falls back to ACME-1's spec).
+	plainChain := make([]string, 51)
+	plainChain[0] = insertComment("ACME-1", nil, nil, nil)
+	for depth := 1; depth <= 50; depth++ {
+		plainChain[depth] = insertComment("ACME-1", nil, nil, &plainChain[depth-1])
+	}
+
+	// 2. Document named at depth 3 (above depth 3 resolves to spec; at/below resolves to notes).
+	midDocChain := make([]string, 6)
+	midDocChain[0] = insertComment("ACME-1", nil, nil, nil)
+	for depth := 1; depth <= 5; depth++ {
+		var anchor *string
+		if depth == 3 {
+			anchor = &notes
+		}
+		midDocChain[depth] = insertComment("ACME-1", anchor, nil, &midDocChain[depth-1])
+	}
+
+	// 3. Reply to an ask at the root.
+	rootAsk := insertScopeBlockAsk(t, tx, "ACME-1", notes, "q-root")
+	askRoot := insertComment("ACME-1", nil, &rootAsk, nil)
+	askRootReply := insertComment("ACME-1", nil, nil, &askRoot)
+
+	// 4. Reply to an ask naming no document, on an issue with no spec, below a comment that names
+	// a document: the walk must go on past the ask to the parent comment's document.
+	nospecAsk := insertScopeAsk(t, tx, "NOSPEC-1", "", nil)
+	nospecRoot := insertComment("NOSPEC-1", &nospecDoc, nil, nil)
+	nospecPastAsk := insertComment("NOSPEC-1", nil, &nospecAsk, &nospecRoot)
+	nospecPastAskChild := insertComment("NOSPEC-1", nil, nil, &nospecPastAsk)
+
+	// 5. Middle comment reserved for alice (bob stops at it as none; alice reaches notes).
+	hiddenMidChain := make([]string, 5)
+	hiddenMidChain[0] = insertComment("ACME-1", &notes, nil, nil)
+	for depth := 1; depth <= 4; depth++ {
+		hiddenMidChain[depth] = insertComment("ACME-1", nil, nil, &hiddenMidChain[depth-1])
+	}
+	reserveForAuthor(t, tx, "comment", hiddenMidChain[2])
+
+	// 6. Own document reserved for alice, below a visible ancestor naming notes: for bob the
+	// hidden own document must end the walk as none, never falling through to notes.
+	hiddenOwnRoot := insertComment("ACME-1", &notes, nil, nil)
+	hiddenOwnMid := insertComment("ACME-1", &secretDoc, nil, &hiddenOwnRoot)
+	hiddenOwnLeaf := insertComment("ACME-1", nil, nil, &hiddenOwnMid)
+
+	// 7. Cycles: self-loop and 2-node loop with a child pointing into it.
+	selfLoop := insertScopeRow(t, tx, "self-loop", `
+		insert into comments (id, issue_key, author, body, reply_to)
+		values ('6f1c1f39-3d43-4b8e-9d0a-2f0d6c5b7a11', 'ACME-1', '{"kind":"user","id":"alice"}', 'loop', '6f1c1f39-3d43-4b8e-9d0a-2f0d6c5b7a11')
+		returning id::text
+	`)
+	cycleA := insertComment("ACME-1", nil, nil, nil)
+	cycleB := insertComment("ACME-1", nil, nil, &cycleA)
+	if _, err := tx.Exec(ctx, `update comments set reply_to = $1::uuid where id = $2::uuid`, cycleB, cycleA); err != nil {
+		t.Fatalf("close cycle: %v", err)
+	}
+	cycleTail := insertComment("ACME-1", nil, nil, &cycleB)
+
+	// 8. Missing parent (the FK was dropped above inside this rolled-back transaction).
+	ghostParent := "00000000-0000-4000-8000-0000000000ff"
+	missingParent := insertComment("ACME-1", nil, nil, &ghostParent)
+	missingParentChild := insertComment("ACME-1", nil, nil, &missingParent)
+
+	// 9. Issue with no spec and no own document anywhere in the chain.
+	nospecPlainRoot := insertComment("NOSPEC-1", nil, nil, nil)
+	nospecPlainReply := insertComment("NOSPEC-1", nil, nil, &nospecPlainRoot)
+
+	// 10. Cross-owner chains (Part D3):
+	// (a) middle comment given another issue (BETA-1), root on ACME-1 anchored to notes.
+	crossMidRoot := insertComment("ACME-1", &notes, nil, nil)
+	crossMid := insertComment("BETA-1", nil, nil, &crossMidRoot)
+	crossMidLeaf := insertComment("ACME-1", nil, nil, &crossMid)
+	// (b) root on BETA-1 with no own scope (falls back to BETA-1's spec2), leaf on ACME-1.
+	crossRoot := insertComment("BETA-1", nil, nil, nil)
+	crossRootLeaf := insertComment("ACME-1", nil, nil, &crossRoot)
+	// (c) reply on ACME-1 to a block ask of BETA-1 (on notes2), and to a documentless ask of BETA-1 (spec2).
+	otherBlockAsk := insertScopeBlockAsk(t, tx, "BETA-1", notes2, "q-other")
+	otherIssueAsk := insertScopeAsk(t, tx, "BETA-1", "", nil)
+	crossBlockAskReply := insertComment("ACME-1", nil, &otherBlockAsk, nil)
+	crossIssueAskReply := insertComment("ACME-1", nil, &otherIssueAsk, nil)
+
+	type shape struct {
+		name         string
+		id           string
+		ownerIssue   string
+		crossedOwner bool
+		wantAlice    string
+		wantBob      string
+	}
+	shapes := []shape{
+		{"depth 1 plain chain", plainChain[1], "ACME-1", false, spec, spec},
+		{"depth 5 plain chain", plainChain[5], "ACME-1", false, spec, spec},
+		{"depth 50 plain chain", plainChain[50], "ACME-1", false, spec, spec},
+		{"document named at depth 3 (leaf at 5)", midDocChain[5], "ACME-1", false, notes, notes},
+		{"document named at depth 3 (at 3)", midDocChain[3], "ACME-1", false, notes, notes},
+		{"document named at depth 3 (above at 2)", midDocChain[2], "ACME-1", false, spec, spec},
+		{"reply to an ask at the root (root)", askRoot, "ACME-1", false, notes, notes},
+		{"reply to an ask at the root (child)", askRootReply, "ACME-1", false, notes, notes},
+		{"reply to documentless ask on no-spec issue below anchored parent", nospecPastAsk, "NOSPEC-1", false, nospecDoc, nospecDoc},
+		{"child of reply past documentless ask", nospecPastAskChild, "NOSPEC-1", false, nospecDoc, nospecDoc},
+		{"middle comment reserved for alice", hiddenMidChain[4], "ACME-1", false, notes, ""},
+		{"own document reserved for alice (direct)", hiddenOwnMid, "ACME-1", false, secretDoc, ""},
+		{"own document reserved for alice (child must not fall through)", hiddenOwnLeaf, "ACME-1", false, secretDoc, ""},
+		{"self-loop", selfLoop, "ACME-1", false, "", ""},
+		{"2-node cycle", cycleA, "ACME-1", false, "", ""},
+		{"tail into 2-node cycle", cycleTail, "ACME-1", false, "", ""},
+		{"missing parent", missingParent, "ACME-1", false, "", ""},
+		{"child of missing parent", missingParentChild, "ACME-1", false, "", ""},
+		{"issue with no spec", nospecPlainReply, "NOSPEC-1", false, "", ""},
+		{"cross-owner middle comment", crossMidLeaf, "ACME-1", true, notes, notes},
+		{"cross-owner root comment", crossRootLeaf, "ACME-1", true, spec2, spec2},
+		{"reply to block ask of another issue", crossBlockAskReply, "ACME-1", true, notes2, notes2},
+		{"reply to issue ask of another issue", crossIssueAskReply, "ACME-1", true, spec2, spec2},
+	}
+
+	readers := []struct {
+		name  string
+		actor model.Actor
+		want  func(shape) string
+	}{
+		{"alice", privateAuthor, func(s shape) string { return s.wantAlice }},
+		{"bob", privateReader, func(s shape) string { return s.wantBob }},
+	}
+
+	for _, s := range shapes {
+		for _, reader := range readers {
+			t.Run(s.name+"/"+reader.name, func(t *testing.T) {
+				oracle, err := walkedCommentScope(ctx, tx, &reader.actor, s.id)
+				if err != nil {
+					t.Fatalf("walk oracle: %v", err)
+				}
+				wantDoc := reader.want(s)
+				if oracle != wantDoc {
+					t.Fatalf("control: oracle answered %q, want %q", oracle, wantDoc)
+				}
+				recorder := &statementRecorder{Queryer: tx}
+				meta, err := ScopeOfWithMeta(ctx, recorder, reader.actor, "comment", s.id)
+				if err != nil {
+					t.Fatalf("ScopeOfWithMeta: %v", err)
+				}
+				if len(recorder.statements) != 1 {
+					t.Errorf("ScopeOfWithMeta sent %d statements, want 1", len(recorder.statements))
+				}
+				if meta.Document != oracle {
+					t.Errorf("ScopeOfWithMeta document = %q, walk oracle = %q", meta.Document, oracle)
+				}
+				if meta.OwnerIssueKey != s.ownerIssue {
+					t.Errorf("ScopeOfWithMeta OwnerIssueKey = %q, want %q", meta.OwnerIssueKey, s.ownerIssue)
+				}
+				if meta.CrossedOwner != s.crossedOwner {
+					t.Errorf("ScopeOfWithMeta CrossedOwner = %v, want %v", meta.CrossedOwner, s.crossedOwner)
+				}
+				recorder2 := &statementRecorder{Queryer: tx}
+				plain, err := ScopeOf(ctx, recorder2, reader.actor, "comment", s.id)
+				if err != nil {
+					t.Fatalf("ScopeOf: %v", err)
+				}
+				if len(recorder2.statements) != 1 {
+					t.Errorf("ScopeOf sent %d statements, want 1", len(recorder2.statements))
+				}
+				if plain != oracle {
+					t.Errorf("ScopeOf = %q, walk oracle = %q", plain, oracle)
+				}
+			})
+		}
 	}
 }

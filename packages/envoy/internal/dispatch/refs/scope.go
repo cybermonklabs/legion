@@ -1,9 +1,11 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -65,15 +68,76 @@ const messageScopeJoin = `join artifacts s on s.issue_key = m.issue_key and s.is
 // document's own id is answered as it is given, read or not, as an id no row holds is, and
 // QuestionMap answers it nothing where who may not see it.
 func ScopeOf(ctx context.Context, q Queryer, who model.Actor, kind, id string) (string, error) {
-	return scopeOf(ctx, q, &who, kind, id)
+	meta, err := scopeOfWithMeta(ctx, q, &who, kind, id)
+	return meta.Document, err
+}
+
+// ScopeMeta is the document a reference source's text belongs to together with the owner, project
+// and walk metadata K2's validator reads in the same statement (Part D3).
+type ScopeMeta struct {
+	// Document is the canonical uuid of the resolved document, or "" when the source belongs to
+	// none or is not visible to the reader.
+	Document string
+	// OwnerIssueKey and OwnerArtifactID name the source's own owner (exactly one is non-empty for
+	// a stored ask or comment; OwnerIssueKey alone for an issue message; both empty for kind
+	// "artifact", whose owner comes from QuestionMapMeta, or when no source row was found).
+	OwnerIssueKey   string
+	OwnerArtifactID string
+	// OwnerRev is the source's owner revision from question_owner_revisions.
+	OwnerRev int64
+	// ProjectKey is the resolved document's project_key, or "" when none.
+	ProjectKey string
+	// ProjectRev is the resolved document's project revision from question_project_revisions.
+	ProjectRev int64
+	// CrossedOwner is true when a comment's scope walk read any comment or ask whose owner
+	// (issue_key, artifact_id) differs from the starting comment's own owner (K2 shape 2: the
+	// map route answers 200 with no ETag).
+	CrossedOwner bool
+}
+
+// ScopeOfWithMeta is ScopeOf together with K2's owner and project revisions and cross-owner flag,
+// read in the same single statement as the scope.
+func ScopeOfWithMeta(ctx context.Context, q Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
+	return scopeOfWithMeta(ctx, q, &who, kind, id)
 }
 
 // scopeOf is ScopeOf for who, or for no person at all where who is nil: the index-time
 // resolver's read (Reader.Questions), which answers no reader.
 func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (string, error) {
+	meta, err := scopeOfWithMeta(ctx, q, who, kind, id)
+	return meta.Document, err
+}
+
+// safeAskScope is askScope with k.anchor->>'artifact_id' guarded by store.CastableUUID so an ask
+// row carrying a non-uuid anchor artifact_id never raises SQLSTATE 22P02.
+func safeAskScope() string {
+	return `coalesce(k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `, k.artifact_id, ks.id)`
+}
+
+// safeCommentOwnScope is commentOwnScope with both anchor artifact_id reads guarded by
+// store.CastableUUID.
+func safeCommentOwnScope() string {
+	return `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + safeAskScope() + `)`
+}
+
+func documentRevisionSQL(artifactExpr string) string {
+	return `case when ` + artifactExpr + ` is not null then (select coalesce(sum(r.weight), 0)::bigint from question_document_revisions r where r.artifact_id = ` + artifactExpr + `) else 0::bigint end`
+}
+
+func ownerRevisionSQL(issueExpr, artifactExpr string) string {
+	return `case when ` + issueExpr + ` is not null then (select coalesce(sum(r.weight), 0)::bigint from question_owner_revisions r where r.issue_key = ` + issueExpr + ` and r.issue_key is not null)
+		when ` + artifactExpr + ` is not null then (select coalesce(sum(r.weight), 0)::bigint from question_owner_revisions r where r.artifact_id = ` + artifactExpr + ` and r.artifact_id is not null)
+		else 0::bigint end`
+}
+
+func projectRevisionSQL(projectExpr string) string {
+	return `case when ` + projectExpr + ` is not null then (select coalesce(sum(r.weight), 0)::bigint from question_project_revisions r where r.project_key = ` + projectExpr + `) else 0::bigint end`
+}
+
+func scopeOfWithMeta(ctx context.Context, q Queryer, who *model.Actor, kind, id string) (ScopeMeta, error) {
 	id, ok := canonicalUUID(id)
 	if !ok {
-		return "", nil
+		return ScopeMeta{}, nil
 	}
 	// Each statement is built before the call that sends it: the predicates append the acting
 	// credential to args as they render, and Go does not order the read of args.values among
@@ -83,74 +147,159 @@ func scopeOf(ctx context.Context, q Queryer, who *model.Actor, kind, id string) 
 	var query string
 	switch kind {
 	case "artifact":
-		return id, nil
+		return ScopeMeta{Document: id}, nil
 	case "ask":
+		askDoc := safeAskScope()
 		query = `
-			select ` + askScope + `::text from asks k ` + askScopeJoin + `
-			left join artifacts s on s.id = ` + askScope + `
+			select (` + askDoc + `)::text,
+			       k.issue_key,
+			       k.artifact_id::text,
+			       ` + ownerRevisionSQL(`k.issue_key`, `k.artifact_id`) + `,
+			       s.project_key,
+			       ` + projectRevisionSQL(`s.project_key`) + `
+			from asks k ` + askScopeJoin + `
+			left join artifacts s on s.id = ` + askDoc + `
 			where k.id = ` + key + args.andVisible(who, "ask", `k.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	case "comment":
-		return commentScope(ctx, q, who, id)
+		return commentScopeWithMeta(ctx, q, who, id)
 	case "message":
 		query = `
-			select s.id::text from messages m ` + messageScopeJoin + `
+			select s.id::text,
+			       m.issue_key,
+			       null::text,
+			       ` + ownerRevisionSQL(`m.issue_key`, `null::uuid`) + `,
+			       s.project_key,
+			       ` + projectRevisionSQL(`s.project_key`) + `
+			from messages m ` + messageScopeJoin + `
 			where m.id = ` + key + args.andVisible(who, "message", `m.id::text`) + args.andVisible(who, "artifact", `s.ref_key`)
 	default:
-		return "", nil
+		return ScopeMeta{}, nil
 	}
-	return scopeRow(q.QueryRow(ctx, query, args.values...))
+	var (
+		doc, ownerIssue, ownerArtifact, project *string
+		ownerRev, projectRev                    int64
+	)
+	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &project, &projectRev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ScopeMeta{}, nil
+	}
+	if err != nil {
+		return ScopeMeta{}, fmt.Errorf("read a reference source's scope: %w", err)
+	}
+	meta := ScopeMeta{OwnerRev: ownerRev, ProjectRev: projectRev}
+	if doc != nil {
+		meta.Document = *doc
+	}
+	if ownerIssue != nil {
+		meta.OwnerIssueKey = *ownerIssue
+	}
+	if ownerArtifact != nil {
+		meta.OwnerArtifactID = *ownerArtifact
+	}
+	if project != nil {
+		meta.ProjectKey = *project
+	}
+	return meta, nil
 }
 
 // commentScope walks a comment's chain of parents up to the first comment that names a document
-// (commentOwnScope), or to the thread's root, whose issue's spec it then is. A comment who may
-// not see ends the walk as a comment no row holds does, and a document who may not see is
-// answered as none.
+// (commentOwnScope), or to the thread's root, whose issue's spec it then is, in one recursive SQL
+// statement. A comment who may not see ends the walk as a comment no row holds does, and a
+// document who may not see ends the walk as none rather than falling through to a visible ancestor.
 func commentScope(ctx context.Context, q Queryer, who *model.Actor, id string) (string, error) {
-	seen := map[string]struct{}{}
-	for {
-		if _, loops := seen[id]; loops {
-			return "", nil
-		}
-		seen[id] = struct{}{}
-		own, parent, spec, err := commentScopeRow(ctx, q, who, id)
-		if err != nil {
-			return "", err
-		}
-		scope, next, resolved := scopeStep(own, parent, spec)
-		if resolved {
-			return scope, nil
-		}
-		id = next
-	}
+	meta, err := commentScopeWithMeta(ctx, q, who, id)
+	return meta.Document, err
 }
 
-// commentScopeRow is what one stored comment's row says about its scope (commentScopeSelect),
-// each of the three nil where the row holds none. A comment that does not exist, or that who may
-// not see, reads as a row naming none, which has no scope; a document of the row's that who may
-// not see reads as the empty document, which scopeStep answers as none.
-func commentScopeRow(ctx context.Context, q Queryer, who *model.Actor, id string) (own, parent, spec *string, err error) {
-	var ownVisible, specVisible bool
+func commentScopeWithMeta(ctx context.Context, q Queryer, who *model.Actor, id string) (ScopeMeta, error) {
 	var args queryArgs
 	key := args.param(id)
-	query := commentScopeSelect + `, ` + args.visible(who, "artifact", `own.ref_key`) + `, ` + args.visible(who, "artifact", `cs.ref_key`) + `
-		from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
-		left join artifacts own on own.id = ` + commentOwnScope + `
-		where c.id = ` + key + args.andVisible(who, "comment", `c.id::text`)
-	err = q.QueryRow(ctx, query, args.values...).Scan(&own, &parent, &spec, &ownVisible, &specVisible)
+	ownDoc := safeCommentOwnScope()
+	ownVisible := args.visible(who, "artifact", `own.ref_key`)
+	specVisible := args.visible(who, "artifact", `cs.ref_key`)
+	commentVisible := args.andVisible(who, "comment", `c.id::text`)
+	query := `
+		with recursive walk (
+			depth, id, own_doc, own_visible, reply_to, spec_doc, spec_visible,
+			issue_key, artifact_id, ask_present, ask_issue_key, ask_artifact_id, path
+		) as (
+			select 1, c.id, ` + ownDoc + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, array[c.id]
+			from comments c ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+			left join artifacts own on own.id = ` + ownDoc + `
+			where c.id = ` + key + commentVisible + `
+			union all
+			select w.depth + 1, c.id, ` + ownDoc + `, ` + ownVisible + `, c.reply_to, cs.id, ` + specVisible + `,
+			       c.issue_key, c.artifact_id, k.id is not null, k.issue_key, k.artifact_id, w.path || c.id
+			from walk w
+			join comments c on c.id = w.reply_to ` + commentOwnScopeJoin + ` ` + commentSpecJoin + `
+			left join artifacts own on own.id = ` + ownDoc + `
+			where w.own_doc is null
+			  and w.reply_to is not null
+			  and not (w.reply_to = any(w.path))` + commentVisible + `
+		),
+		start_row as (
+			select issue_key, artifact_id from walk where depth = 1
+		),
+		ending as (
+			select own_doc, own_visible, reply_to, spec_doc, spec_visible
+			from walk
+			order by depth desc
+			limit 1
+		),
+		resolved as (
+			select case
+			         when e.own_doc is not null then case when e.own_visible then e.own_doc end
+			         when e.reply_to is not null then null::uuid
+			         when e.spec_doc is not null then case when e.spec_visible then e.spec_doc end
+			       end as doc_id
+			from ending e
+		)
+		select r.doc_id::text,
+		       s.issue_key,
+		       s.artifact_id::text,
+		       ` + ownerRevisionSQL(`s.issue_key`, `s.artifact_id`) + `,
+		       a.project_key,
+		       ` + projectRevisionSQL(`a.project_key`) + `,
+		       exists (
+		           select 1 from walk w
+		           where w.issue_key is distinct from s.issue_key
+		              or w.artifact_id is distinct from s.artifact_id
+		              or (w.ask_present and (w.ask_issue_key is distinct from s.issue_key or w.ask_artifact_id is distinct from s.artifact_id))
+		       )
+		from start_row s
+		cross join resolved r
+		left join artifacts a on a.id = r.doc_id`
+	var (
+		doc, ownerIssue, ownerArtifact, project *string
+		ownerRev, projectRev                    int64
+		crossedOwner                            bool
+	)
+	err := q.QueryRow(ctx, query, args.values...).Scan(&doc, &ownerIssue, &ownerArtifact, &ownerRev, &project, &projectRev, &crossedOwner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil, nil
+		return ScopeMeta{}, nil
 	}
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("read the scope of comment %s: %w", id, err)
+		return ScopeMeta{}, fmt.Errorf("read the scope of comment %s: %w", id, err)
 	}
-	none := ""
-	if own != nil && !ownVisible {
-		own = &none
+	meta := ScopeMeta{
+		OwnerRev:     ownerRev,
+		ProjectRev:   projectRev,
+		CrossedOwner: crossedOwner,
 	}
-	if spec != nil && !specVisible {
-		spec = &none
+	if doc != nil {
+		meta.Document = *doc
 	}
-	return own, parent, spec, nil
+	if ownerIssue != nil {
+		meta.OwnerIssueKey = *ownerIssue
+	}
+	if ownerArtifact != nil {
+		meta.OwnerArtifactID = *ownerArtifact
+	}
+	if project != nil {
+		meta.ProjectKey = *project
+	}
+	return meta, nil
 }
 
 // scopeStep is the one rule a comment's scope follows, over what its row says (commentScopeRow):
@@ -454,29 +603,93 @@ func ScopeSources(ctx context.Context, q Queryer, doc string) ([]Target, error) 
 // a copied ask whose own document who may not see. The asks this transaction has queued are the
 // writer's own, read by the index for no person.
 func QuestionMap(ctx context.Context, q Queryer, who model.Actor, doc string) (map[string]text.Ref, error) {
-	return questionMap(ctx, q, &who, doc)
+	meta, err := questionMapWithMeta(ctx, q, &who, doc, nil)
+	return meta.Questions, err
+}
+
+// CopySourceDoc is one document a copy block of a question map is read from, with its kept
+// revision at the map's snapshot.
+type CopySourceDoc struct {
+	ArtifactID string
+	Rev        int64
+}
+
+// QuestionMapMeta is a document's question map together with the revision and copy-source metadata
+// K2's validator needs (Part C), read in the same statements as the map.
+type QuestionMapMeta struct {
+	// Questions is the map of declared block id -> ask reference visible to the reader.
+	Questions map[string]text.Ref
+	// Stored is whether the artifacts row for the document existed in the snapshot.
+	Stored bool
+	// Visible is whether the document was stored and visible to the reader.
+	Visible bool
+	// DocumentRev is the document's revision from question_document_revisions.
+	DocumentRev int64
+	// OwnerIssueKey and OwnerArtifactID name the document's owner: its issue_key when an issue
+	// owns it, else the document's own canonical id when stored.
+	OwnerIssueKey   string
+	OwnerArtifactID string
+	// OwnerRev is the document's owner revision from question_owner_revisions.
+	OwnerRev int64
+	// ProjectKey is the document's project_key, or "" when none.
+	ProjectKey string
+	// ProjectRev is the document's project revision from question_project_revisions.
+	ProjectRev int64
+	// CopySourceDocs holds the deduplicated, sorted documents copy blocks of the map are read
+	// from (whether or not the reader may see the source ask or its document), each with its
+	// revision at the snapshot.
+	CopySourceDocs []CopySourceDoc
+	// HasCopyStatement is true when the read sent the second statement for copied asks.
+	HasCopyStatement bool
+	// NoTagOpeningLineOnly is true when any copied block with no ask of its own took its source
+	// from its opening line instead of a standing copied_from tuple (K2: answers 200 with no ETag).
+	NoTagOpeningLineOnly bool
+	// NoTagUnbackedCopy is true when any copied block's source ask was not found in asks or was
+	// found on no document (K2 shape 1: answers 200 with no ETag).
+	NoTagUnbackedCopy bool
+}
+
+// QuestionMapWithMeta is QuestionMap together with K2's metadata, reading cached version blocks
+// from cache (or DefaultQuestionBlocksCache when cache is nil).
+func QuestionMapWithMeta(ctx context.Context, q Queryer, who model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+	return questionMapWithMeta(ctx, q, &who, doc, cache)
 }
 
 // questionMap is QuestionMap for who, or for no person at all where who is nil: the index-time
-// resolver's read (Reader.Questions), which answers no reader. Its order:
+// resolver's read (Reader.Questions), which answers no reader.
+func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
+	meta, err := questionMapWithMeta(ctx, q, who, doc, nil)
+	return meta.Questions, err
+}
+
+// questionMapWithMeta is questionMap returning K2's revision and copy-source metadata. Its order:
 //
-//  1. A text this transaction queued is parsed first, and one that declares no question block is
-//     answered nil with no statement, so a write that indexes such a text with a `#` candidate
-//     sends nothing for this read.
+//  1. A text this transaction queued is parsed first (and never kept in cache), and one that
+//     declares no question block is answered empty with no statement, so a write that indexes such
+//     a text with a `#` candidate sends nothing for this read.
 //  2. One statement, from a one-row values list left joined to artifacts, so a document whose
 //     row this write has only queued still gives a row: whether who may see the document, the
-//     owner columns its asks' addresses read, the markdown of its latest version that has
-//     markdown unless the text is queued, as three arrays the block id, id and issue of every ask
-//     on a block of it that who may see, and, as two arrays, the block id and source ask of every
-//     block node of it holding a standing copied_from tuple.
-//  3. The rules each of those parts answered by, in their order, in Go: a reader is answered
-//     nothing for a document no row holds or one it may not see; a stored text is needed where
-//     none is queued; a queued block ask wins over the stored ask of its block; a block ask counts
-//     only for a block the latest version declares, and only where the artifacts row exists.
-//  4. The asks of the copied blocks with no ask of their own, read in a second statement, each
-//     copy's source taken from its block node's standing copied_from tuple first and from its
-//     opening line only where the node holds none.
-func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (map[string]text.Ref, error) {
+//     owner columns its asks' addresses read, its kept document/owner/project revisions, the
+//     newest non-null-markdown version's number and stamp (with its markdown returned only when
+//     (number, stamp) is not among cache's bound pairs, or was bumped by this transaction), as
+//     three arrays the block id, id and issue of every ask on a block of it that who may see, and,
+//     as two arrays, the block id and source ask of every block node of it holding a standing
+//     copied_from tuple.
+//  3. The rules each of those parts answered by, in their order, in Go: a document with no stored
+//     row drops its entries from cache; a reader is answered nothing for a document no row holds or
+//     one it may not see; a stored text is needed where none is queued (using cache's snapshot on a
+//     hit, or parsing and offering to cache on a miss); a queued block ask wins over the stored ask
+//     of its block; a block ask counts only for a block the latest version declares, and only where
+//     the artifacts row exists.
+//  4. The asks of the copied blocks with no ask of their own, read in a second statement with the
+//     visibility predicates in the select list so every source ask's document and revision are
+//     collected even when hidden from who, while only visible asks and documents enter Questions.
+func questionMapWithMeta(ctx context.Context, q Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
+	cache = effectiveQuestionBlocksCache(cache)
+	cacheKey := doc
+	if canonical, ok := canonicalUUID(doc); ok {
+		cacheKey = canonical
+	}
 	pending := pendingOf(ctx)
 	markdown, queued := "", false
 	if pending != nil {
@@ -484,32 +697,72 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 	}
 	var blocks []pmdoc.QuestionBlock
 	if queued {
+		cache.recordParse()
 		if blocks = pmdoc.QuestionBlocks(markdown); len(blocks) == 0 {
-			return nil, nil
+			return QuestionMapMeta{}, nil
 		}
 	}
-	// Each statement is built before the call that sends it, as scopeOf's are. The three arrays of
-	// block asks are ordered alike, by block id, which is unique on a document, so their entries
-	// line up; the two arrays of copied_from tuples are ordered alike too, by block id and ask id.
+	// Each statement is built before the call that sends it, as scopeOfWithMeta's are. The three
+	// arrays of block asks are ordered alike, by block id, which is unique on a document, so their
+	// entries line up; the two arrays of copied_from tuples are ordered alike too, by block id and
+	// ask id.
 	var args queryArgs
 	key := args.param(doc)
-	latest := `null::text`
-	if !queued {
-		latest = `(select v.markdown from artifact_versions v
-			where v.artifact_id = d.id and v.markdown is not null order by v.number desc limit 1)`
+	var (
+		cachedNumbers []int32
+		cachedStamps  []int64
+		cachedByNum   map[int32]cachedVersionBlocks
+		latestSelect  string
+		latestJoin    string
+	)
+	if queued {
+		latestSelect = `null::integer, 0::bigint, false, null::text`
+	} else {
+		cachedNumbers, cachedStamps, cachedByNum = cache.snapshot(cacheKey)
+		numParam := args.param(cachedNumbers)
+		stampParam := args.param(cachedStamps)
+		latestSelect = `v.number, coalesce(vs.stamp, 0)::bigint, coalesce(vs.own, false),
+			case when v.number is null or not dv.visible then null::text
+			     when not coalesce(vs.own, false) and exists (
+			         select 1 from unnest(` + numParam + `::int[], ` + stampParam + `::bigint[]) as cached(number, stamp)
+			         where cached.number = v.number and cached.stamp = coalesce(vs.stamp, 0)
+			     ) then null::text
+			     else v.markdown end`
+		latestJoin = `
+		left join lateral (
+			select av.number, av.markdown
+			from artifact_versions av
+			where av.artifact_id = d.id and av.markdown is not null
+			order by av.number desc
+			limit 1
+		) v on true
+		left join lateral (
+			select coalesce(sum(vr.weight), 0)::bigint as stamp,
+			       coalesce(bool_or(vr.xid = pg_current_xact_id_if_assigned()), false) as own
+			from question_version_revisions vr
+			where v.number is not null and vr.artifact_id = d.id and vr.number = v.number
+		) vs on true`
 	}
+	docVisible := args.visible(who, "artifact", `a.ref_key`)
+	askVisible := args.andVisible(who, "ask", `k.id::text`)
 	query := `
-		select ` + args.visible(who, "artifact", `a.ref_key`) + `, a.id is not null, a.project_key, coalesce(a.slug, ''), ` + latest + `,
+		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
+		       a.issue_key,
+		       ` + documentRevisionSQL(`d.id`) + `,
+		       ` + ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`) + `,
+		       ` + projectRevisionSQL(`a.project_key`) + `,
+		       ` + latestSelect + `,
 		       coalesce(b.block_ids, '{}'), coalesce(b.ids, '{}'), coalesce(b.issue_keys, '{}'),
 		       coalesce(cp.block_ids, '{}'), coalesce(cp.ask_ids, '{}')
 		from (values (` + key + `::uuid)) d (id)
 		left join artifacts a on a.id = d.id
+		cross join lateral (select ` + docVisible + ` as visible) dv` + latestJoin + `
 		cross join lateral (
 			select array_agg(k.block_id order by k.block_id) as block_ids,
 			       array_agg(k.id::text order by k.block_id) as ids,
 			       array_agg(k.issue_key order by k.block_id) as issue_keys
 			from asks k
-			where k.block_artifact_id = d.id and k.block_id is not null` + args.andVisible(who, "ask", `k.id::text`) + `
+			where k.block_artifact_id = d.id and k.block_id is not null` + askVisible + `
 		) b
 		cross join lateral (
 			select array_agg(db.block_id order by db.block_id, c.to_id) as block_ids,
@@ -520,27 +773,66 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		) cp`
 	var (
 		visible, stored              bool
-		project                      *string
+		project, docIssueKey         *string
 		slug                         string
+		docRev, ownerRev, projectRev int64
+		versionNumber                *int32
+		versionStamp                 int64
+		versionOwn                   bool
 		storedMarkdown               *string
 		blockIDs, askIDs             []string
 		issueKeys                    []*string
 		copiedBlockIDs, copiedAskIDs []string
 	)
 	if err := q.QueryRow(ctx, query, args.values...).Scan(
-		&visible, &stored, &project, &slug, &storedMarkdown, &blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
+		&visible, &stored, &project, &slug, &docIssueKey,
+		&docRev, &ownerRev, &projectRev,
+		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
+		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
 	); err != nil {
-		return nil, fmt.Errorf("read the question map of document %s: %w", doc, err)
+		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", doc, err)
+	}
+	meta := QuestionMapMeta{
+		Stored:      stored,
+		Visible:     stored && visible,
+		DocumentRev: docRev,
+		OwnerRev:    ownerRev,
+		ProjectRev:  projectRev,
+	}
+	if docIssueKey != nil {
+		meta.OwnerIssueKey = *docIssueKey
+	} else if stored {
+		meta.OwnerArtifactID = cacheKey
+	}
+	if project != nil {
+		meta.ProjectKey = *project
+	}
+	if !stored {
+		cache.dropDocument(cacheKey)
 	}
 	if who != nil && (!stored || !visible) {
-		return nil, nil
+		return meta, nil
 	}
 	if !queued {
-		if storedMarkdown == nil {
-			return nil, nil
+		if versionNumber == nil {
+			return meta, nil
 		}
-		if blocks = pmdoc.QuestionBlocks(*storedMarkdown); len(blocks) == 0 {
-			return nil, nil
+		if storedMarkdown != nil {
+			cache.recordMarkdownRead()
+			cache.recordParse()
+			blocks = pmdoc.QuestionBlocks(*storedMarkdown)
+			if !versionOwn && stored {
+				cache.keep(cacheKey, *versionNumber, versionStamp, blocks)
+			}
+		} else {
+			entry, ok := cachedByNum[*versionNumber]
+			if !ok || entry.stamp != versionStamp {
+				return QuestionMapMeta{}, fmt.Errorf("question map cache missed bound version (%d, %d) for document %s", *versionNumber, versionStamp, doc)
+			}
+			blocks = entry.blocks
+		}
+		if len(blocks) == 0 {
+			return meta, nil
 		}
 	}
 	questions := map[string]text.Ref{}
@@ -580,6 +872,15 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		source, held := stated[block.ID]
 		if !held {
 			source = block.CopiedFrom
+			if source != "" {
+				meta.NoTagOpeningLineOnly = true
+				if canonical, ok := canonicalUUID(source); ok {
+					source = canonical
+				} else {
+					meta.NoTagUnbackedCopy = true
+					continue
+				}
+			}
 		}
 		if source == "" {
 			continue
@@ -590,25 +891,47 @@ func questionMap(ctx context.Context, q Queryer, who *model.Actor, doc string) (
 		copiedBy[source] = append(copiedBy[source], block.ID)
 	}
 	if len(sources) == 0 {
-		return questions, nil
+		meta.Questions = questions
+		return meta, nil
 	}
+	meta.HasCopyStatement = true
 	var copiedArgs queryArgs
+	copySourceDoc := `coalesce(k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `, k.artifact_id)`
 	query = `
-		select k.id::text, k.id::text, k.issue_key, a.project_key, coalesce(a.slug, '')
+		select k.id::text,
+		       k.issue_key,
+		       a.id::text,
+		       a.project_key,
+		       coalesce(a.slug, ''),
+		       ` + documentRevisionSQL(`a.id`) + `,
+		       ` + copiedArgs.visible(who, "ask", `k.id::text`) + `,
+		       ` + copiedArgs.visible(who, "artifact", `a.ref_key`) + `
 		from asks k
-		left join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid, k.artifact_id)
-		where k.id = any(` + copiedArgs.param(sources) + `::uuid[])` +
-		copiedArgs.andVisible(who, "ask", `k.id::text`) + copiedArgs.andVisible(who, "artifact", `a.ref_key`)
-	copied, err := scanQuestions(q.Query(ctx, query, copiedArgs.values...))
+		left join artifacts a on a.id = ` + copySourceDoc + `
+		where k.id = any(` + copiedArgs.param(sources) + `::uuid[])`
+	copied, copyDocs, foundCount, unbacked, err := scanCopiedQuestions(q.Query(ctx, query, copiedArgs.values...))
 	if err != nil {
-		return nil, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
+		return QuestionMapMeta{}, fmt.Errorf("read the copied questions of document %s: %w", doc, err)
+	}
+	if unbacked || foundCount < len(sources) {
+		meta.NoTagUnbackedCopy = true
+	}
+	if len(copyDocs) > 0 {
+		meta.CopySourceDocs = make([]CopySourceDoc, 0, len(copyDocs))
+		for artifactID, rev := range copyDocs {
+			meta.CopySourceDocs = append(meta.CopySourceDocs, CopySourceDoc{ArtifactID: artifactID, Rev: rev})
+		}
+		slices.SortFunc(meta.CopySourceDocs, func(left, right CopySourceDoc) int {
+			return cmp.Compare(left.ArtifactID, right.ArtifactID)
+		})
 	}
 	for source, ref := range copied {
 		for _, blockID := range copiedBy[source] {
 			questions[blockID] = ref
 		}
 	}
-	return questions, nil
+	meta.Questions = questions
+	return meta, nil
 }
 
 // copiedFromTupleJoin is the lateral join c over graph_tuples that answers, for each block row
@@ -666,23 +989,37 @@ func AskRef(ref text.Ref) string {
 	return itemRef("ask", nil, ref.Project, ref.Document, ref.ID)
 }
 
-// scanQuestions reads rows of (key, ask id, issue key, project key, document slug) into each
-// ask's reference by key (questionRef).
-func scanQuestions(rows pgx.Rows, err error) (map[string]text.Ref, error) {
+// scanCopiedQuestions reads rows of (ask id, issue key, source doc id, source doc project, source
+// doc slug, source doc revision, ask visible, source doc visible). Every source ask's backing
+// document and its revision are collected into copyDocs even when hidden from the reader (K2),
+// while only rows visible on both sides enter visible. unbacked is true if any returned ask has no
+// backing document row.
+func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref, copyDocs map[string]int64, found int, unbacked bool, scanErr error) {
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, false, err
 	}
 	defer rows.Close()
-	found := map[string]text.Ref{}
+	visible = map[string]text.Ref{}
+	copyDocs = map[string]int64{}
 	for rows.Next() {
-		var key, id, slug string
-		var issueKey, project *string
-		if err := rows.Scan(&key, &id, &issueKey, &project, &slug); err != nil {
-			return nil, err
+		var askID, slug string
+		var issueKey, docID, project *string
+		var docRev int64
+		var askVisible, docVisible bool
+		if err := rows.Scan(&askID, &issueKey, &docID, &project, &slug, &docRev, &askVisible, &docVisible); err != nil {
+			return nil, nil, 0, false, err
 		}
-		found[key] = questionRef(id, issueKey, project, slug)
+		found++
+		if docID == nil {
+			unbacked = true
+		} else {
+			copyDocs[*docID] = docRev
+		}
+		if askVisible && docVisible {
+			visible[askID] = questionRef(askID, issueKey, project, slug)
+		}
 	}
-	return found, rows.Err()
+	return visible, copyDocs, found, unbacked, rows.Err()
 }
 
 // questionRef is the reference of ask id on issue issueKey, or, where it is on none, on the

@@ -548,9 +548,23 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			})
 		}
 	})
+	family("ScopeOfWithMeta", func(recorder *recordingQueryer, record recordCall) {
+		for _, kind := range []string{"ask", "comment", "message"} {
+			record("ScopeOfWithMeta", "ScopeOfWithMeta of kind "+kind, func() error {
+				_, err := ScopeOfWithMeta(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002")
+				return err
+			})
+		}
+	})
 	family("QuestionMap", func(recorder *recordingQueryer, record recordCall) {
 		record("QuestionMap", "QuestionMap of a document", func() error {
 			_, err := QuestionMap(ctx, recorder, who, "00000000-0000-4000-8000-000000000001")
+			return err
+		})
+	})
+	family("QuestionMapWithMeta", func(recorder *recordingQueryer, record recordCall) {
+		record("QuestionMapWithMeta", "QuestionMapWithMeta of a document", func() error {
+			_, err := QuestionMapWithMeta(ctx, recorder, who, "00000000-0000-4000-8000-000000000001", NewQuestionBlocksCache())
 			return err
 		})
 	})
