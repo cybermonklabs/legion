@@ -41,14 +41,15 @@ test added later, under the rules in
 [ci-job-daemon-go.md](ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs): each test
 in one target, held by `.github/scripts/go_name_lists.py` (rules 1 and 4); an anchored `-test.run`
 on each part; `bazel/bazel-select.sh` spreading the reached targets across the unit's three legs;
-and the old check-run name on the summary job that waits for the legs.
+and ci-ok reads the legs through ci.yaml's caller
+([ci.md](ci.md#a-job-split-into-legs-is-judged-through-its-caller)).
 
 What is new here, beside the daemon's: each leg runs under `.github/actions/bazel-test` with
-`-test.v=test2json`, and a step after it feeds the leg's `test.log` to
-`packages/envoy/scripts/database-skips.sh --report`, passing the target's `-test.run` pattern so an
-`EXPECTED_SKIPS` line whose test belongs to another target is not held in this leg while a deleted
-or renamed test's line still reads `UNKNOWN` (`packages/envoy/scripts/database-skips.test.sh`,
-control 7).
+`-test.v=test2json`, and the job `envoy-go-race-api-database-skips`, once every leg passed, feeds
+every leg's api `test.log` to `packages/envoy/scripts/database-skips.sh --report` over the package
+whole. The package's `EXPECTED_SKIPS` lines name tests of all three legs, and `--report` holds each
+line to a test the report holds, so no one leg's report could hold them, and a deleted or renamed
+test's line still reads `UNKNOWN`.
 
 Every `packages/envoy` package lands in a Bazel unit (`envoy-go`, `envoy-go-race`,
 `envoy-go-race-api`, `envoy-go-race-docs`, `envoy-go-claim-model`, `text-checks`, or

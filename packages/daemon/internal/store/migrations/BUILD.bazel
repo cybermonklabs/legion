@@ -230,6 +230,7 @@ go_library(
         "20261201070351_design_news_agents.up.sql",
         "20261202160500_branch_refusals.up.sql",
         "20261203030000_merged_into_issue_base.up.sql",
+        "20261203030347_outbox_kinds.up.sql",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store/migrations",
     visibility = ["//packages/daemon:__subpackages__"],
@@ -241,6 +242,7 @@ go_test(
     srcs = [
         "embed_test.go",
         "next_number_test.go",
+        "outbox_kind_check_test.go",
         "way_back_test.go",
     ],
     embed = [":migrations"],

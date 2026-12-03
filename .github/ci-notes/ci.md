@@ -756,9 +756,9 @@ internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
 Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
-untagged tests. Its untagged companion is `daemon-go-race`. The one run of the package untagged
-is the step "Test the concurrent packages under the race detector" of `daemon-go-race-legs`, the
-matrix that job passes only when every leg passed.
+untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
+is that matrix's step "Test internal/daemon under the race detector", whose legs ci-ok reads
+through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 Both `step-models-chain` and `daemon-go` run Bazel targets on `//packages/daemon/internal/daemon`,
 so Bazel selects each when its inputs change; `ci.yaml`'s own label terms turn each output on. So a
 pull
@@ -1846,9 +1846,9 @@ to bun.lock ran 1,083 s (median) of Go tests that could not see it. Fail-open wi
 and test, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives.
 
 It runs in legs of `.github/workflows/ci-job-daemon-go.yaml`, all at the same time: the race
-unit's legs and the plain unit's, each running its share of reached Bazel targets, and two summary
-jobs, `daemon-go` and `daemon-go-race`, that pass only when their kind's legs passed and keep the
-check-run names the two steps' jobs had (ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs).
+unit's legs and the plain unit's, each running its share of reached Bazel targets
+(ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs). ci-ok reads every leg through ci.yaml's
+daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
 
 ## Why the three plugin pack tests are a job of their own
 
@@ -2146,9 +2146,9 @@ So each suite runs in legs, one runner per leg, all at the same time. Each sub-j
 declares its Bazel unit (`BAZEL_UNIT` and `BAZEL_TARGETS`), and `bazel/bazel-select.sh` spreads
 each unit's reached targets across its legs:
 
-- `envoy-go`'s unit targets (`envoy-go/legs[5]`) in five legs, with the summary job `envoy-go`
-  downloading each leg's `test.log` and running `packages/envoy/scripts/database-skips.sh
-  --count-table --report` over the combined test2json events;
+- `envoy-go`'s unit targets (`envoy-go/legs[5]`) in five legs, with the job
+  `envoy-go-database-skips` downloading each leg's `test.log` once they all passed and running
+  `packages/envoy/scripts/database-skips.sh --report` over the combined test2json events;
 - `envoy-go`'s other runner shapes beside the legs: `envoy-go-alone`, the rows that measure time;
   `envoy-go-race-impossible`, the plain runs the race build cannot make (including the four
   `pg_stat_statements` priorities tests on a second Postgres started on port 5433);
@@ -2194,22 +2194,47 @@ The rules the legs keep under Bazel are the daemon's
 in a unit, `bazel/test-inventory.sh` and `.github/scripts/ci-bazel-jobs.test.sh` hold every test
 target to a unit, `.github/scripts/go_name_lists.py` holds every `-test.run` / `-test.skip` pair
 and every `!race` / `raceEnabled` test to a plain unit, `bazel/bazel-select.sh` spreads reached
-targets across legs with none dropped, and the summary jobs `envoy-go` and `envoy-go-race` keep
-their check-run names and write the words
-`.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED` holds when a leg did not pass. Two
-more rules are envoy's own:
+targets across legs with none dropped, and ci-ok reads the legs through ci.yaml's envoy-go and
+envoy-go-race ([below](#a-job-split-into-legs-is-judged-through-its-caller)). Two more rules are
+envoy's own:
 
 - **The NATS auth service runs in both `envoy-go` and `envoy-go-race`.** Its hold rows read the
   broker's hold row from Postgres and skip without it, and `envoy-go` counts its database skips,
   so `envoy-go/legs` includes it beside its race run in `envoy-go-race`.
-- **Every package of the skip counter's table is covered by `envoy-go/legs`.** The summary job
-  `envoy-go` reads the reached table packages' `test.log` files and runs `database-skips.sh
-  --count-table --report`; a run reaching none of them prints `database_skips=NONE`.
+- **Every package of the skip counter's table is covered by `envoy-go/legs`.** The job
+  `envoy-go-database-skips` reads the reached table packages' `test.log` files and runs
+  `database-skips.sh --report`; a run reaching none of them prints `database_skips=NONE`.
 
 What it costs: each leg repeats its setup, about 80 s for a unit leg and 65 s for a race leg, so
-the legs use more runner minutes than two single-runner jobs did, and each summary job waits once
-more for a runner after its legs finish. Standard runners on this public repository bill no money;
-the cost is runner concurrency and that wait.
+the legs use more runner minutes than two single-runner jobs did, and the job that counts
+envoy-go's legs' database skips waits once more for a runner after the legs finish. Standard
+runners on this public repository bill no money; the cost is runner concurrency and that wait.
+
+## A job split into legs is judged through its caller
+
+ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
+envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
+the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
+`if:` skipped fails nothing, so the one `if:` a job of those files carries is its own units'
+presence in `bazel_units` ([above](#how-the-changes-job-selects-jobs-and-targets-with-bazel)):
+it skips a unit the tool reached no target of, which has nothing to fail, and runs each unit the
+first job lists, every unit of the file when the job runs whole. ci-ok.sh then fails a selected
+caller that did not succeed, and `.github/scripts/runner-shutdown.sh` reads the legs' own check
+runs, under the caller's name, for a runner the platform shut down.
+
+No job of those files waits for the legs only to restate their result: no ruleset requires a
+check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
+waits for a runner of its own on the run's critical path. Two jobs wait for legs to count their
+database skips, since `packages/envoy/scripts/database-skips.sh --report` holds each
+`EXPECTED_SKIPS` line of a package it reads to a test the report holds, and one package's tests
+fall in several legs: `envoy-go-database-skips` after envoy-go's legs, and
+`envoy-go-race-api-database-skips` after envoy-go-race-api's. Each runs only when its legs passed
+(a leg that did not fails the caller itself), restates nothing and carries no `if:`.
+`.github/scripts/ci-ok.test.sh` holds each caller to this shape: ci-ok needs it, and its file holds
+no job of its id and no `if:` but its units' presence in `bazel_units`. It also hands ci-ok.sh
+each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
+caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
+passes.
 
 ## What envoy-go-race-impossible runs in its plain run
 
@@ -2689,7 +2714,7 @@ Deliverer.Text) and checked against the acceptance contract.
 
 The session stall suites (INFRA-548): each freezes a session's NATS path behind
 envoy-client's stall proxy (test/stall-proxy.ts) on a real natsd and listener, which
-test/envoy-stack.ts builds with go build from packages/envoy, and holds the client to a
+test/envoy-stack.ts starts (this job links both once, below), and holds the client to a
 reconnect within 60 s: envoy-client's shared connection options on their own, then the real
 pi-envoy extension and the real claude-envoy channel server on consumer delivery, each
 subscribing its relay subject again on the new connection, registering a new epoch, and showing
@@ -2714,9 +2739,10 @@ packages/envoy-client/**, so the suite brings no new path into this job's closur
 Each of these suites, the role topics and CI-result suites and the role takeover smoke beside
 them starts a stack of its own (test/envoy-stack.ts, test/dispatch-stack.ts,
 test/ci-results-stack.ts, packages/pi-envoy/scripts/smoke-role-takeover.sh): its binaries built
-into a scratch directory of its own that also keeps its servers' state, its servers on ports the
-kernel chose for them, and each Dispatch server and the CI-result stack's brokers on a database
-of their own. They share the checkout, the Postgres service and the Go module and build caches.
+into a scratch directory of its own that also keeps its servers' state (natsd and the listener
+for the Envoy stacks and the role takeover smoke aside, below), its servers on ports the kernel
+chose for them, and each Dispatch server and the CI-result stack's brokers on a database of
+their own. They share the checkout, the Postgres service and the Go module and build caches.
 Most of each suite's time is a real window or timer it is about (nats.js's ping and dial timers,
 the listener's live window, gone horizon and reap interval): as one step after another the
 thirteen were 628 s of the job's 673 s median (31 green merge-group jobs, runs 46065919629 to
@@ -2736,6 +2762,13 @@ each compiled ./cmd/dispatch again (66.8, 31.2, 16.3 and 16.6 s of CPU, job 1405
 compile beside the suites shares the processors with rows that read real clocks. So the job
 compiles each command once, before the pool starts any suite, ./cmd/ci-report and ./cmd/spec-check
 among them, which the fixture CI job's suite builds beside the CI-result stack's four.
+
+natsd and the listener are linked once as well: the step "Build natsd and the listener the
+Envoy stacks start" links both into the directory LEGION_ENVOY_STACK_BIN names. The step "Run the
+reached session-stall suites with Bazel" passes that directory to the targets of the four stall
+suites and the role topics (test/envoy-stack.ts) and of the role takeover smoke
+(`--test_env=LEGION_ENVOY_STACK_BIN`), so each starts the two binaries and builds nothing. A link
+in each suite would share the processors with rows that read real clocks, as a compile does.
 
 The suites are queued longest first by each suite's wall in the pool after that build, so that
 the shorter ones fill the other cores around the longest. For ten of them that wall is the

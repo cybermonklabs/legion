@@ -2,14 +2,17 @@ name: CI job envoy-go
 
 # The steps of `.github/workflows/ci.yaml#envoy-go` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the one
-# this file carries lets the job envoy-go report a failed leg (`!cancelled()`).
+# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each job's
+# own `if:` reads only its units' presence in `bazel_units`, which skips a unit the tool reached no
+# target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
-# Five unit legs and four other jobs run beside one another. The envoy-go job waits for all of
-# them and keeps the check-run name `envoy-go / envoy-go`.
+# Five unit legs and four other jobs run beside one another, and one more counts the legs'
+# database skips once they all passed. ci-ok reads them through the caller's result, which GitHub
+# makes out of every job of this file: a job that failed or was cancelled fails it, so no job here
+# waits for them only to pass their result on.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -214,9 +217,10 @@ jobs:
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
       # Runs this leg's share of envoy's plain Go test targets. GO_TEST_WRAP_TESTV=1 records
-      # every test's events in test.log; the envoy-go fan-in job below runs database-skips.sh
-      # --report over the reached broker/cipher/holdrecord targets. go-cpu-exec runs each test
-      # under that wrapper (--run_under), which writes the CPU row of each Go test binary.
+      # every test's events in test.log; the job envoy-go-database-skips below runs
+      # database-skips.sh --report over the reached broker/cipher/holdrecord targets. go-cpu-exec
+      # runs each test under that wrapper (--run_under), which writes the CPU row of each Go test
+      # binary.
       # why: .github/ci-notes/ci.md#the-cpu-time-of-each-envoy-go-test-binary
       - name: Unit test envoy Go package
         timeout-minutes: 30
@@ -854,18 +858,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The check run `envoy-go / envoy-go`, which the one job carried before its unit step ran in legs:
-  # it waits for every leg and every job beside them and passes only when all passed, so ci-ok, the
-  # merge queue and every reader of that name read what they read before. A leg's own failure has
-  # already posted its early ci-ok from the leg.
+  # The legs' database skips, counted over the legs together. database-skips.sh --report holds
+  # every EXPECTED_SKIPS line of a package it reads to a test the report holds, and the table
+  # packages' targets fall in different legs, so no one leg's report can hold them. This job
+  # restates no leg's result: it runs only when every leg passed (a leg that did not fails the
+  # caller itself), and ci-ok reads its result through the caller as it reads the legs'.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
-  envoy-go:
-    needs: [envoy-go-legs, envoy-go-alone, envoy-go-race-impossible, envoy-go-skips, envoy-go-natslive]
-    if: ${{ !cancelled() }}
+  envoy-go-database-skips:
+    name: envoy-go (legs' database skips)
+    needs: envoy-go-legs
     runs-on: ubuntu-24.04
-    # 5, the ceiling R7 of dispatch://INFRA-4858's spec holds: after the restate below, setup-go
-    # (8 s in run 47006401693's lint job), the legs' BEP artifacts (0.2 to 0.7 MB each there) and
-    # one test2json pass over their logs are seconds of work.
+    # 5, the ceiling R7 of dispatch://INFRA-4858's spec holds: setup-go (8 s in run
+    # 47006401693's lint job), the legs' BEP artifacts (0.2 to 0.7 MB each there) and one
+    # test2json pass over their logs are seconds of work.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -874,16 +879,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = true ]; then
-            echo "::error::envoy-go's legs and the jobs beside them ended ${{ join(needs.*.result, ', ') }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-go's legs and the jobs beside them ended ${{ join(needs.*.result, ', ') }}"
-
-      - if: needs.envoy-go-legs.result == 'success'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
@@ -891,7 +887,6 @@ jobs:
           cache: false
 
       - name: Download the legs' Bazel test logs
-        if: needs.envoy-go-legs.result == 'success'
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: bazel-bep-envoy-go-legs-*
@@ -900,7 +895,6 @@ jobs:
       # Converts the test.log of each reached table target (./internal/cipher/..., ./cmd/cipherd/,
       # ./internal/holdrecord/) into a test2json stream and runs database-skips.sh --report.
       - name: Count database skips of envoy-go's legs
-        if: needs.envoy-go-legs.result == 'success'
         run: |
           set -euo pipefail
           events="$RUNNER_TEMP/database-skips-events.jsonl"

@@ -176,9 +176,9 @@ jobs:
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
-  # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
-  # detector", the step of the daemon-go-race-legs matrix that daemon-go-race passes only when
-  # every leg passed
+  # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
+  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
+  # daemon-go
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'

@@ -2,7 +2,9 @@ name: CI job envoy-go-race-api
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race-api` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
+# own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
+# runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
@@ -34,8 +36,7 @@ jobs:
   # package's test groups (packages/envoy/internal/dispatch/api/test_groups.bzl, one go_test_part a
   # group, the package's own api_test the rest), so a test added later lands in api_test with no
   # edit (.github/ci-notes/ci-job-daemon-go.md says how the groups were cut).
-  # The job
-  # envoy-go-race-api below waits for the legs and keeps the check-run name.
+  # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
   envoy-go-race-api-legs:
     name: envoy-go-race-api (leg ${{ matrix.leg }})
@@ -136,7 +137,7 @@ jobs:
           } >> "$GITHUB_ENV"
       # Runs this leg's share of the three Dispatch API test-group targets under --config=race.
       # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
-      # the envoy-go-race-api fan-in job below converts all legs' logs and runs
+      # the job envoy-go-race-api-database-skips below converts all legs' logs and runs
       # database-skips.sh --report over the package whole.
       - name: Race-test the Dispatch API
         uses: ./.github/actions/bazel-test
@@ -171,18 +172,19 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The check run `envoy-go-race-api / envoy-go-race-api`, which the one job carried before it ran
-  # in legs: it waits for every leg and passes only when all passed, so ci-ok, the merge queue and
-  # every reader of that name read what they read before. A leg's own failure has already posted
-  # its early ci-ok from the leg.
+  # The legs' database skips, counted over the package whole. database-skips.sh --report holds
+  # every EXPECTED_SKIPS line of the package to a test the report holds, and those lines' tests
+  # fall in all three legs, so no one leg's report can hold them. This job restates no leg's
+  # result: it runs only when every leg passed (a leg that did not fails the caller itself), and
+  # ci-ok reads its result through the caller as it reads the legs'.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
-  envoy-go-race-api:
+  envoy-go-race-api-database-skips:
+    name: envoy-go-race-api (legs' database skips)
     needs: envoy-go-race-api-legs
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    # 5, the ceiling R7 of dispatch://INFRA-4858's spec holds: after the restate below, setup-go
-    # (8 s in run 47006401693's lint job), the legs' BEP artifacts (0.6 to 1.5 MB each there) and
-    # one test2json pass over the api logs are seconds of work.
+    # 5, the ceiling R7 of dispatch://INFRA-4858's spec holds: setup-go (8 s in run
+    # 47006401693's lint job), the legs' BEP artifacts (0.6 to 1.5 MB each there) and one
+    # test2json pass over the api logs are seconds of work.
     timeout-minutes: 5
     env:
       JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -190,14 +192,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.envoy-go-race-api-legs.result }}" != success ]; then
-            echo "::error::envoy-go-race-api's legs ended ${{ needs.envoy-go-race-api-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-go-race-api's legs ended success"
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:

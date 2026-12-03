@@ -2,9 +2,9 @@ name: CI job envoy-go-race
 
 # The steps of `.github/workflows/ci.yaml#envoy-go-race` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the ones
-# this file carries run the forced-order steps in the last leg alone (`matrix.leg == 6`), and let
-# the job envoy-go-race report a failed leg (`!cancelled()`).
+# whole `if:` that decides whether these steps run, so no `if:` here selects the suite: each job's
+# own `if:` reads only its unit's presence in `bazel_units`, which skips a unit the tool reached no
+# target of (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
@@ -13,8 +13,9 @@ name: CI job envoy-go-race
 # over its share of the unit's reached targets, which the first job splits across the legs in
 # contiguous runs with no target dropped (.github/actions/bazel-test), each under --config=race.
 # The forced-order steps run in a sub-job of their own, which runs no leg's
-# packages. The job envoy-go-race waits for the legs and passes only when every leg passed: it
-# carries the check-run name `envoy-go-race / envoy-go-race` that the one job had before the legs.
+# packages. ci-ok reads the legs through the caller's result, which GitHub makes out of every job
+# of this file: a leg that failed or was cancelled fails it, so no job here waits for the legs
+# only to pass their result on.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
 # Each job's last step reports ci-ok for the caller: on a merge-group run this job's own result
@@ -409,36 +410,6 @@ jobs:
           job: envoy-go-race
           unit: forced-order
           flags: --test_timeout=900 --test_env=GO_TEST_TIMEOUT=10m
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-go-race
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The check run `envoy-go-race / envoy-go-race`: it waits for every unit sub-job and passes only
-  # when every non-skipped unit passed. Unreached units are skipped and do not fail the fan-in.
-  envoy-go-race:
-    needs: [envoy-go-race-legs, envoy-go-race-packages, envoy-go-race-store, envoy-go-race-forced-order]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = true ]; then
-            echo "::error::envoy-go-race's legs ended ${{ join(needs.*.result, ', ') }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-go-race's legs ended ${{ join(needs.*.result, ', ') }}"
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

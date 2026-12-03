@@ -572,13 +572,16 @@ harness_test(
     ],
 )
 
-# Job test: "Test ci-ok's verdict". A case reads every workflow of this repository.
+# Job test: "Test ci-ok's verdict". A case reads every workflow of this repository, and the cases
+# of the jobs split into legs read ci-ok's classes off ci.yaml through ci-ok-classes.sh.
 harness_test(
     name = "ci_ok_test",
     src = "ci-ok.test.sh",
     data = [
         "ci-ok.jq",
         "ci-ok.sh",
+        "ci-ok-classes.jq",
+        "ci-ok-classes.sh",
         "gh-read.sh",
         "runner-shutdown.sh",
         "test-lib.sh",

@@ -37,6 +37,7 @@ go_test(
         "context_cut_test.go",
         "counts_in_documents_test.go",
         "edits_test.go",
+        "exempt_helpers_test.go",
         "exempt_test.go",
         "identity_test.go",
         "lock_test.go",

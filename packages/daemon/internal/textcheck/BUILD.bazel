@@ -26,6 +26,7 @@ go_test(
         "migration_entry_link_test.go",
         "news_ledger_test.go",
         "operator_guides_code_test.go",
+        "outbox_kinds_way_back_doc_test.go",
         "owner_steps_way_back_doc_test.go",
         "owner_told_way_back_doc_test.go",
         "phase_entry_migrations_doc_test.go",

@@ -10,9 +10,9 @@ rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 
 Each leg runs its reached targets of the `envoy-go/legs` unit through `.github/actions/bazel-test`
 (which sets `-test.v=test2json` under `--config=ci` and uploads each target's `test.log` in
-`bazel-bep-envoy-go-legs-*`). Once the legs finish, the summary job `envoy-go` downloads their
-`test.log` files, converts each reached table package's log with `go tool test2json`, and feeds the
-combined events to `packages/envoy/scripts/database-skips.sh --count-table --report`: this answers
+`bazel-bep-envoy-go-legs-*`). Once every leg passed, the job `envoy-go-database-skips` downloads
+their `test.log` files, converts each reached table package's log with `go tool test2json`, and
+feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`: this answers
 c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and that none
 skips (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`), failing on any
 skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built

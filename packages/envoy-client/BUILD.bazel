@@ -107,7 +107,9 @@ bun_script_test(
 # builds (//packages/envoy:<stack>_go_srcs) and //:go_work, and runs outside the sandbox,
 # reading the job's Go caches and fetching what they lack (--config=ci passes GOCACHE, GOMODCACHE
 # and GOPROXY); the Dispatch stack reads the job's Postgres service through
-# DISPATCH_TEST_DATABASE_URL, which --config=ci passes.
+# DISPATCH_TEST_DATABASE_URL, which --config=ci passes. In the job, test/envoy-stack.ts starts the
+# natsd and listener the job links before Bazel runs (LEGION_ENVOY_STACK_BIN, which the job's
+# step passes with --test_env) and builds neither.
 _STALL_ENV = {
     "LEGION_E2E_DISPATCH_STACK": "1",
     "LEGION_E2E_ENVOY_STACK": "1",
@@ -118,32 +120,33 @@ _STALL_TAGS = [
     "requires-network",
 ]
 
-# Job envoy-session-stall: "Stall test of envoy-client's NATS connection options".
+# Job envoy-session-stall: "Stall test of envoy-client's NATS connection options", through the
+# package's test:stall:nats, whose --timeout is the suite's one guard (package.json's "//" says
+# how it was sized).
 bun_test(
     name = "bun_test_nats_stall",
     srcs = ["src/__tests__/nats-stall.test.ts"],
-    bun_args = ["src/__tests__/nats-stall.test.ts"],
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     env = _STALL_ENV,
-    script = None,
+    script = "test:stall:nats",
     tags = _STALL_TAGS,
 )
 
-# Job envoy-session-stall: "Session state rig of a stalled session" (a path: its name holds no
-# .test, so bun test runs it only by path).
+# Job envoy-session-stall: "Session state rig of a stalled session", through the package's
+# test:stall:session, whose --timeout is the suite's one guard (its name holds no .test, so the
+# script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
     srcs = ["test/session-stall.ts"],
-    bun_args = ["./test/session-stall.ts"],
     data = _TEST_DATA + [
         "//:go_work",
         "//packages/envoy:envoy_stack_go_srcs",
     ],
     env = _STALL_ENV,
-    script = None,
+    script = "test:stall:session",
     tags = _STALL_TAGS,
 )
 

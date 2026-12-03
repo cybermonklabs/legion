@@ -552,72 +552,122 @@ check "fails" "$(is "$status" 1)"
 check "keeps it a failure" \
   "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
 
-# A job split into legs keeps its old name on a job that waits for the legs and fails when one did
-# not pass (.github/workflows/ci-job-daemon-go.yaml's daemon-go and daemon-go-race). That job's
-# check run carries its own `exit code 1` beside an error saying it restates its legs' result, so
-# runner-shutdown.sh passes over it and reads the legs' check runs. Here typecheck stands for such
-# a job: `typecheck / typecheck (leg 1)` and `(leg 2)` are its legs, `typecheck / typecheck` the
-# job that restates them.
-restated="typecheck's legs ended failure, and this job restates its legs' result: each leg's own check run says why it did not pass"
-echo "case: a leg the platform killed, under a job that restates its legs' result"
-check_runs changes lint 'typecheck / typecheck (leg 1)' 'typecheck / typecheck (leg 2)' 'typecheck / typecheck' \
-  envoy-client worker-image docs
-annotations 'typecheck / typecheck (leg 1)' \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
-annotations 'typecheck / typecheck' "$restated" 'Process completed with exit code 1.'
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
-check "fails" "$(is "$status" 1)"
-check "reads the leg's shutdown through the restating job" \
-  "$(contains "$out" '^typecheck: cancelled (selected: needs.changes.outputs.typecheck is true)$')"
-check "says a runner shutdown cut it off" "$(contains "$out" 'a runner shutdown cut this one off')"
+# A job split into legs is judged through its caller. ci-ok needs the ci.yaml job that calls the
+# legs' file, and GitHub gives that job the combined result of every job the file ran: a job that
+# failed or was cancelled fails the call, and a job its own `if:` skipped fails nothing. So a
+# leg's result reaches ci-ok whole when the legs are jobs of the called file and the one `if:` a
+# job of that file carries is its own units' presence in `bazel_units` (CUTOVER.md's units: the
+# first job lists every unit that has a reached target, and a job skipped by that test has nothing
+# to fail). No job of the file waits for the legs to pass their result on: such a job's only work
+# is a test of `needs.*.result`, and it costs a second wait for a runner between the last leg and
+# ci-ok (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# Each case below takes one caller as ci.yaml calls it, the classes ci-ok-classes.sh reads off
+# ci.yaml, and two legs of the file, named as GitHub names their check runs.
+# gate_facts <caller> <legs job> <removed job>: one line of facts read off ci.yaml and the file the
+# caller calls: whether ci-ok needs the caller, the file, the job ids of the file whose `if:` is
+# anything but a test of its own units' presence in `bazel_units` (each a BAZEL_UNIT or
+# BAZEL_UNIT_<n> of the job's env:, joined by ||), whether the removed job is still in it, and the
+# check runs of the legs job's first two legs.
+gate_facts() {
+  python3 - "$script_dir/../workflows" "$1" "$2" "$3" <<'PY'
+import pathlib, re, sys, yaml
+root, caller, legs, removed = pathlib.Path(sys.argv[1]).resolve(), *sys.argv[2:]
+ci = yaml.safe_load((root / "ci.yaml").read_text())
+jobs = ci["jobs"]
+needed = caller in (jobs["ci-ok"].get("needs") or [])
+uses = str(jobs[caller].get("uses", ""))
+called = yaml.safe_load((root.parent.parent / uses.removeprefix("./")).read_text())["jobs"]
+UNIT_TERM = re.compile(r"fromJSON\(fromJSON\(inputs\.ci-ok-changes \|\| '\{\}'\)\.outputs\.bazel_units"
+                       r" \|\| '\{\}'\)\['([^']+)'\]\['([^']+)'\] != null")
+def units(job):
+    return {str(value).split("/", 1)[1].split("[", 1)[0] for key, value in (job.get("env") or {}).items()
+            if re.fullmatch(r"BAZEL_UNIT(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+def own_if(job):
+    condition = str(job.get("if", "")).strip()
+    condition = condition.removeprefix("${{").removesuffix("}}").strip()
+    if not condition:
+        return False
+    own = units(job)
+    rest = UNIT_TERM.sub(lambda m: "" if m[1] == caller and m[2] in own else m[0], condition)
+    return rest == condition or not re.fullmatch(r"[\s|]*", rest)
+with_if = ",".join(sorted(j for j, job in called.items() if own_if(job or {}))) or "none"
+matrix = (called[legs].get("strategy") or {}).get("matrix", {}).get("leg")
+first = matrix[0] if isinstance(matrix, list) else 1
+name = f"{caller} / " + str(called[legs]["name"])
+leg, leg2 = (name.replace("${{ matrix.leg }}", str(n)) for n in (first, first + 1))
+print(f"needed={needed}|file={uses}|if={with_if}|removed_present={removed in called}|leg2={leg2}|leg={leg}")
+PY
+}
 
-echo "case: a leg that failed of itself, under a job that restates its legs' result"
-check_runs changes lint 'typecheck / typecheck (leg 1)' 'typecheck / typecheck (leg 2)' 'typecheck / typecheck' \
-  envoy-client worker-image docs
-annotations 'typecheck / typecheck (leg 1)' \
-  'The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.' \
-  'Process completed with exit code 143.'
-annotations 'typecheck / typecheck (leg 2)' 'Process completed with exit code 1.'
-annotations 'typecheck / typecheck' "$restated" 'Process completed with exit code 1.'
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
-check "fails" "$(is "$status" 1)"
-check "keeps it a failure" \
-  "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
-check "says nothing of a runner shutdown" "$(is "$(contains "$out" 'runner shutdown')" false)"
+# run_real_classes <caller> <caller result>: ci-ok.sh over a pull request's NEEDS in which
+# `changes` selected the caller's output alone, every job ci-ok-classes.sh says runs on every
+# change succeeded, the caller ended with the result given, every other job its output selects
+# succeeded, and every job no output selected was skipped.
+run_real_classes() {
+  local caller=$1 result=$2 classes needs_json
+  classes=$("$script_dir/ci-ok-classes.sh" "$script_dir/../workflows/ci.yaml")
+  needs_json=$(jq -c --arg caller "$caller" --arg result "$result" '
+    . as $classes | $classes.selected_by[$caller] as $out
+    | {changes: {result: "success",
+                 outputs: (reduce ($classes.selected_by[]) as $o ({}; .[$o] = "false") | .[$out] = "true")}}
+    | reduce ($classes.always_run[] | select(. != "changes")) as $j (.; .[$j] = {result: "success", outputs: {}})
+    | reduce ($classes.selected_by | to_entries[]) as $e (.; .[$e.key] = {outputs: {}, result:
+        (if $e.key == $caller then $result elif $e.value == $out then "success" else "skipped" end)})
+  ' <<<"$classes")
+  : > "$work/step-summary"
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
+    GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$needs_json EVENT=pull_request \
+    SELECTED_BY="$(jq -c .selected_by <<<"$classes")" \
+    PULL_REQUEST_ONLY="$(jq -c .pull_request_only <<<"$classes")" \
+    ALWAYS_RUN="$(jq -c .always_run <<<"$classes")" \
+    GITHUB_STEP_SUMMARY="$work/step-summary" "$script_dir/ci-ok.sh" 2>&1)
+  status=$?
+  set -e
+  output=$(jq -r --arg caller "$caller" '.selected_by[$caller]' <<<"$classes")
+}
 
-echo "case: a job whose only failing check run restates its legs' result"
-# Legs that ended with no annotation at all (cancelled, or skipped) leave the restating job the
-# one failing check run, which is no evidence of a kill: the failure stands.
-check_runs changes lint 'typecheck / typecheck (leg 1)' 'typecheck / typecheck' envoy-client worker-image docs
-annotations 'typecheck / typecheck' "$restated" 'Process completed with exit code 1.'
-run_ci_ok "$(needs success "$selects" success typecheck=failure envoy-client=skipped worker-image=success docs=skipped)"
-check "fails" "$(is "$status" 1)"
-check "keeps it a failure" \
-  "$(contains "$out" '^typecheck: failure (selected: needs.changes.outputs.typecheck is true)$')"
+shutdown_lines=('The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled.'
+  'Process completed with exit code 143.')
+# The six jobs that only passed their legs' result on, each with the caller ci-ok judges it
+# through and the legs job it waited for.
+for gate in envoy-go:envoy-go-legs:envoy-go daemon-go:daemon-go-legs:daemon-go \
+  daemon-go:daemon-go-race-legs:daemon-go-race envoy-go-race:envoy-go-race-legs:envoy-go-race \
+  envoy-go-race-api:envoy-go-race-api-legs:envoy-go-race-api \
+  envoy-go-race-docs:envoy-go-race-docs-legs:envoy-go-race-docs; do
+  IFS=: read -r caller legs removed <<<"$gate"
+  facts=$(gate_facts "$caller" "$legs" "$removed")
+  leg=${facts##*|leg=}
+  leg2=${facts#*|leg2=}
+  leg2=${leg2%%|leg=*}
+  echo "case: a failing leg of $removed fails ci-ok through $caller, with no job between them"
+  check "ci-ok needs $caller" "$(contains "$facts" '^needed=True|')"
+  check "the file $caller calls holds no job $removed" "$(contains "$facts" '|removed_present=False|')"
+  check "no job of that file carries an if: but its own units' presence, so none ends skipped while it has a unit to run" \
+    "$(contains "$facts" '|if=none|')"
+  check_runs changes lint "$leg" "$leg2"
+  annotations "$leg" 'Process completed with exit code 1.'
+  run_real_classes "$caller" failure
+  check "fails" "$(is "$status" 1)"
+  check "names $caller's failure" \
+    "$(contains "$out" "^$caller: failure (selected: needs.changes.outputs.$output is true)\$")"
+  check "says the job failed" \
+    "$(contains "$out" 'a selected job must succeed, and this one failed: its log says what broke$')"
 
-echo "case: every job that restates its legs' result writes the words runner-shutdown.sh reads"
-# The marker is read by its words, so a job whose error is reworded would hide its legs' shutdowns
-# again with every check green: each such step of every workflow must hold them. The steps are
-# found across .github/workflows by their name, so a new legs job's restating step is held the
-# moment it is written, and the count is checked against the files known to have one, so a scan
-# that found none could not pass.
-marker=$(sed -n "s/^RUNNER_SHUTDOWN_RESTATED=\"\(.*\)\"\$/\1/p" "$script_dir/runner-shutdown.sh")
-check "runner-shutdown.sh spells the marker" "$(is "$([ -n "$marker" ] && echo set)" set)"
-held=$(MARKER="$marker" python3 -c '
-import os, sys, yaml, pathlib
-found = {}
-for path in sorted(pathlib.Path(sys.argv[1]).glob("*.yaml")):
-    document = yaml.safe_load(path.read_text()) or {}
-    for job in (document.get("jobs") or {}).values():
-        for step in (job or {}).get("steps", []) or []:
-            if step.get("name") == "Pass only when every leg passed":
-                count, marked = found.get(path.name, (0, 0))
-                found[path.name] = (count + 1, marked + (os.environ["MARKER"] in step.get("run", "")))
-print(" ".join(f"{name}={count}/{marked}" for name, (count, marked) in sorted(found.items())))
-' "$script_dir/../workflows")
-check "every restating step writes it: daemon-go's two, envoy-go's, envoy-go-race's, envoy-go-race-api's and envoy-go-race-docs's" \
-  "$(is "$held" "ci-job-daemon-go.yaml=2/2 ci-job-envoy-go-race-api.yaml=1/1 ci-job-envoy-go-race-docs.yaml=1/1 ci-job-envoy-go-race.yaml=1/1 ci-job-envoy-go.yaml=1/1")"
+  echo "case: a leg of $removed the platform killed reads as a runner shutdown of $caller"
+  check_runs changes lint "$leg" "$leg2"
+  annotations "$leg" "${shutdown_lines[@]}"
+  run_real_classes "$caller" failure
+  check "fails" "$(is "$status" 1)"
+  check "reads $caller as cancelled" \
+    "$(contains "$out" "^$caller: cancelled (selected: needs.changes.outputs.$output is true)\$")"
+  check "says a runner shutdown cut it off" "$(contains "$out" 'a runner shutdown cut this one off')"
+
+  echo "case: control, every leg of $removed passed"
+  check_runs changes lint "$leg" "$leg2"
+  run_real_classes "$caller" success
+  check "passes" "$(is "$status" 0)"
+done
 
 echo "case: GitHub refuses the check runs of this head"
 # The read is tried three times and the verdict is reached without it: a read that did not
