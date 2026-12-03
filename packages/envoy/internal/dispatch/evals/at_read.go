@@ -167,10 +167,16 @@ type Narrowing func(ctx context.Context, q delivery.Querier, input NarrowInput) 
 //
 // With read.Narrow set, the pull requests are narrowed to those it keeps before anything is built,
 // and only the evals that count pull requests are built: a deploy counts what it ships whatever a
-// filter keeps. A deployment whose refresher records no rule of a deploy source (no delivery-on
-// project with a source) has no delivery or CI row, as the refresher writes none, and answers
-// none.
+// filter keeps. The narrowed read reuses attribution only when its cache stamp matches in q,
+// and never stores it. A deployment whose refresher records no deploy source has no delivery
+// or CI row, as the refresher writes none.
 func ComputeAtRead(ctx context.Context, q delivery.Querier, read AtRead) ([]WindowRow, error) {
+	return computeAtRead(ctx, q, read, true)
+}
+
+// computeAtRead lets a differential test disable the narrowed read's cache without dropping its
+// facet or changing any of its other inputs.
+func computeAtRead(ctx context.Context, q delivery.Querier, read AtRead, cacheAttribution bool) ([]WindowRow, error) {
 	if len(read.Entries) == 0 {
 		return nil, nil
 	}
@@ -317,7 +323,11 @@ func ComputeAtRead(ctx context.Context, q delivery.Querier, read AtRead) ([]Wind
 	inSnapshot := func(ctx context.Context, reads ...func(context.Context) error) error {
 		return delivery.ReadAll(ctx, q, reads...)
 	}
-	attribute, err := readAttributionIn(ctx, q, read.Attributor, pulls, checks, inSnapshot)
+	attributionCtx := ctx
+	if read.Narrow != nil && cacheAttribution {
+		attributionCtx = withAttributionCacheReads(ctx)
+	}
+	attribute, err := readAttributionIn(attributionCtx, q, read.Attributor, pulls, checks, inSnapshot)
 	if err != nil {
 		return nil, err
 	}

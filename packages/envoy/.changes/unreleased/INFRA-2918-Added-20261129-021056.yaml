@@ -13,11 +13,12 @@ body: |-
   (`GET /api/v1/projects/{key}/legion/read` and the `legion-read` live view). An eval can declare
   charts of 14 kinds and an answer with its register write, and Dispatch refuses a chart that the
   eval platform's validator refuses. The facets and the search narrow the pull-request numbers when
-  they are read, with the same day builders and folds as the stored numbers. The `admission` eval
-  records each change of the daemon's admission cap and signals from the Legion state intake, in the
-  intake's own transactions, and a step chart's line starts at the window's start from the reading
-  before it. A live view that shows the last n days reads its window again when a pull request or a
-  deploy run, stamped after the view's read, comes into it.
+  they are read, with the same day builders and folds as the stored numbers. These reads reuse
+  cached attribution for pull requests whose inputs have not changed, without writing to the
+  cache. The `admission` eval records each change of the daemon's admission cap and signals from
+  the Legion state intake, in the intake's own transactions, and a step chart's line starts at
+  the window's start from the reading before it. A live view that shows the last n days reads its
+  window again when a pull request or a deploy run, stamped after the view's read, comes into it.
 time: 2026-11-29T02:10:56.000000000Z
 custom:
     Issue: INFRA-2918

@@ -1,7 +1,9 @@
 package evals
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -401,4 +404,141 @@ func TestTheAttributionCacheLeavesEveryPageAsTheWalkWould(t *testing.T) {
 	if held := cached.count(t, `select count(*) from delivery_attribution`); held == 0 {
 		t.Error("the cached database holds no attribution row, and the check would show nothing")
 	}
+}
+
+// TestTheNarrowedReadUsesTheAttributionCacheReadOnly compares the folded answer of an author
+// narrowing with the cache on and off. One pull request counts by its issue's repository. It
+// stops counting when that repository moves and counts again when another issue links to it.
+// A warm read skips the walk, and a missing, stale or unreadable row falls back without storing.
+func TestTheNarrowedReadUsesTheAttributionCacheReadOnly(t *testing.T) {
+	t.Parallel()
+	r := newRefresherRig(t)
+	ctx, pool := t.Context(), r.database.Pool
+	fixture := deliverytest.Seed(t, pool, deliveryseed.Spec{Days: 5})
+	// The project must not count this pull request by default when its issue stops owning it.
+	index := slices.IndexFunc(fixture.PullRequests, func(pr delivery.DeliveryPullRequest) bool {
+		return pr.Repo != fixture.DeployRepo
+	})
+	if index < 0 || len(fixture.Issues[fixture.Project]) < 2 {
+		t.Fatal("the fixture needs a pull request outside the deploy repository and two issues")
+	}
+	pr := fixture.PullRequests[index]
+	issue, linked := fixture.Issues[fixture.Project][0], fixture.Issues[fixture.Project][1]
+	const author = "cache-test-author"
+	r.exec(t, "give both issues the pull request's repository", `update issues set repo = $1, parent_key = null where key in ($2, $3)`, pr.Repo, issue, linked)
+	r.exec(t, "give the author one pull request whose title names an issue", `
+		update delivery_pull_requests set author = $1, attribution_title_keys = array[$2::text]
+		where repo = $3 and number = $4`, author, issue, pr.Repo, pr.Number)
+	r.settle(t)
+
+	entries, err := readEntries(ctx, pool, fixture.Project, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index = slices.IndexFunc(entries, func(entry Entry) bool { return entry.Definition.Slug == "pr-open-to-merge" })
+	if index < 0 {
+		t.Fatal("the project has no pull request open-to-merge eval")
+	}
+	entry := entries[index]
+	day := measures.Midnight(*pr.MergedAt)
+	counter := &walkCounter{}
+	reader := New(storetest.TracedStore(t, r.database, counter), r.documents, r.registry.events, r.registry.attributor)
+	read := func(off bool) ([]byte, int, int64) {
+		t.Helper()
+		tx, err := reader.BeginSnapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		repos, err := DeployReposIn(ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := AtRead{Entries: []Entry{entry}, DeployRepos: repos, Window: Range{From: day, To: day.AddDate(0, 0, 1)},
+			Now: r.now, Attributor: reader.attributor, Narrow: func(_ context.Context, _ delivery.Querier, input NarrowInput) ([]bool, error) {
+				keep := make([]bool, len(input.PullRequests))
+				for i, pull := range input.PullRequests {
+					keep[i] = pull.Author == author
+				}
+				return keep, nil
+			}}
+		firsts, err := FirstDaysIn(ctx, tx, args.Entries, repos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := counter.walks.Load()
+		var rows []WindowRow
+		if off {
+			rows, err = computeAtRead(ctx, tx, args, false)
+		} else {
+			rows, err = ComputeAtRead(ctx, tx, args)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, row := range rows {
+			n += row.Part.N
+		}
+		answer, err := json.Marshal(SeriesValuesOf(entry, rows, firsts[entry.Definition.EvalID], args.Window, nil, ListDays))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer, n, counter.walks.Load() - before
+	}
+	cacheVersion := func() string {
+		t.Helper()
+		var version string
+		if err := pool.QueryRow(ctx, `select coalesce((select xmin::text from delivery_attribution where repo = $1 and number = $2), '')`,
+			pr.Repo, pr.Number).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	same := func(what string, n int, walks int64) {
+		t.Helper()
+		got, gotN, gotWalks := read(false)
+		want, wantN, offWalks := read(true)
+		if wantN != n || offWalks != 1 {
+			t.Fatalf("%s: cache off counted %d pull requests and ran %d walks, want %d and 1", what, wantN, offWalks, n)
+		}
+		if gotN != wantN || !bytes.Equal(got, want) {
+			t.Errorf("%s: cache on counted %d pull requests, cache off counted %d\ncache on: %s\ncache off: %s", what, gotN, wantN, got, want)
+		}
+		if gotWalks != walks {
+			t.Errorf("%s: cache on ran %d walks, want %d", what, gotWalks, walks)
+		}
+	}
+	warm := func(wantN int) {
+		t.Helper()
+		if _, err := resolvedCandidates(withAttributionCache(ctx), pool, r.registry.attributor, []delivery.PullRequestKey{{Repo: pr.Repo, Number: pr.Number}}); err != nil {
+			t.Fatal(err)
+		}
+		if cacheVersion() == "" {
+			t.Fatal("the cache writer stored no row for the selected pull request")
+		}
+		same("warm cache", wantN, 0)
+	}
+	check := func(what string, n int) {
+		t.Helper()
+		before := cacheVersion()
+		same(what, n, 1)
+		if after := cacheVersion(); after != before {
+			t.Errorf("%s: cache row version changed from %q to %q", what, before, after)
+		}
+	}
+
+	r.exec(t, "remove the target's cache row", `delete from delivery_attribution where repo = $1 and number = $2`, pr.Repo, pr.Number)
+	check("missing cache row", 1)
+	warm(1)
+	r.exec(t, "move the title issue's repository", `update issues set repo = 'acme/elsewhere' where key = $1`, issue)
+	check("issue repository moved", 0)
+	warm(0)
+	r.exec(t, "link the second issue to the pull request", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, linked, pr.URL)
+	check("external link added", 1)
+	r.exec(t, "make the cache table unreadable", `alter table delivery_attribution rename to delivery_attribution_unavailable`)
+	same("unreadable cache", 1, 1)
 }
