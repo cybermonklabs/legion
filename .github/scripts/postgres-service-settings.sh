@@ -10,10 +10,18 @@
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
 # `command:` with it (22 services in 16 files at this writing; the check names each one it
-# refuses). The second form reads each setting back from the server in the container and fails
-# unless each is what the command line asks for. Every job with a Postgres service runs it in its
-# step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
-# step for each of its Postgres services.
+# refuses). The second form reads the container's own command line from docker (its .Config.Cmd,
+# the words the runner gave `docker create` after the image), reads back from the server each
+# setting that command line asks for with `-c`, and fails unless each is what it asks for. The
+# job definition and the checkout can come from two refs (ci-results-push.yaml calls main's
+# ci-results.yaml on the pushed commit), so the command line the runner ran is the only source
+# that names what the server was asked for. Rule 7 holds each workflow's `command:` to this
+# script's `settings` at that workflow's own revision, so the container's command line is the
+# settings list of the revision that defined the service: the read-back checks a service
+# definition and its expected settings from one revision, also in a run whose job comes from
+# main (ci-results.yaml@main) and whose checkout is a branch's commit. Every job with a Postgres
+# service runs it in its step "Read the service's settings back", and check-workflow-files.sh
+# refuses a job with no such step for each of its Postgres services.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
@@ -27,8 +35,13 @@
 #
 # Why the read-back: a `command:` the runner did not pass through would leave the server on the
 # image's defaults rather than failing, and the tests would then wait on the disk and run out of
-# connections with nothing that names the cause. A setting the server refuses never reaches this
-# script: postgres exits, and the job fails in "Initialize containers".
+# connections with nothing that names the cause. So the read-back compares the value the server
+# reports for each `-c <name>=<value>` of the container's command line with that value as
+# written, which a command line therefore writes as `show` reports it, and it refuses a container
+# whose command line is not `postgres` with at least one `-c <name>=<value>`: the image's default
+# command, `postgres` alone, is what a service runs whose `command:` the runner did not pass. A
+# setting the server refuses never reaches this script: postgres exits, and the job fails in
+# "Initialize containers".
 #
 # What each setting is for:
 #
@@ -83,11 +96,15 @@
 # one, and a probe over the socket can answer from the first.
 #
 # What it prints: one line, `<service id>: <container id>: fsync=off ... shm_size=1073741824
-# (shared_memory_size=<n>MB)`, the values as the server and docker reported them, and before it
-# an ::error:: for each one that differs, naming the service, the setting, what it read and what
-# it wants. It reads all of them before it exits 1, so one red step names every setting that is
-# off. A read that docker cannot make ends it at once with an ::error:: naming the service and
-# the container.
+# (shared_memory_size=<n>MB)`, each setting of the container's command line in its order and the
+# container's /dev/shm, the values as the server and docker reported them, and before it an
+# ::error:: for each one that differs, naming the service, the setting, what it read and what the
+# command line (for shm_size, --shm-size=1g) asks for. It reads all of them before it exits 1, so
+# one red step names every setting that is off. Where the command line's settings are not this
+# script's `settings`, a ::notice:: before them names both lists: a workflow from another ref ran
+# this checkout's script, which is no failure. A command line that is not postgres with `-c`
+# settings ends it at once with an ::error:: naming the service and that command line, and so
+# does a read that docker cannot make, with an ::error:: naming the service and the container.
 #
 # Run from anywhere: it reads nothing of the checkout. Its test is
 # .github/scripts/postgres-service-settings.test.sh, which ci.yaml's test job runs.
@@ -126,9 +143,49 @@ if [ -z "$id" ]; then
   exit 1
 fi
 
+# One docker inspect for the container's /dev/shm and its command line: the size on the first
+# line, then each word of .Config.Cmd, the words the runner gave `docker create` after the image,
+# on a line of its own.
+if ! inspected=$(docker inspect --format '{{println .HostConfig.ShmSize}}{{range .Config.Cmd}}{{println .}}{{end}}' "$id"); then
+  echo "::error::$label: docker inspect could not read the command line and the shared memory size of $id"
+  exit 1
+fi
+mapfile -t words <<<"$inspected"
+shm=${words[0]}
+words=("${words[@]:1}")
+command_line=${words[*]}
+
+# The settings to read back: each -c <name>=<value> of that command line, in order. Any other
+# word after postgres sets nothing this reads.
+command_settings=()
+well_formed=true
+[ "${words[0]:-}" = postgres ] || well_formed=false
+for ((index = 1; index < ${#words[@]}; index++)); do
+  [ "${words[index]}" = -c ] || continue
+  index=$((index + 1))
+  if [[ ${words[index]:-} = ?*=* ]]; then
+    command_settings+=("${words[index]}")
+  else
+    well_formed=false
+  fi
+done
+if [ "$well_formed" = false ] || [ "${#command_settings[@]}" -eq 0 ]; then
+  echo "::error::the Postgres service $label runs '$command_line', not postgres and a" \
+    "-c <name>=<value> for each of its settings: a service the runner gave no command: runs the" \
+    "image's default, postgres alone, on the server's defaults"
+  exit 1
+fi
+if [ "${command_settings[*]}" != "${settings[*]}" ]; then
+  echo "::notice::the Postgres service $label was started with ${command_settings[*]}, and this" \
+    "checkout's postgres-service-settings.sh sets ${settings[*]}: a workflow from another ref than" \
+    "this checkout ran this step, such as main's ci-results.yaml, which a branch's push run calls," \
+    "so the read-back holds the server to the settings it was started with. That is no failure:" \
+    "rule 7 of check-workflow-files.sh holds each workflow of a checkout to this script's line"
+fi
+
 # One docker exec for every setting: psql prints one line per -c, in order.
 shows=()
-for want in "${settings[@]}"; do
+for want in "${command_settings[@]}"; do
   shows+=(-c "show ${want%%=*}")
 done
 shows+=(-c "show shared_memory_size")
@@ -137,20 +194,16 @@ if ! values=$(docker exec "$id" psql -U postgres -XAt -v ON_ERROR_STOP=1 "${show
   exit 1
 fi
 mapfile -t read_values <<<"$values"
-if [ "${#read_values[@]}" -ne $((${#settings[@]} + 1)) ]; then
+if [ "${#read_values[@]}" -ne $((${#command_settings[@]} + 1)) ]; then
   echo "::error::$label: the server in $id answered ${#read_values[@]} lines for" \
-    "$((${#settings[@]} + 1)) settings: $values"
-  exit 1
-fi
-if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
-  echo "::error::$label: docker inspect could not read the shared memory size of $id"
+    "$((${#command_settings[@]} + 1)) settings: $values"
   exit 1
 fi
 
 failed=0
 read_back=
-for index in "${!settings[@]}"; do
-  want=${settings[$index]}
+for index in "${!command_settings[@]}"; do
+  want=${command_settings[$index]}
   setting=${want%%=*}
   value=${read_values[$index]}
   read_back+=" $setting=$value"
@@ -164,5 +217,5 @@ if [ "$shm" != "$shm_size" ]; then
   echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)"
   failed=1
 fi
-echo "$label: $id:$read_back (shared_memory_size=${read_values[${#settings[@]}]})"
+echo "$label: $id:$read_back (shared_memory_size=${read_values[${#command_settings[@]}]})"
 exit "$failed"
