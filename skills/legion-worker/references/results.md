@@ -54,7 +54,7 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 - The implementer re-runs once a red check whose failure is not in this pull request's code, with `gh run rerun <run-id> --failed`, and is woken by its settlement as `skill://envoy` says, never by sleeping.
   A merge-group run is never re-run.
 
-- A `ci-settled` message is `low` to a role that does not work the issue's phase (a held issue's worker too); under Oh My Pi it starts no turn: read it at your next turn.
+- A `ci-settled` message is `low` while no role you hold works the issue's phase (a held issue's worker too); under Oh My Pi it starts no turn: read it at your next turn.
 
 - `merge-window` is Dispatch's merge window, posted after approval: exclude it from required checks and review, test, acceptance or fix decisions.
 
