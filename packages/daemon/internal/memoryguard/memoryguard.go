@@ -2790,11 +2790,12 @@ func (g *Guard) keepStopped(reading, mark uint64) bool {
 	return true
 }
 
-// actAfterStop is what an issue pod's guard (Config.IssuePod) does at the reading taken at now
-// while the rise stays given up, the reading at or above the mark. A guard that read nothing there
-// would let a compile grow with nothing to end it once a rise that spared memory holds had it give
-// up, and at an act share of 75% many pods rest above the mark. So it acts again at each reading 1%
-// of the limit or more, limit/100, above the lowest reading since the give-up (keptGiveUp), and at
+// actAfterStop is what the guard does at the reading taken at now while the rise stays given up,
+// the reading at or above the mark, where it keeps the give-up (keptGiveUp), which only an issue
+// pod's guard (Config.IssuePod) keeps (stopRise). A guard that read nothing there would let a
+// compile grow with nothing to end it once a rise that spared memory holds had it give up, and at
+// an act share of 75% many pods rest above the mark. So it acts again at each reading 1% of the
+// limit or more, limit/100, above the lowest reading since the give-up (keptGiveUp.low), and at
 // no other: a reading that moves by less, as a pod at rest does, makes no assessment and reads no
 // smaps. The step is 86 MB at 8 GiB: the fastest single rise under gVisor, about 43 MiB in one
 // interval, crosses it in about two intervals, and the gap from a mark at 75% to the lowest kill
@@ -2817,7 +2818,7 @@ func (g *Guard) keepStopped(reading, mark uint64) bool {
 // keeps no size (forgetSizes), and keeps the give-up, so the next reading a step above the lowest
 // decides again on reads of its own.
 func (g *Guard) actAfterStop(now time.Time, s Settings, reading, limit uint64) {
-	if !g.issuePod || reading-g.stop.low < limit/100 {
+	if !g.stop.kept() || reading-g.stop.low < limit/100 {
 		return
 	}
 	a, ok := g.assessAt(now, readAgain{})

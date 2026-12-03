@@ -110,14 +110,15 @@ const (
 	liveGuardOffReason = "the guard turned off for good; its off line says why"
 )
 
-// The built-in scenarios (liveScenarioEnv), each the run of one live check of the guard.
-// liveV2Scenario is v2's, the processes line and the act share at an issue pod's defaults: the
-// spared process holds liveSparedBytesEnv's bytes (1 GiB in v2), three holders the guard may end
-// hold liveV2HolderBytes, liveSmalls more hold liveSmallBytes each, and then one grower adds
-// liveGrowStep every liveGrowEvery up to the mark (runV2). liveV7Scenario is v7's, the step after a
-// give-up: the spared process holds liveV7SparedPercent of the limit and liveV7Holders holders the
-// guard may end hold liveV7HolderBytes each, so the guard gives the rise up with nothing to end, and
-// once it has said so one grower starts (runV7). Each holder and each small one is a python3 running
+// The built-in scenarios (liveScenarioEnv), each the run of one live check of the guard, which this
+// file calls by the first part of its name, v2 and v7. liveV2Scenario is the processes line and
+// the act share at an issue pod's defaults: the spared process holds liveSparedBytesEnv's bytes
+// (1 GiB in the Jobs that run it), three holders the guard may end hold liveV2HolderBytes,
+// liveSmalls more hold liveSmallBytes each, and then one grower adds liveGrowStep every
+// liveGrowEvery up to the mark (runV2). liveV7Scenario is the step after a give-up: the spared
+// process holds liveV7SparedPercent of the limit and liveV7Holders holders the guard may end hold
+// liveV7HolderBytes each, so the guard gives the rise up with nothing to end, and once it has said
+// so one grower starts (runV7). Each holder and each small one is a python3 running
 // liveHolderScript; the grower is the test binary again (holdMemory).
 const (
 	liveV2Scenario = "v2-processes"
@@ -333,7 +334,7 @@ func readLiveConfig() (liveConfig, error) {
 		c.spared = n
 	}
 	if c.scenario == liveV2Scenario && c.spared == 0 {
-		return c, fmt.Errorf("%s %s needs %s, the bytes its spared process holds (1 GiB in Verification v5's v2)",
+		return c, fmt.Errorf("%s %s needs %s, the bytes its spared process holds (the scenario holds 1 GiB)",
 			liveScenarioEnv, c.scenario, liveSparedBytesEnv)
 	}
 	switch text := os.Getenv(liveIssuePodEnv); text {

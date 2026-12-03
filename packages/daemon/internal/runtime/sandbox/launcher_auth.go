@@ -250,11 +250,11 @@ func keptVolumeSince(s *sandbox) time.Time {
 //
 // An issue pod's launcher whose hello does not say that its guard acts again after a give-up
 // (shimwire.LauncherHello.ActsAfterGiveUp) is handed the same block's settings at the act share
-// the loader settled for such a launcher instead (Options.EarlierMemoryGuard): 85 where the file
-// sets no act share, since its guard reads nothing after a give-up while the reading stays at or
-// above the mark, where at 75 a busy pod rests, and the file's value where it sets one. The hello
-// moves no other member of the answer, and the controller pod's launcher is handed controller_pod's
-// settings whatever its hello says.
+// for such a launcher instead (earlierMemoryGuard, which configureProber builds): 85 where the
+// file sets no act share, since its guard reads nothing after a give-up while the reading stays at
+// or above the mark, where at 75 a busy pod rests, and the file's value where it sets one. The
+// hello moves no other member of the answer, and the controller pod's launcher is handed
+// controller_pod's settings whatever its hello says.
 func (r *Runtime) launcherHelloAck(kind podKind, hello shimwire.LauncherHello) shimwire.LauncherHelloAck {
 	ack := shimwire.LauncherHelloAck{KernelKills: true}
 	switch kind.(type) {

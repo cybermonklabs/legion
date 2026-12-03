@@ -876,7 +876,7 @@ func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
 		requireOnePending(t, h, before, "kill", started, "stopped for this rise ", "ended pid=300 ")
 	})
 
-	t.Run("a stopped start then R7's kill of the next step after the give-up", func(t *testing.T) {
+	t.Run("a stopped start then the kill of the next step after the give-up", func(t *testing.T) {
 		pod, h, hold, other := quietStay(t, 300*mib, nil)
 		before := len(processesLines(t, h))
 		hold.arm(h)

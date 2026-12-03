@@ -367,9 +367,9 @@ func TestMemoryGuardTheShippedExamplesBlockPassesCheckConfig(t *testing.T) {
 	}
 	guard := cfg.Runtime.Kubernetes.MemoryGuard
 	want := configpkg.DefaultMemoryGuard()
-	want.IssuePodsEarlierActPercent = want.IssuePods.ActPercent
+	want.IssuePodsActPercentSet = true
 	if guard != want {
-		t.Errorf("the example's memory_guard block uncommented settles on %+v, want the defaults with issue_pods' act share sent to every issue pod launcher %+v", guard, want)
+		t.Errorf("the example's memory_guard block uncommented settles on %+v, want the defaults with issue_pods' act share set, so it is sent to every issue pod launcher %+v", guard, want)
 	}
 	if issue, controller := guard.IssuePods.ActPercent, guard.ControllerPod.ActPercent; issue != 75 || controller != 85 {
 		t.Errorf("the example's issue_pods acts at %d%% and its controller_pod at %d%%, want 75 and 85", issue, controller)

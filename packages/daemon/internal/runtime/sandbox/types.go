@@ -369,13 +369,15 @@ type Options struct {
 	// pod is built from it, since a launcher is told it on every hello, a reconnect after a
 	// daemon restart included, so a changed setting reaches every pod without replacing one.
 	MemoryGuard *shimwire.LauncherMemoryGuard
-	// EarlierMemoryGuard is what an issue pod's launcher whose hello does not say that its guard
-	// acts again after a give-up is handed in MemoryGuard's place: the same block's settings at
-	// the act share the loader settled for such a launcher
-	// (config.MemoryGuardConfig.IssuePodsEarlierActPercent). Nil where MemoryGuard is, a
-	// deployment that turned the issue pods' guard off. No shape records it either, for
-	// MemoryGuard's reason.
-	EarlierMemoryGuard *shimwire.LauncherMemoryGuard
+	// IssuePodsActPercentSet is whether the deployment sets the issue pods' act share
+	// (config.MemoryGuardConfig.IssuePodsActPercentSet), by which configureProber settles what an
+	// issue pod's launcher whose hello does not say that its guard acts again after a give-up is
+	// handed in MemoryGuard's place: MemoryGuard itself where the deployment sets the share, and
+	// else MemoryGuard at shimwire.MemoryGuardIssueEarlierActDefault, with MemoryGuard's floor,
+	// wait and interval, so a MemoryGuard set alone reaches every issue pod's launcher. Where
+	// MemoryGuard is nil, neither launcher is handed any settings, however this is set. No shape
+	// records it either, for MemoryGuard's reason.
+	IssuePodsActPercentSet bool
 	// ControllerMemoryGuard is what the memory guard in the launcher of the project controller's
 	// pod runs by (runtime.kubernetes.memory_guard.controller_pod), the launcher that is PID 1 of
 	// that pod's one container, handed to it on the daemon's answer to each of its hellos

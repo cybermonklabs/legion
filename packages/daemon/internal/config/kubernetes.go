@@ -138,9 +138,8 @@ type Kubernetes struct {
 	// issue pod's launcher process, and in the launcher of the project controller's pod, runs by.
 	// Every default applies when the file sets no block, so the guard is on for every Kubernetes
 	// deployment, as idle release is; a kind's `enabled: false` turns it off for that kind's pods,
-	// whose launchers are then handed no settings at all (sandbox.Options.MemoryGuard and
-	// sandbox.Options.EarlierMemoryGuard nil for an issue pod, sandbox.Options.ControllerMemoryGuard
-	// nil for the controller's).
+	// whose launchers are then handed no settings at all (sandbox.Options.MemoryGuard nil for an
+	// issue pod, sandbox.Options.ControllerMemoryGuard nil for the controller's).
 	MemoryGuard MemoryGuardConfig
 	// VolumeTrim is `runtime.kubernetes.volume_trim`, settled: what the cache trimmer in each
 	// issue pod's launcher process runs by, deleting the oldest entries of the four cache roots
@@ -237,15 +236,16 @@ func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 type MemoryGuardConfig struct {
 	IssuePods     MemoryGuardPodConfig
 	ControllerPod MemoryGuardPodConfig
-	// IssuePodsEarlierActPercent is the act share an issue pod launcher whose hello does not say
-	// that its guard acts again after a give-up (shimwire.LauncherHello.ActsAfterGiveUp) is sent in
-	// place of IssuePods.ActPercent, beside IssuePods' other settings. It is IssuePods.ActPercent
-	// where `issue_pods.act_percent` is set, so a deployment's value reaches every issue pod
-	// launcher, and else shimwire.MemoryGuardIssueEarlierActDefault, 85: such a guard reads nothing
-	// after a give-up while the reading stays at or above the mark, where at 75 a busy pod rests.
-	// The loader settles it from issue_pods' block alone (readMemoryGuard), and no key names it.
-	// The controller pod's launcher is sent ControllerPod whatever its hello says.
-	IssuePodsEarlierActPercent int
+	// IssuePodsActPercentSet is whether the file sets `issue_pods.act_percent`, which the daemon
+	// hands the runtime (sandbox.Options.IssuePodsActPercentSet). Where it does, every issue pod
+	// launcher is sent IssuePods.ActPercent, so a deployment's value reaches each one; where it
+	// does not, an issue pod launcher whose hello does not say that its guard acts again after a
+	// give-up (shimwire.LauncherHello.ActsAfterGiveUp) is sent IssuePods' other settings at
+	// shimwire.MemoryGuardIssueEarlierActDefault, 85: such a guard reads nothing after a give-up
+	// while the reading stays at or above the mark, where at 75 a busy pod rests. The loader
+	// settles it from issue_pods' block alone (readMemoryGuard), and no key names it. The
+	// controller pod's launcher is sent ControllerPod whatever its hello says.
+	IssuePodsActPercentSet bool
 }
 
 // MemoryGuardPodConfig is one kind of pod's memory guard: whether it runs at all, and the four
@@ -288,9 +288,9 @@ type MemoryGuardPodConfig struct {
 // and, for the controller's pod in the launcher's roles-dir form,
 // memoryguard.ControllerRolesDirStart, an issue pod's wait with the controller's act share), so the
 // one change a measurement may make to a default moves both the launcher's start and every
-// deployment's setting. An issue pod launcher whose hello does not say that its guard acts again
-// after a give-up is sent shimwire.MemoryGuardIssueEarlierActDefault, 85
-// (IssuePodsEarlierActPercent), which is no launcher's start.
+// deployment's setting. The defaults set no act share (IssuePodsActPercentSet false), so an issue
+// pod launcher whose hello does not say that its guard acts again after a give-up is sent
+// shimwire.MemoryGuardIssueEarlierActDefault, 85, which is no launcher's start.
 func DefaultMemoryGuard() MemoryGuardConfig {
 	issue := MemoryGuardPodConfig{
 		Enabled:              true,
@@ -302,7 +302,7 @@ func DefaultMemoryGuard() MemoryGuardConfig {
 	controller := issue
 	controller.ActPercent = shimwire.MemoryGuardControllerActDefault
 	controller.WaitSeconds = shimwire.MemoryGuardControllerWaitDefault
-	return MemoryGuardConfig{IssuePods: issue, ControllerPod: controller, IssuePodsEarlierActPercent: shimwire.MemoryGuardIssueEarlierActDefault}
+	return MemoryGuardConfig{IssuePods: issue, ControllerPod: controller}
 }
 
 // VolumeTrimConfig is `runtime.kubernetes.volume_trim`: what the cache trimmer in each issue
@@ -1477,10 +1477,10 @@ func checkWriterAudienceAgainstRoleTokens(block *Kubernetes) error {
 // group, and the default (DefaultMemoryGuard) for every member the file leaves out, so the guard
 // runs wherever the file says nothing. Each kind is settled from its own block and its own
 // defaults, so a value written under one never moves the other. Any other member is refused by
-// name. An act share that `issue_pods` sets is also the one an issue pod launcher whose hello does
-// not say that its guard acts again after a give-up is sent (IssuePodsEarlierActPercent), so the
-// deployment's value reaches every issue pod launcher; where the block sets none, that launcher
-// keeps the default's.
+// name. Whether `issue_pods` sets an act share is kept beside it (IssuePodsActPercentSet): a share
+// the block sets is the one every issue pod launcher is sent, one whose hello does not say that its
+// guard acts again after a give-up too, so the deployment's value reaches each; where the block
+// sets none, that launcher is sent the earlier launchers' default.
 func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	const key = kubernetesKey + ".memory_guard"
 	settled := DefaultMemoryGuard()
@@ -1494,12 +1494,8 @@ func readMemoryGuard(value *yaml.Node) (MemoryGuardConfig, error) {
 	if err != nil {
 		return MemoryGuardConfig{}, err
 	}
-	var setsAct bool
-	if settled.IssuePods, setsAct, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
+	if settled.IssuePods, settled.IssuePodsActPercentSet, err = readMemoryGuardPod(fields["issue_pods"], key+".issue_pods", settled.IssuePods, issuePodsGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
-	}
-	if setsAct {
-		settled.IssuePodsEarlierActPercent = settled.IssuePods.ActPercent
 	}
 	if settled.ControllerPod, _, err = readMemoryGuardPod(fields["controller_pod"], key+".controller_pod", settled.ControllerPod, controllerPodGuardMembers); err != nil {
 		return MemoryGuardConfig{}, err
