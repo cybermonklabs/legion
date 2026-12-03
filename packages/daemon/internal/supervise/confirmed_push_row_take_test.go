@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestRestoredConfirmedPushRowStaysOnPushPath(t *testing.T) {
@@ -113,5 +114,66 @@ func TestRestoredAcknowledgedPushRowStaysOnPushPath(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestRestoredHeldPushPromptIsResentUnderItsOriginalID(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := fixture(StateReady)
+	c.PluginContract = testTakeContract
+	h.restore(c)
+	gated := newGatedConn()
+	gated.FailPrompt(unansweredPrompt)
+	h.conns.Register(h.token, gated)
+	// Start at the send of a push row; the worker can now take numbered rows.
+	h.m.mu.Lock()
+	err := h.m.startSend(h.ctx, gated)
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := testwait.Receive(t, "the first prompt", gated.entered)
+	if p := h.store.load(h.token).Pending; !p.Prompted {
+		t.Error("the send reached Prompt before the store recorded Prompted")
+	}
+	release := gated.HoldCompact()
+	t.Cleanup(release)
+	compacted := make(chan error, 1)
+	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
+	testwait.Eventually(t, "the compaction holds the prompt in flight", func() bool {
+		return h.m.View().Claim.Compacting && gated.CompactsHeld() != 0
+	})
+	gated.release <- struct{}{}
+	h.m.Wait()
+	if p := h.store.load(h.token).Pending; p.ID != sent || !p.DeliveredAt.IsZero() || !p.Prompted {
+		t.Errorf("before restart, stored row %q prompted=%t acknowledged=%t; want %q marked prompted but not acknowledged",
+			p.ID, p.Prompted, !p.DeliveredAt.IsZero(), sent)
+	}
+	release()
+	if err := testwait.Receive(t, "the compaction result", compacted); err != nil {
+		t.Fatal(err)
+	}
+
+	h.restart()
+	h.connect()
+	if p := h.pending(); p.ID != sent || p.Number != 0 {
+		t.Fatalf("after first offer, row %q number=%d; want unnumbered push row %q", p.ID, p.Number, sent)
+	}
+	if prompts := h.conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != sent {
+		t.Fatalf("after first offer, prompts = %+v; want one retry under %q", prompts, sent)
+	}
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent, AgentInvoked: true})
+	if p := h.claim().Pending; p != nil {
+		t.Errorf("after turn end, pending = %+v; want no pending row", p)
+	}
+	if v, ok := h.taskValues().value(h.token); ok {
+		t.Errorf("after turn end, task value = %+v; want none", v)
+	}
+	if writes := h.taskValues().written(); len(writes) != 0 {
+		t.Errorf("task value writes = %+v; want none", writes)
 	}
 }

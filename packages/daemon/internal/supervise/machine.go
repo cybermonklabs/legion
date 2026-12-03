@@ -2084,6 +2084,9 @@ type Machine struct {
 	// the behaviour it had before the set: a turn that starts is taken for the task by askFirst,
 	// and credits the delivery's own copy (Delivery.Carried).
 	outstanding awaitedPrompts
+	// retryPushID is the restored push delivery that may already have reached the shim.
+	// On a take claim its first send still uses the push path; startSend clears the mark.
+	retryPushID string
 	// answeredBusy is the id of the pending delivery whose acknowledged prompt the agent said,
 	// while the wait for its turn was armed, it could not take because it is in a turn of its
 	// own: a refusal the one rule of the refusal paths read as OutcomeAgentBusy
@@ -2571,6 +2574,10 @@ func (m *Machine) build(c Claim) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.resetTakeBuild()
+	m.retryPushID = ""
+	if p := c.Pending; m.takeClaim() && p != nil && p.Number == 0 && p.Prompted && p.DeliveredAt.IsZero() {
+		m.retryPushID = p.ID
+	}
 	if c.Locator != nil && m.keepsTakeBookkeeping() {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}

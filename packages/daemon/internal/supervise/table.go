@@ -2217,7 +2217,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // write proves the frame went out, not that Oh My Pi received it, and where it did, the pinned Oh
 // My Pi parks a prompt that reaches it while a handoff runs and admits and acknowledges it only
 // once the handoff ends, so the send's wait can run out with the prompt still to start its turn.
-// Nothing is taken back, recorded or charged, and the prompt is kept as the task's held prompt.
+// Nothing is taken back or charged, and the prompt is kept as the task's held prompt.
 // Every other end of a held send takes the path below as any send's does, a wait that ran out
 // before the prompt was written among them — an adoption of the working copy, an identity mint, a
 // protocol negotiation (startSend) — since no prompt went out: the task is not sent, waits for the
@@ -2227,8 +2227,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
 	m.heldSend = ""
 	if held {
-		m.keepHeldPrompt(r)
-		return nil
+		return m.keepHeldPrompt(ctx, r)
 	}
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
@@ -2240,6 +2239,9 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// (Delivery.Carried, takeBackConfirmation).
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
+		if p.Number == 0 && m.takeClaim() {
+			p.Prompted = false
+		}
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
