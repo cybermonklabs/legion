@@ -88,8 +88,8 @@ var Writers = []Writer{
 }
 
 // ServerImportsNone ends the reason of each writer of Writers that no request reaches because the
-// server does not import its package, which TestNoServerPackageImportsTheFixtureWriters
-// (internal/dispatch/api/issue_route_writer_guard_test.go) holds to the server's own packages.
+// server does not import its package, which the code-rule analyzer fixtureimports
+// (internal/lint/fixtureimports) holds to the server's own packages.
 const ServerImportsNone = "and which no request reaches: no package of the server imports it"
 
 // judgedIssueColumns is the three columns of Dispatch's issues table whose write R26 judges, as

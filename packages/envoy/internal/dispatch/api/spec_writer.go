@@ -22,10 +22,10 @@ import (
 // another project is the root of its own project's tree here. Every route that writes such a
 // version calls refuseSpecWriter inside its transaction, after the owner's lock and before its
 // first document call and its first write, so a write it refuses with 403
-// DOCUMENT_WRITER_NOT_ARCHITECT stores nothing and appends no event; the source guard
-// (spec_writer_route_guard_test.go) holds every route of the table to that. The check sits in the
-// routes, where the writer is known, and not in the document service: many versions are written
-// later, by a settlement, which has no request writer.
+// DOCUMENT_WRITER_NOT_ARCHITECT stores nothing and appends no event; the code-rule analyzer
+// specwriter (internal/lint/specwriter) holds every route of the table to that. The check sits in
+// the routes, where the writer is known, and not in the document service: many versions are
+// written later, by a settlement, which has no request writer.
 //
 // The check passes a person at once: a request whose credential holds the person scope, a person
 // at a browser among them, read before the handler's transaction opens (specWriterOf), and

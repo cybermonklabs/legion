@@ -278,15 +278,15 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // with any of those. hashtext is 32 bits wide, so two projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
-// any event append (TestCopyLockComesBeforeEveryPendingRowAndEvent), and an append takes only its
-// event owner's lock and row, which for the holder's appends are the owner lock it took before the
-// copy lock and that owner's row, which no writer takes without that lock, so the transaction
-// waiting on it holds nothing the holder goes on to take. A settlement takes it right after its
-// owner lock and room lock, an answer or a resolution after its owner lock and its read of the ask
-// row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
-// every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
-// opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none.
+// any event append (the code-rule analyzer copylockorder, internal/lint/copylockorder), and an
+// append takes only its event owner's lock and row, which for the holder's appends are the owner
+// lock it took before the copy lock and that owner's row, which no writer takes without that lock,
+// so the transaction waiting on it holds nothing the holder goes on to take. A settlement takes it
+// right after its owner lock and room lock, an answer or a resolution after its owner lock and its
+// read of the ask row. The copy-source read is the next statement, so under READ COMMITTED its
+// snapshot holds every ask a sibling's settlement committed while this one waited, and the ask
+// createAskBlock opens commits in this transaction, which holds the lock until then. A settlement
+// whose blocks all have asks of their own and that retracts none takes none.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil

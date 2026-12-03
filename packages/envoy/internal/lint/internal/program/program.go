@@ -18,8 +18,8 @@
 // package; it keeps besides the checks a rule names (api's blockBoundError and refuseSpecWriter,
 // itemblocks.Check), so a rule can tell one gone, and the declared function whose body holds a
 // literal it keeps, which names the literal. A file whose name ends _test.go adds nothing to a
-// summary, since the tests the rules replace read non-test files alone
-// (copy_lock_order_test.go parses GoFiles), and a package of another module has none.
+// summary, since the tests the rules replace read non-test files alone (the deleted
+// copy_lock_order_test.go parsed GoFiles), and a package of another module has none.
 //
 // The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
 // whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A

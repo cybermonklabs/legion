@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 )
 
-// The writes of a projected table a function's body holds, read as the scan of
+// The writes of a projected table a function's body holds, read as the deleted source scan of
 // TestNoProjectionRowIsWrittenWithoutTheStore read them (projection_store_test.go): each string
 // literal that writes one of the tables censustest.ProjectedColumns names, and each write whose
 // table is built at run time, the part of a + chain after a literal ending at a write's head or

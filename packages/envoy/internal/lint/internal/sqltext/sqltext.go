@@ -2,8 +2,8 @@
 // code rules that read SQL read a statement: a string literal, or a + chain of literals,
 // constants and package-level string variables, lower-cased with each run of whitespace
 // collapsed to one space, so a clause written across several lines of a raw string, or split
-// between constants, reads as one statement. It is the module scan the Dispatch server's source
-// guards shared (internal/dispatch/api/module_source_test.go: literalText, stringConstants,
+// between constants, reads as one statement. It is the module scan the Dispatch server's deleted
+// source guards shared (internal/dispatch/api/module_source_test.go: literalText, stringConstants,
 // sqlStatementsIn, sqlStatementsByFunction and literalsWithin), read per package: a constant's
 // value comes from go/types, of whichever package of the module declares it, and a package-level
 // variable of another package from the fact its own package's pass exports.

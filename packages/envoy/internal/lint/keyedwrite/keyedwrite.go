@@ -164,7 +164,9 @@ var Allowed = []Exception{
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
 // create whose body, as the latest migration to define it leaves it, writes a row: a write
 // statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does.
+// as an insert does. The list is sorted, and api's
+// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
+// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_reviews_event_seq", "artifact_versions_document_search", "artifact_versions_issues_search",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe",

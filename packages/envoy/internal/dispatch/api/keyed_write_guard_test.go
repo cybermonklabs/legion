@@ -1,14 +1,14 @@
 //go:build !race
 
-// The guard is static, as the copy-lock guard it shares a graph with: the race detector adds
-// nothing to it.
+// The test is static: it reads the store's migrations as text, so the race detector adds nothing
+// to it.
 
 package api
 
+//ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql `packages/envoy/internal/dispatch/api/keyed_write_guard_test.go#writingFunctions`, which `packages/envoy/internal/dispatch/api/keyed_write_guard_test.go#TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList` calls, reads each up migration of the store for the SQL functions that write a row
+
 import (
 	"fmt"
-	"go/ast"
-	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
 // writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
@@ -26,100 +28,6 @@ var writeStatement = regexp.MustCompile(
 // sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
 var sqlFunctionDefinition = regexp.MustCompile(
 	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
-
-// sharedPool is the shared pool's type: its transactions take the commit step a keyed request's
-// context carries (store.WithBeforeCommit), and its bare statements do not.
-const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
-
-// poolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either.
-var poolStatementReceivers = map[string]bool{
-	sharedPool:                             true,
-	"github.com/jackc/pgx/v5/pgxpool.Pool": true,
-	"github.com/jackc/pgx/v5/pgxpool.Conn": true,
-	"github.com/jackc/pgx/v5.Conn":         true,
-}
-
-// keyedWriteGuardStops are the functions the guard does not follow, each with the reason what it
-// runs is no write of the request's.
-var keyedWriteGuardStops = map[string]string{
-	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
-	// token's last use, a sign-in's person and session rows). keyedWrites resolves a keyed
-	// request's caller before its key is claimed and hands the handler that resolution
-	// (resolvedCallerKey), so none of it runs under the key.
-	"api.server.optionalActor": "the caller is resolved before the key is claimed",
-	// The pull requests GitHub names for a recorded result's commit, read and stored after that
-	// result's own transaction committed and marked the request's key. The rows are keyed
-	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
-	// same rows; a failure is only logged, and the result is never undone for it.
-	"api.server.readThroughPullRequests": "stores what GitHub says about a commit's pull requests, after the result marked its key",
-	// A document's newest version at a cut, read in one batch of one or two selects on the bare pool
-	// (versionAtTheCut), only where the context carries a cut: by the text read (documentText),
-	// which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2 uploads share through
-	// artifactRowsV2, by the block route and by the checks' read.
-	// At a cut the store
-	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
-	// every write.
-	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
-	// The pool itself: its statement methods are what the guard looks for at their call sites.
-	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
-	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
-}
-
-// keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the
-// request's key needs no mark from it.
-var keyedWriteGuardAllowed = map[string]string{
-	// The suggestions a write offered, recorded after that write's own transaction committed and
-	// marked the key; a failure is only logged, and the write is never undone for it.
-	"api.server.persistSuggestions": "records what a committed write offered, after that write marked its key",
-	// The head rows of the pull requests whose links a committed issue write changed, left unread
-	// after that write's transaction committed and marked the key (api's leaveRelinkedHeadsUnread).
-	// It is idempotent, a failure is only logged, and a repeat after a crash between the commit and
-	// it answers KEY_COMMITTED without the mark, which is the stated process-death limit: the link
-	// then reaches the row at the pull request's next event.
-	"delivery.Attributor.LeaveLinkedHeadsUnread": "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged",
-	// The display tree of a text a committed write stored, written after that write's transaction
-	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read
-	// made for itself, written after its answer (api's displayTreeReader). Both end in the one
-	// statement below. It is the reading of a text, keyed by the text itself and inserted
-	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
-	// written costs a reader one markdown parse; a failure is only logged, and no write is
-	// undone for it.
-	"texttrees.Table.StoreModeTrees": "stores the reading of a text a committed write stored, idempotent and never undoing that write",
-	// The count of this process's queued conditional edits of one document, written again as the
-	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
-	// the request's own work, written without the queue lock on a detached context after the edit.
-	// A failure is only logged, the other processes read the last count written until the next,
-	// and an admission deletes the rows of every process that is no member, so a count a crash
-	// left behind is cleared rather than replayed.
-	"docs.Service.releaseConditionalEdit": "writes the queue's own count after the edit, which no key marks",
-}
-
-// keyedWriteOffence is one statement a keyed route's handler can reach that commits a write outside
-// the transactions the commit mark hooks.
-type keyedWriteOffence struct {
-	at, function, why string
-}
-
-// keyedWriteGuard is what the guard reads off the graph: every keyed write route's handler
-// (keyedRouteNames), and every function those handlers run while their commit step may be live
-// (walk).
-type keyedWriteGuard struct {
-	graph   *lockGraph
-	objects map[*lockFunction]*types.Func
-	routes  map[string]*lockFunction
-	reached map[*lockFunction]bool
-	// poolStatements is every bare pool statement a keyed handler reaches, write or not, by the
-	// function that makes it: the guard's proof that it sees them.
-	poolStatements map[string]int
-	// carriers is every reached function that runs a statement whose SQL is one of its own
-	// parameters, by that parameter's index: its callers name the SQL, and are read instead.
-	carriers map[*types.Func]int
-	// writingCall matches a call of any SQL function the migrations define to write a row
-	// (writingFunctions): a statement that selects one writes as an insert does.
-	writingCall *regexp.Regexp
-}
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
 // migration to define it leaves it, writes a row - a write statement of its own, or a call of
@@ -164,479 +72,35 @@ func writingCallOf(functions []string) *regexp.Regexp {
 	return regexp.MustCompile(`\b(?:` + strings.Join(functions, "|") + `)\s*\(`)
 }
 
-// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks enforces what KEY_COMMITTED rests on
-// (markRequestKeyCommitted): every write a keyed route makes (keyedMethod: a POST or a PATCH, and a
-// PUT or a DELETE of a route the rules of /api/v2 bind, apiRoute.v2Bound, which leaves out the
-// INFRA-979 tree's rows and the test hooks) commits in a transaction the shared pool opens, so the
-// commit step marks the request's key committed with the write itself. A write made as a bare pool
-// statement commits on its own and marks nothing; the process dying after it, before the answer is
-// kept, leaves a key a repeat takes over, and the write is made twice.
-//
-// It reads each route's handler from the routes table and follows it through the copy-lock guard's
-// graph (TestCopyLockComesBeforeEveryPendingRowAndEvent says how a call is resolved) through
-// everything the handler runs while its commit step is live: its own calls, a go statement's, and
-// the functions it hands a Go method (errgroup, WaitGroup) or anything else, since a handler that
-// waits for them runs them inside its request. Only work handed to the server's background tracker
-// (backgroundWork.goDetached) runs after the handler's commit step has stopped and is no write of
-// the request's. In every function it reaches, a write statement - its SQL read as the other static
-// guards read it, through the caller that names it when the function takes it as a parameter, and
-// a statement that calls a SQL function a migration defines to write counted as one - run on the
-// shared pool itself or on any other pool or connection is refused, and so is a transaction begun
-// on one of those others, which the commit step never joins, unless it is read-only. A statement
-// whose SQL it cannot read at all is refused too, since it cannot be told from a write.
-// keyedWriteGuardStops and keyedWriteGuardAllowed name, with their reasons, what it leaves.
-func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
+// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList holds keyedwrite.WritingSQLFunctions to
+// the migrations. The code-rule analyzer keyedwrite (internal/lint/keyedwrite) refuses a bare pool
+// statement that a keyed route's handler reaches when the statement writes a row, and a statement
+// that calls a SQL function of that list writes one as surely as an insert does, so a select of
+// it is refused too: what KEY_COMMITTED rests on (markRequestKeyCommitted). The list must be
+// every SQL function the store's migrations create whose body, as the latest migration to define
+// it leaves it, writes a row (writingFunctions): a migration that adds such a function, or makes
+// one write or stop writing, fails here until the list says the same.
+func TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList(t *testing.T) {
 	t.Parallel()
-	var offences []string
-	for _, offence := range newKeyedWriteGuard(t).offences() {
-		offences = append(offences, offence.at+" in "+offence.function+": "+offence.why)
-	}
-	slices.Sort(offences)
-	offences = slices.Compact(offences)
-	if len(offences) > 0 {
-		t.Fatalf("a keyed write route reaches a write outside the transactions the commit mark hooks:\n\t%s\n"+
-			"Make the write inside a transaction of the shared pool (s.begin, store.Pool.Begin): its commit "+
-			"step marks the request's Idempotency-Key committed with the write, which is what answers a "+
-			"repeat after a crash KEY_COMMITTED rather than making the write a second time.",
-			strings.Join(offences, "\n\t"))
-	}
-}
-
-// TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
-// seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
-func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
-	t.Parallel()
-	guard := newKeyedWriteGuard(t)
-	guard.offences()
-	var want []string
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		if keyedMethod(route) {
-			want = append(want, route.Method+" "+route.Pattern)
-		}
-	}
-	for _, route := range want {
-		if guard.routes[route] == nil {
-			t.Errorf("the guard finds no handler for %s", route)
-		}
-	}
-	if len(guard.routes) != len(want) {
-		t.Errorf("the guard reads %d keyed routes, want the table's %d", len(guard.routes), len(want))
-	}
-	for _, function := range []string{
-		"api.server.writeComment", "api.server.deliverResolvedCommentMention",
-		"api.server.recordCommentDeliveryResolution", "api.server.createStoredMessage",
-		"api.server.recordPendingMessageDelivery", "architecture.Importer.touch",
-	} {
-		if !guard.reaches(function) {
-			t.Errorf("the guard does not follow a keyed handler to %s", function)
-		}
-	}
-	if guard.poolStatements["api.server.messageDeliveryRoute"] == 0 {
-		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
-			guard.poolStatements)
-	}
-	if guard.graph.named["docs.Service.documentRooms"] != nil && guard.reaches("docs.Service.documentRooms") {
-		object := guard.objects[guard.graph.named["docs.Service.documentRooms"]]
-		if _, carries := guard.carriers[object]; !carries {
-			t.Error("the guard does not read docs.Service.documentRooms's SQL through its callers")
-		}
-	}
-	// The broadcast's resolution reads each session in an errgroup's Go callback, and a document
-	// room's failure is handled in a go statement: both are followed.
-	for _, function := range []string{"api.server.resolveBroadcastSessions", "docs.Service.failRoomLocked"} {
-		if !guard.reachesLiteralIn(function) {
-			t.Errorf("the guard does not follow a keyed handler into the function %s runs on a goroutine of its own", function)
-		}
-	}
-	for _, statement := range []string{
-		"select embeddings_enqueue($1, $2, $3)",
-		"select user_threads_record($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-		"with logged as (select delivery_change_log($1, null, null, null, null, null)) select 1 from logged",
-	} {
-		if !guard.writes(statement) {
-			t.Errorf("the guard does not read %q, a select of a SQL function that writes, as a write", statement)
-		}
-	}
-	if statement := "select search_text($1), title_lexemes($2)"; guard.writes(statement) {
-		t.Errorf("the guard reads %q, a select of SQL functions that write nothing, as a write", statement)
-	}
-}
-
-// reachesLiteralIn reports whether the guard reaches a function literal declared in name.
-func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
-	for fn := range g.reached {
-		if strings.HasPrefix(fn.name, "the function literal at ") && strings.HasSuffix(fn.name, " in "+name) {
-			return true
-		}
-	}
-	return false
-}
-
-func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
-	t.Helper()
-	graph := copyLockGraph(t)
-	guard := &keyedWriteGuard{
-		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
-		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, carriers: map[*types.Func]int{},
-	}
-	for object, fn := range graph.declared {
-		guard.objects[fn] = object
-	}
-	writing, err := writingFunctions(graph.root)
+	writing, err := writingFunctions(moduleRoot)
 	if err != nil {
 		t.Fatalf("read the SQL functions the migrations define: %v", err)
 	}
-	guard.writingCall = writingCallOf(writing)
-	keyed := keyedRouteNames()
-	for _, row := range tableRowsInSource(t, graph) {
-		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
-		if len(names) == 0 {
-			continue
-		}
-		for _, handler := range graph.functionValue(row.handler) {
-			for _, name := range names {
-				guard.routes[name] = handler
-			}
-			guard.walk(handler)
-		}
-	}
-	return guard
-}
-
-// keyedRouteNames is the "<method> <pattern>" of every route register keys (keyedMethod), its test
-// hooks in: what a guard over keyed writes reads. A row's mounts are judged one by one, since
-// /api/v2 keys the PUT and the DELETE of a row outside the INFRA-979 tree that /api/v1 serves
-// unkeyed.
-func keyedRouteNames() map[string]bool {
-	keyed := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		if keyedMethod(route) {
-			keyed[route.Method+" "+route.Pattern] = true
-		}
-	}
-	return keyed
-}
-
-// sourceRow is one row of the route table as its source declares it, for the guards that read
-// what a row's handler runs from that handler's source: the "<method> <pattern>" of every route the
-// server mounts it as, and the expression the row names its handler by.
-type sourceRow struct {
-	names   []string
-	handler ast.Expr
-}
-
-// tableRowsInSource reads the table's routes from the source that declares them, since a handler
-// read at run time is a function value and what these guards ask is what that function's source
-// runs: each route file's routeDecl, whose method, pattern and handler fields name an http.Method
-// constant, a pattern and a method expression of the server, and each routeRow, whose method,
-// pattern and handler columns name an http.Method constant, a version-free pattern and a method
-// of the server. A route is named by every route the server mounts it as, read off the table with
-// its test hooks in: a route file at its pattern, a hook at its /api/v1 and its /api/v2/_test
-// path, a routeRow at /api/v1 and /api/v2 where it is mounted there. Every route the table mounts
-// is named by one route read here, so a declaration the read misses fails rather than leaving its
-// route out.
-func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
-	t.Helper()
-	// Each mounted route, and whether it is the mount of a routeRow rather than a route file's, so
-	// a routeRow is never named by a /api/v1 route at the same path (GET /api/v1 is a route file;
-	// the routeRow of the index at /api/v2 writes no /api/v1 path).
-	mounted := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		mounted[route.Method+" "+route.Pattern] = route.columns
-	}
-	// methodOf is the method an http.Method constant names; any other expression, such as the
-	// declaration's own Method that v1Route copies into a routeRow, names no route.
-	methodOf := func(expression ast.Expr) (string, bool) {
-		method, ok := ast.Unparen(expression).(*ast.SelectorExpr)
-		if !ok || !strings.HasPrefix(method.Sel.Name, "Method") {
-			return "", false
-		}
-		if pkg, ok := method.X.(*ast.Ident); !ok || pkg.Name != "http" {
-			return "", false
-		}
-		return strings.ToUpper(strings.TrimPrefix(method.Sel.Name, "Method")), true
-	}
-	var rows []sourceRow
-	named := map[string]bool{}
-	add := func(declaring, method string, handler ast.Expr, columns bool, patterns ...string) {
-		row := sourceRow{handler: handler}
-		for _, pattern := range patterns {
-			name := method + " " + pattern
-			if isColumns, served := mounted[name]; served && isColumns == columns {
-				row.names = append(row.names, name)
-				named[name] = true
-			}
-		}
-		if len(row.names) == 0 {
-			t.Errorf("%s declares a %s route at %v that the server mounts at none of them", declaring, method, patterns)
-			return
-		}
-		rows = append(rows, row)
-	}
-	for _, source := range graph.sources {
-		if source.file.Name.Name != "api" || strings.HasSuffix(source.path, "_test.go") {
-			continue
-		}
-		// declare reads one declaration, a routeDecl or a routeRow literal, kind naming which, and
-		// adds the route it declares; a literal that names no http.Method constant declares none.
-		declare := func(literal *ast.CompositeLit, kind string) {
-			columns := map[string]ast.Expr{}
-			for _, element := range literal.Elts {
-				if pair, ok := element.(*ast.KeyValueExpr); ok {
-					if key, ok := pair.Key.(*ast.Ident); ok {
-						columns[key.Name] = pair.Value
-					}
-				}
-			}
-			if columns["Method"] == nil || columns["Pattern"] == nil || columns["Handler"] == nil {
-				return
-			}
-			method, ok := methodOf(columns["Method"])
-			if !ok {
-				return
-			}
-			pattern, readable := literalText(columns["Pattern"], "api", graph.constants)
-			if !readable {
-				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.path, method, kind)
-				return
-			}
-			if kind == "routeRow" {
-				add(source.path, method, columns["Handler"], true, "/api/v1"+pattern, "/api/v2"+pattern)
-				return
-			}
-			patterns := []string{pattern}
-			if hook, ok := columns["TestHook"].(*ast.Ident); ok && hook.Name == "true" {
-				patterns = append(patterns, testHookV2Pattern(pattern))
-			}
-			add(source.path, method, columns["Handler"], false, patterns...)
-		}
-		ast.Inspect(source.file, func(node ast.Node) bool {
-			literal, ok := node.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			switch kind := literal.Type.(type) {
-			case *ast.Ident:
-				if kind.Name != "routeDecl" && kind.Name != "routeRow" {
-					return true
-				}
-				declare(literal, kind.Name)
-				return false
-			case *ast.ArrayType:
-				// A []routeRow literal's rows leave their type out.
-				if element, ok := kind.Elt.(*ast.Ident); !ok || element.Name != "routeRow" {
-					return true
-				}
-				for _, row := range literal.Elts {
-					if row, ok := row.(*ast.CompositeLit); ok && row.Type == nil {
-						declare(row, "routeRow")
-					}
-				}
-				return false
-			}
-			return true
-		})
-	}
-	for _, name := range slices.Sorted(maps.Keys(mounted)) {
-		if !named[name] {
-			t.Errorf("the guard reads no declaration off the source for %s, which the table mounts", name)
-		}
-	}
-	if len(rows) == 0 {
-		t.Fatal("the guard reads no route off the source (route files, routeRows)")
-	}
-	return rows
-}
-
-// walk marks fn and everything it runs while its request's commit step is live reached.
-func (g *keyedWriteGuard) walk(fn *lockFunction) {
-	if fn == nil || g.reached[fn] {
+	listed := keyedwrite.WritingSQLFunctions
+	if slices.Equal(writing, listed) {
 		return
 	}
-	if _, stop := keyedWriteGuardStops[fn.name]; stop {
-		return
-	}
-	g.reached[fn] = true
-	for _, call := range ownCalls(fn) {
-		if g.detached(call) {
-			continue
-		}
-		for _, callee := range g.callees(call) {
-			g.walk(callee)
+	var missing, stale []string
+	for _, name := range writing {
+		if !slices.Contains(listed, name) {
+			missing = append(missing, name)
 		}
 	}
-}
-
-// callees is what call runs while the handler's commit step may be live: what the copy-lock graph
-// says it runs on its caller's goroutine, and every function it is passed, whatever it does with
-// it. The copy-lock guard leaves out a function handed to a Go method or time.AfterFunc, whose
-// locks are another goroutine's; but a handler that waits for its errgroup or WaitGroup runs that
-// work inside its request, where a write commits while the mark is live. Only goDetached is
-// presumed to run after the handler (detached), so a bare write anywhere else - a timer's callback
-// included - is named, and moves into a transaction or onto goDetached.
-func (g *keyedWriteGuard) callees(call *ast.CallExpr) []*lockFunction {
-	return g.graph.calleesAndPassed(call)
-}
-
-// ownCalls is every call fn's own body makes, a go statement's included, but none inside a function
-// literal, a function of its own that runs where it is called or passed.
-func ownCalls(fn *lockFunction) []*ast.CallExpr {
-	var calls []*ast.CallExpr
-	ast.Inspect(fn.body, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CallExpr:
-			calls = append(calls, n)
-		}
-		return true
-	})
-	return calls
-}
-
-// detached reports whether call hands its work to the server's background tracker
-// (backgroundWork.goDetached), which runs it on a goroutine of its own after the handler's commit
-// step has ended: the one way a keyed handler starts work that is not the request's.
-func (g *keyedWriteGuard) detached(call *ast.CallExpr) bool {
-	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	selection, ok := g.graph.info.Selections[selector]
-	return ok && selection.Obj().Name() == "goDetached"
-}
-
-func (g *keyedWriteGuard) reaches(name string) bool {
-	fn := g.graph.named[name]
-	return fn != nil && g.reached[fn]
-}
-
-// writes reports whether statement, lower-cased with its whitespace collapsed, writes a row: a write
-// statement anywhere in it, or a call of a SQL function that writes one, which a select runs as
-// surely as an insert.
-func (g *keyedWriteGuard) writes(statement string) bool {
-	return writeStatement.MatchString(statement) || (g.writingCall != nil && g.writingCall.MatchString(statement))
-}
-
-// offences reads every reached function's own bare pool statements, then the SQL each caller of a
-// carrier names.
-func (g *keyedWriteGuard) offences() []keyedWriteOffence {
-	var offences []keyedWriteOffence
-	refuse := func(fn *lockFunction, call ast.Node, why string) {
-		if _, allowed := keyedWriteGuardAllowed[fn.name]; !allowed {
-			offences = append(offences, keyedWriteOffence{g.graph.line(fn.source, call), fn.name, why})
+	for _, name := range listed {
+		if !slices.Contains(writing, name) {
+			stale = append(stale, name)
 		}
 	}
-	judge := func(fn *lockFunction, call ast.Node, sql ast.Expr, what string) {
-		text, known := literalText(sql, fn.pkg, g.graph.constants)
-		statement := sqlWhitespace.ReplaceAllString(strings.ToLower(text), " ")
-		switch {
-		case !known:
-			refuse(fn, call, "a bare "+what+" whose SQL the guard cannot read, so cannot tell from a write: name it with a constant")
-		case g.writes(statement):
-			refuse(fn, call, "a bare write: "+statement)
-		}
-	}
-	for fn := range g.reached {
-		for _, call := range ownCalls(fn) {
-			receiver, method := g.poolMethod(call)
-			if receiver == "" {
-				continue
-			}
-			what := receiver + "." + method
-			switch method {
-			case "Begin", "BeginTx", "BeginFunc":
-				if receiver != sharedPool && !readOnly(call) {
-					refuse(fn, call, "a transaction on "+receiver+", which the commit step never joins")
-				}
-			case "CopyFrom", "SendBatch":
-				refuse(fn, call, what+" writes outside a transaction")
-			case "Exec", "Query", "QueryRow":
-				if len(call.Args) < 2 {
-					continue
-				}
-				g.poolStatements[fn.name]++
-				if index, carried := g.parameter(fn, call.Args[1]); carried {
-					g.carriers[g.objects[fn]] = index
-					continue
-				}
-				judge(fn, call, call.Args[1], what)
-			}
-		}
-	}
-	for fn := range g.reached {
-		for _, call := range ownCalls(fn) {
-			for _, callee := range g.graph.callees(call) {
-				index, carries := g.carriers[g.objects[callee]]
-				if carries && index < len(call.Args) {
-					judge(fn, call, call.Args[index], "statement for "+callee.name)
-				}
-			}
-		}
-	}
-	return offences
-}
-
-// parameter reports whether sql is one of fn's own parameters, and which.
-func (g *keyedWriteGuard) parameter(fn *lockFunction, sql ast.Expr) (int, bool) {
-	ident, ok := ast.Unparen(sql).(*ast.Ident)
-	object := g.objects[fn]
-	if !ok || object == nil {
-		return 0, false
-	}
-	parameters := object.Signature().Params()
-	for index := range parameters.Len() {
-		if g.graph.info.Uses[ident] == parameters.At(index) {
-			return index, true
-		}
-	}
-	return 0, false
-}
-
-// readOnly reports whether a BeginTx call opens a read-only transaction, which Postgres refuses
-// every write in.
-func readOnly(call *ast.CallExpr) bool {
-	read := false
-	for _, argument := range call.Args {
-		ast.Inspect(argument, func(node ast.Node) bool {
-			if selector, ok := node.(*ast.SelectorExpr); ok && selector.Sel.Name == "ReadOnly" {
-				read = true
-			}
-			return !read
-		})
-	}
-	return read
-}
-
-// poolMethod is the receiver type and the method call names, when it is a method of one of
-// poolStatementReceivers.
-func (g *keyedWriteGuard) poolMethod(call *ast.CallExpr) (receiver, method string) {
-	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
-	if !ok {
-		return "", ""
-	}
-	selection, ok := g.graph.info.Selections[selector]
-	if !ok {
-		return "", ""
-	}
-	fn, ok := selection.Obj().(*types.Func)
-	if !ok || fn.Signature().Recv() == nil {
-		return "", ""
-	}
-	recv := fn.Signature().Recv().Type()
-	if pointer, isPointer := recv.(*types.Pointer); isPointer {
-		recv = pointer.Elem()
-	}
-	named, ok := recv.(*types.Named)
-	if !ok || named.Obj().Pkg() == nil {
-		return "", ""
-	}
-	name := named.Obj().Pkg().Path() + "." + named.Obj().Name()
-	if !poolStatementReceivers[name] {
-		return "", ""
-	}
-	return name, fn.Name()
+	t.Fatalf("keyedwrite.WritingSQLFunctions is not the %d SQL functions the migrations define that write a row: "+
+		"add %q, remove %q, and keep the list sorted with each name once", len(writing), missing, stale)
 }

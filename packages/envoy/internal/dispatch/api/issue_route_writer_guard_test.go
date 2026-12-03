@@ -18,7 +18,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 )
 
@@ -163,31 +162,3 @@ func (f fakeFile) Name() string             { return string(f) }
 func (fakeFile) IsDir() bool                { return false }
 func (fakeFile) Type() fs.FileMode          { return 0 }
 func (fakeFile) Info() (fs.FileInfo, error) { return nil, nil }
-
-// TestNoServerPackageImportsTheFixtureWriters checks the one writer exempted in
-// issuecolumns.Writers because no server package imports it. No function of the server's call
-// graph (copyLockGraph, every package of the module that `go list -deps ./cmd/dispatch` lists,
-// read from its source) is declared in the directory of that writer's file. A server package that
-// imported it would let a request reach writes R26 never judges.
-func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
-	t.Parallel()
-	graph := copyLockGraph(t)
-	exempt := 0
-	for _, writer := range issuecolumns.Writers {
-		if !strings.HasSuffix(writer.Reason, issuecolumns.ServerImportsNone) {
-			continue
-		}
-		exempt++
-		dir := filepath.Join(graph.root, filepath.FromSlash(filepath.Dir(writer.Path))) + string(filepath.Separator)
-		for _, fn := range graph.functions {
-			if strings.HasPrefix(fn.source.path, dir) {
-				t.Errorf("the server's call graph holds %s, declared in %s's package, which issuecolumns.Writers exempts as imported by no package of the server",
-					fn.name, writer.Path)
-				break
-			}
-		}
-	}
-	if exempt != 1 {
-		t.Fatalf("issuecolumns.Writers names %d writers as imported by no package of the server, want the one fixture", exempt)
-	}
-}

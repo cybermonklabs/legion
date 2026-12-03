@@ -1,13 +1,11 @@
 package api
 
+//ci:reads packages/envoy/internal/dispatch/store/migrations/*.sql `packages/envoy/internal/dispatch/api/projection_store_test.go#requireNoMigrationWritesAProjection`, which `packages/envoy/internal/dispatch/api/projection_store_test.go#TestNoProjectionRowIsWrittenWithoutTheStore` calls, reads each .sql file of the store's migrations for a write of a projected table
+
 import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -47,23 +43,21 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // one rule the projections rest on: a row of one of them is written only by a transaction that
 // writes the row's node in the store first, and the two commit together or not at all.
 //
-// The source scan is coverage - it names every statement that writes a projected table, so a new
-// writer cannot arrive unnoticed, refuses one whose table is built at runtime at a site the test
-// does not name (runtimeTableSites), and holds each one that makes or unmakes a row or sets a
-// column the store states (projectedColumns, which holds every column of a projected table the
-// census compares, as graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds
-// requires) to the store writer's call path - and the Postgres halves are the proof: a
-// failure injected between the two writes leaves neither side, a row whose node was never
-// written is refused inside the statement that writes it, the real write paths leave every row
-// they insert with its node and its tuples from the transaction that inserted the row, and an
-// update of a column a tuple projects carries the transaction of the tuple it appended.
+// The source half is the code-rule analyzer projectionwrites (internal/lint/projectionwrites): it
+// names every statement of the module's Go code that writes a projected table, so a new writer
+// cannot arrive unnoticed, and holds each one that makes or unmakes a row or sets a column the
+// store states to the store writer's call path. This test holds the SQL of the same rule - no
+// migration, and no stored function or trigger of the schema, makes or unmakes a row of a
+// projected table or sets a column the store states (projectedColumns, which holds every column
+// of a projected table the census compares, as graphcensus's
+// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) - and its Postgres halves
+// are the proof: a failure injected between the two writes leaves neither side, a row whose node
+// was never written is refused inside the statement that writes it, the real write paths leave
+// every row they insert with its node and its tuples from the transaction that inserted the row,
+// and an update of a column a tuple projects carries the transaction of the tuple it appended.
 func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	sources := readProjectionWriters(t)
-	t.Run("every write of a projected row or a projected column sits on the store writer's call path", func(t *testing.T) {
-		requireEveryWriteIsOnTheStorePath(t, sources)
-	})
 	t.Run("no migration writes a projected table", func(t *testing.T) {
 		requireNoMigrationWritesAProjection(t)
 	})
@@ -100,7 +94,7 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	})
 }
 
-// --- the source scan --------------------------------------------------------------------
+// --- the statement scan -----------------------------------------------------------------
 
 // projectionWriteHead matches the head of every statement that writes a projected table
 // (projectedTables): an insert or a delete, which makes or unmakes a row, and an update, which
@@ -145,176 +139,10 @@ var (
 	anchorKeyPath  = regexp.MustCompile(`(?i)^'\{\s*"?([a-z_][a-z0-9_]*)"?\s*\}'(?:\s*::\s*text\s*\[\s*\])?$`)
 )
 
-// storeWriters are the store's own writers as a call names them: every function of graphstore a
-// write of graph_nodes and graph_tuples from outside it goes through
-// (graphstoretest.WriteFunctions), the one list graphstore's register of the store's write sites
-// reads too (the storewriters analyzer). Among them are the node writes a projection row
-// follows (Write, QueueWrite, QueueNodes) and the append of what a write stated under its event
-// (Caused, QueueCaused), which gives a link's tuple its legacy_source_seq.
-var storeWriters = func() []string {
-	var calls []string
-	for _, name := range graphstoretest.WriteFunctions() {
-		calls = append(calls, "func:graphstore."+name)
-	}
-	return calls
-}()
-
-// projectionWrite is one statement of the sources that writes a projected table. held marks one
-// the store writer's call path must hold: an insert, a delete, or an update that sets a column a
-// tuple projects.
-type projectionWrite struct {
-	table  string
-	file   string
-	line   int
-	clause string
-	inside string
-	held   bool
-}
-
-// sourceFunction is one function or method of the repository's non-test Go sources: the calls
-// it makes, as the names a call resolves to, and the projection writes its own body issues.
-type sourceFunction struct {
-	key    string
-	file   string
-	line   int
-	calls  []string
-	writes []projectionWrite
-}
-
-// projectionSources is the repository's call graph as a name-resolved approximation, with every
-// projection write found in it and every write whose table is built at runtime.
-type projectionSources struct {
-	functions map[string]*sourceFunction
-	// byCall answers the functions a call key names: a plain function by its package and
-	// name, a method by its package and method name, since a receiver's type needs the type
-	// checker and a method call inside a package is resolved well enough by its name.
-	byCall map[string][]string
-	writes []projectionWrite
-	// runtime is every statement whose table the scan cannot read, since its name is built at
-	// runtime; runtimeTableSites says which of them reach a projected table.
-	runtime []runtimeTableWrite
-	files   int
-}
-
-// readProjectionWriters parses every non-test Go source of the repository and answers its call
-// graph with the projection writes in it.
-func readProjectionWriters(t *testing.T) *projectionSources {
-	t.Helper()
-	root := repositoryRoot(t)
-	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
-	fset := token.NewFileSet()
-	skipped := map[string]struct{}{"node_modules": {}, "vendor": {}, "testdata": {}, ".git": {}, ".jj": {}, "dist": {}, "build": {}}
-	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if _, skip := skipped[entry.Name()]; skip {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
-		}
-		sources.files++
-		sources.read(fset, file, mustRelative(t, root, path))
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("read the repository's Go sources: %v", err)
-	}
-	if sources.files < 100 {
-		t.Fatalf("the scan read %d Go source, which is no repository: it is looking in the wrong place", sources.files)
-	}
-	return sources
-}
-
-// read records one parsed file: the functions it declares, the calls each makes, the projection
-// writes in its string literals, and the writes whose table it builds at runtime.
-func (s *projectionSources) read(fset *token.FileSet, file *ast.File, name string) {
-	pkg := file.Name.Name
-	imports := map[string]string{}
-	for _, imported := range file.Imports {
-		path := strings.Trim(imported.Path.Value, `"`)
-		alias := path[strings.LastIndex(path, "/")+1:]
-		if imported.Name != nil {
-			alias = imported.Name.Name
-		}
-		imports[alias] = path[strings.LastIndex(path, "/")+1:]
-	}
-	for _, declared := range file.Decls {
-		function, ok := declared.(*ast.FuncDecl)
-		if !ok || function.Body == nil {
-			continue
-		}
-		key := pkg + "." + function.Name.Name
-		index := "func:" + key
-		if function.Recv != nil {
-			key = pkg + "." + receiverName(function.Recv) + "." + function.Name.Name
-			index = "method:" + pkg + "." + function.Name.Name
-		}
-		for suffix := 2; s.functions[key] != nil; suffix++ {
-			key = fmt.Sprintf("%s#%d", key, suffix)
-		}
-		held := &sourceFunction{key: key, file: name, line: fset.Position(function.Pos()).Line}
-		s.functions[key] = held
-		s.byCall[index] = append(s.byCall[index], key)
-		// A concatenation is read once, from its outermost +; its inner ones are marked here.
-		inner := map[*ast.BinaryExpr]bool{}
-		ast.Inspect(function.Body, func(node ast.Node) bool {
-			switch found := node.(type) {
-			case *ast.CallExpr:
-				call := callKey(pkg, imports, found.Fun)
-				if call != "" {
-					held.calls = append(held.calls, call)
-				}
-				if call == "func:fmt.Sprintf" {
-					s.runtime = append(s.runtime, formattedTableWrites(fset, found, name, key)...)
-				}
-			case *ast.BinaryExpr:
-				if found.Op == token.ADD && !inner[found] {
-					s.runtime = append(s.runtime, concatenatedTableWrites(fset, concatenation(found, inner), name, key)...)
-				}
-			case *ast.BasicLit:
-				if found.Kind != token.STRING {
-					return true
-				}
-				// A parsed literal always unquotes; its quoted form is read if one ever did not.
-				literal, err := strconv.Unquote(found.Value)
-				if err != nil {
-					literal = found.Value
-				}
-				for _, clause := range projectionClauses(literal) {
-					// A raw literal spans lines, so a statement in it is named by the line its head
-					// is on; an interpreted literal is one line.
-					line := fset.Position(found.Pos()).Line
-					if strings.HasPrefix(found.Value, "`") {
-						line += strings.Count(literal[:clause.offset], "\n")
-					}
-					write := projectionWrite{
-						table: clause.table, file: name, line: line,
-						clause: clause.text, inside: key, held: clause.held,
-					}
-					held.writes = append(held.writes, write)
-					s.writes = append(s.writes, write)
-				}
-			}
-			return true
-		})
-	}
-}
-
 // matchedClause is one statement found that writes a projected table: its table, how the scan
-// names it, where its head starts in the text it was found in, and whether the store writer's
-// call path must hold it.
+// names it, and whether the store writer's call path must hold it.
 type matchedClause struct {
 	table, text string
-	offset      int
 	held        bool
 }
 
@@ -325,7 +153,7 @@ func projectionClauses(text string) []matchedClause {
 	var found []matchedClause
 	for _, match := range projectionWriteHead.FindAllStringSubmatchIndex(text, -1) {
 		verb := strings.ToLower(strings.Join(strings.Fields(text[match[2]:match[3]]), " "))
-		clause := matchedClause{table: strings.ToLower(text[match[4]:match[5]]), offset: match[0], held: true}
+		clause := matchedClause{table: strings.ToLower(text[match[4]:match[5]]), held: true}
 		clause.text = verb + " " + clause.table
 		if verb == "update" {
 			clause.text, clause.held = updateClause(clause.table, text[match[1]:])
@@ -468,287 +296,6 @@ func anchorKeys(value string) ([]string, bool) {
 	return append(keys, strings.ToLower(path[1])), true
 }
 
-// --- the writes whose table is built at runtime -----------------------------------------
-
-// runtimeTableWrite is one statement of the sources whose table name is built at runtime, so the
-// scan cannot read which table it writes: its verb, the expression its table is named by, and
-// the text after that table, each runtime part of it written as {expression}.
-type runtimeTableWrite struct {
-	file, inside string
-	line         int
-	verb, table  string
-	rest         string
-}
-
-// site is how runtimeTableSites names the statement's site: its file, its function and its
-// head, which no edit elsewhere in the file moves.
-func (w runtimeTableWrite) site() string {
-	return w.file + "#" + w.inside + ": " + w.verb + " " + w.table
-}
-
-// runtimeTableSite is what the test says of one site whose table is built at runtime: the
-// projected tables its table can be, none for a site that never writes one, and, for an update
-// of them, what it sets in each, as the scan names the set list it reads after the table for
-// that table (updateSets).
-type runtimeTableSite struct {
-	tables []string
-	sets   []string
-}
-
-// runtimeTableSites names every statement of the sources whose table name is built at runtime,
-// by its site (runtimeTableWrite.site). The scan cannot read such a table, so a statement at a
-// site this list does not name fails the test, and so does a site it names where no such
-// statement stands any longer. A site that reaches a projected table is then held as a statement
-// naming that table is: its insert or delete to the store writer's call path, and its update
-// there too where it sets a column a tuple projects.
-var runtimeTableSites = map[string]runtimeTableSite{
-	// The one-time pin of a legacy quote anchor's block, over asks and then comments
-	// (BackfillAnchorBlocks): the anchor's block_id key alone, which keeps its artifact.
-	"packages/envoy/internal/dispatch/docs/anchor_blocks.go#docs.*Service.backfillAnchorBlock: update table": {
-		tables: []string{"comments"}, sets: []string{"the anchor's block_id key"},
-	},
-	// A version's refresh of the anchors on its document, over asks and comments: the anchor's
-	// quote and orphaned keys alone, which keep its artifact.
-	"packages/envoy/internal/dispatch/docs/anchor_refresh.go#docs.*Service.refreshAnchors: update update.table": {
-		tables: []string{"comments"}, sets: []string{"the anchor's orphaned and quote keys"},
-	},
-	// The block index of a comment, a message and an ask, over the item's own tables (refs'
-	// itemTables): its block state, blocks, block texts and block links, none of them projected.
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueRecordIndexed: update i.tables.state":  {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.clearItemWindowsOwed: update tables.state":               {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueStateLock: insert into i.tables.state": {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: update tables.blocks":          {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.blocks":     {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlocks: insert into tables.texts":      {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: delete from tables.refs":    {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: insert into tables.refs":    {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.markItemBlocksOwed: update tables.state":                 {},
-	// The tombstone of a deleted comment or message (refs.TombstoneItem): each block's stored
-	// excerpt and each text a revision recorded, over the item's own blocks and block texts
-	// tables, none of them projected.
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.TombstoneItem: update tables.blocks": {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.TombstoneItem: update tables.texts":  {},
-	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
-	// comment_deliveries or message_deliveries, neither of them projected.
-	"packages/envoy/internal/dispatch/api/post_history.go#api.queueDeletedPostSettlement: update read.table": {},
-	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
-	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
-	"packages/envoy/internal/dispatch/refs/refs.go#refs.queueStamp: update tables.refs": {},
-	// The settle of one source an owed-index queue held: block_grammar_owed or refs_grammar_owed.
-	"packages/envoy/internal/dispatch/refs/rebuild.go#refs.OwedQueue.settleOwedStatement: delete from queue.table": {},
-	// The daemon's kept decisions and approvals, parked_decisions and readmitted_approvals, in a
-	// database of its own.
-	"packages/daemon/internal/record/store.go#record.*Postgres.MoveKeptClaims: update table":      {},
-	"packages/daemon/internal/store/kept_decisions.go#store.tellKeptDecisions: delete from table": {},
-	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
-	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
-	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
-	// architecture source and CI reconcile tables, and deletes the rows the new name would
-	// collide with in them, none of which is projected.
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":       {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":        {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisions: delete from table": {},
-	// A migration runner's version table, which its caller names: schema_migrations for
-	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
-	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
-	// helper package, which every runner's tests share, writes rows of that table to drive the
-	// refusals. Neither reaches a projected table.
-	"packages/envoy/internal/pgmigrate/identity.go#pgmigrate.writeFixes: update pgx.Identifier{…}.Sanitize()":                     {},
-	"packages/envoy/internal/pgmigrate/identity.go#pgmigrate.Record: insert into pgx.Identifier{…}.Sanitize()":                    {},
-	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: insert into table":              {},
-	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
-	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},
-	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: insert into table": {},
-	// The writer hold's tables in cipher's own database (natshold.Store, created by
-	// internal/cipher/store/migrations/0044_nats_hold.up.sql), each named by its schema at runtime
-	// (Store.table): nats_hold and its log, the hold records and their deletes, and the cutover
-	// rows, none of which is projected.
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.Move: update s.table(\"nats_hold\")":                             {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.Move: insert into s.table(\"nats_hold_log\")":                    {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.Restore: insert into s.table(\"nats_hold\")":                     {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.Restore: insert into s.table(\"nats_hold_log\")":                 {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.PutRecord: insert into s.table(\"nats_hold_records\")":           {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.PutRecord: update s.table(\"nats_hold_records\")":                {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: delete from s.table(\"nats_hold_records\")":        {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: insert into s.table(\"nats_hold_record_deletes\")": {},
-	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.PutCutover: insert into s.table(\"nats_cutover\")":               {},
-}
-
-// runtimeTableHead matches a literal that ends where a write's table begins, the expression
-// after it in a concatenation naming that table; formattedTableHead matches the head of a write
-// whose table a format's verb names.
-var (
-	runtimeTableHead   = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
-	formattedTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?%[sv]`)
-)
-
-// statementGoesOn matches, by verb, how a statement's text goes on past its table: an update's
-// alias and set, a delete's alias and where, using or returning or nothing more, an insert's
-// column list or rows. A head followed by anything else - `update %s: %w`, or a write step's
-// description, `"update " + table + " anchor"` - is prose and no statement.
-var statementGoesOn = map[string]*regexp.Regexp{
-	"update":      updateSet,
-	"delete from": regexp.MustCompile(`(?is)^(?:\s+(?:as\s+)?\w+)?\s*(?:$|;|\b(?:where|using|returning)\b)`),
-	"insert into": regexp.MustCompile(`(?is)^(?:\s+as\s+\w+)?\s*(?:\(|\b(?:select|values|default\s+values|overriding|with)\b)`),
-}
-
-// concatenation flattens the + chain at expression into its parts, marking each inner + of it.
-func concatenation(expression ast.Expr, inner map[*ast.BinaryExpr]bool) []ast.Expr {
-	binary, ok := expression.(*ast.BinaryExpr)
-	if !ok || binary.Op != token.ADD {
-		return []ast.Expr{expression}
-	}
-	inner[binary] = true
-	return append(concatenation(binary.X, inner), concatenation(binary.Y, inner)...)
-}
-
-// stringLiteral answers a string literal and its text, and false for any other expression.
-func stringLiteral(expression ast.Expr) (*ast.BasicLit, string, bool) {
-	literal, ok := expression.(*ast.BasicLit)
-	if !ok || literal.Kind != token.STRING {
-		return nil, "", false
-	}
-	text, err := strconv.Unquote(literal.Value)
-	if err != nil {
-		text = literal.Value
-	}
-	return literal, text, true
-}
-
-// literalLine is the line of the text at offset in literal: a raw literal spans lines.
-func literalLine(fset *token.FileSet, literal *ast.BasicLit, text string, offset int) int {
-	line := fset.Position(literal.Pos()).Line
-	if strings.HasPrefix(literal.Value, "`") {
-		line += strings.Count(text[:offset], "\n")
-	}
-	return line
-}
-
-// concatenatedTableWrites finds each write in a concatenation whose table is the part after a
-// literal ending at a write's head: `update ` + tables.state + ` set ...`.
-func concatenatedTableWrites(fset *token.FileSet, parts []ast.Expr, file, inside string) []runtimeTableWrite {
-	var found []runtimeTableWrite
-	for index := range len(parts) - 1 {
-		literal, text, ok := stringLiteral(parts[index])
-		if !ok {
-			continue
-		}
-		head := runtimeTableHead.FindStringSubmatchIndex(text)
-		if head == nil {
-			continue
-		}
-		var rest strings.Builder
-		for _, part := range parts[index+2:] {
-			if _, text, ok := stringLiteral(part); ok {
-				rest.WriteString(text)
-			} else {
-				rest.WriteString("{" + types.ExprString(part) + "}")
-			}
-		}
-		verb := strings.ToLower(strings.Join(strings.Fields(text[head[2]:head[3]]), " "))
-		if !statementGoesOn[verb].MatchString(rest.String()) {
-			continue
-		}
-		found = append(found, runtimeTableWrite{
-			file: file, inside: inside, line: literalLine(fset, literal, text, head[0]),
-			verb: verb, table: types.ExprString(parts[index+1]), rest: rest.String(),
-		})
-	}
-	return found
-}
-
-// formattedTableWrites finds each write in a fmt.Sprintf format whose table one of the format's
-// verbs names: `update %s set ...`, the table being the argument that verb takes.
-func formattedTableWrites(fset *token.FileSet, call *ast.CallExpr, file, inside string) []runtimeTableWrite {
-	if len(call.Args) == 0 {
-		return nil
-	}
-	literal, format, ok := stringLiteral(call.Args[0])
-	if !ok {
-		return nil
-	}
-	var found []runtimeTableWrite
-	for _, head := range formattedTableHead.FindAllStringSubmatchIndex(format, -1) {
-		rest := format[head[1]:]
-		verb := strings.ToLower(strings.Join(strings.Fields(format[head[2]:head[3]]), " "))
-		if !statementGoesOn[verb].MatchString(rest) {
-			continue
-		}
-		table := "an argument the call does not pass"
-		if argument := 1 + formatVerbs(format[:head[1]-2]); argument < len(call.Args) {
-			table = types.ExprString(call.Args[argument])
-		}
-		found = append(found, runtimeTableWrite{
-			file: file, inside: inside, line: literalLine(fset, literal, format, head[0]),
-			verb: verb, table: table, rest: rest,
-		})
-	}
-	return found
-}
-
-// formatVerbs counts the verbs of a format, each of which takes one argument; %% takes none.
-func formatVerbs(format string) int {
-	verbs := 0
-	for index := 0; index < len(format); index++ {
-		if format[index] != '%' {
-			continue
-		}
-		if index+1 < len(format) && format[index+1] == '%' {
-			index++
-			continue
-		}
-		verbs++
-	}
-	return verbs
-}
-
-// runtimeTableWrites holds every write the sources build their table for at runtime to
-// runtimeTableSites, and answers the writes of a projected table the named ones make, with how
-// many sites it matched. It fails on a write at a site the list does not name, on a site it
-// names where no such write stands any longer, and on an update the list says sets, in one of
-// the tables it reaches, other than the scan reads there.
-func (s *projectionSources) runtimeTableWrites(t *testing.T) ([]projectionWrite, int) {
-	t.Helper()
-	matched := map[string]bool{}
-	var writes []projectionWrite
-	for _, write := range s.runtime {
-		key := write.site()
-		site, named := runtimeTableSites[key]
-		if !named {
-			t.Errorf("%s:%d %s %s inside %s: the statement's table is built at runtime, so the scan cannot read which table it writes: runtimeTableSites names each such site, here %q, with the projected tables it reaches and the columns it sets",
-				write.file, write.line, write.verb, write.table, write.inside, key)
-			continue
-		}
-		matched[key] = true
-		if len(site.tables) == 0 {
-			t.Logf("%s:%d %s %s in %s: a table built at runtime, which the test names as no projected table", write.file, write.line, write.verb, write.table, write.inside)
-			continue
-		}
-		for _, table := range site.tables {
-			label := table + " (its table built at runtime: " + write.table + ")"
-			clause, held := write.verb+" "+label, true
-			if write.verb == "update" {
-				var named []string
-				named, held = updateSets(table, write.rest)
-				if !slices.Equal(named, site.sets) {
-					t.Errorf("%s:%d update %s inside %s: runtimeTableSites says it sets %q in %s, and the scan reads it setting %q there",
-						write.file, write.line, write.table, write.inside, site.sets, table, named)
-				}
-				clause = updateText(label, named)
-			}
-			writes = append(writes, projectionWrite{
-				table: table, file: write.file, line: write.line, clause: clause, inside: write.inside, held: held,
-			})
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(runtimeTableSites)) {
-		if !matched[key] {
-			t.Errorf("runtimeTableSites names %q, and no statement whose table is built at runtime stands there any longer: the list names the sites the scan cannot read, so that one comes out of it", key)
-		}
-	}
-	return writes, len(matched)
-}
-
 // splitOutside splits text at its commas that stand outside parentheses, quotes and SQL
 // comments, up to the first closing parenthesis text did not open, the first semicolon, or the
 // first match of stop, each outside them too. It answers the parts and the index it stopped at.
@@ -801,179 +348,6 @@ func closingQuote(text string, open int) int {
 		return index
 	}
 	return len(text)
-}
-
-// callKey is the name a call resolves to: a package-qualified function, a function of the
-// caller's own package, or a method of it by name.
-func callKey(pkg string, imports map[string]string, fun ast.Expr) string {
-	switch called := fun.(type) {
-	case *ast.Ident:
-		return "func:" + pkg + "." + called.Name
-	case *ast.SelectorExpr:
-		if receiver, ok := called.X.(*ast.Ident); ok {
-			if imported, isPackage := imports[receiver.Name]; isPackage {
-				return "func:" + imported + "." + called.Sel.Name
-			}
-		}
-		return "method:" + pkg + "." + called.Sel.Name
-	}
-	return ""
-}
-
-func receiverName(fields *ast.FieldList) string {
-	if len(fields.List) == 0 {
-		return "?"
-	}
-	switch receiver := fields.List[0].Type.(type) {
-	case *ast.Ident:
-		return receiver.Name
-	case *ast.StarExpr:
-		if named, ok := receiver.X.(*ast.Ident); ok {
-			return "*" + named.Name
-		}
-	case *ast.IndexExpr:
-		if named, ok := receiver.X.(*ast.Ident); ok {
-			return named.Name
-		}
-	}
-	return "?"
-}
-
-// requireEveryWriteIsOnTheStorePath reports every write of a projected table the sources hold,
-// with the call path it sits in, and fails on a held one no store write covers.
-//
-// A row's existence and the columns of its table the store states (projectedColumns) are what
-// the row's node and its tuples state, so an insert, a delete and an update that sets one of
-// those columns is held: it is written only beside the store write that states the same. An
-// update of any other column restates nothing the store holds; it is listed with its call path,
-// or as reached by no store write, and passes.
-//
-// A write is covered when its function writes the store itself, or when a function that does
-// reaches it: the two then run in one call, and so in one transaction. The block index's own
-// link writer is the second case - refs.IndexBlocks writes the nodes and calls it.
-//
-// A statement whose table is built at runtime is held as the projected tables runtimeTableSites
-// says it reaches (runtimeTableWrites), and fails where the list does not name its site.
-//
-// The writers of comments are held to the commentsRowWriters names, each by the function the
-// scan reports its statement in: another function that makes, unmakes or sets a projected column
-// of a comments row fails, even where a store write reaches it, and so does a name of the list
-// the scan no longer finds there. The seed's is one of them, the one writer of comments
-// outside internal/dispatch, so a scan that read less of the repository than it should fails
-// too rather than passing on the writers it did find.
-func requireEveryWriteIsOnTheStorePath(t *testing.T, sources *projectionSources) {
-	t.Helper()
-	covered, from := sources.reachedByAStoreWrite()
-	if len(sources.writes) == 0 {
-		t.Fatalf("the scan over %d Go source found no write of a projected table, and the %d writers of comments alone are known (commentsRowWriters)",
-			sources.files, len(commentsRowWriters))
-	}
-	runtimeWrites, sites := sources.runtimeTableWrites(t)
-	writes := slices.Concat(sources.writes, runtimeWrites)
-	// commentWrites is every held statement of comments by the function it is in, as
-	// commentsRowWriters names one.
-	commentWrites := map[string][]string{}
-	held, listed := 0, 0
-	for _, write := range writes {
-		if write.table == "comments" && write.held {
-			site := write.file + "#" + write.inside
-			commentWrites[site] = append(commentWrites[site], fmt.Sprintf("%s at line %d", write.clause, write.line))
-		}
-		_, reached := covered[write.inside]
-		path := "which no store write reaches"
-		if reached {
-			path = "through " + strings.Join(sources.path(from, write.inside), " -> ")
-		}
-		switch {
-		case !write.held:
-			listed++
-			t.Logf("%s:%d %s in %s, %s: no column it sets is one a tuple projects", write.file, write.line, write.clause, write.inside, path)
-		case !reached:
-			held++
-			t.Errorf("%s:%d %s inside %s, which no store write reaches: a row of a projected table is made, unmade or given a column a tuple projects only beside the store write that states it",
-				write.file, write.line, write.clause, write.inside)
-		default:
-			held++
-			t.Logf("%s:%d %s in %s, %s", write.file, write.line, write.clause, write.inside, path)
-		}
-	}
-	t.Logf("%d writes of a projected table found: %d held to the store writer's call path, %d updates of columns no tuple projects listed; %d statements whose table is built at runtime, at %d sites the test names",
-		len(writes), held, listed, len(sources.runtime), sites)
-	for _, site := range slices.Sorted(maps.Keys(commentWrites)) {
-		if !slices.Contains(commentsRowWriters, site) {
-			t.Errorf("%s makes, unmakes or sets a projected column of a comments row (%s), and it is none of the %d writers of comments the check names (commentsRowWriters): a new writer of comments is one the check's own words name before this test admits it",
-				site, strings.Join(commentWrites[site], "; "), len(commentsRowWriters))
-			continue
-		}
-		t.Logf("writer of comments %s: %s", site, strings.Join(commentWrites[site], "; "))
-	}
-	for _, site := range commentsRowWriters {
-		if _, found := commentWrites[site]; !found {
-			t.Errorf("commentsRowWriters names %s, and the scan found no statement there that makes, unmakes or sets a projected column of a comments row: either that writer moved and the list follows it, or the scan read less of the repository than it should",
-				site)
-		}
-	}
-}
-
-// commentsRowWriters are the functions whose statements make or unmake a comments row or set a
-// column of it a tuple projects, by the file each is in and the function that issues the
-// statement, as the scan names a write: the comment create's row, which the comment route and the
-// comment an issue write leaves both queue (queueCommentRow), the comment reply, the seed's
-// batches of comments, each beside the nodes the batch's rows project, and the comment write of
-// the backfill and of the block-index tick (c-projection-write, Verification v108).
-var commentsRowWriters = []string{
-	"packages/envoy/internal/dispatch/api/comment_create.go#api.queueCommentRow",
-	"packages/envoy/internal/dispatch/api/comment_delivery.go#api.*server.answerCommentDelivery",
-	"packages/envoy/cmd/dispatch-seed/write_items.go#main.*seedRun.writeComments",
-	"packages/envoy/internal/dispatch/refs/comment_nodes.go#refs.CommentWrite.Queue",
-}
-
-// reachedByAStoreWrite answers every function a store write reaches, with the function each was
-// first reached from, so a path can be read back.
-func (s *projectionSources) reachedByAStoreWrite() (map[string]struct{}, map[string]string) {
-	writers := map[string]struct{}{}
-	var queue []string
-	for key, function := range s.functions {
-		for _, call := range function.calls {
-			if slices.Contains(storeWriters, call) {
-				writers[key] = struct{}{}
-				queue = append(queue, key)
-				break
-			}
-		}
-	}
-	sort.Strings(queue)
-	from := map[string]string{}
-	for len(queue) > 0 {
-		key := queue[0]
-		queue = queue[1:]
-		for _, call := range s.functions[key].calls {
-			for _, called := range s.byCall[call] {
-				if _, seen := writers[called]; seen {
-					continue
-				}
-				writers[called] = struct{}{}
-				from[called] = key
-				queue = append(queue, called)
-			}
-		}
-	}
-	return writers, from
-}
-
-// path is how a store write reaches key, read back from the first caller each function was
-// reached from.
-func (s *projectionSources) path(from map[string]string, key string) []string {
-	path := []string{key}
-	for range 32 {
-		caller, ok := from[key]
-		if !ok {
-			break
-		}
-		path = append([]string{caller}, path...)
-		key = caller
-	}
-	return path
 }
 
 // requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
@@ -2080,13 +1454,4 @@ func repositoryRoot(t *testing.T) string {
 		}
 		directory = parent
 	}
-}
-
-func mustRelative(t *testing.T, root, path string) string {
-	t.Helper()
-	relative, err := filepath.Rel(root, path)
-	if err != nil {
-		t.Fatalf("name %s under %s: %v", path, root, err)
-	}
-	return relative
 }
