@@ -42,32 +42,60 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
   }
 })
 
-test("a closed slash command retries a pending refusal but not an answered one after restore", async () => {
+test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {
   const file = userTurnStateFile(commandState(), "ses_a")
   const key = "m1#1"
-  await Bun.write(file, JSON.stringify({ handled: [key], rows: [] }))
-  const state = userTurnState(file, await readUserTurnState(file))
-  expect(state.closedCommand(key)).toBe(false)
+  const rows = [{ row: "row-1", message_id: "m1" }]
+  await Bun.write(file, JSON.stringify({ handled: [key], rows }))
+  const restored = await readUserTurnState(file)
+  expect(restored).toEqual({ handled: [key], commands: [], rows })
+  const state = userTurnState(file, restored)
+  expect(state.command(key)).toBeUndefined()
+  await state.queueCommand(key)
   expect(
-    await state.refuseClosedCommand(key, async () => {
-      expect((await readUserTurnState(file)).closed_commands).toEqual([[key, "pending"]])
+    await state.settleCommand(key, async () => {
+      expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
       return false
     }),
   ).toBe(false)
 
-  const pending = userTurnState(file, await readUserTurnState(file))
-  expect(pending.closedCommand(key)).toBe(true)
-  expect(await pending.refuseClosedCommand(key, async () => true)).toBe(true)
-  expect((await readUserTurnState(file)).closed_commands).toEqual([[key, "answered"]])
+  const queued = userTurnState(file, await readUserTurnState(file))
+  expect(queued.command(key)).toBe("queued")
+  expect(await queued.settleCommand(key, async () => true)).toBe(true)
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
 
   const answered = userTurnState(file, await readUserTurnState(file))
-  expect(answered.closedCommand(key)).toBe(true)
-  expect(answered.closedCommand("m1#2")).toBe(false)
+  expect(answered.command(key)).toBe("answered")
+  expect(answered.command("m1#2")).toBeUndefined()
   expect(
-    await answered.refuseClosedCommand(key, async () => {
+    await answered.settleCommand(key, async () => {
       throw new Error("a restore tried to post an answered refusal again")
     }),
   ).toBe(true)
+})
+
+test("a relay that closes before a slash command can start refuses it without handoff", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const key = "m1#1"
+  const state = userTurnState(file, await readUserTurnState(file))
+  await state.handle(key)
+  await state.queueCommand(key)
+  const starting = state.startCommand(
+    key,
+    () => {
+      throw new Error("the relay closed")
+    },
+    () => {
+      throw new Error("the command reached the closed relay")
+    },
+  )
+  const closing = state.settleCommand(key, async () => {
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+    return true
+  })
+  await expect(starting).rejects.toThrow("the relay closed")
+  expect(await closing).toBe(true)
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
 })
 
 test("a record nothing has touched for a month is swept, and a current one is kept", async () => {
@@ -75,8 +103,8 @@ test("a record nothing has touched for a month is swept, and a current one is ke
   try {
     const old = userTurnStateFile(directory, "ses_old")
     const live = userTurnStateFile(directory, "ses_live")
-    await userTurnState(old, { handled: [], closed_commands: [], rows: [] }).handle("m1#1")
-    await userTurnState(live, { handled: [], closed_commands: [], rows: [] }).handle("m2#1")
+    await userTurnState(old, { handled: [], commands: [], rows: [] }).handle("m1#1")
+    await userTurnState(live, { handled: [], commands: [], rows: [] }).handle("m2#1")
     const longAgo = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
     await utimes(old, longAgo, longAgo)
 

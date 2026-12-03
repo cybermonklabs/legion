@@ -35,6 +35,10 @@ export const MOVED_SESSION_REASON = "this session is no longer the one open here
 /** Refusal for a queued BTW that cannot start in the original session. */
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
+/** First reply for a confirmed slash command that did not reach the addressed session. */
+export const MOVED_COMMAND_REFUSAL =
+  "The message was not sent: this session closed before the command ran.";
+
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as
  * a card or as a turn: `{ message_id, attempt }`. Written before the card or turn goes out and

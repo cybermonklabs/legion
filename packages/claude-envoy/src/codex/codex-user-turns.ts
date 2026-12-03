@@ -87,7 +87,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         return {
           acceptedKind: "command",
           handoff: () => {
-            startHandoff()
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
               void options.reply(delivery, { body: said }).catch((error: unknown) => {

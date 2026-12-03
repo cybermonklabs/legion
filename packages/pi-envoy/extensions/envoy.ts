@@ -184,6 +184,7 @@ import {
   handledMessages,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
@@ -475,8 +476,6 @@ const LATE_BTW_NOTE =
   "answered.";
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
-const MOVED_COMMAND_REFUSAL =
-  "The message was not sent: this session closed before the command ran.";
 
 /**
  * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
@@ -2606,7 +2605,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           await taken();
           return;
         }
-        const shell = command.state === "pending" ? shellCommandFrom(command.body) : undefined;
+        const pendingKind = command.state === "pending" ? commandKind(command.body) : undefined;
         let reply: string | undefined;
         if (command.state === "shell-started") {
           reply =
@@ -2620,7 +2619,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           reply = "The shell command was not run.";
         } else if (
           command.state === "refuse" ||
-          (resumedCommand !== undefined && (shell === undefined || pi.sendUserInput === undefined))
+          (resumedCommand !== undefined && pendingKind !== "shell")
         ) {
           reply = MOVED_COMMAND_REFUSAL;
         }
@@ -2629,7 +2628,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           finishCommand(answerCommand(command, () => postDispatchReply(direct, { body }, session)));
           return;
         }
-        if (command.state === "pending" && shell !== undefined) {
+        if (command.state === "pending" && pendingKind === "shell") {
+          const shell = shellCommandFrom(command.body);
+          if (shell === undefined) throw new Error("a pending shell command has no command text");
           if (envelope !== undefined) noteInbox(envelope);
           if (resumedCommand === undefined) {
             finishCommand(runShellCommandTurn(direct, owner, command, shell));

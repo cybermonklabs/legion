@@ -238,19 +238,18 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
 }
 
-export interface PreparedUserTurn {
-  readonly handoff: () => void | Promise<void>
-  readonly acceptedKind?: "plain" | "command"
-}
+export type PreparedUserTurn =
+  | { readonly acceptedKind: "command"; readonly handoff: () => void }
+  | { readonly acceptedKind?: "plain"; readonly handoff: () => void | Promise<void> }
 
 export interface UserTurnRouter {
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
    * `handoff` runs in delivery order and throws if the host cannot take the frame.
    * `acceptedKind` identifies a Dispatch-confirmed Send or Aside as plain text or a slash command.
-   * If the relay closes before handoff, the channel uses it to reply and decide how to settle.
-   * Check the recipient before accepting. Call `startHandoff` after any reads that the handoff
-   * needs, just before starting host work.
+   * The channel uses it to record commands and decide what to reply when the relay closes.
+   * Check the recipient before accepting. For commands the channel guards the handoff itself;
+   * for other frames, call `startHandoff` after any reads and just before starting host work.
    */
   prepare(
     rendered: RenderInboundResult,
@@ -572,7 +571,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         return {
           acceptedKind: "command",
           handoff: () => {
-            startHandoff()
             void runTyped(delivery, turn.body).catch((error: unknown) => {
               warn(`a command from Dispatch failed — ${messageFor(error)}`)
             })

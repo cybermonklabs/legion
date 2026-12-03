@@ -17,9 +17,14 @@ The channel gives closed relay replies the same settling budget as pending regis
 If the relay closes before handoff, the channel replies to each confirmed plain Send or Aside as the original recipient.
 The reply says the agent did not see the message and can receive it if the original session resumes.
 The listener keeps the frame so it can return as a card.
-The channel refuses an accepted slash command as the original recipient and settles its frame after Dispatch records the refusal.
-The channel keeps the refusal status by session and attempt, without storing command text.
-If the listener returns the frame, the channel can finish an unanswered refusal without running the command or showing a card.
+When Dispatch confirms a slash command, the channel records it as queued before it prepares the next frame.
+The channel checks that the relay is open, records the start, and hands off the command without yielding between those steps.
+The receipt holds the attempt key and status in the original session's state file, not the command text.
+If the relay closes before handoff or the listener returns a queued command after a restart, the original session replies that the command was not sent.
+The channel settles the frame after Dispatch confirms the reply.
+A started command or an answered refusal settles without a new reply.
+The channel never runs or shows a receipt-bearing frame as a card on replay.
+A refusal does not delay later host writes.
 The channel refuses a queued BTW as the original recipient and settles its frame after Dispatch records the refusal.
 It does not start a side turn.
 

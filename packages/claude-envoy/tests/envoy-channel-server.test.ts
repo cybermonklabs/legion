@@ -17,6 +17,7 @@ import {
   handledAttemptKey,
   MOVED_ACCEPTED_SEND_REPLY,
   MOVED_BTW_REFUSAL,
+  MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -294,6 +295,7 @@ function listenerSend(
     readonly messageId: string
     readonly recipient: string
     readonly mode?: "steer" | "aside" | "btw"
+    readonly body?: string
   },
 ): string {
   const recipient = direct?.recipient ?? "ses_claude"
@@ -314,7 +316,7 @@ function listenerSend(
         issue_key: issueKey,
         payload: {
           author: { id: "alice", kind: "user" },
-          body: "Run the migration",
+          body: direct?.body ?? "Run the migration",
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
           id: messageId,
@@ -338,9 +340,10 @@ async function paneSendHarness(
     readonly acceptedBody?: string
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
+    readonly stateDirectory?: string
   } = {},
 ) {
-  const stateDirectory = scratchState()
+  const stateDirectory = options.stateDirectory ?? scratchState()
   const identity = new SessionIdentity("ses_claude", "/tmp")
   const nats = new FakeNats()
   const registrations: string[] = []
@@ -566,14 +569,14 @@ for (const first of ["Send", "card"] as const) {
   })
 }
 
-function movedSendReply(messageId: string, recipient: string) {
+function movedSendReply(messageId: string, recipient: string, body = MOVED_ACCEPTED_SEND_REPLY) {
   return {
     messageId,
     query: "",
     request: {
       actor: { kind: "session", id: recipient },
       attempt: 1,
-      body: MOVED_ACCEPTED_SEND_REPLY,
+      body,
     },
   }
 }
@@ -801,7 +804,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         request: {
           actor: { kind: "session", id: recipient },
           attempt: 1,
-          error: "The message was not sent: this session closed before the command ran.",
+          body: "The message was not sent: this session closed before the command ran.",
         },
       }
       expect(replies).toEqual([refusal])
@@ -810,7 +813,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
       reply.resolve()
       expect(await nats.settled("_INBOX.2")).toBe("done")
       expect(
-        (await readUserTurnState(userTurnStateFile(stateDirectory, recipient))).closed_commands,
+        (await readUserTurnState(userTurnStateFile(stateDirectory, recipient))).commands,
       ).toEqual([[handledAttemptKey(FIRST_SEND, 1), "answered"]])
 
       await move(recipient)
@@ -830,7 +833,108 @@ for (const host of ["Claude Code", "Codex"] as const) {
       await stop()
     }
   })
+
+  for (const status of ["queued", "started"] as const) {
+    test(`a ${host} restart settles a ${status} slash command without running or showing it`, async () => {
+      const recipient = "ses_claude"
+      const key = handledAttemptKey(FIRST_SEND, 1)
+      const command = listenerSend("command-restart", {
+        messageId: FIRST_SEND,
+        recipient,
+        body: "/compact",
+      })
+      const live = await paneSendHarness({ host, acceptedBody: "/compact" })
+      const stateDirectory = scratchState()
+      const restoredFile = userTurnStateFile(stateDirectory, recipient)
+      try {
+        relayed(live.nats, 1, deliveryRaw)
+        await waitFor(async () => live.writes.length === 1, "the preceding host write to start")
+        relayed(live.nats, 2, command)
+        const file = userTurnStateFile(live.stateDirectory, recipient)
+        if (status === "started") {
+          live.firstWrite.resolve()
+          expect(await live.nats.settled("_INBOX.2")).toBe("done")
+          await waitFor(async () => live.replies.length === 1, "the live command reply")
+        }
+        await waitFor(
+          async () => (await readUserTurnState(file)).commands[0]?.[1] === status,
+          `the ${status} command receipt to reach disk`,
+        )
+        if (status === "queued") {
+          expect(live.nats.repliesOn("_INBOX.2")).toEqual(["received"])
+          expect(live.modCalls).toEqual([])
+          expect(live.replies).toEqual([])
+        }
+        // Restore only what a hard stop leaves in the turn file, not the graceful-close
+        // refusal or any delivery ledger that already records the frame as done.
+        const snapshot = await readFile(file, "utf8")
+        expect(JSON.parse(snapshot)).toEqual({
+          handled: [key],
+          commands: [[key, status]],
+          rows: [],
+        })
+        await mkdir(dirname(restoredFile), { recursive: true })
+        await writeFile(restoredFile, snapshot)
+      } finally {
+        await live.stop()
+      }
+
+      const resumed = await paneSendHarness({ host, stateDirectory })
+      try {
+        relayed(resumed.nats, 1, command, recipient, 2)
+        expect(await resumed.nats.settled("_INBOX.1")).toBe("done")
+        relayed(resumed.nats, 2, command, recipient, 3)
+        expect(await resumed.nats.settled("_INBOX.2")).toBe("done")
+        expect(resumed.accepts).toEqual([])
+        expect(resumed.modCalls).toEqual([])
+        expect(resumed.writes).toEqual([])
+        expect(resumed.replies).toEqual(
+          status === "queued" ? [movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL)] : [],
+        )
+        expect((await readUserTurnState(restoredFile)).commands).toEqual([
+          [key, status === "queued" ? "answered" : "started"],
+        ])
+      } finally {
+        await resumed.stop()
+      }
+    })
+  }
 }
+
+test("a held slash command replay refusal does not delay the next Claude Code host write", async () => {
+  const recipient = "ses_claude"
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const stateDirectory = scratchState()
+  const file = userTurnStateFile(stateDirectory, recipient)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [key], commands: [[key, "queued"]], rows: [] }))
+  const reply = Promise.withResolvers<void>()
+  const { accepts, firstWrite, modCalls, nats, replies, stop, writes } = await paneSendHarness({
+    stateDirectory,
+    replyGate: reply.promise,
+  })
+  try {
+    relayed(nats, 1, listenerSend("replay", { messageId: FIRST_SEND, recipient }), recipient, 2)
+    await waitFor(async () => replies.length === 1, "the replay refusal to reach Dispatch")
+    relayed(nats, 2, roleForwardRaw)
+    await waitFor(async () => writes.length === 1, "the next card to start writing")
+    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-role-7"])
+    firstWrite.resolve()
+    expect(await nats.settled("_INBOX.2")).toBe("done")
+    expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+    expect(accepts).toEqual([])
+    expect(modCalls).toEqual([])
+
+    reply.resolve()
+    expect(await nats.settled("_INBOX.1")).toBe("done")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient, MOVED_COMMAND_REFUSAL)])
+    expect((await readUserTurnState(file)).commands).toEqual([[key, "answered"]])
+  } finally {
+    reply.resolve()
+    await stop()
+  }
+})
 
 for (const stop of ["shutdown", "a return to the same session id"] as const) {
   test(`does not start queued acceptance from an old relay after ${stop}`, async () => {
