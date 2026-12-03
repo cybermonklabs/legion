@@ -1259,12 +1259,13 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 // resume floor plus one, the pending start, or the start its caller gave) to the stream's last
 // sequence at the create; for a restart's retry, only on the subjects its filter drops beyond those
 // the restart's own count read. The replacement the fresh mode's Step 0 publishes for a restart
-// whose replace failed before its publish (consumernames.Names.Select) counts nothing either: that
-// restart reported nothing, and the call whose Step 0 publishes it reads no predecessor. So does a
-// replacement whose publish the store took with no answer: the replace returns the write's error,
-// the restart reports nothing, and the next call reads the replacement as the current. Either
-// passes over at most every message on the subjects the predecessor carried and its filter drops,
-// from the saved start, the predecessor's floor plus one.
+// whose replace failed before its publish (the next restart's consumernames.Names.SelectExisting,
+// or another call's Step 0) counts nothing either: that restart reported nothing, and the call
+// whose Step 0 publishes it reads no predecessor. So does a replacement whose publish the store
+// took with no answer: the replace returns the write's error, the restart reports nothing, and the
+// next call reads the replacement as the current. Either passes over at most every message on the
+// subjects the predecessor carried and its filter drops, from the saved start, the predecessor's
+// floor plus one.
 func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)) {
 	s.narrowed = narrowed
 }

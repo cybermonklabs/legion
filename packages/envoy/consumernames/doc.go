@@ -19,7 +19,8 @@
 // again at a start the record proves safe, or refused (ErrNoSafeStart), or, on an Ensure given the
 // caller's own start (CreateRequest.Lower), at the start the family's first-create rule answers for
 // it, or, for a family that sets Config.NativeMissingCurrent (the listener's durable), by its
-// native first-create rule.
+// native first-create rule. SelectExisting, which the session family's restart calls, settles an
+// open operation with its create as Select does but creates no missing current, marking it Missing.
 //
 // Every record carries the key it belongs to (Record.Key, StoreState.Key), which a store's write
 // sets, and a store reads a value strictly: one JSON object of the record's fields and nothing

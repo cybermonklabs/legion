@@ -464,9 +464,14 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // freshRestartAtFloor is RestartAtFloor in the fresh mode. A current with nothing awaiting an ack
 // is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the sequence after
 // its floor, which Names saves before anything is deleted, and the predecessor is deleted only
-// after the replacement is published. A session whose record selects no current is
-// ErrSessionConsumerNotFound; a current the server no longer holds is created again at its safe
-// start.
+// after the replacement is published. A session whose record selects no current, or whose current
+// the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
+// session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
+// consumer it finds missing with no pending start. The fresh mode's pending start is an open
+// operation in the record, such as a replace whose candidate's create failed or was lost, its
+// start saved: Step 0 settles it with this restart's create (consumernames Names.SelectExisting),
+// adopting the candidate where the server holds it and else creating a fresh one at that start,
+// whether or not the server still holds the current.
 //
 // A replacement whose filter drops a subject with messages waiting on it from the sequence after
 // the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
@@ -484,11 +489,11 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 	create := s.freshCreate(sessionID, filters, &result, nil)
 	for conflicts := 0; ; {
 		stream := s.joinStreamRead()
-		sel, err := s.fresh.names.Select(ctx, sessionID, create)
+		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
-		if sel.Record.Current == "" {
+		if sel.Record.Current == "" || sel.Missing {
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {

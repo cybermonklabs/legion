@@ -169,10 +169,10 @@ revision:
   call's error and keeps the replace open. Otherwise its candidate, if the server holds it, is
   published (adopted). If not, once the operation is 2 s old (`Config.SettleAge`), the candidate is
   retired and a fresh one is created at the saved start. A call that creates nothing (`Resolve`,
-  `Delete`, `Cleanup`) retires the candidate and closes the operation instead, but closes a
-  convert's replace of the fixed name only once that name is gone: with a saved start it deletes
-  the fixed name first, a failed delete being the call's error with the replace kept open; with no
-  saved start it leaves the replace open for a call that creates.
+  `Select` with no create, `Delete`, `Cleanup`) retires the candidate and closes the operation
+  instead, but closes a convert's replace of the fixed name only once that name is gone: with a
+  saved start it deletes the fixed name first, a failed delete being the call's error with the
+  replace kept open; with no saved start it leaves the replace open for a call that creates.
 - **Adoption.** A candidate this call did not see created (Step 0, or a create whose answer was
   lost) is published only when it is as the family creates it (`ErrUnexpectedConsumer` otherwise,
   naming it, and the operation stays open):
@@ -233,6 +233,13 @@ revision:
   is, with the sequence after the stream's last at the reservation saved; a create lost before its
   publish is made again by start sequence at that start. `Select` with a create, and every other
   `Ensure` (a session's with no resume point among them), keep the start the record proves.
+  `SelectExisting` creates no missing current: it runs Step 0 with its create, as `Select` does,
+  so an open create's or replace's candidate the server does not hold is still created at the
+  saved start, and then marks a current the server does not hold `Missing`, as `Select` with no
+  create does. The session family's relay restart (`bus.SessionConsumers.RestartAtFloor`) calls
+  it, so a restart whose record names a current the server no longer holds, with no operation
+  open, creates nothing and is answered `bus.ErrSessionConsumerNotFound`, as the fixed mode's
+  restart is with no pending start; the session's next registration creates it.
 - **Ambiguous answers:** an unanswered create is checked with an info: present means adopt (as
   above), missing means retire. No name is sent to the server's create twice.
 - **A bounded record:** each retirement of a candidate (Step 0's, in a call that creates or in one
