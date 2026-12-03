@@ -114,19 +114,19 @@ func (r *Registry) malformedRecordAs(msg, sessionID string, revision uint64, err
 }
 
 // putInterestAt writes record as sessionID's interest record only while the key's newest entry is
-// the one at revision, the revision its plan read (getLatest, or readRow for an unsubscribe, which
-// writes only over a row it found): the plan's own row, the delete or purge marker that ended the
+// the one at revision, the revision its caller read (getLatest, or readRow for a caller that
+// writes only over a row it found): the caller's own row, the delete or purge marker that ended the
 // row it found gone, or, at revision 0, no entry at all. Its head - the record itself, or the
 // manifest naming its chunks - is an Update at that revision every time, which nats.go conditions
-// on the key's newest entry, 0 included, so the write is refused over any entry stored since the
-// plan read, a marker among them. replaced is the layout of the record read at revision. It
+// on the key's newest entry, 0 included, so the write is refused over any entry stored since that
+// read, a marker among them. replaced is the layout of the record read at revision. It
 // reports what the write stored (kvchunk.Written: the revision written, the layout record was
 // stored in, and whether the bucket took the write) and the epoch of the handle it was written
 // through. A bucket that refused the write holds another writer's entry since, which is no error
-// here (bus.IsCASConflict), and the caller plans again over what it holds. Each call waits no
+// here (bus.IsCASConflict), leaving the caller to retry or skip. Each call waits no
 // longer than ctx and ends at the loss of the connection it went out on (bus.BoundedOn, in
 // kvchunk.Write); a write ctx abandoned may still land, and is safe for the same reason a
-// conditional delete is: it stores only over the very entry its plan read, so it cannot undo a
+// conditional delete is: it stores only over the very entry read, so it cannot undo a
 // write or a delete that landed after that read. A Create would not be: at revision 0, refused over
 // a marker, nats.go's Create updates at the marker's revision (nats.go v1.55.0 kv.go:729-739), so a
 // create planned before an unsubscribe or a reap, or one landing after it, would bring the record
