@@ -6,12 +6,12 @@
 # and every principal is in exactly one chunk whatever $chunks is. $principals and $rights each come
 # from a file (--slurpfile), and must hold one JSON array (one_array): a cluster's principals and
 # rights are more than a command line's argument may hold.
-# Each right's {apiVersion, kind, spec: {resourceAttributes}} is built once when both $mine and
-# $rights are non-empty, and each principal's {user, groups} is added to its spec in the same key
-# order (resourceAttributes, user, groups). The first principal's subject is evaluated before the
-# rights are built, matching the unfactored `spec: ({resourceAttributes: ...} + user + groups)`
-# expression where jq evaluates the right operand of `+` first, so every input produces the same
-# JSON (same key order, same bytes without -c) and the same error when any entry is malformed.
+# Each right's review is built once ($base), and each principal's subject, its {user, groups}, goes
+# after the resourceAttributes. jq evaluates the right operand of `+` first, so a review built whole
+# makes its subject before its right: here the first principal's subject is made before the rights,
+# and neither is made when $mine or $rights is empty, so a malformed principal or right fails with
+# the same error as a review built whole. The reviews come in $mine's order, and each principal's
+# in $rights' order.
 include "rec";
 one_array($principals; "the principals") as $principals | one_array($rights; "the rights") as $rights
 | [$principals | to_entries[] | select((.key % $chunks) == $chunk) | .value] as $mine
@@ -27,6 +27,6 @@ one_array($principals; "the principals") as $principals | one_array($rights; "th
                                       + (if .sub != "" then {subresource: .sub} else {} end)
                                       + (if .ns != "" then {namespace: .ns} else {} end)
                                       + (if .name != "" then {name} else {} end))}}] as $base
-      | [($base[] | . + {spec: (.spec + $s0)}),
-         ($mine[1:][] | subj as $s | $base[] | . + {spec: (.spec + $s)})]
+      | [($s0, ($mine[1:][] | subj)) as $s
+         | $base[] | . + {spec: (.spec + $s)}]
     end)}

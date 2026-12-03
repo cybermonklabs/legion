@@ -232,8 +232,8 @@ echo example-access-token
 # so the shell's own tests also decide what the program would only compare, and jq gets each as a
 # boolean: each mark, each flag (on when its value is the word true; the groups are expanded when
 # the values of --expand-groups and --output-group-edges, joined, read truetrue) and whether the
-# scope is the organization's. jq gets the scope as the answer names it, its first / written s/ as
-# in the refusal. The program reads each regular expression's groups by place from match/2, not
+# scope is the organization's. The scope is written once, its kind in the plural, as the answer and
+# the refusal name it. The program reads each regular expression's groups by place from match/2, not
 # through capture or sub, which jq builds in jq on top of match and which cost more to compile and
 # to run; a name that is no string fails in match with capture's message. The shell has nothing
 # left to do after the jq, so the jq takes the fake's process (exec) and the shell forks no copy
@@ -242,24 +242,24 @@ echo example-access-token
 [ "${flag[show-response]:-}" = true ] || { echo "fake gcloud: without --show-response gcloud prints its own summary, which this fake does not render" >&2; exit 2; }
 scope=""
 for kind in organization folder project; do
-  [ -z "${flag[$kind]:-}" ] || scope="$kind/${flag[$kind]}"
+  [ -z "${flag[$kind]:-}" ] || scope="${kind}s/${flag[$kind]}"
 done
-[ ! -e "$world/refuse-analyze" ] || refuse asset.analyze-iam-policy "Permission 'cloudasset.assets.analyzeIamPolicy' denied on resource '//cloudresourcemanager.googleapis.com/${scope/\//s/}' (or it may not exist)."
+[ ! -e "$world/refuse-analyze" ] || refuse asset.analyze-iam-policy "Permission 'cloudasset.assets.analyzeIamPolicy' denied on resource '//cloudresourcemanager.googleapis.com/$scope' (or it may not exist)."
 explored=true empty=false org_scope=false expand_groups=false expand_roles=false impersonation=false
 [ ! -e "$world/not-explored" ] || explored=false
 [ ! -e "$world/empty-analysis" ] || empty=true
-[ "$scope" != organization/100 ] || org_scope=true
+[ "$scope" != organizations/100 ] || org_scope=true
 [ "${flag[expand-groups]:-}${flag[output-group-edges]:-}" != truetrue ] || expand_groups=true
 [ "${flag[expand-roles]:-}" != true ] || expand_roles=true
 [ "${flag[analyze-service-account-impersonation]:-}" != true ] || impersonation=true
-exec jq -n --arg scope "${scope/\//s/}" --arg res "${flag[full-resource-name]:-}" --arg perms "${flag[permissions]:-}" \
+exec jq -n --arg scope "$scope" --arg res "${flag[full-resource-name]:-}" --arg perms "${flag[permissions]:-}" \
   --arg project "$project" --arg number "$number" \
   --arg org_res "//cloudresourcemanager.googleapis.com/organizations/100" --argjson org_scope "$org_scope" \
   --argjson expand_groups "$expand_groups" --argjson expand_roles "$expand_roles" \
   --argjson impersonation "$impersonation" --argjson explored "$explored" --argjson empty "$empty" \
   --slurpfile iam "$world/iam.json" --slurpfile roles "$world/roles.json" --slurpfile groups "$world/groups.json" '
   def results($res; $asked):
-    ($res | [match("/projects/(?<p>[^/]+)"; null).captures[0].string, ""][0]
+    ($res | (match("/projects/(?<p>[^/]+)"; null).captures[0].string // "")
      | "//cloudresourcemanager.googleapis.com/projects/" + if . == $number or . == "_" then $project else . end) as $owner_res
     | [ $iam[0][]
         | select(.attached == $res or .attached == $owner_res or (.attached == $org_res and $org_scope))
