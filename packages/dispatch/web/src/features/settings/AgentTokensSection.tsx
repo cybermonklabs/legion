@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -493,13 +493,15 @@ function TokenList({
  *
  * 1. The heading and its sentence, with the primary New token at the right, which opens the New
  *    token dialog (`NewTokenDialog`).
- * 2. The tokens (`TokenList`): a table of one line per token where it fits, and a card of three
+ * 2. A new token's value, shown once, which takes the focus as it is drawn: above the list, as
+ *    GitHub shows a new token at the top of its own, so it stands in view once the New token
+ *    dialog closes however many tokens are listed.
+ * 3. The tokens (`TokenList`): a table of one line per token where it fits, and a card of three
  *    lines per token below that width.
- * 3. Where the deployment serves Dispatch sign-ins, the box that tells a session or tool to use
+ * 4. Where the deployment serves Dispatch sign-ins, the box that tells a session or tool to use
  *    one.
- * 4. A mint whose answer was lost, with the offer to replace the token it made, and a refused
+ * 5. A mint whose answer was lost, with the offer to replace the token it made, and a refused
  *    mint while its dialog is closed.
- * 5. A new token's value, shown once.
  *
  * A token's Edit, and a tap on its name on a card, opens its dialog (`EditTokenDialog`), where
  * its scopes change.
@@ -513,6 +515,17 @@ export function AgentTokensSection(): ReactNode {
   /** The id of the token whose dialog is open. */
   const [editing, setEditing] = useState<string>();
   const [shownToken, setShownToken] = useState<CreatedAgentToken>();
+  /** The first line of the panel that shows a new token's value. */
+  const shownHeading = useRef<HTMLHeadingElement>(null);
+  // A new token's value takes the focus as it is drawn, so the page shows its panel, at the top
+  // of the section, wherever the reader had scrolled. The New token dialog closes in the commit
+  // that draws the value, and gives the focus back to New token in its passive cleanup
+  // (`useDialog`); React runs every cleanup of a commit before any of its effects, so this
+  // effect's focus lands after that one. A mint from a lost mint's offer opens no dialog, and its
+  // value takes the focus all the same.
+  useEffect(() => {
+    if (shownToken !== undefined) shownHeading.current?.focus();
+  }, [shownToken]);
   /** When the token list was last read again after a mint whose answer was lost. */
   const [rereadAt, setRereadAt] = useState<number | undefined>(undefined);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
@@ -699,6 +712,74 @@ export function AgentTokensSection(): ReactNode {
         </button>
       </div>
 
+      {shownToken === undefined ? null : (
+        <div className={`mt-6 rounded-xl border p-4 ${card}`} role="status">
+          <h3
+            className={`font-medium outline-none ${textPrimaryOnSurface}`}
+            ref={shownHeading}
+            tabIndex={-1}
+          >
+            Copy this token now. It will not be shown again.
+          </h3>
+          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <code
+              className={`break-all rounded-md px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+            >
+              {shownToken.token}
+            </code>
+            <button
+              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              onClick={copyToken}
+              type="button"
+            >
+              Copy token
+            </button>
+          </div>
+          {copyStatus === "idle" ? null : (
+            <p
+              aria-live="polite"
+              className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}
+            >
+              {copyStatus === "copied" ? "Copied" : "Copy failed - select the text"}
+            </p>
+          )}
+          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
+            Put this in <code>~/.config/legion/envoy.json</code>:
+          </p>
+          <pre
+            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+          >
+            <code>
+              {JSON.stringify(
+                {
+                  dispatch: {
+                    enabled: true,
+                    serverUrl: window.location.origin,
+                    token: shownToken.token,
+                  },
+                },
+                null,
+                2
+              )}
+            </code>
+          </pre>
+          <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
+            If the file exists, replace its <code>dispatch</code> section with this one and keep the
+            rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
+            reads the <code>envoy.json</code> in that directory instead; any other session reads the
+            file <code>ENVOY_CONFIG_FILE</code> names when it is set.
+          </p>
+          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
+            Or set these environment variables:
+          </p>
+          <pre
+            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+          >
+            <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
+          </pre>
+        </div>
+      )}
+
       {tokens.isPending ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
       ) : null}
@@ -793,69 +874,6 @@ export function AgentTokensSection(): ReactNode {
       )}
       {/* A refused mint stands in its dialog while the dialog is open, and here once it is not. */}
       {mintRefusal === null || newTokenOpen ? null : <div className="mt-4">{mintRefusal}</div>}
-      {shownToken === undefined ? null : (
-        <div className={`mt-4 rounded-xl border p-4 ${card}`} role="status">
-          <p className={`font-medium ${textPrimaryOnSurface}`}>
-            Copy this token now. It will not be shown again.
-          </p>
-          <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
-            <code
-              className={`break-all rounded-md px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-            >
-              {shownToken.token}
-            </code>
-            <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              onClick={copyToken}
-              type="button"
-            >
-              Copy token
-            </button>
-          </div>
-          {copyStatus === "idle" ? null : (
-            <p
-              aria-live="polite"
-              className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}
-            >
-              {copyStatus === "copied" ? "Copied" : "Copy failed - select the text"}
-            </p>
-          )}
-          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
-            Put this in <code>~/.config/legion/envoy.json</code>:
-          </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
-            <code>
-              {JSON.stringify(
-                {
-                  dispatch: {
-                    enabled: true,
-                    serverUrl: window.location.origin,
-                    token: shownToken.token,
-                  },
-                },
-                null,
-                2
-              )}
-            </code>
-          </pre>
-          <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
-            If the file exists, replace its <code>dispatch</code> section with this one and keep the
-            rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
-            reads the <code>envoy.json</code> in that directory instead; any other session reads the
-            file <code>ENVOY_CONFIG_FILE</code> names when it is set.
-          </p>
-          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
-            Or set these environment variables:
-          </p>
-          <pre
-            className={`mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`}
-          >
-            <code>{`DISPATCH_URL=${window.location.origin}\nDISPATCH_TOKEN=${shownToken.token}`}</code>
-          </pre>
-        </div>
-      )}
 
       {newTokenOpen ? (
         <NewTokenDialog

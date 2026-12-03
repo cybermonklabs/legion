@@ -520,10 +520,14 @@ test("c-c-expiry-notice: at 1440 px each token is one line, its expiry warns wit
   ] as const) {
     const read = await whoamiWithToken(minted.token);
     expect(read.status, `a read with ${label}`).toBe(200);
-    expect(
-      Date.parse(read.headers.get("Dispatch-Token-Expires") ?? ""),
-      `Dispatch-Token-Expires of ${label}`
-    ).toBe(Date.parse(minted.expires_at));
+    // Each time is there before the two are compared: `Date.parse` makes a missing one NaN, and
+    // NaN is NaN under `toBe`, so a header and an expires_at both missing would compare equal.
+    const header = read.headers.get("Dispatch-Token-Expires");
+    expect(header, `Dispatch-Token-Expires of ${label}`).not.toBeNull();
+    const expires = Date.parse(header ?? "");
+    expect(expires, `Dispatch-Token-Expires of ${label} parses: ${header}`).not.toBeNaN();
+    expect(minted.expires_at, `the expires_at minted for ${label}`).toEqual(expect.any(String));
+    expect(expires, `Dispatch-Token-Expires of ${label}`).toBe(Date.parse(minted.expires_at));
   }
   // The dispatch command built from this tree warns once, on standard error, under the 6-day
   // token, and not at all under the 8-day token.

@@ -294,6 +294,81 @@ test("Settings copies a new token through the legacy clipboard fallback", async 
   }
 });
 
+/** The widths the token list is drawn at: the table at the test window's own, and cards on a
+ *  phone. Each names the list by its role. */
+const LIST_WIDTHS = [
+  ["table", undefined],
+  ["list", PHONE_WIDTH],
+] as const;
+
+/** Whether `first` stands before `second` in the page. */
+function before(first: Node, second: Node): boolean {
+  return (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+}
+
+/** The panel that shows a new token's value once, found by that value. */
+async function shownPanel(value: string): Promise<HTMLElement> {
+  const panel = (await screen.findByText(value)).closest<HTMLElement>('[role="status"]');
+  if (panel === null) throw new Error(`${value} stands in no status panel`);
+  return panel;
+}
+
+// A made token's value is shown once, so its panel stands at the top of the section, under New
+// token and above the token list, at the table's width and as cards: at the section's end, below
+// the list and the sign-in help, it was out of view once the dialog closed with a few tokens
+// listed.
+test("a new token's value stands under New token and above the token list, as a table and as cards", async () => {
+  const user = userEvent.setup();
+  const mints = answerMints();
+  try {
+    for (const [list, width] of LIST_WIDTHS) {
+      const restoreWidth = width === undefined ? () => undefined : stubViewport(width);
+      const restore = renderSection([token]);
+      try {
+        await screen.findByRole(list, { name: "Agent tokens" });
+        await pressNewToken(user, "reviewer");
+        const panel = await shownPanel(MINTED);
+        const newToken = screen.getByRole("button", { name: "New token" });
+        const tokens = screen.getByRole(list, { name: "Agent tokens" });
+        expect(before(newToken, panel), `${list}: New token, then the value`).toBe(true);
+        expect(before(panel, tokens), `${list}: the value, then the tokens`).toBe(true);
+      } finally {
+        restore();
+        restoreWidth();
+      }
+    }
+  } finally {
+    mints.mockRestore();
+  }
+});
+
+// The panel's first line takes the focus once the New token dialog closes, so the page shows the
+// value wherever the reader had scrolled: the dialog gives the focus back to New token as it
+// closes, and that focus scrolled the page back to New token, away from the value.
+test("a new token's value takes the focus once the New token dialog closes, as a table and as cards", async () => {
+  const user = userEvent.setup();
+  const mints = answerMints();
+  try {
+    for (const [list, width] of LIST_WIDTHS) {
+      const restoreWidth = width === undefined ? () => undefined : stubViewport(width);
+      const restore = renderSection([token]);
+      try {
+        await screen.findByRole(list, { name: "Agent tokens" });
+        await pressNewToken(user, "reviewer");
+        const panel = await shownPanel(MINTED);
+        expect(screen.queryByRole("dialog"), list).not.toBeInTheDocument();
+        const first = within(panel).getByText("Copy this token now. It will not be shown again.");
+        expect(first, list).toHaveFocus();
+      } finally {
+        restore();
+        restoreWidth();
+      }
+    }
+  } finally {
+    mints.mockRestore();
+  }
+});
+
 /** The box labelled `label` for `subject`, as a checkbox the test can read and click. */
 function box(label: string, subject: string): HTMLInputElement {
   return screen.getByRole("checkbox", { name: `${label} (${subject})` }) as HTMLInputElement;
