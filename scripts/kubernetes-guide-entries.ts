@@ -187,7 +187,6 @@ async function carry(root: string): Promise<boolean> {
   const oursSnapshot = snapshotAt(root, sides[0]);
   const theirsSnapshot = snapshotAt(root, sides[1]);
   const destinations = resolveCanonicalDestinations([baseSnapshot, oursSnapshot, theirsSnapshot]);
-  // Preserve the base, ours, theirs merge triad and its side-specific carry flag explicitly.
   const base = normalizeRollbackLayout(
     baseSnapshot.guide,
     baseSnapshot.pages,
