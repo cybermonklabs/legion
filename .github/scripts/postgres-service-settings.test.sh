@@ -6,14 +6,35 @@
 # service and every value that is off; a read docker cannot make, an empty container id and a
 # wrong call each fail it by name.
 #
-# Each case runs the real script with a fake `docker` first on PATH, which records every call. It
-# answers `docker exec <id> psql -U postgres -XAt -v ON_ERROR_STOP=1 -c "show <a>" -c "show <b>"
-# ...` with one line per `show`, the value the command line asks for unless FAKE_PG_VALUES names
-# another, and `docker inspect --format {{.HostConfig.ShmSize}} <id>` with 1073741824 for the
-# container c0ffee (unless FAKE_SHM says otherwise) and with docker's default of 67108864 for any
-# other, so an inspect of the wrong container fails as it would on a runner. FAKE_DOCKER_FAIL=exec
-# or =inspect makes that call fail, and FAKE_PG_LINES=<n> keeps only the first n lines of the
-# exec's answer.
+# The step names the workflow revision that defined the service, and the read-back holds the
+# server to that revision's list. A server started on main's list (A), beside a checkout of a
+# branch whose list adds a setting (B), passes with A named, leaving the checkout at B and
+# shallow, and fails with no revision named or with a value off A's list; a revision that is the
+# checkout's own commit takes the checkout's list and fetches nothing; a full-history checkout
+# fetches a revision it lacks and stays full; a copy in no git checkout reads its own list when
+# no revision is named. A revision the server does not hold, a malformed sha, an empty
+# repository and a revision named to a copy in no git checkout each fail by name before docker
+# is asked anything.
+#
+# Each case runs the script beside this file, or a revision case's copy of it, with a fake
+# `docker` first on PATH, which records every call. It answers `docker exec <id> psql -U postgres
+# -XAt -v ON_ERROR_STOP=1 -c "show <a>" -c "show <b>" ...` with one line per `show`, the value the
+# command line asks for (and for log_error_verbosity, which only B's list asks for, the image's
+# default, `default`) unless FAKE_PG_VALUES names another, and `docker inspect --format
+# {{.HostConfig.ShmSize}} <id>` with 1073741824 for the container c0ffee (unless FAKE_SHM says
+# otherwise) and with docker's default of 67108864 for any other, so an inspect of the wrong
+# container fails as it would on a runner. FAKE_DOCKER_FAIL=exec or =inspect makes that call fail,
+# and FAKE_PG_LINES=<n> keeps only the first n lines of the exec's answer.
+#
+# The revision cases run on real git repositories in the test's scratch directory, with git's
+# global and system config left out. A bare repository at server/cybermonklabs/legion stands for
+# GitHub, the script's GITHUB_SERVER_URL being file://<scratch>/server: its main holds commit A,
+# whose .github/scripts/postgres-service-settings.sh is the script beside this file verbatim, and
+# then B, whose copy adds log_error_verbosity=verbose to the settings array; C, an empty commit
+# on A, is on another branch. checkout is a `git clone --depth=1` of main, at B and without A, as
+# actions/checkout leaves a job's checkout, and full is a full clone of main alone, without C;
+# each revision case runs B's copy from one of them. loose holds the script beside this file in
+# no git checkout. The test stops before its first revision case when a fixture is not so.
 #
 # Run from anywhere: .github/scripts/postgres-service-settings.test.sh
 # CI runs it in ci.yaml's test job.
@@ -46,6 +67,7 @@ case $1 in
         max_connections) value=1010 ;;
         max_prepared_transactions) value=10 ;;
         shared_memory_size) value=171MB ;;
+        log_error_verbosity) value=default ;;
         *) echo "fake docker: no setting $setting" >&2; exit 2 ;;
       esac
       for pair in ${FAKE_PG_VALUES:-}; do
@@ -66,10 +88,11 @@ esac
 EOF
 chmod +x "$work/bin/docker"
 
-# run [VAR=value ...] -- <arguments>: the script under the fake docker, its output and status in
-# $out and $status, and what it asked docker in $calls.
-run() {
-  local env=()
+# run_script <script> [VAR=value ...] -- <arguments>: that script under the fake docker, its output
+# and status in $out and $status, and what it asked docker in $calls.
+run_script() {
+  local under_test=$1 env=()
+  shift
   while [ "$1" != -- ]; do
     env+=("$1")
     shift
@@ -77,11 +100,14 @@ run() {
   shift
   : > "$work/docker.log"
   set +e
-  out=$(env PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" "${env[@]}" "$script" "$@" 2>&1)
+  out=$(env PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" "${env[@]}" "$under_test" "$@" 2>&1)
   status=$?
   set -e
   calls=$(cat "$work/docker.log")
 }
+
+# run [VAR=value ...] -- <arguments>: run_script with the script beside this file.
+run() { run_script "$script" "$@"; }
 
 all="fsync=off full_page_writes=off synchronous_commit=off max_connections=1010 max_prepared_transactions=10 shm_size=1073741824"
 
@@ -95,8 +121,10 @@ check "asks docker nothing" "$(is "$calls" "")"
 echo "case: a server on every setting, with a 1 GiB /dev/shm"
 run -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
-check "prints the service, the container, each value as read and the shared memory it costs" \
-  "$(is "$out" "postgres: c0ffee: $all (shared_memory_size=171MB)")"
+check "first names the list it holds the server to" \
+  "$(contains "$out" '^postgres: no workflow revision given, so the settings list of ')"
+check "then prints the service, the container, each value as read and the shared memory it costs" \
+  "$(is "$(sed 1d <<<"$out")" "postgres: c0ffee: $all (shared_memory_size=171MB)")"
 check "reads every setting in one docker exec, and the shm size in one docker inspect" \
   "$(is "$(grep -c '' <<<"$calls")" 2)"
 check "asks the named container with show" \
@@ -118,7 +146,7 @@ check "names the setting, what it read and what it wants" \
   "$(contains "$out" '^::error::the Postgres service postgres reports full_page_writes=on, not off$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
-echo "case: a server on the image's default for synchronous_commit"
+echo "case: a server whose command: line leaves out synchronous_commit, so it reports synchronous_commit=on"
 run FAKE_PG_VALUES=synchronous_commit=on -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the setting, what it read and what it wants" \
@@ -166,18 +194,165 @@ check "names the service and says why the id is empty" \
   "$(contains "$out" '^::error::postgres_events: the container id is empty')"
 check "asks docker nothing" "$(is "$calls" "")"
 
-echo "case: a call without two arguments"
+echo "case: a call with neither two nor four arguments"
 run -- c0ffee
 check "one argument exits 1" "$(is "$status" 1)"
 check "and says how it is called" "$(contains "$out" 'takes --command, or two arguments, the service.s')"
 run -- c0ffee postgres extra
 check "three arguments exit 1" "$(is "$status" 1)"
+check "and say how it is called" "$(contains "$out" 'takes --command, or two arguments, the service.s')"
+check "and ask docker nothing" "$(is "$calls" "")"
+run -- c0ffee postgres cybermonklabs/legion 0123456789abcdef0123456789abcdef01234567 extra
+check "five arguments exit 1" "$(is "$status" 1)"
+check "and say how it is called" "$(contains "$out" 'takes --command, or two arguments, the service.s')"
+check "and ask docker nothing" "$(is "$calls" "")"
 run -- --command extra
 check "--command with an argument exits 1" "$(is "$status" 1)"
 check "and says how it is called" "$(contains "$out" 'takes --command, or two arguments, the service.s')"
 check "and asks docker nothing" "$(is "$calls" "")"
 run -- c0ffee ""
 check "an empty service id exits 1" "$(is "$status" 1)"
+check "asks docker nothing" "$(is "$calls" "")"
+
+# The revision cases' fixtures. fixture_git is git with the machine's own config left out, as
+# the script's runs below have it.
+isolated=(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1)
+fixture_git() {
+  env "${isolated[@]}" git -c user.name=fixture -c user.email=fixture@example.invalid \
+    -c init.defaultBranch=main "$@"
+}
+# fixture_broken <what>: a fixture that is not what the cases below assume, so none could pass or
+# fail for the reason it names.
+fixture_broken() {
+  echo "FAIL: the fixture: $*"
+  exit 1
+}
+
+source_repo=$work/source
+copy_in_source=$source_repo/.github/scripts/postgres-service-settings.sh
+mkdir -p "$source_repo/.github/scripts"
+fixture_git init -q "$source_repo"
+cp "$script" "$copy_in_source"
+fixture_git -C "$source_repo" add .github/scripts/postgres-service-settings.sh
+fixture_git -C "$source_repo" commit -q -m A
+rev_a=$(fixture_git -C "$source_repo" rev-parse HEAD)
+sed 's/^settings=(\(.*\))$/settings=(\1 log_error_verbosity=verbose)/' "$script" > "$copy_in_source"
+want="$("$script" --command) -c log_error_verbosity=verbose"
+got=$(bash "$copy_in_source" --command)
+[ "$got" = "$want" ] || fixture_broken "B's copy of the script prints '$got' with --command, not" \
+  "'$want': adding log_error_verbosity=verbose to its settings array did not take"
+fixture_git -C "$source_repo" commit -q -a -m B
+rev_b=$(fixture_git -C "$source_repo" rev-parse HEAD)
+rev_c=$(fixture_git -C "$source_repo" commit-tree -p "$rev_a" -m C "$rev_a^{tree}")
+fixture_git -C "$source_repo" branch other "$rev_c"
+fixture_git clone -q --bare "$source_repo" "$work/server/cybermonklabs/legion"
+fixture_git clone -q --depth=1 "file://$work/server/cybermonklabs/legion" "$work/checkout"
+fixture_git clone -q --single-branch --branch main "file://$work/server/cybermonklabs/legion" "$work/full"
+mkdir -p "$work/loose/.github/scripts"
+cp "$script" "$work/loose/.github/scripts/postgres-service-settings.sh"
+
+# holds <clone> <sha>: true when the clone holds that commit.
+holds() { fixture_git -C "$work/$1" cat-file -e "$2^{commit}" 2>/dev/null && echo true || echo false; }
+[ "$(fixture_git -C "$work/checkout" rev-parse HEAD)" = "$rev_b" ] || fixture_broken "checkout is not at B"
+[ "$(holds checkout "$rev_a")" = false ] || fixture_broken "checkout holds A, so no case would fetch it"
+[ "$(fixture_git -C "$work/full" rev-parse --is-shallow-repository)" = false ] || fixture_broken "full is shallow"
+[ "$(holds full "$rev_c")" = false ] || fixture_broken "full holds C, so no case would fetch it"
+
+# at <checkout|full|loose> [VAR=value ...] -- <arguments>: run_script with that directory's copy,
+# git kept from the machine's config and from any repository above the scratch directory, and
+# the bare repository as the server.
+at() {
+  local copy="$work/$1/.github/scripts/postgres-service-settings.sh"
+  shift
+  run_script "$copy" "${isolated[@]}" "GIT_CEILING_DIRECTORIES=$work" \
+    "GITHUB_SERVER_URL=file://$work/server" "$@"
+}
+
+read_back_a="postgres: c0ffee: $all (shared_memory_size=171MB)"
+read_back_b="postgres: c0ffee: ${all% shm_size=*} log_error_verbosity=verbose shm_size=1073741824 (shared_memory_size=171MB)"
+listed="postgres: the settings list of cybermonklabs/legion"
+defined="the workflow revision that defined the service"
+
+echo "case: a server started on main's list (A), beside a checkout of a branch (B) whose list adds a setting, with A named"
+at checkout -- c0ffee postgres cybermonklabs/legion "$rev_a"
+check "exits 0" "$(is "$status" 0)"
+check "names A's list, beside B, and reads A's five settings back" \
+  "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+check "asks the server nothing of log_error_verbosity" \
+  "$(is "$(contains "$calls" log_error_verbosity)" false)"
+check "fetches A into the checkout" "$(holds checkout "$rev_a")"
+check "leaves the checkout at B" "$(is "$(fixture_git -C "$work/checkout" rev-parse HEAD)" "$rev_b")"
+check "and shallow" "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository)" true)"
+check "and its files as they were" "$(is "$(fixture_git -C "$work/checkout" status --porcelain)" "")"
+
+echo "case: the same server and checkout, with no revision named"
+at checkout -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names the checkout's list" \
+  "$(contains "$out" "^postgres: no workflow revision given, so the settings list of the checked-out commit $rev_b\$")"
+check "names the setting B adds, as the image leaves it" \
+  "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
+check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a server off A's list, with A named"
+at checkout FAKE_PG_VALUES=max_connections=100 -- c0ffee postgres cybermonklabs/legion "$rev_a"
+check "exits 1" "$(is "$status" 1)"
+check "names the setting, what it read and what A's list wants" \
+  "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1010$')"
+check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
+
+echo "case: a revision that is the checkout's own commit (B), with no server to fetch from"
+at checkout GITHUB_SERVER_URL="file://$work/nowhere" FAKE_PG_VALUES=log_error_verbosity=verbose -- \
+  c0ffee postgres cybermonklabs/legion "$rev_b"
+check "a server on B's list exits 0" "$(is "$status" 0)"
+check "names B's list as the checkout's own, and reads its six settings back" \
+  "$(is "$out" "$listed@$rev_b, $defined, which is the checked-out commit"$'\n'"$read_back_b")"
+at checkout GITHUB_SERVER_URL="file://$work/nowhere" -- c0ffee postgres cybermonklabs/legion "$rev_b"
+check "a server without the setting B adds exits 1" "$(is "$status" 1)"
+check "naming it" \
+  "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
+
+echo "case: a full-history checkout, with a revision it lacks (C, on A's list) named"
+at full -- c0ffee postgres cybermonklabs/legion "$rev_c"
+check "exits 0" "$(is "$status" 0)"
+check "names C's list, beside B, and reads A's five settings back" \
+  "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
+check "fetches C into the checkout" "$(holds full "$rev_c")"
+check "and leaves it full" "$(is "$(fixture_git -C "$work/full" rev-parse --is-shallow-repository)" false)"
+check "and at B" "$(is "$(fixture_git -C "$work/full" rev-parse HEAD)" "$rev_b")"
+
+echo "case: a revision the server does not hold"
+missing=0123456789abcdef0123456789abcdef01234567
+at checkout -- c0ffee postgres cybermonklabs/legion "$missing"
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the revision and the fetch that failed" \
+  "$(contains "$out" "^::error::postgres: git could not fetch the workflow revision cybermonklabs/legion@$missing from file://$work/server/cybermonklabs/legion into the checkout")"
+check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: a malformed sha and an empty repository"
+at checkout -- c0ffee postgres cybermonklabs/legion "${rev_a:0:12}"
+check "a short sha exits 1" "$(is "$status" 1)"
+check "naming the service, the argument and its value" \
+  "$(contains "$out" "^::error::postgres: the workflow sha argument is '${rev_a:0:12}', not a commit's sha")"
+check "asks docker nothing" "$(is "$calls" "")"
+at checkout -- c0ffee postgres cybermonklabs/legion "${rev_a^^}"
+check "an upper-case sha exits 1" "$(is "$status" 1)"
+check "asks docker nothing" "$(is "$calls" "")"
+at checkout -- c0ffee postgres "" "$rev_a"
+check "an empty repository exits 1" "$(is "$status" 1)"
+check "saying the step's expression evaluated empty" \
+  "$(contains "$out" '^::error::postgres: the workflow repository argument is empty: the step.s ${{ job.workflow_repository }} evaluated empty$')"
+check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: a copy in no git checkout"
+at loose -- c0ffee postgres
+check "exits 0 with no revision named" "$(is "$status" 0)"
+check "names its own list and reads it back" \
+  "$(is "$out" "postgres: no workflow revision given, so the settings list of this copy of the script, as git reads no checked-out commit at $work/loose/.github/scripts"$'\n'"$read_back_a")"
+at loose -- c0ffee postgres cybermonklabs/legion "$rev_a"
+check "with a revision named exits 1" "$(is "$status" 1)"
+check "naming the service and where git found no checkout" \
+  "$(contains "$out" "^::error::postgres: git could not read the checked-out commit at $work/loose/.github/scripts, which")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 summary "postgres-service-settings.sh"

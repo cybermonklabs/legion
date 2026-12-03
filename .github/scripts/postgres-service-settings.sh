@@ -4,16 +4,18 @@
 #
 #   .github/scripts/postgres-service-settings.sh --command
 #   .github/scripts/postgres-service-settings.sh <container id> <service id>
+#     [<workflow repository> <workflow sha>]
 #
 # --command prints the server's command line, the value each Postgres service's `command:` in
 # .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (21 services in 15 files at this writing; the check names each one it
+# `command:` with it (22 services in 16 files at this writing; the check names each one it
 # refuses). The second form reads each setting back from the server in the container and fails
-# unless each is what the command line asks for. Every job with a Postgres service runs it in its
-# step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
-# step for each of its Postgres services.
+# unless each is what the command line asks for: the line of the workflow revision that defined
+# the service when the step names that revision (the last two arguments), else this copy's. Every
+# job with a Postgres service runs it in its step "Read the service's settings back", and
+# check-workflow-files.sh refuses a job with no such step for each of its Postgres services.
 #
 # Why a command line: the runner gives the service's `command:` to `docker create` as the
 # arguments after the image (docs.github.com, "Communicating with Docker service containers",
@@ -29,6 +31,22 @@
 # image's defaults rather than failing, and the tests would then wait on the disk and run out of
 # connections with nothing that names the cause. A setting the server refuses never reaches this
 # script: postgres exits, and the job fails in "Initialize containers".
+#
+# Why the workflow revision (dispatch://INFRA-7588): a service's `command:` line is in the
+# workflow file that defines its job, and that file need not be at the commit the job checked
+# out. A push run of a branch runs ci-results-push.yaml, which calls
+# cybermonklabs/legion/.github/workflows/ci-results.yaml@main, so ci-results' go-checks job starts
+# its service on main's command line while its checkout, and this file in it, is the branch's: a
+# branch that changes this list would fail that job against main's server. So each read-back step
+# passes `${{ job.workflow_repository }}` and `${{ job.workflow_sha }}`, the repository and commit
+# of the workflow file that defines the current job, a reusable workflow's own included
+# (docs.github.com, "Contexts reference", "job context"). `github.workflow_sha` and
+# GITHUB_WORKFLOW_SHA name the caller's file instead, and no environment variable carries the
+# job's. The server is then held to that revision's list: this copy's where the revision is the
+# checked-out commit, else the line that revision's own copy of this file prints with --command.
+# The script runs that copy with --command alone, which reads nothing but its own list, and the
+# job already runs that revision's workflow file. The /dev/shm size stays this copy's own
+# constant, since --command prints only the server's settings.
 #
 # What each setting is for:
 #
@@ -73,28 +91,72 @@
 # a server on the Unix socket alone to create the database, then stops it and starts the real
 # one, and a probe over the socket can answer from the first.
 #
-# What it prints: one line, `<service id>: <container id>: fsync=off ... shm_size=1073741824
-# (shared_memory_size=<n>MB)`, the values as the server and docker reported them, and before it
-# an ::error:: for each one that differs, naming the service, the setting, what it read and what
-# it wants. It reads all of them before it exits 1, so one red step names every setting that is
-# off. A read that docker cannot make ends it at once with an ::error:: naming the service and
-# the container.
+# What it prints: first a line naming the list it holds the server to, `<service id>: the settings
+# list of <repository>@<sha>, the workflow revision that defined the service, which is the
+# checked-out commit` (or `..., beside the checked-out commit <sha>` for a revision it read from
+# git), or with no revision `<service id>: no workflow revision given, so the settings list of the
+# checked-out commit <sha>`. Then one line, `<service id>: <container id>: fsync=off ...
+# shm_size=1073741824 (shared_memory_size=<n>MB)`, the values as the server and docker reported
+# them, and before it an ::error:: for each one that differs, naming the service, the setting,
+# what it read and what it wants. It reads all of them before it exits 1, so one red step names
+# every setting that is off. A read that docker cannot make ends it at once with an ::error::
+# naming the service and the container. An empty or malformed revision argument, a checkout whose
+# commit git cannot read, and a revision whose list it cannot read (the fetch, the file at that
+# commit, its --command, or a line of another shape) each end it before it asks docker anything,
+# with an ::error:: naming the service and the argument or the revision.
 #
-# Run from anywhere: it reads nothing of the checkout. Its test is
-# .github/scripts/postgres-service-settings.test.sh, which ci.yaml's test job runs.
+# Run from anywhere: the checkout is the git repository this file is in, found from the file's own
+# path. With no revision it reads only that checkout's commit, to name it, and outside a git
+# checkout it names this copy of the script instead. With one it reads the checkout's commit, and
+# for another commit that the checkout lacks it fetches that one commit by its sha from
+# ${GITHUB_SERVER_URL:-https://github.com}/<repository> into the checkout's repository: with
+# --depth=1 into a shallow checkout, as actions/checkout leaves one, and whole into a full one,
+# which --depth would make shallow. The fetch moves no ref, writes no FETCH_HEAD and leaves the
+# checkout's HEAD and files as they were, and this repository is public, so the job's checkout
+# needs no credential for it. Its test is .github/scripts/postgres-service-settings.test.sh, which
+# ci.yaml's test job runs.
 set -euo pipefail
 shopt -s inherit_errexit
 
-# The server's command line, setting by setting, as `show` reports each one.
+# The server's command line, setting by setting, as `show` reports each one. A step that names
+# another workflow revision has the server held to that revision's list in its place.
 settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1010 max_prepared_transactions=10)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 
 usage() {
   echo "::error::postgres-service-settings.sh takes --command, or two arguments, the service's" \
-    "container id and its service id: .github/scripts/postgres-service-settings.sh <container id>" \
-    "<service id>. It was given: $*"
+    "container id and its service id, or those two and the repository and commit of the workflow" \
+    "file that defines the job: .github/scripts/postgres-service-settings.sh <container id>" \
+    "<service id> [<workflow repository> <workflow sha>]. It was given: $*"
   exit 1
+}
+
+# refuse <argument> <value> <shape> <expression>: a revision argument that is empty, as the
+# step's expression gives it where the runner sets no such value, or not of its shape.
+refuse() {
+  if [ -z "$2" ]; then
+    echo "::error::$label: the $1 argument is empty: the step's \${{ $4 }} evaluated empty"
+  else
+    echo "::error::$label: the $1 argument is '$2', not $3"
+  fi
+  exit 1
+}
+
+# list_from <line>: the settings of a line `postgres -c <name>=<value> ...` into the array list,
+# in order; status 1 for a line of any other shape. A name is a Postgres setting's, letters,
+# digits, `_` and `.`, so no line can put anything but a setting into a `show`.
+list_from() {
+  local -a words
+  local index
+  [[ $1 != *$'\n'* ]] || return 1
+  read -ra words <<<"$1"
+  [ "${#words[@]}" -ge 3 ] && [ "$((${#words[@]} % 2))" -eq 1 ] && [ "${words[0]}" = postgres ] || return 1
+  list=()
+  for ((index = 1; index < ${#words[@]}; index += 2)); do
+    [ "${words[index]}" = -c ] && [[ ${words[index + 1]} =~ ^[A-Za-z_][A-Za-z0-9_.]*=.+$ ]] || return 1
+    list+=("${words[index + 1]}")
+  done
 }
 
 if [ "${1:-}" = --command ]; then
@@ -107,7 +169,7 @@ if [ "${1:-}" = --command ]; then
   exit 0
 fi
 
-[ "$#" -eq 2 ] || usage "$@"
+[ "$#" -eq 2 ] || [ "$#" -eq 4 ] || usage "$@"
 id=$1
 label=$2
 [ -n "$label" ] || usage "$@"
@@ -115,6 +177,72 @@ if [ -z "$id" ]; then
   echo "::error::$label: the container id is empty, which is what the runner gives a step for" \
     "a service id the job does not declare"
   exit 1
+fi
+
+# The checkout: the git repository this file is in, wherever the step runs it from.
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+if [ "$#" -eq 2 ]; then
+  if head=$(git -C "$here" rev-parse HEAD 2>/dev/null); then
+    origin="the checked-out commit $head"
+  else
+    origin="this copy of the script, as git reads no checked-out commit at $here"
+  fi
+  echo "$label: no workflow revision given, so the settings list of $origin"
+else
+  repository=$3
+  revision=$4
+  [[ $repository =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+    refuse "workflow repository" "$repository" "<owner>/<repository>" job.workflow_repository
+  [[ $revision =~ ^[0-9a-f]{40}$ ]] ||
+    refuse "workflow sha" "$revision" "a commit's sha, 40 lowercase hex digits" job.workflow_sha
+  at=$repository@$revision
+  if ! head=$(git -C "$here" rev-parse HEAD); then
+    echo "::error::$label: git could not read the checked-out commit at $here, which the" \
+      "workflow revision $at is compared with"
+    exit 1
+  fi
+  if [ "$revision" = "$head" ]; then
+    echo "$label: the settings list of $at, the workflow revision that defined the service," \
+      "which is the checked-out commit"
+  else
+    # The revision's list is the line its own copy of this file prints with --command. A
+    # checkout lacks the revision when it is shallow, as actions/checkout leaves it, so the one
+    # commit is fetched by its sha first, shallow only into a shallow checkout.
+    if ! git -C "$here" cat-file -e "$revision^{commit}" 2>/dev/null; then
+      url=${GITHUB_SERVER_URL:-https://github.com}/$repository
+      depth=()
+      if [ "$(git -C "$here" rev-parse --is-shallow-repository)" = true ]; then
+        depth=(--depth=1)
+      fi
+      if ! git -C "$here" fetch --quiet --no-tags --no-write-fetch-head "${depth[@]}" "$url" "$revision"; then
+        echo "::error::$label: git could not fetch the workflow revision $at from $url into the" \
+          "checkout at $here"
+        exit 1
+      fi
+    fi
+    copy=$(mktemp)
+    trap 'rm -f "$copy"' EXIT
+    if ! git -C "$here" show "$revision:.github/scripts/postgres-service-settings.sh" >"$copy"; then
+      echo "::error::$label: git could not read .github/scripts/postgres-service-settings.sh at the" \
+        "workflow revision $at"
+      exit 1
+    fi
+    status=0
+    line=$(bash "$copy" --command </dev/null) || status=$?
+    if [ "$status" -ne 0 ]; then
+      echo "::error::$label: .github/scripts/postgres-service-settings.sh --command at the workflow" \
+        "revision $at exited $status, so it gives no settings list"
+      exit 1
+    fi
+    if ! list_from "$line"; then
+      echo "::error::$label: .github/scripts/postgres-service-settings.sh --command at the workflow" \
+        "revision $at printed '$line', not postgres and one or more -c <name>=<value>"
+      exit 1
+    fi
+    settings=("${list[@]}")
+    echo "$label: the settings list of $at, the workflow revision that defined the service," \
+      "beside the checked-out commit $head"
+  fi
 fi
 
 # One docker exec for every setting: psql prints one line per -c, in order.
