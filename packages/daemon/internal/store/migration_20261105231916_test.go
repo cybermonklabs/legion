@@ -139,8 +139,8 @@ func TestTheProductionCheckTakesItsRoleAndWakeWith20261105231916(t *testing.T) {
 	if err := queue("check_wake", "LEGION-208"); err != nil {
 		t.Fatalf("queue a check_wake row after the migration: %v", err)
 	}
-	if err := queue("check_compare", "LEGION-208"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a check_compare row after the migration = %v, want the kind constraint to refuse it", err)
+	if err := queue("check_compare", "LEGION-208"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a check_compare row after the migration = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
 }
 
