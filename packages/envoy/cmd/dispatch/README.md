@@ -3232,6 +3232,13 @@ The release before it neither reads nor writes the table:
 a document only that release appends to during the roll is compacted by the new release's queue on its next append or load.
 It refuses and rewrites no existing row; its census answers `0`.
 
+Migration `20261202233927_doc_room_state` creates `doc_room_state (artifact_id, generation, head, removed, removed_at)` with the check `removed = (removed_at is not null)` and the partial index `doc_room_state_removed_at` on `(removed_at) where removed`:
+one row per document recording its durable history generation, its stored head version, and whether the document has been removed and when.
+It has no foreign key, as `doc_compaction_owed` has none: a removal deletes the artifact's row in its own transaction (`removeArtifact`), and the room state row outlives it with `removed` set, so that a process that missed the removal reads it; the next removal deletes each removed row older than one day.
+It runs no backfill: reading `doc_updates` would cross the pre-deploy census limit, a reader that finds no row reads the document's history, and a document gets its row at its next stored change.
+The release before this one neither reads nor writes the table, so it serves beside this release while a deploy rolls.
+It is a new table that touches no existing row; its census answers `0`.
+
 Migration `20261101143201_duty_holds` creates `duty_holds (name, holder, token, expires_at)`, one row per name a process holds by renewing it (`duty.Hold`):
 the events outbox's publisher holds `dispatch-outbox` there, and each delivery intake holds one name per durable (Running more than one process, above).
 `expires_at` is always the database's `now()` plus the hold's TTL, so a lapse is judged on the database's clock and never on two hosts' wall clocks.
