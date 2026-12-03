@@ -227,7 +227,17 @@ echo example-access-token
 # analysis of who holds one of the six impersonation permissions on it, and so on through each
 # service account those list, as the API's serviceAccountImpersonationAnalysis does. Each set of
 # asked permissions is the keys of an object, so each of a role's permissions is one lookup. The
-# world's marks are read by the shell's own tests, so the call starts the one jq alone.
+# world's marks are read by the shell's own tests, so the call starts the one jq alone. jq parses
+# and compiles its program anew on each call, which on these worlds costs it more than running it,
+# so the shell's own tests also decide what the program would only compare, and jq gets each as a
+# boolean: each mark, each flag (on when its value is the word true; the groups are expanded when
+# the values of --expand-groups and --output-group-edges, joined, read truetrue) and whether the
+# scope is the organization's. jq gets the scope as the answer names it, its first / written s/ as
+# in the refusal. The program reads each regular expression's groups by place from match/2, not
+# through capture or sub, which jq builds in jq on top of match and which cost more to compile and
+# to run; a name that is no string fails in match with capture's message. The shell has nothing
+# left to do after the jq, so the jq takes the fake's process (exec) and the shell forks no copy
+# of itself to start it.
 @@ gcloud-asset-analyze-iam-policy
 [ "${flag[show-response]:-}" = true ] || { echo "fake gcloud: without --show-response gcloud prints its own summary, which this fake does not render" >&2; exit 2; }
 scope=""
@@ -235,41 +245,42 @@ for kind in organization folder project; do
   [ -z "${flag[$kind]:-}" ] || scope="$kind/${flag[$kind]}"
 done
 [ ! -e "$world/refuse-analyze" ] || refuse asset.analyze-iam-policy "Permission 'cloudasset.assets.analyzeIamPolicy' denied on resource '//cloudresourcemanager.googleapis.com/${scope/\//s/}' (or it may not exist)."
-explored=true empty=false
+explored=true empty=false org_scope=false expand_groups=false expand_roles=false impersonation=false
 [ ! -e "$world/not-explored" ] || explored=false
 [ ! -e "$world/empty-analysis" ] || empty=true
-jq -n --arg scope "$scope" --arg res "${flag[full-resource-name]:-}" --arg perms "${flag[permissions]:-}" \
+[ "$scope" != organization/100 ] || org_scope=true
+[ "${flag[expand-groups]:-}${flag[output-group-edges]:-}" != truetrue ] || expand_groups=true
+[ "${flag[expand-roles]:-}" != true ] || expand_roles=true
+[ "${flag[analyze-service-account-impersonation]:-}" != true ] || impersonation=true
+exec jq -n --arg scope "${scope/\//s/}" --arg res "${flag[full-resource-name]:-}" --arg perms "${flag[permissions]:-}" \
   --arg project "$project" --arg number "$number" \
-  --arg org_res "//cloudresourcemanager.googleapis.com/organizations/100" \
-  --arg expand_groups "${flag[expand-groups]:-}${flag[output-group-edges]:-}" --arg expand_roles "${flag[expand-roles]:-}" \
-  --arg impersonation "${flag[analyze-service-account-impersonation]:-}" \
-  --arg explored "$explored" --arg empty "$empty" \
+  --arg org_res "//cloudresourcemanager.googleapis.com/organizations/100" --argjson org_scope "$org_scope" \
+  --argjson expand_groups "$expand_groups" --argjson expand_roles "$expand_roles" \
+  --argjson impersonation "$impersonation" --argjson explored "$explored" --argjson empty "$empty" \
   --slurpfile iam "$world/iam.json" --slurpfile roles "$world/roles.json" --slurpfile groups "$world/groups.json" '
   def results($res; $asked):
-    ((([$res | capture("/projects/(?<p>[^/]+)") | .p] | first) // "") as $p
-     | if $p == $number or $p == "_" then $project else $p end) as $owner
-    | "//cloudresourcemanager.googleapis.com/projects/\($owner)" as $owner_res
-    | ($scope == "organization/100") as $org_scope
+    ($res | [match("/projects/(?<p>[^/]+)"; null).captures[0].string, ""][0]
+     | "//cloudresourcemanager.googleapis.com/projects/" + if . == $number or . == "_" then $project else . end) as $owner_res
     | [ $iam[0][]
         | select(.attached == $res or .attached == $owner_res or (.attached == $org_res and $org_scope))
         | . as $b
         | ([($roles[0][$b.role] // [])[] | select(type == "string" and $asked[.])]) as $held
-        | select(($held | length) > 0 and $empty != "true")
+        | select(($held | length) > 0 and ($empty | not))
         | ([$b.members[] | select(startswith("group:")) | . as $g | ($groups[0][$g] // [])[] | {sourceNode: $g, targetNode: .}]) as $edges
         | {
             attachedResourceFullName: $b.attached,
             iamBinding: {role: $b.role, members: $b.members},
             accessControlLists: [{
               resources: [{fullResourceName: $res}],
-              accesses: (if $expand_roles == "true" then [$held[] | {permission: .}] else [{role: $b.role}] end)
+              accesses: (if $expand_roles then [$held[] | {permission: .}] else [{role: $b.role}] end)
             }],
-            identityList: (if $expand_groups == "truetrue"
+            identityList: (if $expand_groups
               then {identities: ([$b.members[], $edges[].targetNode] | unique | map({name: .})), groupEdges: $edges}
               else {identities: ($b.members | map({name: .}))} end),
             fullyExplored: true
           } ];
-  def sa_res: capture("^serviceAccount:(?<e>[^@]+@(?<p>[a-z0-9-]+)\\.iam\\.gserviceaccount\\.com)$")
-    | "//iam.googleapis.com/projects/\(.p)/serviceAccounts/\(.e)";
+  def sa_res: match("^serviceAccount:(?<e>[^@]+@(?<p>[a-z0-9-]+)\\.iam\\.gserviceaccount\\.com)$"; null).captures
+    | "//iam.googleapis.com/projects/" + .[1].string + "/serviceAccounts/" + .[0].string;
   def accounts($rs): [$rs[] | .identityList.identities[].name | sa_res] | unique;
   {"iam.serviceAccounts.actAs": true, "iam.serviceAccounts.signBlob": true, "iam.serviceAccounts.signJwt": true,
    "iam.serviceAccounts.getAccessToken": true, "iam.serviceAccounts.getOpenIdToken": true, "iam.serviceAccounts.implicitDelegation": true} as $impersonate
@@ -280,10 +291,10 @@ jq -n --arg scope "$scope" --arg res "${flag[full-resource-name]:-}" --arg perms
           + derive((($todo[1:] + accounts($rs)) | unique) - $done - [$r]; $done + [$r])
       end;
   results($res; reduce ($perms | split(",")[]) as $p ({}; . + {($p): true})) as $main
-  | {mainAnalysis: {analysisQuery: {scope: ($scope | sub("/"; "s/")), resourceSelector: {fullResourceName: $res}},
-                    analysisResults: $main, fullyExplored: ($explored == "true")},
-     fullyExplored: ($explored == "true")}
-    + (if $impersonation == "true" then {serviceAccountImpersonationAnalysis: derive(accounts($main); [])} else {} end)'
+  | {mainAnalysis: {analysisQuery: {scope: $scope, resourceSelector: {fullResourceName: $res}},
+                    analysisResults: $main, fullyExplored: $explored},
+     fullyExplored: $explored}
+    + (if $impersonation then {serviceAccountImpersonationAnalysis: derive(accounts($main); [])} else {} end)'
 @@
 EOF
 
