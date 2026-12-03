@@ -462,3 +462,93 @@ func TestExcludeCodegraphDirectoryAppendsToAnOrdinaryFile(t *testing.T) {
 		})
 	}
 }
+
+// gitHeadInView returns an error when jj's view holds no git_heads field at all, when git_heads
+// is unclosed, or when an entry under the workspace's name does not parse as a resolved commit id;
+// it returns ok=false with a nil error only for a git_heads map that holds no entry for name
+// (an empty map included).
+func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *testing.T) {
+	t.Parallel()
+	commit := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name    string
+		view    string
+		ws      string
+		want    string
+		wantOK  bool
+		wantErr bool
+	}{
+		{
+			name: "resolved commit for workspace",
+			ws:   "widgets-42.d",
+			view: "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			want:   commit,
+			wantOK: true,
+		},
+		{
+			name:   "empty inline git_heads map",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {},\n}\n",
+			wantOK: false,
+		},
+		{
+			name:   "empty multiline git_heads map",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n    },\n}\n",
+			wantOK: false,
+		},
+		{
+			name: "map holds only another workspace",
+			ws:   "widgets-42.d",
+			view: "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"other\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n    wc_commit_ids: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): CommitId(\n            \"" + commit + "\",\n        ),\n    },\n}\n",
+			wantOK: false,
+		},
+		{
+			name:    "no git_heads field at all",
+			ws:      "widgets-42.d",
+			view:    "View {\n    wc_commit_ids: {},\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "unclosed git_heads map",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"other\",\n        ): Resolved(\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name is truncated",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name has unexpected shape",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            None,\n        ),\n    },\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name has unquoted commit line",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    " + commit + ",\n                ),\n            ),\n        ),\n    },\n}\n",
+			wantErr: true,
+		},
+		{
+			name:    "entry under name holds non-commit id",
+			ws:      "widgets-42.d",
+			view:    "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"not-a-commit\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, ok, err := gitHeadInView(tc.view, tc.ws)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("gitHeadInView(%s) err = %v, wantErr %t", tc.name, err, tc.wantErr)
+			}
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("gitHeadInView(%s) = %q, %t; want %q, %t", tc.name, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}

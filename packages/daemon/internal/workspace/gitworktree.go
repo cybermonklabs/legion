@@ -599,9 +599,11 @@ func restoredHead(ctx context.Context, run Runner, workspace Workspace) (string,
 // recordedGitHead is the commit jj's view at the repository's head operation records as git's HEAD
 // of workspace (the view's git_heads, under the workspace's name, its directory's base name), which
 // no stable jj command shows: the head operation names its view (`jj debug object operation`), and
-// the view its git heads (`jj debug object view`). ok is false where the view records no single
-// commit for the workspace. Output of either command that names no view, or a recorded head that is
-// no commit id, is an error rather than a guess, since the debug output's form is the pinned jj's.
+// the view its git heads (`jj debug object view`). ok is false only where the view's git_heads map
+// holds no entry for the workspace (an empty map included). Output of either command that names no
+// view, a view with no git_heads field, or an entry under the workspace's name that does not parse
+// as one resolved commit id is an error rather than a guess, since the debug output's form is the
+// pinned jj's.
 func recordedGitHead(ctx context.Context, run Runner, workspace Workspace) (head string, ok bool, err error) {
 	op, err := RunCheckedIn(ctx, run, workspace, []string{"jj", "op", "log", "-n1", "--no-graph", "-T", "id", "--ignore-working-copy"})
 	if err != nil {
@@ -619,9 +621,9 @@ func recordedGitHead(ctx context.Context, run Runner, workspace Workspace) (head
 	if err != nil {
 		return "", false, err
 	}
-	head, ok = gitHeadInView(view.Stdout, filepath.Base(workspace.Dir))
-	if ok && !commitID.MatchString(head) {
-		return "", false, fmt.Errorf("workspace %s: jj's view records git's HEAD at %q, which is no commit id", workspace.Dir, head)
+	head, ok, err = gitHeadInView(view.Stdout, filepath.Base(workspace.Dir))
+	if err != nil {
+		return "", false, fmt.Errorf("workspace %s: %w", workspace.Dir, err)
 	}
 	return head, ok, nil
 }
@@ -650,37 +652,54 @@ func quotedAfter(out, marker string) (string, bool) {
 //	        CommitId(
 //	            "<commit>",
 //
-// ok is false where the map holds no entry for name, or an entry that is not one resolved commit.
-func gitHeadInView(view, name string) (string, bool) {
-	_, heads, found := strings.Cut(view, "git_heads: {\n")
-	if !found {
-		return "", false
-	}
-	lines := strings.Split(heads, "\n")
-	for i := 0; i+1 < len(lines); i++ {
-		line := strings.TrimSpace(lines[i])
-		if line == "}," || line == "}" {
-			return "", false
+// ok is false with a nil error only when the view has a git_heads map that holds no entry for name
+// (an empty map included). A view with no git_heads field, an unclosed git_heads map, or an entry
+// under name that does not parse as one resolved commit id is an error.
+func gitHeadInView(view, name string) (string, bool, error) {
+	lines := strings.Split(view, "\n")
+	start := -1
+	var indent string
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		switch trimmed {
+		case "git_heads: {},", "git_heads: {}":
+			return "", false, nil
+		case "git_heads: {":
+			start = i + 1
+			indent = line[:len(line)-len(trimmed)]
 		}
-		if line != "WorkspaceNameBuf(" || strings.TrimSpace(lines[i+1]) != `"`+name+`",` {
+		if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
+		return "", false, fmt.Errorf("jj's view holds no git_heads field: %q", view)
+	}
+	closing1, closing2 := indent+"},", indent+"}"
+	for i := start; i < len(lines); i++ {
+		if lines[i] == closing1 || lines[i] == closing2 {
+			return "", false, nil
+		}
+		if strings.TrimSpace(lines[i]) != "WorkspaceNameBuf(" || i+1 >= len(lines) || strings.TrimSpace(lines[i+1]) != `"`+name+`",` {
 			continue
 		}
 		entry := lines[i+2:]
 		want := []string{"): Resolved(", "Some(", "CommitId("}
 		if len(entry) <= len(want) {
-			return "", false
+			return "", false, fmt.Errorf("jj's view entry for %q is truncated", name)
 		}
 		for j, prefix := range want {
 			if strings.TrimSpace(entry[j]) != prefix {
-				return "", false
+				return "", false, fmt.Errorf("jj's view entry for %q has unexpected line %q, want %q", name, strings.TrimSpace(entry[j]), prefix)
 			}
 		}
-		commit, found := strings.CutPrefix(strings.TrimSpace(entry[len(want)]), `"`)
-		if !found {
-			return "", false
+		raw := strings.TrimSpace(entry[len(want)])
+		commit, hasPrefix := strings.CutPrefix(raw, `"`)
+		commit, hasSuffix := strings.CutSuffix(commit, `",`)
+		if !hasPrefix || !hasSuffix || !commitID.MatchString(commit) {
+			return "", false, fmt.Errorf("jj's view records git's HEAD of %q at %q, which is no commit id", name, raw)
 		}
-		commit, found = strings.CutSuffix(commit, `",`)
-		return commit, found
+		return commit, true, nil
 	}
-	return "", false
+	return "", false, fmt.Errorf("jj's view has an unclosed git_heads field: %q", view)
 }
