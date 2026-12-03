@@ -312,11 +312,11 @@
 #                                 the `vector` extension, as the container (pgvector) does: each
 #                                 run's Dispatch runs `create extension if not exists vector`, so
 #                                 the extension is in the server's template1 or the login may
-#                                 create it. Those databases stay there, because the batch drops
-#                                 no database and stops no server it was given, so drop them
-#                                 between batches: each run adds one, run_<the 16 random hex
-#                                 digits of its directory>, which no later run reuses or removes,
-#                                 so they pile up on the server. Its max_connections must admit, for
+#                                 create it. A run adds a database named run_<the 16 random hex
+#                                 digits of its directory>_<the 16 hex digits of its path digest>.
+#                                 Rerunning the same run name drops its previous database on this
+#                                 server. Other databases stay until the operator drops them.
+#                                 Its max_connections must admit, for
 #                                 each concurrent run, the connections one Dispatch server opens
 #                                 (`store/cmd/connections -process` prints them) and 20 more:
 #                                 services_up reads max_connections and refuses a
@@ -1791,8 +1791,8 @@ services_up() {
 # services_down stops and removes what this batch started and made: the listener, the two
 # containers services_up starts when it is given no servers and the directory of their Postgres's
 # socket, the services file, the given Postgres's URL, and the lock. A given Postgres and a given
-# NATS keep running, and every database a run made on that Postgres (own_dispatch) stays there for
-# the operator to drop.
+# NATS keep running. A rerun of the same name on that Postgres drops the earlier run's database;
+# the others stay for the operator to drop.
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
   stop_tree "${listener_pid:-}"
@@ -1812,8 +1812,8 @@ run_database_name() {
   printf 'run_%s_%s\n' "${name:0:42}" "${digest:0:16}"
 }
 
-# own_dispatch SEED [CHECKOUT] creates a Dispatch database for this run, replacing any
-# database with the new run directory's name, then seeds it with `seed.ts SEED`.
+# own_dispatch SEED [CHECKOUT] creates a database named for the new run directory and its path
+# digest, then seeds it with `seed.ts SEED`.
 # The Dispatch server uses CHECKOUT's run-server.sh (start_dispatch), and stop_run stops it.
 # $R/dispatch.json records the Postgres, database and server for scoring. pg_url gives the label's
 # entry a login to the given server or to the container's postgres database on its unix socket.
@@ -1826,8 +1826,6 @@ own_dispatch() {
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
     # A given server must let its login make a database. Nothing here checks that: the refusal a
     # server without the right gives is Postgres's own, in the run's fixture.log.
-    pg_sql "$postgres" "DROP DATABASE IF EXISTS $database" >>"$R/fixture.log" 2>&1 ||
-      fail "DROP DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     pg_sql "$postgres" "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database on $(safe_url "$postgres") failed; see $R/fixture.log"
     pg_url=$postgres
@@ -1837,8 +1835,6 @@ own_dispatch() {
     read -r postgres socket < <(docker inspect -f \
       '{{.Id}} {{range .Mounts}}{{if eq .Destination "/var/run/postgresql"}}{{.Source}}{{end}}{{end}}' "$tag-pg") || true
     [ -n "$postgres" ] && [ -n "$socket" ] || fail "no Postgres container $tag-pg with its socket for the run's Dispatch"
-    docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "DROP DATABASE IF EXISTS $database" >>"$R/fixture.log" 2>&1 ||
-      fail "DROP DATABASE $database failed; see $R/fixture.log"
     docker exec "$tag-pg" psql -U postgres -v ON_ERROR_STOP=1 -qc "CREATE DATABASE $database" >>"$R/fixture.log" 2>&1 ||
       fail "CREATE DATABASE $database failed; see $R/fixture.log"
     pg_url="postgres:///postgres?host=$socket&user=postgres&sslmode=disable"
@@ -3915,16 +3911,17 @@ run_name() {
   printf '%s\n' "$name"
 }
 
-# A run on a given Postgres leaves its database behind. Drop it before removing the record,
-# but only on the server this batch uses and only if the database belongs to that run directory.
+# drop_previous_run_database DIR drops the database before removing an earlier run directory,
+# but only on the server this batch uses and only if the database belongs to that directory.
 drop_previous_run_database() {
   local record=$1/dispatch.json postgres server database expected
+  [ -f "$record" ] && [ -f "$services_postgres" ] || return 0
   postgres=$(<"$services_postgres")
   server=$(jq -er '.postgres | strings' "$record") || fail "cannot read the Postgres server in $record"
   [ "$server" = "$(safe_url "$postgres")" ] || return 0
   database=$(jq -er '.database | strings' "$record") || fail "cannot read the database name in $record"
   expected=$(run_database_name "$1") || exit 1
-  [ "$database" = "$expected" ] || fail "the database in $record does not belong to that run"
+  [ "$database" = "$expected" ] || return 0
   pg_sql "$postgres" "DROP DATABASE IF EXISTS $database WITH (FORCE)" >>"$1/fixture.log" 2>&1 ||
     fail "DROP DATABASE $database on $server failed; see $1/fixture.log"
 }
@@ -3960,9 +3957,7 @@ cmd_run() {
   if [ -L "$maps/runs/$name" ]; then
     old=$(readlink -f -- "$maps/runs/$name")
     if [ "${old%/*}" = "$work/runs" ]; then
-      if [ -f "$old/dispatch.json" ] && [ -f "$services_postgres" ]; then
-        drop_previous_run_database "$old"
-      fi
+      drop_previous_run_database "$old"
       rm -rf -- "$old"
     fi
     rm -f -- "$maps/runs/$name"

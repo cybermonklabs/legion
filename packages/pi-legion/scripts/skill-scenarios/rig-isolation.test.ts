@@ -407,14 +407,6 @@ test.skipIf(withoutPerl)("each run makes a database of its own in the batch's Po
   expect(made.map((line) => /CREATE DATABASE (\w+)/.exec(line)?.[1]).sort()).toEqual(
     runs.map(({ dir }) => databaseOf(dir)).sort()
   );
-  const sql = lines(path.join(stub, "docker.log"));
-  for (const { dir } of runs) {
-    const database = databaseOf(dir);
-    const drop = sql.findIndex((line) => line.includes(`DROP DATABASE IF EXISTS ${database}`));
-    const create = sql.findIndex((line) => line.includes(`CREATE DATABASE ${database}`));
-    expect(drop).toBeGreaterThanOrEqual(0);
-    expect(create).toBeGreaterThan(drop);
-  }
 });
 
 test.skipIf(withoutPerl)(

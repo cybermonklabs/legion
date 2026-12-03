@@ -2240,7 +2240,7 @@ type CheckBlock struct {
 	Run             string      `json:"run"`
 	NegativeControl string      `json:"negative_control"`
 	Serves          []string    `json:"serves,omitempty"`
-	// Branches limits a before_merge check to pull requests with these head branch names.
+	// Branches lists the block's branch names and <owner>/<repo>:<branch> entries as written.
 	Branches []string      `json:"branches,omitempty"`
 	CICheck  string        `json:"ci_check,omitempty"`
 	Subject  string        `json:"subject,omitempty" enum:"code,production,graph"`
@@ -2256,6 +2256,28 @@ type CheckBlock struct {
 	ComparedWith    []CheckBasis    `json:"compared_with"`
 	ComparedNothing string          `json:"compared_nothing,omitempty" enum:"no_pull_request_or_branch,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
 	PassStands      CheckPassStands `json:"pass_stands"`
+	// BranchScope is filled by docs.CheckBlockOf from Branches for matching pull request heads.
+	BranchScope CheckBranchSet `json:"-"`
+}
+
+// CheckBranch names an exact head ref, in any repository or in one lowercased owner/name.
+type CheckBranch struct {
+	Repo string
+	Ref  string
+}
+
+type CheckBranchSet map[CheckBranch]struct{}
+
+// Matches reports whether a branch-only or repository-qualified entry matches the head.
+func (branches CheckBranchSet) Matches(repo, ref string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if _, ok := branches[CheckBranch{Ref: ref}]; ok {
+		return true
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
 }
 
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI

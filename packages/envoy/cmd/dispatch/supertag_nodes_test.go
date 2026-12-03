@@ -218,7 +218,7 @@ func requireTheStoreHoldsTheFilesSchemaAndTheBackfill(t *testing.T, ctx context.
 }
 
 // planRoleTypeMigration adds plan_role and moves every block type to the schema version that
-// first reads it. releaseBeforePlanRole is the last migration before that change; its release
+// first reads it. releaseBeforePlanRole is the newest migration of the release before, which
 // already knows decision and reading.
 const (
 	planRoleTypeMigration = 20261201075933

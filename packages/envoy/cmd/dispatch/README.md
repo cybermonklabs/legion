@@ -7378,7 +7378,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   GET lists the Verification document's `check` blocks in document order as `{issue, verification_artifact_id, checks}`.
   Each check carries its attributes (`when`, `surface`, `run`, `negative_control`, `ci_check`, `subject`, `program`).
-  A check with `branches` lists its head branch names in that field, in the order the block names them.
+  A check with `branches` lists its entries in that field as written, in the order the block names them.
+  Each entry is a Git branch name or `<owner>/<repo>:<branch>`.
   It also carries the version its words last changed in, their digest, and every recorded result, newest first.
   A check whose block's `serves` attribute names statements carries `serves`, those references each as the block writes it, in the block's order; a check whose block names none carries no `serves`.
 
@@ -7408,9 +7409,11 @@ Each item below names a path with its method and identity, then its purpose.
   Each result carries `commit_stands`, where its own commit stands against those, `check_words_moved`, and `retracted` where a retraction stands against it.
 
   - A `before_merge` check compares results with open or merged heads attributed or linked to its issue.
-    If the check names `branches`, only heads whose branch name exactly matches one of those names are in scope.
+    If the check names `branches`, only heads that match an entry are in scope.
+    A plain branch name matches that branch in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository.
+    Branch names match exactly and repository names ignore case.
     If none match, the check compares with nothing and `pass_stands` answers `no` for `no_pull_request_on_branches`.
-    A part is a pull request on any branch named by any check in the Verification document.
+    A part is a pull request that matches a `branches` entry of any check in the Verification document.
     A `before_merge` check with no `branches` is not yet due while any part is open.
     It compares with nothing, has no subjects, and `pass_stands` answers `no` for `not_yet_due`, not a failure.
     If no part is open, a check without `branches` uses all the issue's heads.
@@ -8641,8 +8644,8 @@ Each item below names a status and code, then its meaning.
 
 - `400 INVALID_CHECK_BRANCHES`
 
-  A document write adds or changes a check's `branches` attribute without at least one literal Git branch name, or with an invalid name.
-  Separate the names with whitespace.
+  A document write adds or changes a check's `branches` attribute without at least one valid entry.
+  Separate entries with whitespace. An entry is a literal Git branch name or `<owner>/<repo>:<branch>` with a valid GitHub owner and repository name.
   The error names the block and, if present, the invalid name.
   A markdown round trip with `new_document: true` applies the same rule as a new document upload.
 

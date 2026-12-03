@@ -132,7 +132,8 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	if len(proved) == 0 {
 		return nil, nil
 	}
-	if reader.at != noCommitNamed || len(reader.partBranches[issueKey]) == 0 {
+	// A non-nil set marks an issue whose checks name branches, even if no stored entry is valid.
+	if reader.at != noCommitNamed || reader.partBranches[issueKey] == nil {
 		heads, ordered, err := s.issueCIHeads(ctx, issueKey, reader)
 		if err != nil {
 			return nil, err
