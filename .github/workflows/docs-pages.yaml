@@ -241,7 +241,7 @@ on:
       - 'packages/envoy/internal/dispatch/files/*'
       - 'packages/envoy/internal/dispatch/githubapi/*'
       - 'packages/envoy/internal/dispatch/githubapp/*'
-      - 'packages/envoy/internal/dispatch/githubapp/ratelimit/**'
+      - 'packages/envoy/internal/dispatch/githubapp/ratelimit/*'
       - 'packages/envoy/internal/dispatch/githubreads/**'
       - 'packages/envoy/internal/dispatch/graphcensus/*'
       - 'packages/envoy/internal/dispatch/graphstore/*'
