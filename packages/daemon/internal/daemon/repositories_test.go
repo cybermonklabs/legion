@@ -970,11 +970,11 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 
 // An unlabelled todo issue under a parent of another project is the top of a tree of its own, which
 // only its own legion label hands to Legion: admission records nothing of it, so its event is no
-// admission event (admissionBound), and its preparation reads GitHub for nothing and leaves no
-// repository unread, after the boot or in its listing, since nothing would ever record it and no
-// recovery would ever let that repository go. An unlabelled todo issue under a parent of its own
-// project is a child its parent's tree records, and its preparation still reads GitHub, here
-// failing, so the repository is left unread for the recovery.
+// admission event (intake.DispatchIssue.AdmissionBound), and its preparation reads GitHub for
+// nothing and leaves no repository unread, after the boot or in its listing, since nothing would
+// ever record it and no recovery would ever let that repository go. An unlabelled todo issue under
+// a parent of its own project is a child its parent's tree records, and its preparation still
+// reads GitHub, here failing, so the repository is left unread for the recovery.
 func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *testing.T) {
 	t.Parallel()
 	const repo = "other/thing"
@@ -988,8 +988,8 @@ func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			fact := intake.DispatchIssue{Key: "LEGION-7", Seq: 1, Status: "todo", Title: "todo", Rank: "A", Parent: tc.parent, ResolvedRepo: repo}
-			if got := admissionBound(fact); got != tc.bound {
-				t.Errorf("admissionBound(%s under %s) = %v, want %v", fact.Key, tc.parent, got, tc.bound)
+			if got := fact.AdmissionBound(); got != tc.bound {
+				t.Errorf("AdmissionBound(%s under %s) = %v, want %v", fact.Key, tc.parent, got, tc.bound)
 			}
 			for _, boot := range []bool{false, true} {
 				installs := &installations{fail: errors.New("GitHub answered 502")}

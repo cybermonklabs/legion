@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // mainPriorityNewestEventQuery is the whole text that priorityNewestEventQuery sent at commit
@@ -865,16 +866,11 @@ func TestPriorityNewestEventIsEarlierOnlyInsideItsBound(t *testing.T) {
 		awaitLockWaiters(t, database, 1)
 		b.commit(t)
 		committed := serverClock(t, database)
-		var earlier model.Event
-		select {
-		case result := <-waited:
-			if result.err != nil {
-				t.Fatalf("append A's event once B committed: %v", result.err)
-			}
-			earlier = result.event
-		case <-time.After(15 * time.Second):
-			t.Fatal("A's append still waits 15 s after B committed")
+		result := testwait.Receive(t, "A's append once B committed", waited)
+		if result.err != nil {
+			t.Fatalf("append A's event once B committed: %v", result.err)
 		}
+		earlier := result.event
 		a.commit(t)
 		requireOverlap(t, a, earlier, later)
 		requireNewestInsideBound(t, database, seedKeys, seedIDs, "overlap-waits", earlier.CreatedAt, later.CreatedAt,
