@@ -364,9 +364,9 @@ type artifactClear struct {
 // artifactRemovalClears is every row the artifact's own delete leaves behind that this route can
 // meet, in key order.
 //
-// The first five are the foreign keys to artifacts(id) that carry no `on delete cascade` and
-// that an untouched document or a retired one can hold, so the delete of the artifact row would be
-// refused while any of them stood. The rest are the artifact-keyed rows no foreign key reaches at
+// The first four are the foreign keys to artifacts(id) that carry no `on delete cascade` and
+// that an untouched document can hold, so the delete of the artifact row would be refused
+// while any of them stood. The rest are the artifact-keyed rows no foreign key reaches at
 // all: a `references` on them would make the pre-deploy census size the table it points at, which
 // those tables say in their own migrations (20261101182447_document_search.up.sql,
 // 20261028195714_doc_compaction_owed.up.sql), and artifact_versions was 27.5 GB in production
@@ -393,7 +393,6 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
 		{what: "versions", statement: `delete from artifact_versions where artifact_id = $1`, args: id},
-		{what: "retirements", statement: `delete from artifact_retirements where artifact_id = $1`, args: id},
 		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
 		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},
