@@ -618,6 +618,20 @@ async function bootDirectSession(
   };
 }
 
+/** Waits for the old handoff itself, since closing the relay sends its `nak` before a read ends. */
+function deliveryHandback(eventID: string): Promise<void> {
+  const returned = Promise.withResolvers<void>();
+  const stopSink = logger.registerLogSink((entry) => {
+    if (
+      entry.message === "envoy: a delivery was not taken here; the session it names is closed" &&
+      (entry.context as { eventID?: string } | undefined)?.eventID === eventID
+    ) {
+      returned.resolve();
+    }
+  });
+  return settled(`the old handoff to return ${eventID}`, returned.promise).finally(stopSink);
+}
+
 /**
  * The session a stand-in broker minted the token an `Authorization` header presents for, read in
  * `minted` (each token the broker minted, to the session its trade wrote under). A header that
@@ -1622,7 +1636,7 @@ describe("envoy OMP extension", () => {
       let host = "ses_delivery";
       let started = false;
       const query = move === "leaves" ? "queued-card-move" : "queued-card-resume";
-      const { agent, context, fixture, replied } = await bootDirectSession(query, {
+      const { agent, context, fixture, replies } = await bootDirectSession(query, {
         accept: () => {
           accepting.resolve();
           return { accepted: true };
@@ -1668,9 +1682,10 @@ describe("envoy OMP extension", () => {
           await until("the new relay to hand over the card", () => queuedWrites().length === 1);
         }
 
+        const returned = deliveryHandback("dispatch-accept-after-queued-card");
         releaseAsks.resolve();
-        // The accepted turn's refusal runs after the closed relay's queued card.
-        await settled("the closed session to refuse its accepted turn", replied(1));
+        await returned;
+        expect(replies).toEqual([]);
         expect(queuedWrites()).toHaveLength(move === "leaves" ? 0 : 1);
         expect(
           fixture.deliveries.some(({ content }) => content.includes("dispatch-held-card"))
@@ -15529,16 +15544,15 @@ console.log(JSON.stringify(args));
         });
       });
 
-      // The pictures load between the accept and the send, so a switch inside that read leaves
-      // the host on another conversation when the line would go to it. Nothing is sent, and the
-      // reply that says so is still the accepting session's, signed as it.
-      test("refuses a typed picture command whose session the host left during the picture read, under the session that accepted it", async () => {
+      // The host leaves while the pictures load. The old handoff returns the frame without
+      // feeding the line to the session the host moved to.
+      test("returns a typed picture Send whose session the host left during the picture read", async () => {
         const slug = "typed-input-picture-reply-session";
         const body = `Look:\n\n![shot.png](dispatch://LEGION-1/artifact/${slug}@v1)`;
         const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 1, 2]);
         const picture = Promise.withResolvers<Response>();
         const requested = Promise.withResolvers<void>();
-        const { agent, fixture, inputs, replied, replies } = await bootDirectSession(
+        const { accepts, agent, fixture, inputs, replies } = await bootDirectSession(
           "typed-input-picture-reply-session",
           {
             accept: () => ({ accepted: true, body }),
@@ -15567,24 +15581,22 @@ console.log(JSON.stringify(args));
           {},
           sessionContext("ses_after_picture_read")
         );
+        const returned = deliveryHandback(`dispatch-${slug}`);
         picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
-        await replied(1);
+        await returned;
 
-        expect(replies[0]?.body).toEqual({
-          actor: { id: "ses_delivery", kind: "session" },
-          attempt: 1,
-          body: "The message was not sent: this session is no longer the one open here.",
-        });
+        expect(accepts.map((accept) => accept.body)).toEqual([
+          { actor: { id: "ses_delivery", kind: "session" } },
+        ]);
+        expect(replies).toEqual([]);
         expect(inputs).toEqual([]);
       });
 
-      // A switch inside the accept leaves the attempt spent and the session gone, so the line
-      // is sent nowhere and the person is answered instead. Both halves still name the session
-      // that began the accept: the accept's actor, and the reply's.
-      test("keeps accept and refusal under the session that began a deferred accept after a switch", async () => {
+      // The host leaves before the accept answers, but the attempt still names the old session.
+      test("returns a typed Send after a deferred accept under the session that began it", async () => {
         const accepted = Promise.withResolvers<AcceptAnswer>();
         const acceptRequested = Promise.withResolvers<void>();
-        const { accepts, agent, fixture, inputs, replied, replies } = await bootDirectSession(
+        const { accepts, agent, fixture, inputs, replies } = await bootDirectSession(
           "typed-input-accept-reply-session",
           {
             accept: () => {
@@ -15598,8 +15610,9 @@ console.log(JSON.stringify(args));
         agent.push(directDispatchEnvelope("steer", "typed-input-accept-reply-session"));
         await acceptRequested.promise;
         await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_after_accept"));
+        const returned = deliveryHandback("dispatch-typed-input-accept-reply-session");
         accepted.resolve({ accepted: true, body: "/new" });
-        await replied(1);
+        await returned;
 
         expect(accepts).toEqual([
           expect.objectContaining({
@@ -15608,11 +15621,7 @@ console.log(JSON.stringify(args));
             }),
           }),
         ]);
-        expect(replies[0]?.body).toEqual({
-          actor: { id: "ses_delivery", kind: "session" },
-          attempt: 1,
-          body: "The message was not sent: this session is no longer the one open here.",
-        });
+        expect(replies).toEqual([]);
         expect(inputs).toEqual([]);
       });
 
@@ -17170,8 +17179,7 @@ console.log(JSON.stringify(args));
     // conversation the host moved to must neither run a person's line nor answer for it
     // (dispatch://INFRA-812, the architect's decision of 2026-11-09T17:28Z).
     describe("a delivery whose session the host leaves", () => {
-      /** The sentence each branch refuses with, the `!` path's own with the person's message in
-       *  place of their command (`MOVED_SESSION_REFUSAL`, in `extensions/envoy.ts`). */
+      /** The refusal for a BTW the addressed session could not answer. */
       const notSent = "The message was not sent: this session is no longer the one open here.";
       const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
       const actor = { id: "ses_delivery", kind: "session" };
@@ -17406,28 +17414,28 @@ console.log(JSON.stringify(args));
         }
       }, 30_000);
 
-      // Between the accept and the send: the accept itself. The attempt is spent by the time
-      // Dispatch answers it, so this one is no release - a re-send of a taken message is
-      // refused - and the person is answered instead. The host is handed nothing: the line
-      // would run as the conversation it moved to, and that conversation's answer would be
-      // posted under the name of the session the person wrote to.
-      test("answers a typed Send whose session the host left inside the accept, and hands the host nothing", async () => {
+      // Dispatch accepts the attempt after the host moves. The old handoff returns the frame
+      // without handing the line or a card to the new conversation.
+      test("returns a typed Send whose session the host left inside the accept, and hands the host nothing", async () => {
         const move: { fire?: () => Promise<void> } = {};
-        const { accepts, agent, fixture, inputs, replied, replies, sends } =
-          await bootDirectSession("typed-send-left-in-accept", {
+        const { accepts, agent, fixture, inputs, replies, sends } = await bootDirectSession(
+          "typed-send-left-in-accept",
+          {
             accept: async () => {
               await move.fire?.();
               return { accepted: true };
             },
             sendUserInput: async () => ({ handled: "terminal-only" }),
-          });
+          }
+        );
         move.fire = () => moveHost(fixture, "ses_after_send");
 
+        const returned = deliveryHandback("dispatch-typed-send-left-in-accept");
         agent.push(directDispatchEnvelope("steer", "typed-send-left-in-accept"));
-        await replied(1);
+        await returned;
 
         expect(accepts.map((accept) => accept.body)).toEqual([{ actor }]);
-        expect(replies).toEqual([{ body: { actor, attempt: 1, body: notSent }, path: replyPath }]);
+        expect(replies).toEqual([]);
         expect(inputs).toEqual([]);
         expect(fixture.userMessages).toEqual([]);
         expect(sends.filter((send) => String(send.content).includes(DIRECT_MESSAGE_BODY))).toEqual(
@@ -17435,23 +17443,13 @@ console.log(JSON.stringify(args));
         );
       });
 
-      // The same window as the row above, read on the credential rather than on the actor: that
-      // one holds the session the refusal names, this one the session it is signed as. The
-      // broker mints one token per session and records which session each trade named
-      // (`stubBroker`), so both halves of this delivery say which session resolved them: the
-      // accept, made before the move, and the refusal, posted after it. A configuration
-      // resolved for the session open when the reply goes out (`currentSessionID`) would sign
-      // the person's answer with the token minted for ses_after_send and trade under a
-      // conversation they never wrote to.
-      test("signs a typed Send's refusal as the addressed session when the host left inside the accept", async () => {
-        const broker = stubBroker("typed-send-refusal");
-        const warnings: string[] = [];
-        const stopSink = logger.registerLogSink((entry) => {
-          if (entry.level === "warn") warnings.push(entry.message);
-        });
+      // The accept must use the addressed session's credential even if the host moves
+      // before Dispatch answers.
+      test("signs a typed Send's accept as the addressed session when the host leaves inside the accept", async () => {
+        const broker = stubBroker("typed-send-accept");
         const move: { fire?: () => Promise<void> } = {};
         try {
-          const { accepts, agent, fixture, replied, replies } = await bootDirectSession(
+          const { accepts, agent, fixture, replies } = await bootDirectSession(
             "typed-send-left-in-accept-broker",
             {
               accept: async () => {
@@ -17466,32 +17464,17 @@ console.log(JSON.stringify(args));
           move.fire = () => moveHost(fixture, "ses_after_send");
           broker.watch();
 
+          const returned = deliveryHandback("dispatch-typed-send-left-in-accept-broker");
           agent.push(directDispatchEnvelope("steer", "typed-send-left-in-accept-broker"));
-          await replied(1);
+          await returned;
 
-          // The move landed before the reply went out, so the window this row is about is the
-          // one it landed in, and the person's own message is answered as the session they
-          // wrote to.
-          expect(warnings).toContain(
-            "envoy: a reply is signed as the session its message reached, which is closed"
-          );
-          expect(replies).toEqual([
-            { body: { actor, attempt: 1, body: notSent }, path: replyPath },
-          ]);
-          // And signed as that session: the accept and the refusal both presented the token the
-          // broker minted for ses_delivery, and the broker was asked for no other session.
+          expect(replies).toEqual([]);
           expect(accepts.map((accept) => broker.signedAs(accept.authorization))).toEqual([
             "ses_delivery",
           ]);
-          expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([
-            { signedAs: "ses_delivery", path: replyPath },
-          ]);
-          // One trade, under the session the person wrote to: the accept is under way while the
-          // move's pass runs, so the pass keeps the client the accept traded for (`underWay`),
-          // and the refusal goes out on that one token.
+          expect(broker.presented.filter((one) => one.path === replyPath)).toEqual([]);
           expect(broker.traded).toEqual(["ses_delivery"]);
         } finally {
-          stopSink();
           broker.stop();
         }
       });
@@ -17736,18 +17719,16 @@ console.log(JSON.stringify(args));
       ]);
     });
 
-    // `sendUserMessage` would send into whichever session is live once the pictures load, which
-    // after a switch in that read is another conversation. The send is refused instead: neither
-    // session is noted a turn, and the picture stays unshown in both, so a later delivery of it
-    // carries it again.
-    test("sends a picture Send into no session when the host left during the picture read, and answers the person", async () => {
+    // A move while the pictures load leaves neither session with a turn or a shown picture.
+    // The returned frame can carry its picture again.
+    test("returns a picture Send without handing it to either session when the host leaves during the picture read", async () => {
       const slug = "untyped-host-picture-switch";
       const address = `dispatch://LEGION-1/artifact/${slug}@v1`;
       const body = `Look:\n\n![shot.png](${address})`;
       const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
       const picture = Promise.withResolvers<Response>();
       const requested = Promise.withResolvers<void>();
-      const { agent, fixture, replied, replies } = await bootDirectSession(slug, {
+      const { agent, fixture, replies } = await bootDirectSession(slug, {
         accept: () => ({ accepted: true, body }),
         dispatch: ((url: URL) => {
           if (url.pathname === `/api/v1/issues/LEGION-1/artifacts/${slug}`) {
@@ -17769,13 +17750,10 @@ console.log(JSON.stringify(args));
       agent.push(directDispatchEnvelope("steer", slug, { body }));
       await requested.promise;
       await fixture.handlers.get("session_switch")?.({}, sessionContext("ses_after_picture_read"));
+      const returned = deliveryHandback(`dispatch-${slug}`);
       picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
-      await replied(1);
-      expect(replies[0]?.body).toEqual({
-        actor: { id: "ses_delivery", kind: "session" },
-        attempt: 1,
-        body: "The message was not sent: this session is no longer the one open here.",
-      });
+      await returned;
+      expect(replies).toEqual([]);
       expect(fixture.userMessages).toEqual([]);
       const message = { content: [{ text: body, type: "text" }], role: "user", timestamp: 10 };
       expect(matchInjectedUserTurn("ses_after_picture_read", message)).toBeUndefined();

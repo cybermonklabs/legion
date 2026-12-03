@@ -457,13 +457,8 @@ const LATE_BTW_NOTE =
   "This BTW was asked while this session was not taking messages. It is shown for your " +
   "information only: it runs no side turn and needs no answer. Dispatch shows whether it was " +
   "answered.";
-/** What a person is told when the session their message was addressed to is no longer the one
- *  open here: a `/new`, a `/resume`, or a move the host made with no event for it put the host
- *  on another conversation, and that conversation is neither the one the person wrote to nor
- *  the one that may answer for it. The `!` path says the same of the command it did not run
- *  (`shellCommandMovedReport` in `../src/typed-shell.ts`), from the one sentence both read
- *  here (`MOVED_SESSION_REASON`), so one sentence meets a person wherever a delivery stops
- *  for this. */
+/** A BTW the addressed session could not answer. A `!` report uses the same reason for a
+ *  command it did not run (`shellCommandMovedReport`). */
 const MOVED_SESSION_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 
 /**
@@ -1862,7 +1857,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     owner: Relay,
     turn: AcceptedUserTurn,
     command: string,
-    taken: () => Promise<void>
+    taken: (() => Promise<void>) | undefined
   ): void => {
     // The host is handed nothing, so this message's pictures are released, as every other
     // non-submitted typed input releases them.
@@ -1991,13 +1986,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           messageID: delivery.id,
         });
       } finally {
-        // The host writes nothing for this line, so no turn is awaited: the ledger is asked to
-        // record the message here and its claim settles. The record is asked for whether or not
-        // the command ran, the frame was published or the reply reached Dispatch, since a
-        // redelivery would run the command again. It reaches the transcript only while the
-        // addressed session is still the one this process writes to; where it is not, the claim
-        // settles all the same and the delivery the transcript lost is logged (`taken`).
-        await taken();
+        // A closed relay already returned this frame and no command ran. Otherwise the host
+        // writes nothing for this line: record it as taken even if the command or reply failed,
+        // so redelivery cannot rerun a command.
+        if (taken !== undefined) await taken();
       }
     };
     // Held for the addressed session until the reply is posted (`underWay`): the command can
@@ -2224,7 +2216,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         ) {
           await closeRemovedSubscriptions(relayed);
         }
-        // A sent accept may still have landed. Let handDelivery refuse it without writing.
+        // An accepted shell command can still report that it did not run.
         if (accepted === undefined && !relayOpen(owner)) {
           if (held !== undefined) {
             owner.waitingHandoffs.delete(held);
@@ -2356,8 +2348,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (identity !== undefined) await recordTaken(identity);
       claim.settle();
     };
-    // A card whose addressed session closed while its body was read goes back to that session.
-    // Nothing is handed to the new session or marked as shown there.
+    // A delivery the addressed session did not take goes back to that session.
+    // Nothing is handed to the new session or marked as shown.
     const goBack = (): void => {
       logger.warn("envoy: a delivery was not taken here; the session it names is closed", {
         addressed: session,
@@ -2401,7 +2393,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered = renderInbound(relayed.data, session, relayed.subject, body);
         }
       }
-      if (envelope !== undefined && (accepted === undefined || relayOpen(owner))) {
+      if (envelope !== undefined && accepted === undefined) {
         noteInbox(envelope);
       }
       if (rendered.rejectedDelivery !== undefined) {
@@ -2486,14 +2478,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // and the replies. Read the current picture set at handoff, after the accept and after
         // earlier frames have been handed over. Mark nothing until this card or turn is handed
         // over too. A targeted card or turn still has to pass its own open-session check.
-        const shown = shownPictures(accepted === undefined ? sessionID : session);
         if (accepted === undefined) {
           const card = await withDeliveredPictures(
             rendered.content,
             rendered.pictures ?? [],
             () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
             true,
-            shown
+            shownPictures(sessionID)
           );
           // Only an event attributed directly to a person can make this card a fresh awareness
           // period. Dispatch marks an agent acting for a person in `actor.act`, so it shares the
@@ -2541,50 +2532,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 pictureAddresses(turn.body),
                 () => timedDispatchClient(DELIVERY_PICTURES_TIMEOUT_MS, () => session),
                 false,
-                shown
+                shownPictures(session)
               )
             : undefined;
           owner.waitingHandoffs.delete(held);
           const open = relayOpen(owner);
-          if (!open) {
-            held.release();
-            relayed.nak();
-          }
-          // Dispatch accepted this attempt. Reply even if its relay had to return the frame.
-          // Only the relay that accepted it can record the disposition in the transcript.
-          const answerAndSettle = (body: string): void => {
-            offWorker(async () => {
-              await postDispatchReply(accepted.delivery, { body }, session);
-              await taken();
-            });
-          };
+          if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
-          // Why this host sends nothing, on a host that cannot run typed input: a command it
-          // was handed would reach the model as words, so the person is answered that nothing
-          // was sent. Plain text there has no refusal and goes to the model as before.
-          const refusal =
-            sendUserInput === undefined
-              ? typedInputReply(turn.body, { hostVersion: VERSION })
-              : undefined;
           // A `!command` is the session's own to run: nothing is written for it and the host
           // never sees it, which is why it is read here rather than inside the send, where the
           // wait for the host's own message of this turn is armed. A host without typed input
           // runs none, and its lines reach the model as they always did.
           const command = sendUserInput === undefined ? undefined : shellCommandFrom(turn.body);
-          if (refusal !== undefined) {
-            answerAndSettle(refusal);
-          } else if (command !== undefined) {
-            runShellCommandTurn(accepted.delivery, owner, turn, command, taken);
-          } else if (shuttingDown) {
-            answerAndSettle("The message was not sent: this OMP session is shutting down.");
+          if (command !== undefined) {
+            if (!open) claim.release();
+            runShellCommandTurn(accepted.delivery, owner, turn, command, open ? taken : undefined);
           } else if (delivery === undefined || !open) {
-            // The session this message was accepted for stopped being the one open here while
-            // the accept ran or the pictures loaded. The host is handed nothing: the line would
-            // run as the conversation it moved to, and that conversation's answer would be
-            // posted under the name of the session the person wrote to. The reply is what tells
-            // the person their message is still theirs to send again.
-            answerAndSettle(MOVED_SESSION_REFUSAL);
+            // The accept stays recorded, so the original session sees the returned frame as a card.
+            goBack();
           } else if (sendUserInput === undefined) {
+            // On a host without typed input, commands cannot run. Plain text still reaches the
+            // model as before.
+            const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
+            if (refusal !== undefined) {
+              offWorker(async () => {
+                await postDispatchReply(accepted.delivery, { body: refusal }, session);
+                await taken();
+              });
+              return;
+            }
             // Noted right before the send, after the pictures load: a run that ends while they
             // load clears every text note (endInjectedUserTurns), and this turn must still be found.
             const injectionSessionID = sessionID;

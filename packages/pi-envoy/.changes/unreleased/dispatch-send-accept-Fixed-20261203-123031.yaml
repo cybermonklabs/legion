@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Dispatch can accept a Send or Aside to Oh My Pi while an earlier card waits for Open Asks or other Dispatch reads. Oh My Pi still receives cards and typed input in order.
   A closed relay no longer starts queued cards or a first accept POST. It releases queued claims so the resumed session can receive those frames.
+  If Oh My Pi leaves or stops a session before handing it an accepted Send or Aside, that session shows the message as a card when it resumes. Dispatch does not get a false “not sent” reply.
 time: 2026-12-03T12:30:31Z
 custom:
     Issue: dispatch-send-accept
