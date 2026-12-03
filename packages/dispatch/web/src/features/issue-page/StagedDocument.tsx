@@ -34,10 +34,8 @@ export const BLOCK_NAMES: TypedBlockNames = {
  * constructed, before its build draws a block (`beforeBuild`, which `editor.ts` calls after
  * `installTypedBlocks`), so each typed block is drawn once, in them. The editor answers its handle
  * only after its build's last batch, many tasks after the first batch began taking edits; words
- * installed on the handle drew every typed block again under a reader already in the editor, the
- * box lost the words its scroll was anchored on, and the caret a row's Enter had put in a statement
- * went from 111 px to 674 px down the window (`e2e/issue-page-i.e2e.ts`, "the words the caret
- * Enter puts in a statement stand still while the editor draws the names above them").
+ * installed on the handle draw every typed block again under a reader already in the editor, so
+ * the box loses the words its scroll is anchored on, and the caret moves down the window.
  * `ask-block.ts` is imported dynamically, as `editor.ts` imports it, so the editor's library stays
  * out of the page's own chunk before its first paint. Its import starts as the runtime is first
  * drawn, and the editor's making waits for it: a row is handed its editor's hold as the editor is
