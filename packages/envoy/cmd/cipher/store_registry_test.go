@@ -1,5 +1,7 @@
 package main
 
+//ci:reads packages/envoy/internal/cipher/api/testdata/settings-recorded-on-main-*.json TestSettingsKeepEachStoresFields reads each store's recorded settings under ../../internal/cipher/api/testdata
+
 import (
 	"encoding/json"
 	"os"

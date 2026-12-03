@@ -1,6 +1,14 @@
 package runner
 
 //ci:reads tests/models/manifest.json TestActualNestedModelCommand loads the committed manifest from the repository root (../../../.., manifest.Load)
+//ci:reads packages/daemon/** TestActualNestedModelCommand stages the real go workspace from the repository root (source, ../../../..) through s.tree, which copies every file of the daemon module
+//ci:reads packages/envoy/** TestActualNestedModelCommand's s.tree copies every file of the envoy module from the repository root
+//ci:reads tools/models/**/*_test.go TestActualNestedModelCommand's s.tree copies the tools/models tree, the test files of each package beside the runner's among them
+//ci:reads go.work* TestActualNestedModelCommand's s.tree copies go.work and go.work.sum from the repository root
+//ci:reads .github/ci-tools.yaml TestActualNestedModelCommand's s.tree copies the pinned tool versions (manifest.ToolRows) the fixture model's tools need
+//ci:reads .github/scripts/ci-tools.sh TestActualNestedModelCommand's s.tree copies it among the model run's global inputs
+//ci:reads .github/actions/install-model-tools/** TestActualNestedModelCommand's s.tree copies the installer the fixture model's tools run (action.yml and install.sh)
+//ci:reads tests/models/fixture/** TestActualNestedModelCommand reads the committed fixture model's code, spec and faults through manifest.Load from the repository root
 
 import (
 	"encoding/json"
