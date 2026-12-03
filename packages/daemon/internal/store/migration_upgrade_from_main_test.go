@@ -211,7 +211,7 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	holdsGateVersion: true, issueFactsVersion: true, claimsIssueVersion: true,
 	kindsAfterTheStateEventsVersion: true, declineWorkKeyVersion: true,
-	kindsAfterTheMergeHoldsVersion: true,
+	mergedIntoIssueBaseVersion: true, kindsAfterTheMergeHoldsVersion: true,
 }
 
 // Upgrade a database migrated by main at cef0916a with its newer outbox kinds pending.

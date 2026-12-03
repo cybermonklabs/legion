@@ -811,7 +811,7 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 }
 
 // aboveEveryOther holds the tail of embedded versions, starting with done-by-checks.
-var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion, kindsAfterTheMergeHoldsVersion}
+var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion, kindsAfterTheMergeHoldsVersion}
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
@@ -1113,7 +1113,8 @@ var thisRelease = map[int]bool{
 	20261130141611: true,
 	20261201022639: true, 20261201022640: true, designNewsAgentsVersion: true,
 	20261201223437: true, 20261201223438: true,
-	migrations.TaskCopies: true, pullRequestsByTaskVersion: true, branchRefusalsVersion: true, kindsAfterTheMergeHoldsVersion: true,
+	migrations.TaskCopies: true, pullRequestsByTaskVersion: true, branchRefusalsVersion: true,
+	mergedIntoIssueBaseVersion: true, kindsAfterTheMergeHoldsVersion: true,
 }
 
 const idleRelease = 20261101222956

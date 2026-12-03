@@ -3159,13 +3159,12 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// session, and the start waits for none of them.
 	//
 	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
-	// the merge can close the issue, unless it went into a known non-default branch (closeMerged,
-	// mergedIntoNonDefaultBase), in which case the issue stays in merging until a person or the
-	// architect writes done and ends the standing step. The close is closeMergedTelling's rather
-	// than a second transition's because a merged issue's close waits for each of its Dispatch
-	// children that is not done. An issue that arrives there and waits must be told why: the notice
-	// its architect got at the merge could not say it, since the issue was elsewhere then. The move
-	// reads merging's rule (record.MergedInMerging) at the phase it enters.
+	// the merge can close the issue, unless it was recorded as a merge into another issue's
+	// branch. Then the issue stays in merging until a person or the architect writes done and
+	// ends the standing step. closeMergedTelling does the close rather than a second transition
+	// because it waits for each Dispatch child that is not done. An issue that arrives there and
+	// waits must be told why: the notice its architect got at the merge could not say it, since
+	// the issue was elsewhere then. The move reads merging's rule (record.MergedInMerging).
 	mergedAlready := record.MergedInMerging(pr, row.To)
 	// A merge GitHub has already made is one of two moves that start a step no phase worker's
 	// start begins: no merger runs it, so it starts here under the agent its step names
@@ -3196,6 +3195,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if mergedAlready {
+		if pr.MergedIntoIssueBase {
+			return nil
+		}
 		return e.closeMergedTelling(ctx, tx, issue, pr)
 	}
 	return nil

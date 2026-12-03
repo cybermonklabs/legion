@@ -130,7 +130,7 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
 	var path stackedCheckPath
 	if merged {
-		path, err = e.checkPathAtClose(ctx, tx, issue, pr)
+		path, err = e.checkPathAtClose(ctx, tx, pr)
 		if err != nil {
 			return err
 		}
@@ -219,27 +219,29 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 }
 
 // checkPathAtClose finds what the check will use or wait for before the close retires claims.
-func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
+func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (stackedCheckPath, error) {
 	if pr == nil || pr.State != record.PullRequestMerged {
 		return stackedCheckPath{}, nil
 	}
-	if mergedIntoNonDefaultBase(issue, pr) {
-		return e.stackedMergePath(ctx, tx, issue, pr)
+	if pr.MergedIntoIssueBase {
+		return e.stackedMergePath(ctx, tx, pr, nil)
 	}
 	return stackedCheckPath{carrier: pr}, nil
 }
 
-// openCheckIfMerged opens the production check on the merge that reached the default branch.
-// If that merge is still owed, it records the wait on the merged pull request's branch row.
+// openCheckIfMerged opens the production check on the carrying merge when the project checks
+// production. If that merge is still owed, it records a wait on pr only when a checking role
+// is configured. With neither a carrier nor a wait, it records nothing and logs the missing
+// path if pr is merged and the project checks production.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
 	if path.waitFor != "" && e.checkRole() != "" {
-		e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
+		e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 			"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
 		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after)
 	}
 	if path.carrier == nil {
 		if pr != nil && pr.State == record.PullRequestMerged && e.checkRole() != "" {
-			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed to the default branch, so no production check opened",
+			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed, so no production check opened",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
 		}
 		return nil
@@ -253,9 +255,8 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 // leave is a done of a merged pull request, and path what that close's check will use or wait for
 // (checkPathAtClose). On done, it keeps the check open for replacement if the pull request is
 // merged and both its merge and the check path's merge differ from the earlier check's merge
-// (checksMerge). The check path can use a direct merge to the default branch or a later merge of
-// the base that reaches the default branch. A wait for a base or a missing path cannot replace the
-// check.
+// (checksMerge). For a stacked merge the check uses a later merge that carries the change out
+// of other issues' branches. A wait for a base or a missing path cannot replace the check.
 //
 // markCheckClosed ends the check and its look's task (retireLook), but does not write Dispatch
 // status, close the issue, or suspend the pod. The leave decides those. An issue whose generation
@@ -416,8 +417,11 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 		return nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(merged, pr) {
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 		return err
+	}
+	if pr.MergedIntoIssueBase {
+		return nil
 	}
 	waiting, err := e.closeMerged(ctx, tx, merged, pr)
 	if err != nil || len(waiting) > 0 {
