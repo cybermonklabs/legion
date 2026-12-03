@@ -76,19 +76,21 @@ func (w *fakeWorker) conflicts(body []byte) (int, any) {
 	}
 	response := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
 	var missed []string
+	missedCount := 0
 	for k, q := range req.Questions {
 		a, ok := w.rec.AnswerAt(req.Base, q)
 		if !ok {
 			if w.miss != nil {
 				a = w.miss.conflict(req.Base, q)
+				missedCount++
 			} else {
 				a = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Error: noAnswer, Method: conflicts.MethodVersion}
+				missed = append(missed, describeConflictQuestion(req.Base, q))
 			}
-			missed = append(missed, describeConflictQuestion(req.Base, q))
 		}
 		response.Answers[k] = a
 	}
-	w.count(missed)
+	w.count(missedCount, missed)
 	return http.StatusOK, response
 }
 
@@ -100,19 +102,21 @@ func (w *fakeWorker) forwardMerges(body []byte) (int, any) {
 	}
 	response := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, len(req.Pairs))}
 	var missed []string
+	missedCount := 0
 	for k, pair := range req.Pairs {
 		a, ok := w.rec.ForwardMergeAt(req.Base, pair)
 		if !ok {
 			if w.miss != nil {
 				a = w.miss.forwardMerge(req.Base, pair)
+				missedCount++
 			} else {
 				a = conflicts.ForwardMergeAnswer{Pair: pair, Error: noAnswer}
+				missed = append(missed, describeForwardMergePair(req.Base, pair))
 			}
-			missed = append(missed, describeForwardMergePair(req.Base, pair))
 		}
 		response.Answers[k] = a
 	}
-	w.count(missed)
+	w.count(missedCount, missed)
 	return http.StatusOK, response
 }
 
@@ -151,14 +155,18 @@ func describeForwardMergePair(base string, pair conflicts.ForwardMergePair) stri
 	return fmt.Sprintf("at %s: forward-merge %s to %s", short(base), short(pair.From), short(pair.To))
 }
 
-// count adds missed questions to the count and deduplicated list of unanswered questions.
-func (w *fakeWorker) count(missed []string) {
-	if len(missed) == 0 {
+// count adds missed questions to the count and, where texts are given (non-Collect runs), to the
+// deduplicated list of unanswered questions.
+func (w *fakeWorker) count(onlyCount int, missed []string) {
+	if onlyCount == 0 && len(missed) == 0 {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.unanswered += len(missed)
+	w.unanswered += onlyCount + len(missed)
+	if len(missed) == 0 {
+		return
+	}
 	if w.unansweredSeen == nil {
 		w.unansweredSeen = map[string]bool{}
 	}

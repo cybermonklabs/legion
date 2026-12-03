@@ -646,6 +646,65 @@ func TestCommandFlagsAndHelpers(t *testing.T) {
 	}
 }
 
+// Flag errors never echo a database URL or its password into stderr or logs, and `<sub> -h` prints
+// the subcommand's usage and exits 0 (with --window described as optional).
+func TestFlagErrorsNeverPrintDatabaseURLAndSubcommandHelpExitsZero(t *testing.T) {
+	t.Parallel()
+	const (
+		secret = "s3cr3t-p4ssw0rd-token"
+		dsn    = "postgres://u:" + secret + "@db.example:5432/postgres"
+	)
+	invoke := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		return run(t.Context(), args, &stdout, &stderr, log), stdout.String(), stderr.String()
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"bad syntax on --database", []string{"replay", "---database=" + dsn}},
+		{"mistyped --database flag name", []string{"replay", "--databse=" + dsn}},
+		{"DSN passed with single dash", []string{"collect", "-" + dsn}},
+		{"stray positional DSN", []string{"collect", "--record", "r.json", dsn}},
+		{"DSN passed to numeric flag", []string{"answer", "--parallel", "--database=" + dsn}},
+		{"DSN as subcommand", []string{dsn}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, out, errOut := invoke(tc.args...)
+			if code != 1 {
+				t.Errorf("exit = %d, want 1 (stdout=%q stderr=%q)", code, out, errOut)
+			}
+			for _, leak := range []string{secret, dsn, "db.example"} {
+				if strings.Contains(out, leak) || strings.Contains(errOut, leak) {
+					t.Errorf("output leaked %q: stdout=%q stderr=%q", leak, out, errOut)
+				}
+			}
+		})
+	}
+
+	for _, sub := range []string{"record", "collect", "answer", "fold", "replay"} {
+		t.Run(sub+" -h", func(t *testing.T) {
+			t.Parallel()
+			code, out, errOut := invoke(sub, "-h")
+			if code != 0 {
+				t.Errorf("%s -h exit = %d, want 0 (stderr=%q)", sub, code, errOut)
+			}
+			if errOut != "" {
+				t.Errorf("%s -h wrote to stderr: %q", sub, errOut)
+			}
+			if !strings.Contains(out, "Usage: merge-window-replay "+sub) {
+				t.Errorf("%s -h stdout = %q, want subcommand usage", sub, out)
+			}
+			if sub == "replay" && !strings.Contains(out, "optional window span") {
+				t.Errorf("replay -h stdout = %q, want --window described as optional", out)
+			}
+		})
+	}
+}
+
 // TestRecorderReadCacheAndDeadline exercises the command's read cache and per-call deadline:
 // two reads of the same path/query through the cached reader call the underlying binary once
 // (preserving GraphQL rateLimit and REST next links, and caching Dispatch 404s as ErrNotFound);

@@ -115,7 +115,7 @@ func Judge(rec *Record, res *Result) Judgement { return judge(rec, res, nil) }
 // judge is Judge, telling needed, where set (Collect), each conflict question and forward-merge
 // pair it looks up at a base the record holds no answer for.
 func judge(rec *Record, res *Result, needed *neededBuilder) Judgement {
-	j := &judging{rec: rec, needed: needed, moments: map[time.Time]*moment{}}
+	j := &judging{rec: rec, needed: needed}
 	last := map[string]string{}
 	for k := range res.Posts {
 		post := &res.Posts[k]
@@ -135,23 +135,22 @@ func judge(rec *Record, res *Result, needed *neededBuilder) Judgement {
 	return j.out
 }
 
-// judging is one run of Judge: the moments it rebuilt, by time, what it found, and the sink its
+// judging is one run of Judge: the moment of the post it judges, what it found, and the sink its
 // moments tell each answer the record lacks (nil for none).
 type judging struct {
-	rec     *Record
-	needed  *neededBuilder
-	moments map[time.Time]*moment
-	out     Judgement
+	rec    *Record
+	needed *neededBuilder
+	// cur is the moment last rebuilt. A moment is the record's facts at its time alone, and the
+	// posts come in time order, so it is rebuilt only where a post's time differs.
+	cur *moment
+	out Judgement
 }
 
 func (j *judging) moment(at time.Time) *moment {
-	key := at.UTC()
-	m, ok := j.moments[key]
-	if !ok {
-		m = newMoment(j.rec, at, j.needed)
-		j.moments[key] = m
+	if j.cur == nil || !j.cur.at.Equal(at) {
+		j.cur = newMoment(j.rec, at, j.needed)
 	}
-	return m
+	return j.cur
 }
 
 // cond is one check's conditions as the record decides them: the facts that fail one, and the
@@ -238,7 +237,9 @@ func (j *judging) held(k int, post *Post, m *moment, p *pullFacts, line mergewin
 			c.open = append(c.open, q.stack+": the judge follows no stack's ranks")
 		}
 		c.need(q.ready, q.readyUnread, fmt.Sprintf("the holder #%d is not ready: %s", q.n, q.basis))
-		if unread == "" {
+		// A holder in a stack may hold at the rank of a ready layer above it (R7), which the judge
+		// does not follow, so its own rank decides nothing: the check stays open, as in holderOf.
+		if unread == "" && q.stack == "" {
 			above, rankUnread := aboveAny(q, ranks)
 			c.need(above, rankUnread, fmt.Sprintf("the holder #%d (%s) ranks above none of %s", q.n, rankText(q.rank), ranksText(ranks)))
 		}

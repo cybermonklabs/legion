@@ -10,7 +10,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -184,4 +186,55 @@ func TestReplaySendsNoRequestToGitHub(t *testing.T) {
 	if len(res.Posts) == 0 {
 		t.Error("the run posted no check run")
 	}
+}
+
+// apply wakes the evaluator only where Dispatch's intake wrote a fact of the window: a COMMENTED
+// review (which delivery drops) wakes none, nor a check completion whose head's checks are unread,
+// still in progress or already settled with the same runs; a recorded review and a head's first
+// settled checks do.
+func TestReplayWakesOnlyWhenIntakeWrites(t *testing.T) {
+	requireDatabaseInCI(t)
+	head := strings.Repeat("b", 40)
+	base := strings.Repeat("a", 40)
+	opened := at(-time.Hour)
+	comment := Review{ID: 1, Author: "carol", State: "COMMENTED", Commit: head, SubmittedAt: at(time.Minute)}
+	requestChanges := Review{ID: 2, Author: "bob", State: "CHANGES_REQUESTED", Commit: head, SubmittedAt: at(2 * time.Minute), WriteAccess: true}
+	rec := &Record{
+		Version: RecordVersion, Repo: "o/r", From: at(0), To: at(time.Hour), DefaultBranch: "main", RequiredChecks: []string{"ci", "lint"},
+		Main: []MainAt{{At: at(-2 * time.Hour), SHA: base}},
+		Pulls: []Pull{{
+			Number: 1, HeadRef: "b1", Opened: opened,
+			States:  []StateAt{{At: opened, State: "open"}},
+			Heads:   []HeadAt{{At: opened, SHA: head}},
+			Bases:   []BaseAt{{At: opened, Ref: "main"}},
+			Reviews: []Review{comment, requestChanges},
+			Checks: []CheckRun{
+				{Head: head, Name: "ci", ID: 10, Status: "completed", Conclusion: "success", StartedAt: at(3 * time.Minute), CompletedAt: atPtr(4 * time.Minute)},
+				{Head: head, Name: "lint", ID: 11, Status: "completed", Conclusion: "success", StartedAt: at(3 * time.Minute), CompletedAt: atPtr(6 * time.Minute)},
+			},
+		}},
+		Unread: []Unread{{Fact: "the checks of #1 at " + short(head), Pull: 1, Head: head, Kind: UnreadChecks, From: at(5 * time.Minute), To: at(6 * time.Minute)}},
+	}
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("the record: %v", err)
+	}
+	st := storetest.Open(t)
+	rp := &replay{rec: rec, pool: st.Pool, clock: clocktest.New(rec.From), attributed: map[int]*string{}, issues: map[string]bool{}}
+	check := func(name string, e event, want bool) {
+		t.Helper()
+		rp.clock.Set(e.at)
+		got, err := rp.apply(t.Context(), e)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got != want {
+			t.Errorf("%s: wakes = %v, want %v", name, got, want)
+		}
+	}
+	check("COMMENTED review", event{at: comment.SubmittedAt, kind: kindReview, number: 1, review: &comment}, false)
+	check("CHANGES_REQUESTED review", event{at: requestChanges.SubmittedAt, kind: kindReview, number: 1, review: &requestChanges}, true)
+	check("check completes while another is still in progress", event{at: at(4 * time.Minute), kind: kindCheck, number: 1, head: head}, false)
+	check("check event while checks are unread", event{at: at(5 * time.Minute), kind: kindCheck, number: 1, head: head}, false)
+	check("last check settles the head", event{at: at(6 * time.Minute), kind: kindCheck, number: 1, head: head}, true)
+	check("repeat settle of the same checks", event{at: at(7 * time.Minute), kind: kindCheck, number: 1, head: head}, false)
 }

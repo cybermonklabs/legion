@@ -41,6 +41,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -105,18 +106,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog
 	var err error
 	switch sub {
 	case "record":
-		err = runRecord(ctx, rest, stdout, stderr, log)
+		err = runRecord(ctx, rest, stdout, log)
 	case "collect":
-		err = runCollect(ctx, rest, stdout, stderr, log)
+		err = runCollect(ctx, rest, stdout, log)
 	case "answer":
-		err = runAnswer(ctx, rest, stdout, stderr, log)
+		err = runAnswer(ctx, rest, stdout, log)
 	case "fold":
-		err = runFold(ctx, rest, stdout, stderr)
+		err = runFold(ctx, rest, stdout)
 	case "replay":
 		code, err = runReplay(ctx, rest, stdout, stderr, log)
 	default:
-		_, _ = fmt.Fprintf(stderr, "unknown subcommand %q\n%s", sub, usageText)
+		if flagNameShape.MatchString(sub) {
+			_, _ = fmt.Fprintf(stderr, "unknown subcommand %q\n%s", sub, usageText)
+		} else {
+			_, _ = fmt.Fprintf(stderr, "unknown subcommand (the argument is not printed)\n%s", usageText)
+		}
 		return 1
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
 	if err != nil {
 		log.Error("merge-window-replay failed", "subcommand", sub, "error", err)
@@ -126,9 +134,70 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog
 	return code
 }
 
-func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) error {
+// parseFlags parses args into fs without echoing raw arguments on error: Go's flag package quotes
+// the argument it refuses (`bad flag syntax: ---database=<dsn>`, `invalid value "--database=<dsn>"
+// for flag -parallel`), which would print a PostgreSQL URL and its password to stderr and logs. On
+// -h / --help it prints the subcommand's usage to stdout and returns flag.ErrHelp so run exits 0.
+func parseFlags(fs *flag.FlagSet, args []string, stdout io.Writer) error {
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			_, _ = fmt.Fprintf(stdout, "Usage: merge-window-replay %s [flags]\n", fs.Name())
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return flag.ErrHelp
+		}
+		return fmt.Errorf("%s; the argument is not printed, since it can hold a database URL and its password", flagRefusal(fs.Name(), err))
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%d unexpected argument(s), not printed, since one can be a database URL and its password", fs.NArg())
+	}
+	return nil
+}
+
+// flagRefusal is err, a parse error of Go's flag package for sub, in words that name the flag and
+// never the argument it refused, which can be a database URL given to another flag or misspelt
+// (`---database=<dsn>`). A name is printed only in a flag name's shape (flagNameShape): a misspelt
+// flag can be the URL itself (`-postgres://<user>:<password>@…`).
+func flagRefusal(sub string, err error) string {
+	text := err.Error()
+	if strings.HasPrefix(text, "invalid value ") || strings.HasPrefix(text, "invalid boolean value ") {
+		// `invalid value "<value>" for flag -<name>: <why>`, `invalid boolean value "<value>" for -<name>: <why>`
+		at := strings.LastIndex(text, " for flag -")
+		skip := len(" for flag -")
+		if at < 0 {
+			at, skip = strings.LastIndex(text, " for -"), len(" for -")
+		}
+		if at >= 0 {
+			name, _, _ := strings.Cut(text[at+skip:], ":")
+			if flagNameShape.MatchString(name) {
+				return "-" + name + " was given a value it cannot read"
+			}
+		}
+		return "a flag was given a value it cannot read"
+	}
+	for _, rule := range []struct{ prefix, why string }{
+		{"flag needs an argument: ", "needs a value, and none follows it"},
+		{"flag provided but not defined: ", "is no flag " + sub + " takes"},
+		{"bad flag syntax: ", "has no flag's syntax"},
+	} {
+		if word, ok := strings.CutPrefix(text, rule.prefix); ok {
+			dashes := word[:len(word)-len(strings.TrimLeft(word, "-"))]
+			name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "=")
+			if flagNameShape.MatchString(name) {
+				return fmt.Sprintf("%q %s", dashes+name, rule.why)
+			}
+			return `an argument beginning with "-" ` + rule.why
+		}
+	}
+	return "an argument cannot be read as a flag"
+}
+
+// flagNameShape is the shape of a flag's name: a letter, then letters, digits and "-".
+var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
+
+func runRecord(ctx context.Context, args []string, stdout io.Writer, log *slog.Logger) error {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	var repo, fromRaw, toRaw, outPath, ghOwnersDir, cacheDir string
 	var reserve float64
 	var concurrency, dispatchConcurrency int
@@ -144,11 +213,8 @@ func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log
 	fs.DurationVar(&dispatchPace, "dispatch-pace", 250*time.Millisecond, "least time between the starts of two Dispatch reads, 0 for none")
 	fs.DurationVar(&readTimeout, "read-timeout", defaultReadTimeout, "deadline for each gh or dispatch read call")
 	fs.StringVar(&cacheDir, "cache", "", "directory caching successful reads so a failed run resumes; holds the repository's history (0700/0600) and stays on this machine")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args, stdout); err != nil {
 		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	if repo == "" || fromRaw == "" || toRaw == "" || outPath == "" {
 		return errors.New("record requires --repo, --from, --to, and --out")
@@ -249,18 +315,14 @@ func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.Dispatc
 	return nil
 }
 
-func runCollect(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) error {
+func runCollect(ctx context.Context, args []string, stdout io.Writer, log *slog.Logger) error {
 	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	var recordPath, databaseURL, outPath string
 	fs.StringVar(&recordPath, "record", "", "input record path (required)")
 	fs.StringVar(&databaseURL, "database", "", "PostgreSQL server URL (required)")
 	fs.StringVar(&outPath, "out", "", "output needed-questions path (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args, stdout); err != nil {
 		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	if recordPath == "" || databaseURL == "" || outPath == "" {
 		return errors.New("collect requires --record, --database, and --out")
@@ -303,9 +365,8 @@ func runCollect(ctx context.Context, args []string, stdout, stderr io.Writer, lo
 	return nil
 }
 
-func runAnswer(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) error {
+func runAnswer(ctx context.Context, args []string, stdout io.Writer, log *slog.Logger) error {
 	fs := flag.NewFlagSet("answer", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	var repo, gitDir, origin, questionsPath, shardRaw, outPath string
 	var parallel, requests int
 	fs.StringVar(&repo, "repo", "", "repository as owner/name (optional; must match questions file when set)")
@@ -316,11 +377,8 @@ func runAnswer(ctx context.Context, args []string, stdout, stderr io.Writer, log
 	fs.StringVar(&outPath, "out", "", "output answers path (required)")
 	fs.IntVar(&parallel, "parallel", 0, "parallel git comparisons (0 uses GOMAXPROCS)")
 	fs.IntVar(&requests, "requests", 4, "concurrent 64-question worker requests")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args, stdout); err != nil {
 		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	if questionsPath == "" || outPath == "" {
 		return errors.New("answer requires --questions and --out")
@@ -438,22 +496,18 @@ func expandMultiValueFlag(args []string, name string) []string {
 	return out
 }
 
-func runFold(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func runFold(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	fs := flag.NewFlagSet("fold", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	var recordPath, outPath string
 	var answerPaths stringListFlag
 	fs.StringVar(&recordPath, "record", "", "input record path (required)")
 	fs.Var(&answerPaths, "answers", "answers file path; may be repeated or given multiple paths (required)")
 	fs.StringVar(&outPath, "out", "", "output folded record path (required)")
-	if err := fs.Parse(expandMultiValueFlag(args, "answers")); err != nil {
+	if err := parseFlags(fs, expandMultiValueFlag(args, "answers"), stdout); err != nil {
 		return err
-	}
-	if fs.NArg() > 0 {
-		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	if recordPath == "" || len(answerPaths) == 0 || outPath == "" {
 		return errors.New("fold requires --record, --answers, and --out")
@@ -493,17 +547,13 @@ func runFold(ctx context.Context, args []string, stdout, stderr io.Writer) error
 
 func runReplay(ctx context.Context, args []string, stdout, stderr io.Writer, log *slog.Logger) (int, error) {
 	fs := flag.NewFlagSet("replay", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	var recordPath, databaseURL, reportPath, windowRaw string
 	fs.StringVar(&recordPath, "record", "", "input record path (required)")
 	fs.StringVar(&databaseURL, "database", "", "PostgreSQL server URL (required)")
 	fs.StringVar(&reportPath, "report", "", "optional path to also write the report")
-	fs.StringVar(&windowRaw, "window", "", "required window span <from>/<to> in RFC3339")
-	if err := fs.Parse(args); err != nil {
+	fs.StringVar(&windowRaw, "window", "", "optional window span <from>/<to> in RFC3339 the record must cover")
+	if err := parseFlags(fs, args, stdout); err != nil {
 		return 1, err
-	}
-	if fs.NArg() > 0 {
-		return 1, fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
 	if recordPath == "" || databaseURL == "" {
 		return 1, errors.New("replay requires --record and --database")

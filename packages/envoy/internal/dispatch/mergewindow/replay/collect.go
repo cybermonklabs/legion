@@ -151,11 +151,12 @@ func EncodeNeeded(w io.Writer, n *Needed) error {
 
 // Collect replays rec with the record's conflict worker replaced by a collecting one: a question
 // or forward-merge pair the record answers is answered from it; one the record does not answer is
-// answered Clean (a pair: ForwardMergeOnly false) and listed in Needed under its base. After the
-// run, Judge and Merges check res against rec, and each conflict question or forward-merge pair
-// they look up that the record does not answer (including R4's pairs at the base before each
-// merge) is added to Needed too: every one that leaves them unchecked, and any whose check another
-// fact already decides.
+// answered Clean (a pair: ForwardMergeOnly false) and listed in Needed under its base. Its Result
+// counts those misses in Unanswered and lists no question texts in UnansweredQuestions (Needed
+// holds the questions themselves). After the run, Judge and Merges check res against rec, and
+// each conflict question or forward-merge pair they look up that the record does not answer
+// (including R4's pairs at the base before each merge) is added to Needed too: every one that
+// leaves them unchecked, and any whose check another fact already decides.
 //
 // A record's questions are found in rounds. A Collect over a record that holds no answers answers
 // each question Clean, so it lists only the questions the evaluator and the judge reach on clean

@@ -53,34 +53,37 @@ func NewReport(rec *Record, res *Result, judgement Judgement, merges []BrokenMer
 	r := Report{Repo: rec.Repo, From: rec.From, To: rec.To, AnswerSets: answerSets, Posts: len(res.Posts), Unmatched: len(res.Unmatched),
 		Verdicts: map[mergewindow.VerdictKind]int{}, Judgement: judgement, Unanswered: res.Unanswered,
 		UnansweredQuestions: res.UnansweredQuestions, Foreign: res.Foreign, Unexpected: res.Unexpected, Merges: merges}
-	for _, post := range res.Posts {
+	unreadCounts := map[string]int{}
+	var unmatched []*Post
+	seen := map[string]bool{}
+	for i := range res.Posts {
+		post := &res.Posts[i]
 		if post.Verdict == nil {
+			unmatched = append(unmatched, post)
 			continue
 		}
+		clear(seen)
 		for _, line := range post.Verdict.PullRequests {
 			r.Verdicts[line.Kind]++
+			for _, fact := range line.Unread {
+				if !seen[fact] {
+					seen[fact] = true
+					unreadCounts[fact]++
+				}
+			}
 		}
 	}
 	for _, u := range rec.Unread {
-		fact, named := factOf(u), 0
-		for _, post := range res.Posts {
-			if names(post, fact) {
+		fact := factOf(u)
+		named := unreadCounts[fact]
+		for _, post := range unmatched {
+			if strings.Contains(post.Title, fact) || strings.Contains(post.Summary, fact) {
 				named++
 			}
 		}
 		r.Unread = append(r.Unread, UnreadNamed{Unread: u, Posts: named})
 	}
 	return r
-}
-
-// names is whether post names fact as unread.
-func names(post Post, fact string) bool {
-	if post.Verdict == nil {
-		return strings.Contains(post.Title, fact) || strings.Contains(post.Summary, fact)
-	}
-	return slices.ContainsFunc(post.Verdict.PullRequests, func(line mergewindow.PullRequestVerdict) bool {
-		return slices.Contains(line.Unread, fact)
-	})
 }
 
 // Unchecked is the number of unchecked items: the judge's checks the record could not decide,

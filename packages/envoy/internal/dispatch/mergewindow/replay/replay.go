@@ -64,16 +64,14 @@ type Request struct {
 
 // Post is one check run the evaluator created (POST) or patched (PATCH) on the fake GitHub, at
 // At on the replay's clock; a patch carries the conclusion of the run it patched. Verdict is the
-// structured verdict the post published and Snapshot the snapshot that verdict judged, approval
-// carries filled in. A patch that keeps a queue stay's run (QueueStay) carries the verdict of its
-// head as judged without the stay's queue places. Verdict is nil for a post the replay could not
-// match (Result.Unmatched).
+// structured verdict the post published. A patch that keeps a queue stay's run (QueueStay)
+// carries the verdict of its head as judged without the stay's queue places. Verdict is nil for a
+// post the replay could not match (Result.Unmatched).
 type Post struct {
 	At                                       time.Time
 	Head, Method, Conclusion, Title, Summary string
 	RunID                                    int64
 	Verdict                                  *mergewindow.HeadVerdict
-	Snapshot                                 *mergewindow.Snapshot
 	QueueStay                                bool
 }
 
@@ -371,11 +369,11 @@ func (rp *replay) seed(ctx context.Context) error {
 		}
 		slices.SortStableFunc(opinions, func(a, b opinion) int { return a.at.Compare(b.at) })
 		for _, o := range opinions {
-			if err := rp.deliver(ctx, reviewPayload(p.Number, o.review, o.dismissed, s.Head)); err != nil {
+			if _, err := rp.deliver(ctx, reviewPayload(p.Number, o.review, o.dismissed, s.Head)); err != nil {
 				return err
 			}
 		}
-		if err := rp.settle(ctx, p.Number, s.Head, rec.From); err != nil {
+		if _, err := rp.settle(ctx, p.Number, s.Head, rec.From); err != nil {
 			return err
 		}
 		if s.Queued {
@@ -524,8 +522,10 @@ func (rp *replay) events() []event {
 
 // apply applies one event at its time, the clock already set there: it delivers the event
 // through Dispatch's intake and runs the refresh it asks for. It answers whether the event wakes
-// the evaluator, as the writes of the window's facts do (mergewindow.MergeWindowChannel); an issue
-// change wakes none.
+// the evaluator, as the writes of the window's facts do (mergewindow.MergeWindowChannel): a review
+// and a settlement of checks wake it only where the intake wrote a fact, which a COMMENTED review
+// does not, nor a settlement the record holds unread or not all completed, nor one the window
+// already holds; an issue change wakes none.
 func (rp *replay) apply(ctx context.Context, e event) (bool, error) {
 	rec := rp.rec
 	switch e.kind {
@@ -544,7 +544,8 @@ func (rp *replay) apply(ctx context.Context, e event) (bool, error) {
 		return true, rp.writeHead(ctx, e.number, e.at)
 	case kindMerge:
 		if e.number == 0 {
-			return true, rp.deliver(ctx, map[string]any{"kind": "push", "ref": "refs/heads/" + rec.DefaultBranch, "before": e.before, "after": e.head})
+			_, err := rp.deliver(ctx, map[string]any{"kind": "push", "ref": "refs/heads/" + rec.DefaultBranch, "before": e.before, "after": e.head})
+			return true, err
 		}
 	}
 	p, held := rec.Pull(e.number)
@@ -573,14 +574,16 @@ func (rp *replay) apply(ctx context.Context, e event) (bool, error) {
 	case kindText, kindStack:
 		return true, rp.deliverPull(ctx, p, e.at, "edited")
 	case kindReview:
-		if err := rp.deliver(ctx, reviewPayload(p.Number, e.review, e.dismissed, s.Head)); err != nil {
+		wrote, err := rp.deliver(ctx, reviewPayload(p.Number, e.review, e.dismissed, s.Head))
+		if err != nil {
 			return false, err
 		}
 		if !e.dismissed && e.review.State == "APPROVED" {
-			return true, rp.refresh(ctx)
+			return wrote, rp.refresh(ctx)
 		}
+		return wrote, nil
 	case kindCheck:
-		return true, rp.settle(ctx, p.Number, e.head, e.at)
+		return rp.settle(ctx, p.Number, e.head, e.at)
 	case kindQueue:
 		action := "dequeued"
 		if e.queued {
@@ -599,17 +602,18 @@ func (rp *replay) apply(ctx context.Context, e event) (bool, error) {
 }
 
 // deliver records one envelope payload of the record's repository as the intake does
-// (delivery.RecordWindowEnvelope).
-func (rp *replay) deliver(ctx context.Context, payload map[string]any) error {
+// (delivery.RecordWindowEnvelope), and answers whether it wrote a fact of the window.
+func (rp *replay) deliver(ctx context.Context, payload map[string]any) (bool, error) {
 	payload["repo"] = rp.rec.Repo
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if _, err := delivery.RecordWindowEnvelope(ctx, rp.pool, []string{rp.rec.Repo}, string(encoded)); err != nil {
-		return fmt.Errorf("record the %s %s event of #%v at %s: %w", payload["kind"], payload["action"], payload["number"], stamp(rp.clock.Now()), err)
+	wrote, err := delivery.RecordWindowEnvelope(ctx, rp.pool, []string{rp.rec.Repo}, string(encoded))
+	if err != nil {
+		return false, fmt.Errorf("record the %s %s event of #%v at %s: %w", payload["kind"], payload["action"], payload["number"], stamp(rp.clock.Now()), err)
 	}
-	return nil
+	return wrote, nil
 }
 
 // deliverPull delivers a pr event of pull request p at at with action, as the intake records one:
@@ -643,7 +647,8 @@ func (rp *replay) deliverPull(ctx context.Context, p *Pull, at time.Time, action
 			payload["stack_number"], payload["stack_base_ref"] = strconv.Itoa(*s.Stack.Number), s.Stack.Trunk
 		}
 	}
-	return rp.deliver(ctx, payload)
+	_, err := rp.deliver(ctx, payload)
+	return err
 }
 
 // writeHead writes pull request n's head row as it stands at at, as mergewindowtest.Harness.Deliver
@@ -717,22 +722,23 @@ func (rp *replay) writeIssue(ctx context.Context, key string, at time.Time) erro
 }
 
 // settle delivers the listener's settlement of pull request n's checks at head as they stand at
-// at, where every check of the record there has completed and the record holds them read.
-func (rp *replay) settle(ctx context.Context, n int, head string, at time.Time) error {
+// at, where every check of the record there has completed and the record holds them read, and
+// answers whether the intake wrote it: a settlement the window already holds writes nothing.
+func (rp *replay) settle(ctx context.Context, n int, head string, at time.Time) (bool, error) {
 	if rp.rec.checksUnread(n, head, at) {
-		return nil
+		return false, nil
 	}
 	state, present, settled, err := rp.rec.ciState(n, head, at)
 	if err != nil || !present || !settled {
-		return err
+		return false, err
 	}
 	raw, err := json.Marshal(cistore.SummaryOf(state))
 	if err != nil {
-		return err
+		return false, err
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return err
+		return false, err
 	}
 	return rp.deliver(ctx, payload)
 }
@@ -763,11 +769,9 @@ func (rp *replay) judge() {
 		return
 	}
 	var verdicts []mergewindow.HeadVerdict
-	var judged *mergewindow.Snapshot
 	stays := map[string]bool{}
 	if rp.loaded != nil {
 		s := carry(rp.worker, *rp.loaded)
-		judged = &s
 		verdicts = mergewindow.Evaluate(s, answersOf(rp.worker, s))
 		for _, p := range s.PullRequests {
 			if p.QueueStay {
@@ -776,18 +780,18 @@ func (rp *replay) judge() {
 		}
 	}
 	for _, post := range posts {
-		post.Snapshot = judged
 		k := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool {
 			return v.Head == post.Head && v.Title == post.Title && v.Summary == post.Summary &&
 				(post.Method == http.MethodPatch || v.Conclusion == post.Conclusion)
 		})
+		// A post keeps a copy of its verdict, so the pass's other verdicts are not kept with it.
 		switch {
 		case k >= 0:
-			post.Verdict = &verdicts[k]
+			post.Verdict = new(verdicts[k])
 		case post.Method == http.MethodPatch && stays[post.Head]:
 			post.QueueStay = true
 			if k := slices.IndexFunc(verdicts, func(v mergewindow.HeadVerdict) bool { return v.Head == post.Head }); k >= 0 {
-				post.Verdict = &verdicts[k]
+				post.Verdict = new(verdicts[k])
 			}
 		default:
 			rp.result.Unmatched = append(rp.result.Unmatched, len(rp.result.Posts))

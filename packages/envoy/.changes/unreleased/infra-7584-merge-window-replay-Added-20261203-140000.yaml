@@ -8,9 +8,9 @@ body: |-
   `answer` asks them of the conflict worker's own method over a local clone or an origin;
   `fold` adds the answers to the record; `replay` replays it with a fake GitHub and a fake
   worker that answer from the record, sends no request to any other host, and exits non-zero on
-  a verdict that breaks a rule, an unanswered question or an unread fact that got a new success.
-  Its report also lists each merge that broke a ready pull request of higher delivery rank, with
-  the window's verdict at that merge's queue entry.
+  a rule break, an unchecked item, an unanswered question, a request to a host but the fakes or
+  a request the fake GitHub did not know. Its report also lists each merge that broke a ready
+  pull request of higher delivery rank, with the window's verdict at that merge's queue entry.
 time: 2026-12-03T14:00:00Z
 custom:
     Issue: INFRA-7584

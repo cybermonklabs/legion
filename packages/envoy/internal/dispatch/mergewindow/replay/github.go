@@ -61,15 +61,15 @@ type fakeGitHub struct {
 	mu         sync.Mutex
 	requests   []Request
 	unexpected []Request
-	posts      []Post
-	taken      int
-	runs       map[int64]*Post // each run as it stands: its create, with the output of its last patch
+	posts      []Post             // each create and patch since the last take (takePosts)
+	runs       map[int64]*Post    // each run as it stands: its create, with the output of its last patch
+	headRuns   map[string][]int64 // each head's run ids in the order they were created, which is id order
 	nextRun    int64
 	writers    map[string]bool // the checks tokens it minted
 }
 
 func newFakeGitHub(rec *Record, c clock.Clock) *fakeGitHub {
-	return &fakeGitHub{rec: rec, clock: c, runs: map[int64]*Post{}, nextRun: 1000, writers: map[string]bool{}}
+	return &fakeGitHub{rec: rec, clock: c, runs: map[int64]*Post{}, headRuns: map[string][]int64{}, nextRun: 1000, writers: map[string]bool{}}
 }
 
 // ServeHTTP answers one request and logs it.
@@ -200,12 +200,21 @@ func (g *fakeGitHub) graphQL(now time.Time, body []byte, request *Request) (int,
 	case strings.Contains(q.Query, "search("):
 		request.Query = querySearch
 		var nodes []any
-		for _, p := range g.rec.Pulls {
+		for i := range g.rec.Pulls {
+			p := &g.rec.Pulls[i]
+			// A pull request not opened by now, closed then, or with no review by then is none the
+			// search finds, whatever else PullAt would say of it.
+			if now.Before(p.Opened) || len(p.Reviews) == 0 || p.Reviews[0].SubmittedAt.After(now) {
+				continue
+			}
+			if v, ok := last(p.States, func(v StateAt) time.Time { return v.At }, now); ok && v.State != "open" {
+				continue
+			}
 			s, ok := g.rec.PullAt(p.Number, now)
 			if !ok || s.State != "open" || !approved(s) || g.unread(UnreadState, p.Number, now) {
 				continue
 			}
-			node, stackRefused := g.node(&p, s, now)
+			node, stackRefused := g.node(p, s, now)
 			if stackRefused {
 				errs = append(errs, refusal([]any{"search", "nodes", len(nodes), "stack"}))
 			}
@@ -273,14 +282,21 @@ func (g *fakeGitHub) queue(now time.Time) map[string]any {
 		number  int
 		head    string
 	}
+	holds := func(stay QueueStay) bool {
+		return !stay.Entered.After(now) && (stay.Left == nil || now.Before(*stay.Left))
+	}
 	var queued []entry
-	for _, p := range g.rec.Pulls {
-		s, ok := g.rec.PullAt(p.Number, now)
-		if !ok || !s.Queued {
+	for i := range g.rec.Pulls {
+		p := &g.rec.Pulls[i]
+		// A pull request with no stay in force at now is not queued (PullState.Queued), and one
+		// not opened by then is none.
+		first := slices.IndexFunc(p.Queue, holds)
+		if first < 0 || now.Before(p.Opened) {
 			continue
 		}
-		for _, stay := range p.Queue {
-			if !stay.Entered.After(now) && (stay.Left == nil || now.Before(*stay.Left)) {
+		s, _ := g.rec.PullAt(p.Number, now)
+		for _, stay := range p.Queue[first:] {
+			if holds(stay) {
 				queued = append(queued, entry{stay.Entered, p.Number, s.Head})
 			}
 		}
@@ -367,6 +383,7 @@ func (g *fakeGitHub) createRun(now time.Time, r *http.Request, body []byte) (int
 	post := Post{At: now, Head: run.HeadSHA, Method: http.MethodPost, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary, RunID: g.nextRun}
 	g.posts = append(g.posts, post)
 	g.runs[post.RunID] = &post
+	g.headRuns[post.Head] = append(g.headRuns[post.Head], post.RunID)
 	return http.StatusCreated, map[string]any{"id": post.RunID}, true
 }
 
@@ -394,13 +411,7 @@ func (g *fakeGitHub) patchRun(now time.Time, r *http.Request, tail string, body 
 // run alone (filter=latest), or every run, a page of 100 at a time.
 func (g *fakeGitHub) observeRuns(r *http.Request, tail string) (int, any, bool) {
 	head, _ := strings.CutSuffix(strings.TrimPrefix(tail, "/commits/"), "/check-runs")
-	var ids []int64
-	for id, run := range g.runs {
-		if run.Head == head {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
+	ids := g.headRuns[head]
 	if r.URL.Query().Get("filter") == "latest" && len(ids) > 0 {
 		latest := ids[0]
 		for _, id := range ids[1:] {
@@ -471,12 +482,13 @@ func (g *fakeGitHub) served() (requests, unexpected []Request) {
 	return slices.Clone(g.requests), slices.Clone(g.unexpected)
 }
 
-// takePosts is every create and patch kept since the last take, in order.
+// takePosts is every create and patch kept since the last take, in order; the fake keeps none of
+// them after.
 func (g *fakeGitHub) takePosts() []Post {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	posts := slices.Clone(g.posts[g.taken:])
-	g.taken = len(g.posts)
+	posts := g.posts
+	g.posts = nil
 	return posts
 }
 

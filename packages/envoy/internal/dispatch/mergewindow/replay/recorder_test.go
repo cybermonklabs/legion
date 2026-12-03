@@ -568,6 +568,38 @@ func same(t *testing.T, field string, got, want any) {
 	}
 }
 
+// The recorder reads the default branch's required checks as Dispatch's window does: each
+// required_status_checks context and each code_scanning rule's tools, over every page of the
+// rules, in one sorted set with no repeat and no empty name. cybermonklabs/legion's main requires
+// CodeQL by a code_scanning rule.
+func TestRecorderReadsCodeScanningToolsAsRequiredChecks(t *testing.T) {
+	t.Parallel()
+	const firstPage, secondPage = "repos/o/r/rules/branches/main", "repos/o/r/rules/branches/main?page=2"
+	checks := func(contexts ...string) map[string]any {
+		var list []any
+		for _, c := range contexts {
+			list = append(list, map[string]any{"context": c, "integration_id": 1})
+		}
+		return map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": list}}
+	}
+	f := &recorderFake{t: t, sent: map[string]int{}, fail: map[string]int{}, rest: map[string]restAnswer{
+		firstPage: {next: secondPage, body: []any{map[string]any{"type": "deletion"}, checks("pr-title", "ci-ok")}},
+		secondPage: {body: []any{map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{
+			map[string]any{"tool": "CodeQL", "alerts_threshold": "errors", "security_alerts_threshold": "high_or_higher"},
+			map[string]any{"tool": ""},
+			map[string]any{"tool": "ci-ok"},
+		}}}}},
+	}}
+	r := &recorder{gh: f, rec: &Record{Repo: "o/r", DefaultBranch: "main", From: at(0), To: at(time.Hour)}}
+	if err := r.readRequiredChecks(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	same(t, "RequiredChecks", r.rec.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"})
+	if len(r.unread) > 0 || len(r.notes) > 0 {
+		t.Errorf("the read of the rules left unread %v and notes %q", r.unread, r.notes)
+	}
+}
+
 // The recorder reads the window's pull requests, the default branch, the required checks' runs
 // and Dispatch's attribution and issues into a record the replay reads, each field as the fixture
 // holds it; a read that fails four times is an Unread over the span it covers, and an answer below

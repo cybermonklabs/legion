@@ -804,6 +804,8 @@ func (r *recorder) buildPull(p *pullRead) {
 		}
 	}
 	p.pull = pull
+	// Nothing reads the pages of its reviews and writers after this fold.
+	p.reviews, p.writers = nil, nil
 }
 
 // foldStates is p's states from its timeline: open at its creation, then each close, reopen and
@@ -1119,11 +1121,14 @@ func (r *recorder) readActivity(ctx context.Context) error {
 	if err := r.readMain(ctx); err != nil {
 		return err
 	}
+	// Nothing reads a pull request's timeline and push bounds after its heads, nor the activity
+	// after the last pull request's heads.
 	var forks, early []string
 	for _, p := range r.pulls {
 		if p.IsCrossRepository {
 			heads, unread := timelineHeads(p, r.rec.To)
 			p.pull.Heads = heads
+			p.timeline, p.pushBounds = nil, nil
 			r.unreadPushTimes(p, unread)
 			forks = append(forks, fmt.Sprintf("#%d", p.Number))
 			continue
@@ -1136,7 +1141,9 @@ func (r *recorder) readActivity(ctx context.Context) error {
 			return err
 		}
 		p.pull.Heads = heads
+		p.timeline, p.pushBounds = nil, nil
 	}
+	r.activity = nil
 	if len(forks) > 0 {
 		r.note("%s: a fork's branch is no part of the repository activity, so the heads come from the timeline: a force push's after at its time; "+
 			"a commit at the creation of its first check suite of a pull_request or pull_request_target workflow run, its push time unread from its commit date to then; "+
@@ -1638,9 +1645,10 @@ func (r *recorder) checkMerges() {
 	}
 }
 
-// readRequiredChecks reads the required checks of the default branch from its rules (the
-// required_status_checks contexts), as GitHub answers them at ReadAt. Where the read fails every
-// pull request's checks are unread over the window.
+// readRequiredChecks reads the required checks of the default branch from its rules, as GitHub
+// answers them at ReadAt and as Dispatch's window reads them (delivery.WindowReconcile): each
+// required_status_checks context and each code_scanning rule's tools, in one sorted set without
+// empty names. Where the read fails every pull request's checks are unread over the window.
 func (r *recorder) readRequiredChecks(ctx context.Context) error {
 	branch := r.rec.DefaultBranch
 	segments := strings.Split(branch, "/")
@@ -1661,6 +1669,9 @@ func (r *recorder) readRequiredChecks(ctx context.Context) error {
 				RequiredStatusChecks []struct {
 					Context string `json:"context"`
 				} `json:"required_status_checks"`
+				CodeScanningTools []struct {
+					Tool string `json:"tool"`
+				} `json:"code_scanning_tools"`
 			} `json:"parameters"`
 		}
 		next, err := r.rest(ctx, path, &rules)
@@ -1674,14 +1685,23 @@ func (r *recorder) readRequiredChecks(ctx context.Context) error {
 			return nil
 		}
 		for _, rule := range rules {
-			if rule.Type == "required_status_checks" && rule.Parameters != nil {
+			if rule.Parameters == nil {
+				continue
+			}
+			switch rule.Type {
+			case "required_status_checks":
 				for _, check := range rule.Parameters.RequiredStatusChecks {
 					names = append(names, check.Context)
+				}
+			case "code_scanning":
+				for _, tool := range rule.Parameters.CodeScanningTools {
+					names = append(names, tool.Tool)
 				}
 			}
 		}
 		path = next
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
 	slices.Sort(names)
 	r.rec.RequiredChecks = slices.Compact(names)
 	return nil
@@ -1764,9 +1784,10 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		}
 		r.note("the checks at %s: unread: %v", short(sha), err)
 	}
-	// checkAnswer is what one head's read gave: GitHub's node for it, or why it is unread.
+	// checkAnswer is what one head's read gave: its parsed runs, or why it is unread. Decoding
+	// into runs inside readHeads drops GitHub's raw suite nodes as each batch finishes.
 	type checkAnswer struct {
-		node *ghCommitChecks
+		runs []CheckRun
 		err  error
 	}
 	var batches [][]string
@@ -1787,8 +1808,9 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 			return nil, err
 		}
 		out := make([]checkAnswer, len(heads))
-		for k := range heads {
-			out[k] = checkAnswer{node: answer.Repository[fmt.Sprintf("c%d", k)]}
+		for k, sha := range heads {
+			runs, err := headRuns(sha, names, answer.Repository[fmt.Sprintf("c%d", k)])
+			out[k] = checkAnswer{runs: runs, err: err}
 		}
 		return out, nil
 	}
@@ -1825,22 +1847,17 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 				unread(sha, got.err)
 				continue
 			}
-			runs, err := headRuns(sha, names, got.node)
-			for j := range runs {
-				if was, clamped := startNoLaterThanEnd(&runs[j]); clamped {
+			for j := range got.runs {
+				if was, clamped := startNoLaterThanEnd(&got.runs[j]); clamped {
 					r.note("the run %d of %s at %s completed at %s, before the %s GitHub gives as its start: its start is recorded as its completion",
-						runs[j].ID, runs[j].Name, short(sha), stamp(*runs[j].CompletedAt), stamp(was))
+						got.runs[j].ID, got.runs[j].Name, short(sha), stamp(*got.runs[j].CompletedAt), stamp(was))
 				}
-			}
-			if err != nil {
-				unread(sha, err)
-				continue
 			}
 			given := map[*pullRead]bool{}
 			for _, s := range spans[sha] {
 				if !given[s.pull] {
 					given[s.pull] = true
-					s.pull.pull.Checks = append(s.pull.pull.Checks, runs...)
+					s.pull.pull.Checks = append(s.pull.pull.Checks, got.runs...)
 				}
 			}
 		}

@@ -102,6 +102,39 @@ func TestJudgeDecidesEachRuleFromTheRecordAlone(t *testing.T) {
 	}
 }
 
+// A holder that is a layer of a GitHub stack may hold at the rank of a ready layer above it (R7),
+// which the judge does not follow: #1's line held by #2, a stack layer whose own rank is below
+// #1's, is unchecked by (a), not a break of it.
+func TestJudgeLeavesAStackedHoldersRankUnchecked(t *testing.T) {
+	t.Parallel()
+	rec := judgeRecord(true)
+	seven := 7
+	rec.Pulls[1].Stacks = []StackAt{{At: rec.Pulls[1].Opened, Number: &seven, Trunk: "main"}}
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("the record: %v", err)
+	}
+	head := strings.Repeat("b", 40)
+	res := &Result{Posts: []Post{{At: at(time.Minute), Head: head, Method: http.MethodPost, Conclusion: "failure",
+		Verdict: &mergewindow.HeadVerdict{Head: head, Conclusion: "failure", PullRequests: []mergewindow.PullRequestVerdict{
+			{Number: 1, Kind: mergewindow.Held, Holders: []mergewindow.Holder{{Number: 2, Layer: 1}}}}}}}}
+	j := Judge(rec, res)
+	for _, b := range j.Breaks {
+		if b.Rule == RuleHeld {
+			t.Errorf("the judge breaks (a) on #%d: %s", b.Pull, strings.Join(b.Facts, "; "))
+		}
+	}
+	var held []string
+	for _, u := range j.Unchecked {
+		if u.Rule == RuleHeld {
+			held = append(held, fmt.Sprintf("#%d: %s", u.Pull, u.Reason))
+		}
+	}
+	want := "#1: #2 is a layer of GitHub stack 7 on main: the judge follows no stack's ranks"
+	if !slices.Equal(held, []string{want}) {
+		t.Errorf("the judge leaves (a) unchecked as %q, want %q", held, want)
+	}
+}
+
 // judged replays rec with opt and answers the judge's judgement, R4's merges and the report.
 func judged(t *testing.T, rec *Record, opt Options) (*Result, Judgement, []BrokenMerge, Report) {
 	t.Helper()

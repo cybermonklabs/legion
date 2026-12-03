@@ -76,9 +76,12 @@ type Record struct {
 	// read only at ReadAt. The replay reads none of them.
 	Notes []string
 
-	// index is the answers decoded once (AnswerAt, ForwardMergeAt).
-	indexOnce sync.Once
-	index     *answerIndex
+	// index is the answers decoded once (AnswerAt, ForwardMergeAt); issueIndex indexes Issues by
+	// key once (Issue).
+	indexOnce      sync.Once
+	index          *answerIndex
+	issueIndexOnce sync.Once
+	issueIndex     map[string]int
 }
 
 // MainAt is the default branch's head from At on.
@@ -644,8 +647,17 @@ func (r *Record) Pull(n int) (*Pull, bool) {
 
 // Issue is the record's issue key.
 func (r *Record) Issue(key string) (*Issue, bool) {
-	k := slices.IndexFunc(r.Issues, func(i Issue) bool { return i.Key == key })
-	if k < 0 {
+	r.issueIndexOnce.Do(func() {
+		index := make(map[string]int, len(r.Issues))
+		for i := range r.Issues {
+			if _, seen := index[r.Issues[i].Key]; !seen {
+				index[r.Issues[i].Key] = i
+			}
+		}
+		r.issueIndex = index
+	})
+	k, ok := r.issueIndex[key]
+	if !ok {
 		return nil, false
 	}
 	return &r.Issues[k], true
@@ -800,72 +812,84 @@ func (r *Record) UnreadAt(kind string, t time.Time, match func(Unread) bool) (Un
 	return Unread{}, false
 }
 
-// answerIndex is the record's answers decoded once: each base's questions with their answers,
-// and the forward-merge answers.
+// answerIndex is the record's answers decoded once into pointer-free per-base tables: each base
+// maps encoded [3]int32 questions ({below+1 or 0, head, protected} in commits) to -1 for clean or
+// the index of the entry in that base's BaseAnswers.Other, and forward maps each forward-merge
+// triple to its position in Record.ForwardMerges.
 type answerIndex struct {
-	conflicts map[string]map[conflicts.Question]conflicts.Answer
-	forward   map[[3]string]ForwardMerge
+	commits   map[string]int32
+	conflicts map[string]baseAnswerIndex
+	forward   map[[3]string]int
+}
+
+type baseAnswerIndex struct {
+	base      int // index into Record.Answers
+	questions map[[3]int32]int32
 }
 
 // answers decodes the per-base sets once. It reads a validated record; an index outside its table
 // is skipped.
 func (r *Record) answers() *answerIndex {
 	r.indexOnce.Do(func() {
-		index := &answerIndex{conflicts: map[string]map[conflicts.Question]conflicts.Answer{}, forward: map[[3]string]ForwardMerge{}}
-		commit := func(k int) (string, bool) {
-			if k < 0 || k >= len(r.Commits) {
-				return "", false
+		commits := make(map[string]int32, len(r.Commits))
+		for i, c := range r.Commits {
+			if _, seen := commits[c]; !seen {
+				commits[c] = int32(i)
 			}
-			return r.Commits[k], true
 		}
-		question := func(q [3]int) (conflicts.Question, bool) {
-			below := ""
-			if q[0] > 0 {
-				var ok bool
-				if below, ok = commit(q[0] - 1); !ok {
-					return conflicts.Question{}, false
-				}
+		canon := func(k int) (int32, bool) {
+			if k < 0 || k >= len(r.Commits) {
+				return 0, false
 			}
-			head, okHead := commit(q[1])
-			protected, okProtected := commit(q[2])
-			return conflicts.Question{Below: below, Head: head, Protected: protected}, okHead && okProtected
+			return commits[r.Commits[k]], true
+		}
+		encode := func(q [3]int) ([3]int32, bool) {
+			var below int32
+			if q[0] > 0 {
+				c, ok := canon(q[0] - 1)
+				if !ok {
+					return [3]int32{}, false
+				}
+				below = c + 1
+			}
+			head, okHead := canon(q[1])
+			protected, okProtected := canon(q[2])
+			return [3]int32{below, head, protected}, okHead && okProtected
+		}
+		index := &answerIndex{
+			commits:   commits,
+			conflicts: make(map[string]baseAnswerIndex, len(r.Answers)),
+			forward:   make(map[[3]string]int, len(r.ForwardMerges)),
 		}
 		set := map[[3]int]bool{}
-		for _, b := range r.Answers {
-			base, ok := commit(b.Base)
-			if !ok {
+		for bi := range r.Answers {
+			b := &r.Answers[bi]
+			if b.Base < 0 || b.Base >= len(r.Commits) {
 				continue
 			}
+			base := r.Commits[b.Base]
 			for _, q := range b.Added {
 				set[q] = true
 			}
 			for _, q := range b.Removed {
 				delete(set, q)
 			}
-			answers := make(map[conflicts.Question]conflicts.Answer, len(set))
+			questions := make(map[[3]int32]int32, len(set))
 			for q := range set {
-				if decoded, ok := question(q); ok {
-					answers[decoded] = conflicts.Answer{Question: decoded, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
+				if key, ok := encode(q); ok {
+					questions[key] = -1
 				}
 			}
-			for _, a := range b.Other {
-				decoded, ok := question(a.Question)
-				if !ok {
-					continue
+			for oi := range b.Other {
+				if key, ok := encode(b.Other[oi].Question); ok {
+					questions[key] = int32(oi)
 				}
-				files := make([]string, 0, len(a.Files))
-				for _, f := range a.Files {
-					if f >= 0 && f < len(r.Paths) {
-						files = append(files, r.Paths[f])
-					}
-				}
-				answers[decoded] = conflicts.Answer{Question: decoded, Verdict: conflicts.Verdict(a.Verdict), Files: files,
-					FileCount: a.FileCount, Error: a.Error, Method: conflicts.MethodVersion}
 			}
-			index.conflicts[base] = answers
+			index.conflicts[base] = baseAnswerIndex{base: bi, questions: questions}
 		}
-		for _, f := range r.ForwardMerges {
-			index.forward[[3]string{f.Base, f.From, f.To}] = f
+		for i := range r.ForwardMerges {
+			f := &r.ForwardMerges[i]
+			index.forward[[3]string{f.Base, f.From, f.To}] = i
 		}
 		r.index = index
 	})
@@ -875,16 +899,49 @@ func (r *Record) answers() *answerIndex {
 // AnswerAt is the conflict worker's recorded answer to q at base, and false where the record
 // holds none.
 func (r *Record) AnswerAt(base string, q conflicts.Question) (conflicts.Answer, bool) {
-	a, ok := r.answers().conflicts[base][q]
-	return a, ok
+	idx := r.answers()
+	ba, ok := idx.conflicts[base]
+	if !ok {
+		return conflicts.Answer{}, false
+	}
+	var below int32
+	if q.Below != "" {
+		c, ok := idx.commits[q.Below]
+		if !ok {
+			return conflicts.Answer{}, false
+		}
+		below = c + 1
+	}
+	head, okHead := idx.commits[q.Head]
+	protected, okProtected := idx.commits[q.Protected]
+	if !okHead || !okProtected {
+		return conflicts.Answer{}, false
+	}
+	otherIdx, ok := ba.questions[[3]int32{below, head, protected}]
+	if !ok {
+		return conflicts.Answer{}, false
+	}
+	if otherIdx < 0 {
+		return conflicts.Answer{Question: q, Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}, true
+	}
+	a := &r.Answers[ba.base].Other[otherIdx]
+	files := make([]string, 0, len(a.Files))
+	for _, f := range a.Files {
+		if f >= 0 && f < len(r.Paths) {
+			files = append(files, r.Paths[f])
+		}
+	}
+	return conflicts.Answer{Question: q, Verdict: conflicts.Verdict(a.Verdict), Files: files,
+		FileCount: a.FileCount, Error: a.Error, Method: conflicts.MethodVersion}, true
 }
 
 // ForwardMergeAt is the worker's recorded answer whether pair.To only merges base into pair.From,
 // and false where the record holds none.
 func (r *Record) ForwardMergeAt(base string, pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool) {
-	f, ok := r.answers().forward[[3]string{base, pair.From, pair.To}]
+	i, ok := r.answers().forward[[3]string{base, pair.From, pair.To}]
 	if !ok {
 		return conflicts.ForwardMergeAnswer{}, false
 	}
+	f := &r.ForwardMerges[i]
 	return conflicts.ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: f.Only, Error: f.Error}, true
 }
