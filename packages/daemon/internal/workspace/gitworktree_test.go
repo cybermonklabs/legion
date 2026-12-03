@@ -479,9 +479,9 @@ func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *test
 		wantErr bool
 	}{
 		{
-			name: "resolved commit for workspace",
-			ws:   "widgets-42.d",
-			view: "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			name:   "resolved commit for workspace",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
 			want:   commit,
 			wantOK: true,
 		},
@@ -498,9 +498,9 @@ func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *test
 			wantOK: false,
 		},
 		{
-			name: "map holds only another workspace",
-			ws:   "widgets-42.d",
-			view: "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"other\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n    wc_commit_ids: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): CommitId(\n            \"" + commit + "\",\n        ),\n    },\n}\n",
+			name:   "map holds only another workspace",
+			ws:     "widgets-42.d",
+			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"other\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n    wc_commit_ids: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): CommitId(\n            \"" + commit + "\",\n        ),\n    },\n}\n",
 			wantOK: false,
 		},
 		{
