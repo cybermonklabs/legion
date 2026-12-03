@@ -108,6 +108,52 @@ func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	}
 }
 
+// ArtifactZip refuses a context held to a repository (HoldToRepository) with
+// ErrHeldArtifactDownload and asks neither GitHub nor storage anything, since its download follows
+// GitHub's redirect itself and no redirect policy would hold it; on a context that is not held,
+// the same client reads the zip as before.
+func TestArtifactZipRefusesAHeldContextAndSendsNothing(t *testing.T) {
+	zip := []byte("PK\x05\x06 a zip's bytes")
+	var mu sync.Mutex
+	asked := map[string]int{}
+	count := func(side string) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked[side]++
+	}
+	counts := func() (github, storage int) {
+		mu.Lock()
+		defer mu.Unlock()
+		return asked["github"], asked["storage"]
+	}
+	location, _ := tokenlessStorage(t, func(w http.ResponseWriter, _ *http.Request) {
+		count("storage")
+		w.Write(zip)
+	})
+	redirect := redirectTo(t, location)
+	_, client := artifactAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		count("github")
+		redirect(w, r)
+	})
+
+	held := HoldToRepository(t.Context(), "acme", "web")
+	body, status, header, err := client.ArtifactZip(held, "ghs_installation", "acme", "web", 7, 1<<20)
+	if !errors.Is(err, ErrHeldArtifactDownload) || body != nil || status != 0 || header != nil {
+		t.Fatalf("ArtifactZip on a held context = %q, %d, %v, %v; want ErrHeldArtifactDownload and nothing else", body, status, header, err)
+	}
+	if github, storage := counts(); github != 0 || storage != 0 {
+		t.Fatalf("ArtifactZip on a held context asked GitHub %d times and storage %d times, want neither", github, storage)
+	}
+
+	body, status, _, err = client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
+	if err != nil || status != http.StatusOK || !bytes.Equal(body, zip) {
+		t.Fatalf("ArtifactZip on a context that is not held = %q, %d, %v; want the zip storage answered at 200", body, status, err)
+	}
+	if github, storage := counts(); github != 1 || storage != 1 {
+		t.Fatalf("ArtifactZip on a context that is not held asked GitHub %d times and storage %d times, want once each", github, storage)
+	}
+}
+
 // Where GitHub answers anything but a redirect, ArtifactZip returns its answer as Read does, for
 // the caller to read, and asks storage nothing: a 404 for an artifact GitHub does not hold, a 410
 // for one past its retention, a 403 for a refusal, a 502 a page reader asks again for.
