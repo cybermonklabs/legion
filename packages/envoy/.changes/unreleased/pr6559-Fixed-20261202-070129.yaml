@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The GitHub rate counter now waits when GitHub's 403 response says `secondary rate-limit` with a hyphen.
+time: 2026-12-02T07:01:29Z
+custom:
+    Issue: pr6559

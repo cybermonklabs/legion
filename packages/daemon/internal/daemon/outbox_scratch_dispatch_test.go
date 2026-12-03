@@ -327,13 +327,13 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 		t.Helper()
 		return scratchRoleHolders(t, baseURL, token, issue)
 	}
-	run := func() {
+	run := func(wantRows int) {
 		t.Helper()
 		if err := r.runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run the outbox: %v", err)
 		}
-		if rows := outboxRows(t, r.pool); rows != 0 {
-			t.Fatalf("the outbox holds %d rows after the run, want the publication finished", rows)
+		if rows := outboxRows(t, r.pool); rows != wantRows {
+			t.Fatalf("the outbox holds %d rows after the run, want %d after the publication finished", rows, wantRows)
 		}
 	}
 
@@ -341,25 +341,25 @@ func TestRoleHoldersLandInScratchDispatch(t *testing.T) {
 	if got := holders(); len(got) != 0 {
 		t.Fatalf("before the lane ran, Dispatch lists %+v, want no holder", got)
 	}
-	run()
+	run(0)
 	if got, want := holders(), []dispatch.RoleHolder{{Role: "tester", Session: "ses-tester"}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the publication, Dispatch lists %+v, want %+v", got, want)
 	}
 
 	r.moveClaim(tester, "retired")
 	r.enqueue(issue)
-	run()
+	run(0)
 	if got := holders(); len(got) != 0 {
 		t.Fatalf("after the tester retired, Dispatch lists %+v, want no holder", got)
 	}
 
-	// A set the route refuses ends the row on the first answer, rather than being sent for as long
-	// as the issue lives: a claim whose session is no session id, which the route answers 400
-	// INVALID_ROLE_HOLDER. The daemon logs one ERROR line naming the issue and the code, and
-	// Dispatch keeps the set it holds.
+	// A claim whose session is not a session id makes Dispatch answer 400 INVALID_ROLE_HOLDER.
+	// The daemon finishes the publication on the first refusal, queues one notice for the issue,
+	// and logs one ERROR line. Dispatch keeps the set it holds.
 	r.seedClaim(issue, claim.RoleReviewer, "ses reviewer", "ready", time.Minute)
 	r.enqueue(issue)
-	run()
+	run(1)
+	checkQueuedBoundaryNotices(t, r.pool, issue, "publish_role_holders", "INVALID_ROLE_HOLDER")
 	if got := holders(); len(got) != 0 {
 		t.Fatalf("after the refused publication, Dispatch lists %+v, want the set it held, no holder", got)
 	}

@@ -1,0 +1,5 @@
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+X-Fixture-Source: packages/envoy/internal/dispatch/api/testdata/v1-codes.txt; no documented read returns this refusal
+
+{"code":"PRECONDITION_FAILED","error":"the document moved under this write","current":{"document":"example-current"},"mismatches":[{"scope":"document","expected":"example-stale","current":"example-current"}]}

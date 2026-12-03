@@ -267,6 +267,18 @@ for step in steps:
         print(refusal)' "$1"; }
 refusals=$(reader_refusals "$repo")
 check "every go test step is read${refusals:+; refused: $refusals}" "$(is "$refusals" "")"
+
+echo "case: the formal-models step lists the Go commands selected by the manifest"
+model_runs=$(py '
+for step in ex.steps_of(ex.documents()):
+    if step.key == (ex.MODELS_WORKFLOW, ex.MODELS_STEP):
+        for test in ex.commands_of(step):
+            print(step.workdir, *test.packages, test.run)')
+check "reads the fixture replay" \
+  "$(contains "$model_runs" '^packages/envoy \./modelreplay/fixturelock \^TestTheLockAgreesWithTheFixtureModel\$$')"
+check "reads all three airlock comparisons" \
+  "$(contains "$model_runs" '^packages/envoy \./internal/cipher/proxyrules \^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)\$$')"
+
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 mkdir -p "$fixture/.github/workflows" "$fixture/packages/envoy/scripts"

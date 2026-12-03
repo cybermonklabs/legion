@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -453,7 +454,7 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 //   - HANDOFF_RECORD_REQUIRED: the completion names no record (handoffId) or no positive version.
 //   - HANDOFF_RECORD_NOT_FOUND: Dispatch has no such record (its 404, or another refusal of the id).
 //   - DISPATCH_READ_FAILED: Dispatch did not answer the read, or answered it with a refusal that
-//     says nothing of the id (a 5xx, a credential answer; dispatch.PermanentRefusal); the worker
+//     says nothing of the id (a 5xx, a credential answer; fault.DispatchHandoff); the worker
 //     completes again once Dispatch answers.
 //   - HANDOFF_RECORD_MISMATCH: the record is another issue's, another phase's, or another version.
 //   - HANDOFF_SESSION_MISMATCH: another session wrote it, or no session did. A record carried
@@ -478,7 +479,7 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 	}
 	handoff, err := s.dispatch.Handoff(r.Context(), req.HandoffID)
 	if err != nil {
-		if _, permanent := dispatch.PermanentRefusal(err); permanent || dispatch.Missing(err) {
+		if fault.Dispatch(fault.DispatchHandoff, err).Class == fault.Gone {
 			s.writeFailure(w, r, http.StatusNotFound, "HANDOFF_RECORD_NOT_FOUND", fmt.Sprintf(
 				"Dispatch has no handoff record %s (%v): name the record %s shows, or write one with %s, then complete again; this completion changed nothing",
 				req.HandoffID, err, read, write))
@@ -671,6 +672,9 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) {
 			attributes = append(attributes, "status", answer.Status)
+			if class := answer.Fault(fault.GitHubHandoffPullRequest).Class; class != fault.NoFault {
+				attributes = append(attributes, "class", class.String())
+			}
 		}
 		s.log.Warn("api: read the open pull request on a completing implementer's branch; the completion is applied unread, and the per-issue read records the pull request it finds", attributes...)
 	}
@@ -687,6 +691,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	repository := s.serving(recordedRepo)
 	lease, err := s.tokens.Token(ctx, appauth.Implement, repository.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, s.tokens, err)
 		logUnread(fmt.Errorf("mint the implement App token for %s: %w", repository, err))
 		return true
 	}

@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // GraphQLEndpoint is GitHub's GraphQL endpoint under endpoint, GitHub's API root; empty is
@@ -53,15 +55,15 @@ func (e GraphQLErrors) Error() string {
 
 // rateLimited says whether e, the errors of a 200 GitHub sent with headers, is GitHub's rate
 // limit: an error of GraphQL's own type for it (RATE_LIMITED), or, whatever the errors' types, the
-// signals a REST answer's limit carries (limitSignals: a retry-after, x-ratelimit-remaining: 0, or a
-// message naming the secondary limit), which GitHub documents it may answer a query 200 with.
+// signals a REST answer's limit carries (fault.GitHubLimitSignals: a retry-after,
+// x-ratelimit-remaining: 0, or a message naming the secondary limit).
 func (e GraphQLErrors) rateLimited(headers http.Header) bool {
 	for _, entry := range e {
 		if entry.Type == "RATE_LIMITED" {
 			return true
 		}
 	}
-	return len(e) > 0 && limitSignals(headers, e.Error())
+	return len(e) > 0 && fault.GitHubLimitSignals(headers, e.Error())
 }
 
 // BudgetGraphQL is the GraphQL API's own primary budget, the points of the token's queries, which
@@ -100,7 +102,8 @@ func (c Client) GraphQL(ctx context.Context, query string, variables map[string]
 		}
 		// A primary limit of a query is GraphQL's own budget, which GitHub names in
 		// x-ratelimit-resource; spent reads a budget named nowhere as the REST API's core one.
-		body, budget := answer.Errors.Error(), spent(headers, []byte(answer.Errors.Error()))
+		body := answer.Errors.Error()
+		budget := spent(headers, body)
 		if budget == BudgetCore {
 			budget = BudgetGraphQL
 		}

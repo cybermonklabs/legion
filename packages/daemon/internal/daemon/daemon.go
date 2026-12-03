@@ -49,7 +49,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -492,7 +491,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	dispatchTransport, err := dispatchCredential(ctx, cfg, plan.dispatchToken, o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
-	}, log)
+	}, log, plan.projectRefusals.tell)
 	if err != nil {
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped before it settled its Dispatch credential", "project", cfg.Project)
@@ -583,6 +582,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
+	plan.projectRefusals.open(st.Pool())
+	defer plan.projectRefusals.close()
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
@@ -1216,7 +1217,7 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // The transition token dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition)
 // is never this credential: it is the sandbox runtime's alone, for a launch into a pod built before
 // the setting.
-func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
+func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, getenv func(string) string, log *slog.Logger, tell func(context.Context, *fault.Error)) (http.RoundTripper, error) {
 	switch {
 	case cfg.DispatchURL == "":
 		return nil, nil
@@ -1252,7 +1253,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, r
 	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
 		return nil, err
 	}
-	go renewDispatchCredential(ctx, client, held, session, log)
+	go renewDispatchCredential(ctx, client, held, session, log, tell)
 	attrs := []any{"credential", "broker", "session", session}
 	if cfg.DispatchTokenTransitionFile != "" {
 		attrs = append(attrs, "transitionFile", cfg.DispatchTokenTransitionFile)
@@ -1288,7 +1289,7 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 // doubling to 5 minutes. A refusal no retry cures ends it, logged once at Error; the transport then
 // trades on the call that finds no token still good, as it would with no loop, and that call
 // answers the refusal.
-func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger) {
+func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger, tell func(context.Context, *fault.Error)) {
 	due := time.NewTimer(time.Until(client.RenewalAt(held)))
 	defer due.Stop()
 	select {
@@ -1297,6 +1298,9 @@ func renewDispatchCredential(ctx context.Context, client *cipherclient.Client, h
 	case <-due.C:
 	}
 	if err := client.Run(ctx, func(context.Context, *cipherclient.Token) error { return nil }); err != nil {
+		if failure := fault.BrokerTrade(err); failure.Class == fault.Permanent && tell != nil {
+			tell(ctx, failure)
+		}
 		log.Error("legion daemon's Dispatch credential renewal stopped", "session", session, "error", err)
 	}
 }
@@ -1360,16 +1364,15 @@ func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
 // 429, a DPoP refusal, a pod session it holds no registration for yet, and an identity this pod
 // could not read yet, such as a projected token the kubelet has not written.
 func tradeTransient(err error) bool {
-	var refused *cipherclient.RefusedError
-	return !(errors.As(err, &refused) && refused.Permanent())
+	return fault.BrokerTrade(err).Class == fault.Transient
 }
 
 // checkDaemonCaller refuses a broker token that is not the daemon's own, as GET /api/v1/whoami
 // reads it. Dispatch refuses every write of a token whose session is not the daemon's (403
 // ACTOR_SESSION_MISMATCH, every write of the daemon's naming its own session as the actor). The
-// outbox reads a 401 and a 403 as an outage (dispatch.PermanentRefusal), so it would wait on each
-// such write for ever. A token whose project is not the daemon's, and one that names no owner (an
-// exchange entry that names a project names the person it acts for), are not the daemon's own
+// Dispatch write policy (dispatchWriteClass in internal/fault) treats a 401 and a 403 as transient,
+// so the outbox would retry each such write forever. A token whose project is not the daemon's,
+// or one that names no owner (the person the exchange entry acts for), is not the daemon's
 // either. Each of the three is a fault of the secrets broker's exchange entry for the daemon's own
 // account, which the refusal names.
 func checkDaemonCaller(caller dispatch.Caller, project string) error {
@@ -1600,6 +1603,8 @@ type plan struct {
 	// secretsRegistrar is the same login as the machines' Registrar (newRegistrar); nil when the
 	// deployment names no exchange_audience, and then no pod session is ever registered.
 	secretsRegistrar supervise.Registrar
+	// projectRefusals writes project boundary notices after the store opens.
+	projectRefusals *projectRefusals
 	// pluginRelaunchable is supervise.Deps.PluginRelaunchable: whether this daemon can relaunch a
 	// stale-plugin claim onto a plugin at all. True under tmux always; under Kubernetes, true iff
 	// a plugin pair to install is known — plugins below, resolved by ResolvedPlugins from the
@@ -1822,7 +1827,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if stop == 0 {
 		stop = stopBudget
 	}
-	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log)
+	projectRefusals := newProjectRefusals(cfg.Project, log)
+	secretsEnroller, secretsRegistrar, secretsLogin := newSecretsLogin(cfg, log, projectRefusals.tell)
 	plugins, pluginsSource := ResolvedPlugins(cfg)
 	pluginRelaunchable := cfg.Runtime.Name == "tmux" || plugins != nil
 	if o.pluginRelaunchable != nil {
@@ -1833,7 +1839,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, projectRefusals: projectRefusals,
+		strandedReported:     o.strandedReported,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
@@ -3584,6 +3591,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var unread func(string) bool
 	var await func(repo, tree, child, parent string) bool
 	var githubAPI string
+	var tellRefusal func(context.Context, string, *fault.Error)
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
 	var stateRun string
@@ -3603,6 +3611,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		handoffCompleted = workflow.handoffCompleted
 		roleHoldersChanged = workflow.roleHoldersChanged
 		githubAPI = workflow.githubAPI
+		tellRefusal = workflow.tellRefusal
 		consumerLag = workflow.consumers.Lag
 		pauses = workflow.pauses.service
 		architectStalls = workflow.admission.ArchitectStallArms
@@ -3656,7 +3665,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		PrepareRepository:  prepare,
 		RepositoryUnread:   unread,
 		AwaitRecovery:      await,
-		RoleFor:            phase.RoleFor,
 		Record:             records,
 		Dispatch:           client,
 		Tokens:             tokens,
@@ -3664,6 +3672,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		RepositoryRenames:  cfg.RepositoryRenames,
 		Serving:            p.repositories.serving,
 		GitHubAPI:          githubAPI,
+		TellRefusal:        tellRefusal,
 		Grants:             grants,
 		Releaser:           s.supervisor.deps.Runtime,
 		Trees:              st,
@@ -4262,11 +4271,11 @@ func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue re
 
 // ClearTreeGeneration is ClearGeneration for every issue of tree, each of which is of tree's
 // project: a record takes its root's project when the workflow writes it.
-func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, forget record.KeptForget) ([]string, error) {
+func (s projectRecords) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget record.KeptForget) ([]string, error) {
 	if !s.ownsKey(record.OutboxKindDesignGatesPublish, tree) {
 		return nil, nil
 	}
-	return s.Store.ClearTreeGeneration(ctx, tx, tree, forget)
+	return s.Store.ClearTreeGeneration(ctx, tx, tree, generation, forget)
 }
 
 // PutSlot grants the slot and then wakes the issue's lifecycle lane once the transaction

@@ -44,6 +44,7 @@ EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .git
     'packages/envoy/listenfd/**',
     'packages/envoy/loadtest/**',
     'packages/envoy/migrationid/**',
+    # why: .github/ci-notes/ci.md#worker_image-every-file-packagesdaemondockerworkerdockerfile-builds
     'packages/envoy/modelreplay/**',
     'packages/envoy/natscred/**',
     'packages/envoy/natsgrant/**',

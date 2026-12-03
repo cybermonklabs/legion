@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -96,10 +97,10 @@ var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Star
 // counts on that installation. The counter's transport sends over http.DefaultTransport with a
 // record of each TLS handshake timeout it meets (tlsTimeouts). The caller owns the transport from
 // then on, and gives it back with githubrest.SetTransport(nil) when the manager's workflow ends.
-func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
+func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger, tell func(context.Context, *fault.Error)) (*appauth.Manager, *githubrate.Counter) {
 	counter := githubrate.NewCounter()
 	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)))
-	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
+	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter, TellRefusal: tell})
 	return tokens, counter
 }
 
@@ -167,6 +168,7 @@ type rateReader struct {
 	// GitHub REST root the reading's own calls go to (empty is api.github.com).
 	project, process, githubAPI string
 	log                         *slog.Logger
+	tellRefusal                 func(context.Context, *fault.Error)
 	// readBound is rateReadBound; a test shortens it.
 	readBound time.Duration
 	// after is the wait before the next pass, time.After; a test cuts it short.
@@ -299,6 +301,7 @@ func (r *rateReader) pass(ctx context.Context) {
 			return
 		}
 		if err != nil {
+			appauth.TellStopped(ctx, r.apps, err)
 			r.refusedList(app, err)
 			continue
 		}
@@ -438,6 +441,7 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 	}
 	lease, err := r.apps.ReadToken(ctx, app.role, installation.Owner)
 	if err != nil {
+		appauth.TellStopped(ctx, r.apps, err)
 		return core, graphQL, fmt.Errorf("mint the %s App's read token on %s: %w", app.role, installation.Owner, err)
 	}
 	if lease.Installation != installation.ID {
@@ -456,7 +460,9 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 		return core, graphQL, err
 	}
 	var limits json.RawMessage
-	if err := (githubrest.Client{Token: lease.Token, API: githubrest.APIRoot(r.githubAPI)}).Get(ctx, "/rate_limit", &limits); err != nil {
+	github := githubrest.Client{Token: lease.Token, API: githubrest.APIRoot(r.githubAPI)}
+	if err := github.Get(ctx, "/rate_limit", &limits); err != nil {
+		tellGitHubStop(ctx, fault.GitHubApp, err, r.tellRefusal)
 		return core, graphQL, fmt.Errorf("read the GraphQL counter: GET /rate_limit: %w", err)
 	}
 	if graphQL, err = githubrate.GraphQLBucket(limits); err != nil {
@@ -505,6 +511,7 @@ func (r *rateReader) core(ctx context.Context, installation, token string, state
 			if core, unread := githubrate.CoreBucket(answered); unread == nil {
 				return core, nil
 			}
+			tellGitHubStop(ctx, fault.GitHubInstallationCoreCounter, err, r.tellRefusal)
 			return githubrate.Bucket{}, fmt.Errorf("read the installation's first repository: %w", err)
 		}
 		state.repository = repository
@@ -513,13 +520,15 @@ func (r *rateReader) core(ctx context.Context, installation, token string, state
 		}
 	}
 	repository := state.repository
-	headers, err := githubrest.Client{Token: token, API: githubrest.RepositoryAPI(r.githubAPI, repository)}.GetHeaders(ctx, "/actions/workflows?per_page=1", nil)
-	var refused *githubrest.Answer
-	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+	github := githubrest.Client{Token: token, API: githubrest.RepositoryAPI(r.githubAPI, repository)}
+	headers, err := github.GetHeaders(ctx, "/actions/workflows?per_page=1", nil)
+	// A 404 can still report the counter, but the next pass needs a new repository.
+	if failure := githubrest.FaultOf(fault.GitHubRepository, err); failure != nil && failure.Class == fault.Gone {
 		state.repository = ghrepo.Repository{}
 	}
 	core, unread := githubrate.CoreBucket(headers)
 	if unread != nil {
+		tellGitHubStop(ctx, fault.GitHubCoreCounter, err, r.tellRefusal)
 		if err == nil {
 			err = unread
 		}
@@ -537,7 +546,8 @@ func (r *rateReader) firstRepository(ctx context.Context, token string) (reposit
 			FullName string `json:"full_name"`
 		} `json:"repositories"`
 	}
-	answered, err = githubrest.Client{Token: token, API: githubrest.APIRoot(r.githubAPI)}.GetHeaders(ctx, "/installation/repositories?per_page=1", &listed)
+	github := githubrest.Client{Token: token, API: githubrest.APIRoot(r.githubAPI)}
+	answered, err = github.GetHeaders(ctx, "/installation/repositories?per_page=1", &listed)
 	if err != nil {
 		return ghrepo.Repository{}, answered, err
 	}

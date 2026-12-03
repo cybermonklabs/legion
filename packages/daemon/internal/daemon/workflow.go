@@ -522,7 +522,7 @@ func appTransient(err error) bool {
 // an attempt of it reads only the Apps whose login no attempt before it read (appLoginsAtBoot):
 // each App's command runs again for the logins read only after a run of it failed, or once the
 // release it took has come within appauth's refreshWindow of its expiry.
-func appAttempt(waits *startWaits, call string, attempt func(context.Context) error) func(context.Context) bootprobe.Outcome {
+func appAttempt(waits *startWaits, call string, apps any, attempt func(context.Context) error) func(context.Context) bootprobe.Outcome {
 	return func(ctx context.Context) bootprobe.Outcome {
 		bounded, cancel := context.WithTimeout(ctx, waits.bounds.attempt)
 		defer cancel()
@@ -539,6 +539,7 @@ func appAttempt(waits *startWaits, call string, attempt func(context.Context) er
 		if appTransient(err) || errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return bootprobe.Outcome{Detail: err.Error()}
 		}
+		appauth.TellStopped(ctx, apps, err)
 		return bootprobe.Outcome{Refusal: err}
 	}
 }
@@ -670,7 +671,7 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
-	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
+	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, apps, func(ctx context.Context) error {
 		for _, role := range appauth.Roles {
 			if _, read := logins[role]; read {
 				continue
@@ -714,7 +715,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits
 func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installed *appauth.Installed, waits *startWaits, log *slog.Logger) error {
 	const call = "GitHub App key proof"
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))
-	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
+	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, apps, func(ctx context.Context) error {
 		for _, role := range appauth.Roles {
 			if _, proved := owners[role]; proved {
 				continue
@@ -807,7 +808,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		// The manager mints at the same GitHub root as the workflow reads (empty is
 		// api.github.com).
 		var counter *githubrate.Counter
-		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log)
+		projectRefusals := newProjectRefusals(cfg.Project, log)
+		projectRefusals.open(st.Pool())
+		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, log, projectRefusals.tell)
 		tokens = owned
 		rates = newRateReader(owned, counter, cfg.GitHubApps, cfg.Project, githubAPI, log)
 	}
@@ -875,6 +878,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	w.recordStore = record.NewStore()
 	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps}
 	w.pool = st.Pool()
+	w.defaultBranches.tellRefusal = w.boundaryRefusals(cfg.Project)
+	if rates != nil {
+		rates.tellRefusal = w.boundaryRefusals(cfg.Project)
+	}
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
@@ -1746,13 +1753,15 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 	return open, nil
 }
 
-// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
-// phase (workflow.OpenRoleOf, read with the issue), which the pod start gate puts first among the
-// starts no request raised — deaths, a roles container's restart, a pod an update round replaced
+// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
+// step that takes work (workflow.FirstOpenStep, which reads the running steps with the issue),
+// which the pod start gate puts first among the starts no request
+// raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
 // has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
-// daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
-// role works.
+// daemon does not record, which has no phase: the answer is "" for both, as it is for an issue no
+// step of which takes work. The gate orders one role first, so of several running steps the first
+// in task id order is its.
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)
 	if err != nil {
@@ -1761,7 +1770,10 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	return workflow.OpenRoleOf(*issue), nil
+	if open, ok := workflow.FirstOpenStep(*issue); ok {
+		return open.Role, nil
+	}
+	return "", nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a
@@ -2164,7 +2176,7 @@ func (w *workflowRuntime) recordedIssue(ctx context.Context, key string) (*recor
 // one still in it, so a replayed event that predates the move it fell out on cannot be admitted
 // before the move's own event ever arrives.
 func (w *workflowRuntime) reconcile(ctx context.Context) error {
-	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+	issues, err := w.listProjectIssues(ctx)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
@@ -2408,6 +2420,7 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
+		appauth.TellStopped(ctx, w.tokens, err)
 		return runtime.GitIdentity{}, fmt.Errorf("mint the %s App lease for %s on %s: %w", app, role, served, err)
 	}
 	return lease.Identity, nil

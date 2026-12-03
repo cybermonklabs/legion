@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -190,6 +191,9 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 	}
 	var pull githubPullRequest
 	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
+		if failure := githubrest.FaultOf(fault.GitHubPullRequest, err); failure != nil {
+			err = failure
+		}
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil

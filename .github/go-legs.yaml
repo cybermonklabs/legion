@@ -589,5 +589,7 @@ packages/envoy:
     listenerwire: envoy-go-build
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
+    # The formal-models lane runs the fixture replay with its pinned Quint.
+    modelreplay/fixturelock: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

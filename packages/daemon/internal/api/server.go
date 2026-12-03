@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -219,6 +219,8 @@ type Options struct {
 	// compares go under; empty, in production, is https://api.github.com, and a
 	// test points it at a stand-in.
 	GitHubAPI string
+	// TellRefusal queues the recipient's notice for a permanent boundary refusal.
+	TellRefusal func(context.Context, string, *fault.Error)
 	// Grants mints and redeems the daemon-local one-command credential handles.
 	Grants *credential.Grants
 	// Pool is the daemon's guarded pool: the routes open their transactions on it, and a route
@@ -248,12 +250,6 @@ type Options struct {
 	// (scheduleChildReleaseRetry), exactly as for a child on no unread repository, rather than
 	// answer it released and wait. Nil leaves none, and holds every child released as before.
 	AwaitRecovery func(repo, tree, child, parent string) bool
-	// RoleFor is the role that works a phase (phase.RoleFor). The operator's retry of a failed
-	// phase worker applies its issue's held phase only when that phase's role is the claim's
-	// (retryClaim); nil retries no held phase, leaving every one to its architect. The claim route
-	// `POST /legion/v1/claims/owed` reads it for whether a claim's role works its issue's phase,
-	// and nil answers that route 500.
-	RoleFor func(phase.Phase) claim.Role
 	// Record is the issue record the routes read and write (record.NewStore()). Nil is defaulted
 	// to one: the Postgres implementation is stateless, so a server given none still draws an
 	// operator tree's memory group. A route that needs a database as well tests Pool.
@@ -403,11 +399,12 @@ type server struct {
 	// serving is Options.Serving, the daemon's one rule for the repository GitHub holds a
 	// recorded one under now, never nil here: NewServer serves a recorded repository under its
 	// own name where the caller hands none.
-	serving   func(recorded ghrepo.Repository) ghrepo.Repository
-	githubAPI string
-	grants    *credential.Grants
-	releaser  store.TreeReleaser
-	trees     TreeLifecycles
+	serving     func(recorded ghrepo.Repository) ghrepo.Repository
+	githubAPI   string
+	tellRefusal func(context.Context, string, *fault.Error)
+	grants      *credential.Grants
+	releaser    store.TreeReleaser
+	trees       TreeLifecycles
 	// experiments, source and now are Options.Experiments, Options.ExperimentSource and
 	// Options.Now: what the spawn's own draw for a tree it opens for the first time reads
 	// (drawExperiments).
@@ -419,7 +416,6 @@ type server struct {
 	prepare     func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error)
 	unread      func(resolved string) bool
 	await       func(repo, tree, child, parent string) bool
-	roleFor     func(phase.Phase) claim.Role
 	records     record.Store
 	dispatch    dispatch.Client
 	claimReady  func(c supervise.Claim)
@@ -509,6 +505,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		renames:            opts.RepositoryRenames,
 		serving:            serving,
 		githubAPI:          opts.GitHubAPI,
+		tellRefusal:        opts.TellRefusal,
 		releaser:           opts.Releaser,
 		trees:              opts.Trees,
 		experiments:        opts.Experiments,
@@ -520,7 +517,6 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		prepare:            opts.PrepareRepository,
 		unread:             opts.RepositoryUnread,
 		await:              opts.AwaitRecovery,
-		roleFor:            opts.RoleFor,
 		records:            opts.Record,
 		dispatch:           opts.Dispatch,
 		claimReady:         opts.ClaimReady,

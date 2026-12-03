@@ -1,0 +1,5 @@
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+X-Fixture-Source: https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents
+
+{"message":"Conflict","documentation_url":"https://docs.github.com/rest/repos/contents#create-or-update-file-contents","status":"409"}

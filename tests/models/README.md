@@ -471,3 +471,4 @@ Traces contain only the actions that the model took, so test refused actions sep
 The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
 Declare the repository files the test reads with `//ci:reads` comments after the package clause.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.
+For a daemon replay, name the test `Test<Model>ModelAgreesWithTheCode` and give it an exact `^Test…$` pattern in the manifest: `.github/scripts/ci_job_reads.py` reads those names from the manifest, both daemon-go jobs skip them, and only `formal-models` runs the replay.
