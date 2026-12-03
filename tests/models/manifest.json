@@ -262,8 +262,6 @@
         "packages/envoy/internal/dispatch/api/legion_fence.go",
         "packages/envoy/internal/dispatch/api/server.go",
         "packages/envoy/internal/dispatch/api/handler_errors.go",
-        "packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_legion_fence+put.go",
-        "packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_legion_fence+get.go",
         "packages/envoy/internal/dispatch/processes/processes.go",
         "packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql"
       ],
