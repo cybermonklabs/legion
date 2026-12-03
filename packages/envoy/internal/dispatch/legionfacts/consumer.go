@@ -146,6 +146,8 @@ type Deps struct {
 	Build string
 	// Leases is the pool a pass takes its lease connection from (duty.Exclusive).
 	Leases duty.Leases
+	// LeaseRetry replaces PassRetry when nonzero.
+	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
 	// pglisten.Hub wake on api.EventsChannel.
 	Events <-chan struct{}
@@ -268,7 +270,11 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 		sched.started = sched.now()
 	}
 	ctx = store.WithTransactionTracking(ctx)
-	held := &duty.Backoff{First: horizonRetry, Max: PassRetry}
+	retry := deps.LeaseRetry
+	if retry == 0 {
+		retry = PassRetry
+	}
+	held := &duty.Backoff{First: min(horizonRetry, retry), Max: retry}
 	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
 	// a retry the pass asks for falls where the loop's timer waits for it.
 	loopClock := clock.Real()
@@ -276,7 +282,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 		Lease:  Lease,
 		Leases: deps.Leases,
 		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Observations, deps.Deliveries, deps.Workflow.wakes()),
-		Retry:  PassRetry,
+		Retry:  retry,
 		Clock:  loopClock,
 		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, held, loopClock) },
 	})
@@ -299,7 +305,7 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 	}
 	if err != nil {
 		slog.Warn("dispatch: the Legion facts pass failed", "error", err)
-		return c.Now().Add(PassRetry)
+		return c.Now().Add(held.Max)
 	}
 	if heldBack {
 		return c.Now().Add(held.Next())

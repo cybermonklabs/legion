@@ -237,6 +237,8 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
+	// LeaseInterval overrides the pace of leased background loops without their own interval hook.
+	LeaseInterval time.Duration
 	// MaintenanceSweepInterval is how often the maintenance sweep runs - the Idempotency-Keys and
 	// spent DPoP proofs past their windows, and the deliveries a process that died left owed -
 	// zero for api.MaintenanceSweepInterval's minute; only
@@ -1246,7 +1248,7 @@ func main() {
 	// the search items fill are the leased callers here that stop of their own accord, so each
 	// one's goroutine and its connection of the lease pool go back for good once its pass is over.
 	runner.startJob(jobEmbeddingProjectKeyFill, func() {
-		api.RunEmbeddingProjectKeyFill(ctx, database, leases.jobs[jobEmbeddingProjectKeyFill])
+		api.RunEmbeddingProjectKeyFill(ctx, database, leases.jobs[jobEmbeddingProjectKeyFill], boot.LeaseInterval)
 	})
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
@@ -1264,11 +1266,13 @@ func main() {
 	// the other tries again every five minutes until the fill's record reads done. A database
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
-	runner.startJob(jobSearchItemsFill, func() { api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill]) })
+	runner.startJob(jobSearchItemsFill, func() {
+		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
+	})
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	runner.startJob(jobSettlementResumption, func() {
-		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption])
+		documentService.RunSettlementResumption(ctx, leases.jobs[jobSettlementResumption], boot.LeaseInterval)
 	})
 	// The document rooms' room sync, registered on the hub above and run beside it: a document
 	// written by another process is announced over Postgres, and the room this process holds for
@@ -1291,7 +1295,7 @@ func main() {
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
 	runner.startJob(jobTermStatisticsRefresh, func() {
-		api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, leases.jobs[jobTermStatisticsRefresh])
+		api.RunSearchTermStatsRefresh(ctx, database.Pool, cmp.Or(boot.LeaseInterval, api.SearchTermStatsInterval), leases.jobs[jobTermStatisticsRefresh])
 	})
 	// Issues whose spec's task count is not their latest version's - every row the migration that
 	// added the count columns found, and any the task this one replaces versions while both run -
@@ -1303,29 +1307,33 @@ func main() {
 	// version write stored: every mention indexed before migration 0092, and each rebuild-refs
 	// inserts (LEGION-531), woken by the refs trigger that announces each mention left owed.
 	runner.startJob(jobReferenceExcerptReconciliation, func() {
-		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake)
+		documentService.RunReferenceExcerptReconciliation(ctx, leases.jobs[jobReferenceExcerptReconciliation], excerptsWake, boot.LeaseInterval)
 	})
 	// Documents the compaction queues let go - every room a restart, a Shutdown or a Quiesce
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
-	runner.startJob(jobCompactionSweep, func() { documentService.RunCompactionSweep(ctx, leases.jobs[jobCompactionSweep]) })
+	runner.startJob(jobCompactionSweep, func() {
+		documentService.RunCompactionSweepEvery(ctx, boot.LeaseInterval, leases.jobs[jobCompactionSweep])
+	})
 	// Every stored text written before INFRA-635 stored display trees, and every stored text at
 	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
 	// reader to open it; the same pass drops the trees of every version before the two newest,
 	// which is what lets a rolling deploy and a rollback read each other's rows.
-	runner.startJob(jobDisplayTreeFill, func() { texttreefill.Run(ctx, database.Pool, leases.jobs[jobDisplayTreeFill]) })
+	runner.startJob(jobDisplayTreeFill, func() { texttreefill.Run(ctx, database.Pool, leases.jobs[jobDisplayTreeFill], boot.LeaseInterval) })
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
 	// is woken by the trigger that announces each notice given a due time, and waits for the
 	// earliest one.
-	runner.startJob(jobEditNotices, func() { documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake) })
+	runner.startJob(jobEditNotices, func() {
+		documentService.RunEditNotices(ctx, leases.jobs[jobEditNotices], editNoticesWake, boot.LeaseInterval)
+	})
 	// The block index: each document version no block-aware write indexed - every document at
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
 	runner.startJob(jobBlockIndexReconciliation, func() {
-		documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation])
+		documentService.RunBlockIndexReconciliation(ctx, leases.jobs[jobBlockIndexReconciliation], boot.LeaseInterval)
 	})
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, and the catch-up of what a process of another build
@@ -1340,10 +1348,14 @@ func main() {
 	// interval: a period a process of the previous release served under the block index's lease
 	// would otherwise drain none of it, and a document's row is settled only by this build's own
 	// index of the document.
-	runner.startJob(jobRefsFormsReconciliation, func() { documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation]) })
+	runner.startJob(jobRefsFormsReconciliation, func() {
+		documentService.RunRefsFormsReconciliation(ctx, leases.jobs[jobRefsFormsReconciliation], boot.LeaseInterval)
+	})
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	runner.startJob(jobIssueAskRepair, func() { api.RunIssueAskRepair(ctx, appCtx.APIDeps(), leases.jobs[jobIssueAskRepair]) })
+	runner.startJob(jobIssueAskRepair, func() {
+		api.RunIssueAskRepair(ctx, appCtx.APIDeps(), leases.jobs[jobIssueAskRepair], boot.LeaseInterval)
+	})
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1441,8 +1453,9 @@ func main() {
 		// own (VerifyLeases), so a pass with nothing to answer takes no lease connection and logs
 		// nothing, and a reconcile pass that runs for minutes holds none back.
 		reconciler.VerifyLeases = leases.jobs[jobCIVerify]
+		reconciler.VerifyEvery = boot.LeaseInterval
 		runner.startJob(jobCIVerify, func() {
-			duty.RunWoken(ctx, duty.WokenLoop{MinGap: cireconcile.VerifyInterval, Pass: reconciler.Verify})
+			duty.RunWoken(ctx, duty.WokenLoop{MinGap: cmp.Or(boot.LeaseInterval, cireconcile.VerifyInterval), Pass: reconciler.Verify})
 		})
 	}
 	switch {
@@ -1452,12 +1465,14 @@ func main() {
 	default:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, boot.MergeWindowRepos, slog.Default()).
 			WithHeads(attributor, broker)
-		runner.startJob(jobMergeWindowReconcile, func() { window.Run(ctx, leases.jobs[jobMergeWindowReconcile], windowRefreshWake) })
+		runner.startJob(jobMergeWindowReconcile, func() {
+			window.Run(ctx, leases.jobs[jobMergeWindowReconcile], windowRefreshWake, boot.LeaseInterval)
+		})
 	}
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
 	runner.startJob(jobArchitectureImport, func() {
-		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart)
+		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
 	})
 
 	// The GitHub rate reading: every 10 minutes, and once in the last minute before each counter
@@ -1695,6 +1710,7 @@ func main() {
 			Build:        processBuild(),
 			Horizon:      background.EventHorizon(),
 			Leases:       leases.jobs[jobLegionFacts],
+			LeaseRetry:   boot.LeaseInterval,
 			Events:       factsEventsWake,
 			Observations: factsStateWake,
 			Deliveries:   factsChangesWake,
@@ -1757,7 +1773,7 @@ func main() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
-	}, leases.jobs[jobRegistryPrune], announcer, &runner)
+	}, leases.jobs[jobRegistryPrune], boot.LeaseInterval, announcer, &runner)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
@@ -2108,6 +2124,7 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
+		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
 		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},

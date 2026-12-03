@@ -43,17 +43,17 @@ const architectureImportLease = "architecture-import"
 // aligned to the epoch. The first jittered tick comes within one SyncInterval of the start, so it
 // can land in that bucket and find it served. A deployment never sets it: the jitter is what keeps
 // a restart from stampeding GitHub.
-func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool) {
+func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool, interval time.Duration) {
 	if atStart && importer.HasApp() {
-		syncAllLeased(ctx, importer, leases, time.Now())
+		syncAllLeased(ctx, importer, leases, time.Now(), interval)
 	}
-	duty.RunJittered(ctx, SyncInterval, func() bool {
+	duty.RunJittered(ctx, interval, func() bool {
 		if importer.HasApp() {
 			return false
 		}
 		slog.Info("dispatch architecture: no GitHub App key — the architecture importer is idle")
 		return true
-	}, func(ctx context.Context, due time.Time) { syncAllLeased(ctx, importer, leases, due) })
+	}, func(ctx context.Context, due time.Time) { syncAllLeased(ctx, importer, leases, due, interval) })
 }
 
 // syncAllLeased runs one import pass under the lease, for the tick due at due. Its period is
@@ -68,8 +68,8 @@ func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bo
 // the context the lease handed the pass, so a pass this process's shutdown cut short records
 // nothing. Begin also names the read as the caller kind its calls to GitHub are counted under, for
 // the rate reading.
-func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(SyncInterval), func(caller context.Context) {
+func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time, interval time.Duration) {
+	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(interval), func(caller context.Context) {
 		ctx, attempt := githubreads.Begin(caller, githubreads.ArchitectureImport)
 		defer githubreads.Finish(caller, attempt, importer.GitHubReads, nil)
 		syncAll(ctx, importer)

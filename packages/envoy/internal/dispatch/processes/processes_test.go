@@ -321,7 +321,7 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		RunPrune(ctx, database.Pool, leases)
+		RunPrune(ctx, database.Pool, leases, 0)
 	}()
 	defer func() {
 		cancel()

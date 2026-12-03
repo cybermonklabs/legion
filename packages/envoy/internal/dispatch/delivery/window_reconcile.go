@@ -195,9 +195,13 @@ const (
 //     refresh did not run is not lost. A refresh that fails is not tried again on its own. An
 //     approval it did not read has its reviews unread until a complete pass reads it; another
 //     read waits for the next wake or pass.
-func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || len(r.repos) == 0 {
 		return
+	}
+	gap := interval
+	if interval == 0 {
+		interval, gap = WindowReconcileInterval, windowWakeGap
 	}
 	var passFailed bool
 	pass := func(ctx context.Context) {
@@ -215,30 +219,30 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 	due := time.Now()
 	var owed time.Time
 	retry := func() time.Time {
-		if again := time.Now().Add(duty.Jittered(windowWakeGap)); again.Before(due) {
+		if again := time.Now().Add(duty.Jittered(gap)); again.Before(due) {
 			return again
 		}
 		return due
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:   wake,
-		MinGap: windowWakeGap,
+		MinGap: gap,
 		Pass: func(ctx context.Context) time.Time {
 			if now := time.Now(); !now.Before(due) {
 				owed = due
 				for !due.After(now) {
-					due = due.Add(WindowReconcileInterval)
+					due = due.Add(interval)
 				}
 			}
 			if !owed.IsZero() {
-				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, WindowReconcileInterval, pass) {
+				if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, owed, interval, pass) {
 					owed = time.Time{}
 					if passFailed {
 						return retry()
 					}
 					return due
 				}
-				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
+				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, interval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
 						r.logger.Error("dispatch: merge window reconcile: read whether the period was served", "error", err)
 					}

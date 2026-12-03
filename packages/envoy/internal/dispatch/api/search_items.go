@@ -84,18 +84,21 @@ const searchItemsFillRetry = 5 * time.Minute
 // since nothing in this release reads the table; ctx ending is no failure. The one failure it
 // stops on for good is the fill's record not being there to read (store.ErrSearchItemsFillGone,
 // progressRowGone): waiting brings neither the row nor its table back.
-func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
-	runSearchItemsFillOn(ctx, clock.Real(), database, leases)
+func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases, retry time.Duration) {
+	runSearchItemsFillOn(ctx, clock.Real(), database, leases, retry)
 }
 
 // runSearchItemsFillOn is RunSearchItemsFill with its wait between tries on c, so a test moves a
 // fake to the next try.
-func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases) {
+func runSearchItemsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, retry time.Duration) {
+	if retry == 0 {
+		retry = searchItemsFillRetry
+	}
 	runLeasedFill(ctx, c, leases, leasedFill{
 		lease:          searchItemsFillLease,
 		fill:           database.FillSearchItems,
 		done:           database.SearchItemsFillDone,
-		retry:          searchItemsFillRetry,
+		retry:          retry,
 		gone:           store.ErrSearchItemsFillGone,
 		table:          "search_items_fill",
 		failedLine:     "dispatch: the search items fill failed",

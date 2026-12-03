@@ -598,8 +598,11 @@ func (r *Registration) Deregister(ctx context.Context) error {
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
 // and only the ones after it are dropped.
-func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
-	duty.RunLeased(ctx, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
+func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
+	if interval == 0 {
+		interval = PruneInterval
+	}
+	duty.RunLeased(ctx, leases, pruneLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pruned, err := prune(ctx, pool)
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)

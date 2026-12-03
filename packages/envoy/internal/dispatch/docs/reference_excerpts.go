@@ -591,8 +591,13 @@ const referenceExcerptLease = "reference-excerpts"
 // predating migration 0092 left behind (refs.MarkStaleExcerpts); every build since records its
 // excerpts in each version write, so one marking per process is enough. A mention owed an excerpt
 // is answered with the document's name until this stores one.
-func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
-	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
+func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, interval time.Duration) {
+	schedule := referenceExcerptSchedule
+	if interval != 0 {
+		schedule.minGap = interval
+		schedule.retryBase = interval
+	}
+	s.runReferenceExcerptReconciliation(ctx, leases, wake, schedule)
 }
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {

@@ -43,8 +43,11 @@ const settlementResumptionLease = "settlement-resumption"
 // the database runs it per period, in that process, and the next pass may run in another. A
 // document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it.
-func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
-	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
+func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
+	if interval == 0 {
+		interval = SettlementResumeInterval
+	}
+	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {
 			s.log().Error("dispatch: resume owed document settlements", "error", err)
 		}

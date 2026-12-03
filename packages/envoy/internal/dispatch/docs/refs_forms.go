@@ -58,16 +58,23 @@ type RefsFormsTick struct {
 // is, until ctx ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). The loop
 // keeps the block index's two pieces of state across its passes: the keyset cursor each pass
 // starts from, and the documents its passes found live ahead (formsLiveAhead).
-func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
+func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	ctx = store.WithTransactionTracking(ctx)
 	var cursor refs.Owed
 	// logged is the last pass this loop logged: a pass that drained nothing and leaves the same
 	// counts (a document whose live text stays ahead, left owed every pass) logs nothing.
 	var logged RefsFormsTick
 	liveAhead := newFormsLiveAhead()
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	retry := interval
+	if retry == 0 {
+		retry = BlockIndexReconcileInterval
+	}
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsFormsLease, retry, func(ctx context.Context, _ time.Duration) time.Duration {
 		var wait time.Duration
 		wait, cursor = s.refsFormsTick(ctx, cursor, liveAhead, &logged)
+		if interval != 0 {
+			return interval
+		}
 		return wait
 	})
 }

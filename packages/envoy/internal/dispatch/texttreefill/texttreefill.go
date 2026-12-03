@@ -201,9 +201,12 @@ const restOfBatch = storedTexts + ` where created_at < $1`
 // it. A pass that runs longer than the period - the first one over a filled database does, since
 // it ends only when every text is stored - holds the lease for its whole length, and the ticks it
 // overran are dropped. leases is required, as it is of every leased loop.
-func Run(ctx context.Context, pool *store.Pool, leases duty.Leases) {
+func Run(ctx context.Context, pool *store.Pool, leases duty.Leases, interval time.Duration) {
+	if interval == 0 {
+		interval = fillPeriod
+	}
 	ctx = store.WithTransactionTracking(ctx)
-	duty.RunLeased(ctx, leases, fillLease, fillPeriod, duty.TickAtStart, func(ctx context.Context) {
+	duty.RunLeased(ctx, leases, fillLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		pass(ctx, pool)
 	})
 }

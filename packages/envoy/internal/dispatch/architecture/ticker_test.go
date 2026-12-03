@@ -183,7 +183,7 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	importer.GitHubReads = reads.record
 	due := time.Now()
 	return func() {
-		syncAllLeased(context.Background(), importer, leases, due)
+		syncAllLeased(context.Background(), importer, leases, due, SyncInterval)
 		due = due.Add(SyncInterval)
 	}, reads
 }

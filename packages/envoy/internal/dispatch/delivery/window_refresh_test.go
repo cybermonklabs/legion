@@ -144,7 +144,7 @@ func TestAPassDueWhileASiblingHoldsTheLeaseStillRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	go func() { defer close(done); r.Run(ctx, lease, nil, 0) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "a refused attempt at the boot pass", func() (bool, bool) {
 		for _, record := range loggedRecords(&buffer) {
@@ -446,7 +446,7 @@ func TestAFailedScheduledPassIsFollowedByARefresh(t *testing.T) {
 	lease := windowReconcileLeaseOf(t, r)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	go func() { defer close(done); r.Run(ctx, lease, nil, 0) }()
 	defer func() { cancel(); <-done }()
 	testwait.Eventually(t, "the refresh after the failed scheduled pass", func() bool {
 		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})
@@ -492,7 +492,7 @@ func TestAPeriodAnotherProcessServedRunsThePendingRefreshWithoutAPass(t *testing
 	lease := windowReconcileLeaseOf(t, r)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	go func() { defer close(done); r.Run(ctx, lease, nil) }()
+	go func() { defer close(done); r.Run(ctx, lease, nil, 0) }()
 	defer func() { cancel(); <-done }()
 	testwait.Eventually(t, "the pending refresh after another process served the period", func() bool {
 		return slices.Equal(windowReviewLines(t, r), []string{"#7 alice APPROVED"})

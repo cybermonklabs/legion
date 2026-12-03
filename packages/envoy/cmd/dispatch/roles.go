@@ -5,8 +5,12 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -72,49 +76,51 @@ var jobs = [...]struct {
 	name    string
 	roles   roles.Set
 	callers []string
+	// duties are the database lease and hold names, not pool reservations.
+	duties []string
 }{
-	jobListenerHub:                    {"listener hub", roles.All, nil},
-	jobRoomSync:                       {"room sync", roles.All, nil},
-	jobSchemaInstaller:                {"schema installer", roles.All, nil},
-	jobStartupAnnouncer:               {"startup announcer", roles.All, nil},
-	jobPprof:                          {"pprof", roles.All, nil},
-	jobNATSStreamKeeper:               {"NATS stream keeper", roles.All, nil},
-	jobSignIn:                         {"sign-in discovery", apiRole, nil},
-	jobServiceTokens:                  {"service token discovery", apiRole, nil},
-	jobKeywordFill:                    {"keyword fill", apiRole, textversions.LeaseCallers()},
-	jobSchemaAdmission:                {"schema admission", roomsRole, nil},
-	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil},
-	jobOutboxPublisher:                {"outbox publisher", workerRole, nil},
-	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil},
-	jobEmbeddingProjectKeyFill:        {"embedding project-key fill", workerRole, []string{"embeddings project key fill"}},
-	jobSearchItemsWorker:              {"search items worker", workerRole, nil},
-	jobSearchItemsFill:                {"search items fill", workerRole, []string{"search items fill"}},
-	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}},
-	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}},
-	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil},
-	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}},
-	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}},
-	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}},
-	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}},
-	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}},
-	jobDecisionStep:                   {"decision step", workerRole, nil},
-	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}},
-	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}},
-	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil},
-	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}},
-	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}},
-	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}},
-	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}},
-	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}},
-	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}},
-	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers()},
-	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers()},
-	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil},
-	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil},
-	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}},
-	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}},
-	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}},
-	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}},
+	jobListenerHub:                    {"listener hub", roles.All, nil, nil},
+	jobRoomSync:                       {"room sync", roles.All, nil, nil},
+	jobSchemaInstaller:                {"schema installer", roles.All, nil, nil},
+	jobStartupAnnouncer:               {"startup announcer", roles.All, nil, nil},
+	jobPprof:                          {"pprof", roles.All, nil, nil},
+	jobNATSStreamKeeper:               {"NATS stream keeper", roles.All, nil, nil},
+	jobSignIn:                         {"sign-in discovery", apiRole, nil, nil},
+	jobServiceTokens:                  {"service token discovery", apiRole, nil, nil},
+	jobKeywordFill:                    {"keyword fill", apiRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
+	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
+	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
+	jobEmbeddingQueue:                 {"embedding queue", workerRole, nil, nil},
+	jobEmbeddingProjectKeyFill:        {"embedding project-key fill", workerRole, []string{"embeddings project key fill"}, []string{"embeddings-project-key-fill"}},
+	jobSearchItemsWorker:              {"search items worker", workerRole, nil, nil},
+	jobSearchItemsFill:                {"search items fill", workerRole, []string{"search items fill"}, []string{"search-items-fill"}},
+	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
+	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
+	jobTaskProgressReconciliation:     {"task progress reconciliation", workerRole, nil, nil},
+	jobReferenceExcerptReconciliation: {"reference excerpt reconciliation", workerRole, []string{"reference excerpts"}, []string{"reference-excerpts"}},
+	jobCompactionSweep:                {"compaction sweep", workerRole, []string{"document compaction"}, []string{"document-compaction"}},
+	jobDisplayTreeFill:                {"display tree fill", workerRole, []string{"text tree fill"}, []string{"text-tree-fill"}},
+	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
+	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
+	jobDecisionStep:                   {"decision step", workerRole, nil, nil},
+	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
+	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
+	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
+	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
+	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
+	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
+	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
+	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
+	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), []string{"delivery-consumer-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-consumer-" + bus.DispatchJobDurable, "delivery-intake-" + bus.DispatchJobDurable}},
+	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), []string{"delivery-consumer-" + bus.DispatchLegionStateDurable, "delivery-intake-" + bus.DispatchLegionStateDurable}},
+	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
+	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
+	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
+	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
+	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{"delivery-resume"}},
+	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 }
 
 func leaseCallersOf(set roles.Set) []string {

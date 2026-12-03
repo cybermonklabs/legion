@@ -2240,6 +2240,21 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 		},
+		"DISPATCH_TEST_LEASE_INTERVAL": func(t *testing.T) {
+			const name = "DISPATCH_TEST_LEASE_INTERVAL"
+			if boot := resolveWith(t, nil); boot.LeaseInterval != 0 {
+				t.Errorf("%s unset: LeaseInterval = %v, want 0", name, boot.LeaseInterval)
+			}
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "2s"})
+			if boot.LeaseInterval != 2*time.Second {
+				t.Errorf("%s: LeaseInterval = %v, want 2s", name, boot.LeaseInterval)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+					fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+			}
+			refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+		},
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.MaintenanceSweepInterval != 0 {
 				t.Errorf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL unset: MaintenanceSweepInterval = %v, want 0 (api.MaintenanceSweepInterval's minute)", boot.MaintenanceSweepInterval)

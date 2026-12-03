@@ -26,13 +26,6 @@ const (
 	compactionSweepPeriod = time.Hour
 )
 
-// RunCompactionSweep is RunCompactionSweepEvery at compactionSweepPeriod, the hour: production's
-// sweep. A caller that hands a period of its own, an end-to-end test's, calls
-// RunCompactionSweepEvery.
-func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
-	s.RunCompactionSweepEvery(ctx, compactionSweepPeriod, leases)
-}
-
 // RunCompactionSweepEvery compacts, once an aligned period across every process that serves the
 // database and across restarts (duty.Exclusive, compactionSweepLease), every document due a
 // compaction by the queue's own rule (checkCompaction): a row after its first older than
@@ -45,6 +38,9 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 // a write deleted out of doc_updates and its backups, and it needs nothing but the database.
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
+	if period == 0 {
+		period = compactionSweepPeriod
+	}
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
