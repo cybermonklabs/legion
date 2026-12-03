@@ -81,7 +81,7 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 // A message event carries its body the same way: the first part of a long one, all of a short.
 func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "EVM", "Event body", "A spec")
 
 	long := paragraphBody(3, 15_000)
@@ -94,6 +94,7 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	if message.Body != long {
 		t.Fatalf("the stored message is %d units, want the %d sent", itemblocks.Units16(message.Body), itemblocks.Units16(long))
 	}
+	requireStoredBodyTree(t, database, "the full message whose event carries only its beginning", long)
 
 	payloads := eventPayloads(t, handler, issue.Key, "message.created")
 	if len(payloads) != 1 {

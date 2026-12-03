@@ -47,6 +47,11 @@ After commit, `writeComment` publishes `comment.created` before it schedules del
 Publishing stores the normalized event body's display tree in the same mode that comment reads use.
 If the event carries only the beginning of the body, `writeComment` also stores the tree for the full body.
 
+For `POST /api/v1/agents/{session_id}/messages`, a new direct message that is not a reply plans its block index without reading its index tables (`refs.PlanNewItemIndex`).
+Send queues that index in the message's write batch.
+After commit, publishing the event stores its body display tree before delivery.
+If the event carries only the beginning of the body, Send also stores the full-body tree before delivery.
+
 The author of a comment or an issue message corrects or withdraws it through `editCommentAs` (`comment_actions.go`), `deleteCommentAs` (`comment_delete.go`), `editMessageAs` and `deleteMessageAs` (`message_corrections.go`), behind `PATCH` and `DELETE /api/v1/comments/{id}` and `/api/v1/messages/{id}` and their `/api/v2` successors at the same paths under `/api/v2`.
 The routes resolve their caller through `correctionActor` and refuse a caller that is not the post's author `403 NOT_AUTHOR`; the `/api/v2` rows declare that refusal (`notAuthorRefusal`, condition `NotTheAuthor`), as `PATCH /api/v2/asks/{id}` does, and answer a missing post its own `404 COMMENT_NOT_FOUND` or `404 MESSAGE_NOT_FOUND`.
 The bodies a correction replaced are `postHistory` (`post_history.go`), which `GET /api/v1/comments/{id}/history` and `GET /api/v1/messages/{id}/history` answer as a page of 200 below `?before=`, and `GET /api/v2/comments/{id}/corrections` and `GET /api/v2/messages/{id}/corrections` as a log by `edited_at,id`, its bounds `<RFC3339 time>,<id>` because `post_body_history.edited_at` is unique per post in no constraint, with the post's own `deleted_at` and `deleted_by` beside the envelope.
