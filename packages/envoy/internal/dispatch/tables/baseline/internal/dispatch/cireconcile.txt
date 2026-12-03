@@ -1,5 +1,9 @@
+dynamic func Reconciler.unreadHeads sites=1 writes=
+owner func Reconciler.leaveUnread sites=1 writes=pull_request_heads
 owner func Reconciler.stampRead sites=1 writes=pull_request_heads
+place decl headsQuerySelect sites=1 writes=
 place decl insertPass sites=1 writes=ci_reconcile_passes
+place decl openHeadsQuery sites=1 writes=
 place decl passesWithin sites=1 writes=
 place decl prunePasses sites=1 writes=ci_reconcile_passes
 place decl recentPasses sites=1 writes=
@@ -9,7 +13,8 @@ place func Passes sites=1 writes=
 place func RecentPasses sites=1 writes=
 place func Reconciler.beginPass sites=1 writes=ci_reconcile_passes
 place func Reconciler.endPass sites=2 writes=ci_reconcile_passes
+place func Reconciler.leaveUnread sites=1 writes=pull_request_heads
 place func Reconciler.openHead sites=1 writes=
 place func Reconciler.stampRead sites=1 writes=pull_request_heads
-place func Reconciler.unreadHeads sites=1 writes=
+place func Reconciler.unreadHeads sites=3 writes=
 place func projectDefaults sites=1 writes=

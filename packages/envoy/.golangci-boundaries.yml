@@ -383,9 +383,13 @@ linters:
       - path: ^cmd/dispatch/redeliver\.go$
         linters: [forbidigo]
         text: ^use of `[^`]*\.(JS|Conn)`
+      # cistore since #6734 (main), which reads the listener's webhook marks: dispatch://INFRA-7179.
+      - path: ^internal/dispatch/cireconcile/cireconcile\.go$
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
       - path: ^internal/dispatch/cireconcile/heads\.go$
         linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
       - path: ^internal/dispatch/cireconcile/verify\.go$
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
