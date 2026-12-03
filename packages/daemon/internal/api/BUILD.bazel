@@ -109,6 +109,13 @@ go_library(
     ],
 )
 
+# The census of the codes the plan routes answer (plan_route_codes_test.go): it type-checks this
+# package, the workflow and intake from their source with the host go in the checkout
+# (testcheckout), whose go list reads the source of every package they import. It runs in
+# api_census_test, whose data is //:tree; api_test skips it, so a change outside this package's
+# data reaches that part alone.
+PLAN_ROUTE_CENSUS = ["TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory"]
+
 go_test(
     name = "api_test",
     srcs = [
@@ -256,12 +263,18 @@ go_test(
         "why_and_line_fields_test.go",
         "why_state_test.go",
     ],
+    # Every test but the census (PLAN_ROUTE_CENSUS), which api_census_test runs.
+    args = [
+        "-test.skip",
+        anchored(PLAN_ROUTE_CENSUS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
+        "//packages/contracts:src/legion-api.ts",  # keep
         "//packages/daemon:tree",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
@@ -339,6 +352,24 @@ go_test_part(
         ]),
     ],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
+)
+
+# The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
+# data; daemon-go's legs run it with the package's other targets.
+# keep
+go_test_part(
+    name = "api_census_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(PLAN_ROUTE_CENSUS),
+    ],
+    data = ["//:tree"],
+    # Its test runs the host go in the checkout (testcheckout), with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

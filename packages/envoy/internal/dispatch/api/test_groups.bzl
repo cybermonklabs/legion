@@ -4,7 +4,8 @@
 Taken from .github/go-legs/packages/envoy/internal/dispatch/api.yaml at 1b1eb4df, the names of each group (934, 937, 1028). Each group
 but the last is a go_test_part of the package with a -test.run of its names; the package's own go_test
 skips them, so it runs the last group, and a test added later lands there with no edit. Moving names
-from the last group into another, or between groups, rebalances the legs.
+from the last group into another, or between groups, rebalances the legs. The tests that read the whole
+repository are in no group: they are REPOSITORY_WALKS of the package's BUILD.bazel, a part of their own.
 """
 
 GROUPS = [
@@ -2587,7 +2588,6 @@ GROUPS = [
         "TestNoBrokerTokenGetsApprove",
         "TestNoJobTokenReachesARowThatNeedsAPerson",
         "TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount",
-        "TestNoProjectionRowIsWrittenWithoutTheStore",
         "TestNoReadAnswersANodeTheActingPersonMayNotSee",
         "TestNoSchemaRequiresOneNameTwice",
         "TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot",
@@ -2842,7 +2842,6 @@ GROUPS = [
         "TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson",
         "TestTheShapedListingsAnswerTheirModelsBytesWithoutTheHeader",
         "TestTheStepRouteNamesContractsWords",
-        "TestTheStoreAddsNoReachAndNoReadChangesShape",
         "TestTheStoreHoldsNodesAndAppendedTuples",
         "TestTheSuggestionSweepMakesNoStatementWithNoEvents",
         "TestTheSweepLeavesABusySendersUnstartedSendsToIt",

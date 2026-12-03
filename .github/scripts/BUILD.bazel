@@ -105,7 +105,8 @@ harness_test(
 )
 
 # Job test: "Test the Go CPU record's reader". It reads fixtures captured from real runs, served by
-# a stand-in gh, with bash, Python and jq, and reads no network.
+# a stand-in gh, with bash, Python and jq, and reads no network. Its F1 and F2 cases run factors on
+# its default --root, packages/envoy, whose go.mod names the module.
 harness_test(
     name = "go_cpu_record_test",
     src = "go_cpu_record.test.sh",
@@ -114,6 +115,7 @@ harness_test(
         "go_build_tags.py",
         "go_cpu_record.py",
         "test-lib.sh",
+        "//packages/envoy:go.mod",
     ],
 )
 
@@ -442,13 +444,15 @@ harness_test(
 )
 
 # Job test: "Test the reader's-place check". Each case runs the check over a scratch tree of its
-# own.
+# own, and its last over the TypeScript of the Dispatch web app and the proof editor.
 harness_test(
     name = "check_readers_place_test",
     src = "check-readers-place.test.sh",
     data = [
         "check-readers-place.sh",
         "test-lib.sh",
+        "//packages/dispatch:reads_github_scripts",
+        "//packages/proof-editor:reads_github_scripts",
     ],
 )
 
@@ -889,11 +893,10 @@ harness_test(
     ],
 )
 
-# Job test: "Test the go test step expansion". It reads every workflow ci.yaml calls and the
-# scripts their go test steps run, and it imports the read table of the path filters
-# (ci_job_reads.py, rewritten with them, plan D16), whose import reads the tree: the workspaces'
-# manifests, every gate file and the //ci: lines of the tracked Go tests. So the harness runs in
-# the checkout and holds the whole tree until that rewrite.
+# Job test: "Test the go test step expansion". Its cases read lines and a fixture workflow of their
+# own, and the tool imports the filters' engine (ci_filter_coverage.py, which goes with the filters,
+# plan D16). The harness runs in the checkout and holds the whole tree, as it did before the
+# cut-over, until that deletion.
 harness_test(
     name = "go_test_step_expansion_test",
     src = "go-test-step-expansion.test.sh",
@@ -997,8 +1000,8 @@ harness_test(
     tags = ["no-sandbox"],
 )
 
-# Job ci-images: "Check the package holds every row of .github/ci-images.yaml"
-# (`.github/scripts/check-ci-images.sh package`), the plan's D9 target of its check. It asks the
+# Job ci-images: "Check the package holds every row of .github/ci-images.yaml", whose step runs
+# `.github/scripts/check-ci-images.sh package`: the plan's D9 target of its check. It asks the
 # package (ghcr.io) for each row with crane, which the job's install-crane puts on PATH, and holds
 # the built row to the recipe ci_images.recipe_sha256 hashes: every file of .github/docker and the
 # browser image's workflow. The job's other two steps copy into the package, and stay steps.
@@ -1182,6 +1185,8 @@ exports_files(
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "gh-read.sh",
+        # The test job's step runs its real Runner.Worker case on the step's shell.
+        "gh-read.test.sh",
         "go-cpu-exec.py",
         "go-cpu-runner.py",
         "go-release-notices.sh",
@@ -1225,6 +1230,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],
 )

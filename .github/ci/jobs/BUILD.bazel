@@ -1021,6 +1021,9 @@ job_steps_test(
         ":action_install_changie",
         ":action_setup_bazel",
         ":action_setup_bun",
+        "//.github/scripts:gh-read.sh",
+        "//.github/scripts:gh-read.test.sh",
+        "//.github/scripts:test-lib.sh",
         "//packages/daemon:go.mod",
     ],
 )

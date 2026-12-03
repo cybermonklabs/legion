@@ -19,7 +19,8 @@ test --test_env=LEGION_GH_PATH
 # an absolute path, and exports it only if that HOME came in the environment, so the empty value
 # puts it there; without one a Go test finds no $HOME at all (os.UserCacheDir, testcontainers).
 # The runner's own HOME is no answer: the sandbox mounts it read-only. A unit whose tests need the
-# runner's HOME passes --test_env=HOME on its own command line.
+# runner's HOME passes --test_env=HOME on its own command line; a target that runs outside the
+# sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
 test --test_output=errors
 
@@ -32,6 +33,11 @@ test --test_output=errors
 build:ci --verbose_failures
 # CI runs each reached test once in each run: no result is read back from a cache (D12).
 test:ci --nocache_test_results
+# A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
+# --test_output=errors prints the log of each test that failed and of no other, and the default
+# cap of 1 MiB printed none of a log past it (five jobs of the first run lost their failure so).
+# Bazel 8.9.0's UiOptions takes -1 as no limit.
+test:ci --experimental_ui_max_stdouterr_bytes=-1
 # Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
 # test's events (go tool test2json reads them back) and its test.xml every test, passed and
 # skipped ones too: the steps after a run that count skips (database-skips.sh --report) and

@@ -49,6 +49,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The editor's TypeScript, every scroll site of which the reader's-place check's harness holds to
+# its module in its last case (//.github/scripts:check_readers_place_test). The check reads .tsx
+# too, and the editor has none yet: the glob may match none, so a .tsx added later is in it.
+filegroup(
+    name = "reads_github_scripts",
+    srcs = glob(
+        [
+            "src/**/*.ts",
+            "src/**/*.tsx",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // projectedTables are the tables migration 20261109022248 made projections of the node and
@@ -2061,13 +2062,11 @@ func readStrings(ctx context.Context, q graphstore.Queryer, sql string, args ...
 }
 
 // repositoryRoot is the directory the repository's sources start at, found by climbing out of
-// the package this test runs in.
+// the checkout's directory of the package this test runs in (testcheckout: under Bazel the
+// working directory is the runfiles tree, which is in no repository).
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
-	here, err := filepath.Abs(".")
-	if err != nil {
-		t.Fatalf("read the test's own directory: %v", err)
-	}
+	here := testcheckout.Dir(t)
 	for directory := here; ; {
 		for _, marker := range []string{".git", ".jj"} {
 			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {

@@ -72,6 +72,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // ---- the constants every proof reads -------------------------------------------------------------
@@ -236,16 +238,19 @@ func indentOutput(text string) string {
 
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
-// directory names the checkout.
+// directory names the checkout. Under Bazel the compiled path is relative to the workspace
+// (rules_go trims it), so it names no directory, and the root is four directories above the
+// checkout's directory of this package (testcheckout), which the test's runfiles link to.
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	_, source, _, ok := goruntime.Caller(0)
 	if !ok {
 		t.Fatal("locate this driver's source")
 	}
-	root, err := filepath.Abs(filepath.Join(filepath.Dir(source), "..", "..", "..", ".."))
-	if err != nil {
-		t.Fatal(err)
+	up := filepath.Join("..", "..", "..", "..")
+	root := filepath.Join(filepath.Dir(source), up)
+	if !filepath.IsAbs(root) {
+		root = testcheckout.In(t, up)
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)

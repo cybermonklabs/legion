@@ -77,6 +77,11 @@ bun_test(
         "//:reads_pi_legion",
         "//docs/site:src/content/docs/legion/concepts.md",
         "//packages/contracts:reads_pi_legion",
+        # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
+        "//packages/daemon:docker/worker.Dockerfile",
+        # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
+        # pi-envoy bundles it.
+        "//packages/envoy-client:dispatch_cli",
         "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
         "//packages/envoy/scripts:reads_pi_legion",
     ],

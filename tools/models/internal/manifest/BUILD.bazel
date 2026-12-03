@@ -38,6 +38,9 @@ go_test(
         "workspace_test.go",
     ],
     data = [
+        # The workspace and module files: TestRepositoryReadsAreCurrent derives the reads of the
+        # Go checks from the modules the root go.work uses.
+        "//:go_work",  # keep
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep

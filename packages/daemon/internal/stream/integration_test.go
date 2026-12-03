@@ -169,6 +169,10 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 // reports gapTurns turns of its own. Those turns carry `deliveryId` markers, which OMP's own
 // agent_start never does, so the order in which they reach the listener is observable.
 func fakeOMP() int {
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Oh My Pi, ends on it, from before it publishes its pid.
+	signal.Reset(syscall.SIGTERM)
 	var mu sync.Mutex
 	emit := func(line string) {
 		mu.Lock()

@@ -373,7 +373,9 @@ filegroup(
 )
 
 # The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness
-# holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test).
+# holds to its reason in its last case (//.github/scripts:check_fireevent_reasons_test), and every
+# scroll site of which the reader's-place check's harness holds to its module
+# (//.github/scripts:check_readers_place_test).
 filegroup(
     name = "reads_github_scripts",
     srcs = glob([

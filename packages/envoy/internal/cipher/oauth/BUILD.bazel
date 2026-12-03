@@ -72,6 +72,9 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/cipher/api:all_files",  # keep
         "//packages/envoy/internal/cipher/exchange:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
         "//packages/envoy/internal/cipher/machine:all_files",  # keep
         "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
     ],

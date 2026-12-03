@@ -8,7 +8,7 @@ description: >-
   file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
   whole (D2): this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
   patterns themselves for a build) and takes its share, the same contiguous run of the sorted
-  labels the first job gives a leg (bazel/bazel-select.sh's `leg` verb is that one split). Then,
+  labels the first job gives a leg (the `leg` verb of bazel/bazel-select.sh is that one split). Then,
   pass or fail, it uploads `bazel-bep-<job>-<unit>-<leg>`: the BEP file and each target's
   testlogs directory, test.xml, test.log and the test's own outputs, unzipped
   (--nozip_undeclared_test_outputs).

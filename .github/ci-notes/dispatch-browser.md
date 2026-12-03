@@ -605,8 +605,9 @@ gitignored - so a checkout that has never built it dies while the config loads, 
 enough: `globalSetup` runs after the config has loaded. A workstation gets the build from
 `bun run e2e`, which carries `build:contracts`; a job that runs Playwright itself needs
 this step. It runs `build:dispatch`, the contracts entries Dispatch imports and no other
-(`.github/workflows/ci-job-dispatch-ui.yaml#Build contracts for the suites that spawn Playwright` says
-how that list grows), so it compiles no module the dispatch_browser filter's listed
+(packages/dispatch/e2e/__tests__/contracts-build-entries.test.ts holds that list to every
+contracts subpath the dashboard and the proof editor import), so it compiles no module the
+dispatch_browser filter's listed
 block leaves out.
 
 ## What the shard job's PostgreSQL reading records, and why it is a script

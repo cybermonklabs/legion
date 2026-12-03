@@ -156,13 +156,18 @@ jobs:
             echo "GOMODCACHE=$(go env GOMODCACHE)"
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
+      # gh-read.test.sh's case that reads the job's start off this job's own Runner.Worker holds only
+      # on a step's own shell: a Bazel test is a child of the Bazel server, not of the step that runs
+      # bazel, so no Runner.Worker is among its parents. Its target passes over that case, and this
+      # step runs it alone.
+      - name: Read the job's start off the real Runner.Worker
+        run: .github/scripts/gh-read.test.sh --runner-worker
       # Each harness, Bun suite and Python test step this job ran is a target now
       # (.github/scripts/BUILD.bazel and the packages above), and Bazel runs them beside each
       # other, no more at once than the runner has cores, as the harness pool did: but the two that
-      # judge waits against the real clock (gh-read.test.sh, whose last case also reads this job's
-      # own Runner.Worker, and dispatch-browser-run-reads.test.sh), which their `exclusive` tag
-      # runs alone. dispatch-browser-run-reads.test.sh's negative control traces with the strace
-      # this job's ubuntu-24.04-arm image carries.
+      # judge waits against the real clock (gh-read.test.sh and dispatch-browser-run-reads.test.sh),
+      # which their `exclusive` tag runs alone. dispatch-browser-run-reads.test.sh's negative
+      # control traces with the strace this job's ubuntu-24.04-arm image carries.
       - name: Run the reached test targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

@@ -8,7 +8,8 @@
 #   - two branches each add a gated job as ci.md's "A new job joins the router" says - its block,
 #     its changes output and its line in ci-ok's needs:, each beside the job it belongs with, and a
 #     gate file of its own - and their merge is clean; ci-ok-classes.sh reads both jobs' classes
-#     off the merged ci.yaml, and check-ci-filters.sh passes on the merged tree;
+#     off the merged ci.yaml (the filter check over the merged tree went with the filters, which
+#     Bazel's answer replaced: dispatch://INFRA-6699's plan, D16);
 #   - the control: the same two additions over a base that still carries the old env lists, each
 #     appending its entry to CI_OK_SELECTED_BY as the old recipe did, conflict;
 #   - a branch made over the old layout, which adds a job to the env lists, two TAG_RUNS entries and
@@ -33,7 +34,7 @@
 # Each edit a case makes to this tree's text asserts that the text it edits is there, so a
 # rewording of that text fails the case by name.
 #
-# It needs git, yq, jq, a python3 with PyYAML, and go for the check's case.
+# It needs git, yq, jq and a python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/ci-router-carry.test.sh
 # CI runs it in ci.yaml's test job.
@@ -588,19 +589,5 @@ check "  and says to merge main instead" "$(contains "$carried" 'merge main inst
 check "  and leaves ci.yaml as the rebase left it, unmerged" \
   "$(is "$(git -C "$root" diff --name-only --diff-filter=U)" .github/workflows/ci.yaml)"
 check "  and still marked" "$(is "$(grep -q '^<<<<<<<' "$root/.github/workflows/ci.yaml" && echo marked)" marked)"
-
-echo "case: check-ci-filters.sh passes on the tree two added jobs merged into"
-root=$(tree check)
-branch "$root" one carry-one conflicts-script
-branch "$root" two carry-two pi-shared
-merged "$root"
-check "the merge exits 0" "$(is "$merge_status" 0)"
-set +e
-out=$(cd "$root" && .github/scripts/check-ci-filters.sh 2>&1)
-status=$?
-set -e
-check "the check exits 0" "$(is "$status" 0)"
-check "  and says every filter is computed" "$(contains "$out" '^every ci.yaml filter is computed from what its job reads')"
-if [ "$status" != 0 ]; then tail -20 <<<"$out"; fi
 
 summary "two jobs added to the CI router merge cleanly, and ci-router-carry carries a branch made before"

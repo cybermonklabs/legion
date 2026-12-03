@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "runner",
@@ -78,6 +78,11 @@ go_test(
         "tlc_test.go",
         "workspace_test.go",
     ],
+    # Every test but the nested model command, which runner_nested_command_test runs.
+    args = [
+        "-test.skip",
+        anchored(["TestActualNestedModelCommand"]),
+    ],  # keep
     embed = [":runner"],
     deps = [
         "//tools/models/internal/checker",
@@ -86,5 +91,25 @@ go_test(
         "//tools/models/internal/report",
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",
+    ],
+)
+
+# TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
+# (its test file's link resolved, as the manifest package's repositoryRoot finds it), copies a
+# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
+# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
+# names paths of.
+# keep
+go_test_part(
+    name = "runner_nested_command_test",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestActualNestedModelCommand"]),
+    ],
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

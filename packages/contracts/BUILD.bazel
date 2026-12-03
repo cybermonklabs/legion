@@ -113,7 +113,10 @@ filegroup(
     srcs = glob([
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
-    ]),
+    ]) + [
+        # The sign-ins' key label table the web app and the CLI share (signins.test.ts).
+        "fixtures/short-thumbprint.json",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -271,6 +274,7 @@ exports_files(
         "src/legion-api.ts",
     ],
     visibility = [
+        "//packages/daemon/internal/api:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
 )

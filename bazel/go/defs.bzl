@@ -51,9 +51,10 @@ def anchored(names):
     return "^(" + "|".join(names) + ")$$"
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
-# need from the runner (env, x_defs stamps) and how long and where they may run (size, timeout,
-# tags). A part's tests are some of `of`'s, so each holds for them as it holds for `of`.
-_PART_INHERITS = ["env", "x_defs", "gc_goopts", "size", "timeout", "tags"]
+# need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
+# may run (size, timeout, tags). A part's tests are some of `of`'s, so each holds for them as it
+# holds for `of`.
+_PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout", "tags"]
 
 def go_test_part(name, of, args, data = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
@@ -63,8 +64,8 @@ def go_test_part(name, of, args, data = None, **kwargs):
     with no edit.
 
     The part reads what `of` reads: `of`'s data, unless `data` names the part's own (the package's
-    all_files and //:bazel_pins are added to it); and `of`'s env, x_defs, gc_goopts, size, timeout
-    and tags, unless the part gives its own."""
+    all_files and //:bazel_pins are added to it); and `of`'s env, env_inherit, x_defs, gc_goopts,
+    size, timeout and tags, unless the part gives its own."""
     base = native.existing_rule(of)
     if not base:
         fail("go_test_part %s: no go_test %s is written before it in this package" % (name, of))

@@ -11,6 +11,7 @@ go_library(
     visibility = ["//packages/envoy/infra:__subpackages__"],
     deps = [
         "//packages/envoy/infra/provider",
+        "//packages/envoy/testcheckout",
         "@com_github_blang_semver//:semver",
         "@com_github_pulumi_pulumi_go_provider//:pulumi-go-provider",
         "@com_github_pulumi_pulumi_go_provider//integration",

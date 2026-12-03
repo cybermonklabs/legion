@@ -40,9 +40,9 @@ jobs:
         with:
           job: merge-window-image
       # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
-      # The image target is the build (`docker buildx build --load --provenance=false` of
-      # packages/envoy/docker/merge-window.Dockerfile from the checkout, tagged MERGE_WINDOW_IMAGE),
-      # with every file it copies in its data; the job publishes nothing.
+      # The image target is the build of packages/envoy/docker/merge-window.Dockerfile from the
+      # checkout (its command is `docker buildx build --load --provenance=false`, tagged
+      # MERGE_WINDOW_IMAGE), with every file it copies in its data; the job publishes nothing.
       - name: Build the merge window worker's image
         uses: ./.github/actions/bazel-test
         with:

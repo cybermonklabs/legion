@@ -54,11 +54,11 @@
 #      copies another Bun release, an `ARG BUN_VERSION` default that disagrees with the pin, or
 #      a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
-#  12. a `MODULE.bazel` that does not call bazel/bun/repositories.bzl's `bun_toolchain` exactly
-#      once with `version_file = "//:.bun-version"`, or that names a Bun archive of its own: the
-#      Bun every Bazel Bun target runs is the one that rule fetches, and it reads its release
-#      from the pin (and holds the binary to the `.github/ci-tools.yaml` row of the host), so
-#      the pin decides it only while MODULE.bazel hands the rule the pin.
+#  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
+#      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
+#      of its own: the Bun every Bazel Bun target runs is the one that rule fetches, and it reads
+#      its release from the pin (and holds the binary to the `.github/ci-tools.yaml` row of the
+#      host), so the pin decides it only while MODULE.bazel hands the rule the pin.
 #
 # Files are discovered by walking the tree, not by asking git, so an unsnapshotted change cannot
 # read green locally. Workflows and actions are parsed as YAML, never grepped, and an image

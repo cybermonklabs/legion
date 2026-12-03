@@ -281,11 +281,15 @@ jobs:
           leg: ${{ matrix.shard }}
           # The suite script reads the placed binaries under GITHUB_WORKSPACE and writes its
           # reports under RUNNER_TEMP, where the steps below read them; the image's browsers are
-          # under its PLAYWRIGHT_BROWSERS_PATH.
+          # under its PLAYWRIGHT_BROWSERS_PATH. LC_ALL and LANG are the image's C.UTF-8, which
+          # Bazel's test environment drops: Chromium on Linux turns a download's name into a file
+          # name in the locale's own encoding, and in the C locale a name outside ASCII cannot be
+          # one, so it saves as `download` (net/base/filename_util_internal.cc,
+          # FilePathToString16, through base's SysNativeMBToWide).
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT
             --test_env=DISPATCH_E2E_FILE_STORE_BUCKET --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 18
@@ -299,6 +303,7 @@ jobs:
           bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS
           --test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT --test_env=DISPATCH_E2E_FILE_STORE_BUCKET
           --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+          --test_env=LC_ALL --test_env=LANG
           "//packages/dispatch:e2e_${LANE//-/_}_shard_${SHARD}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step
       - name: Check that no write grew the file store
@@ -442,9 +447,10 @@ jobs:
           job: ${{ inputs.job }}
           unit: alone
           leg: ${{ fromJSON('{"chromium-alone":1,"chromium-bus":2,"firefox-alone":3,"webkit-alone":4}')[matrix.project] }}
+          # LC_ALL and LANG: the image's locale, as the shard job's step says.
           flags: >-
             --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+            --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 3
@@ -453,7 +459,7 @@ jobs:
           PROJECT: ${{ matrix.project }}
         run: >-
           bazel test --config=ci --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH
+          --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
           "//packages/dispatch:e2e_${PROJECT//-/_}"
       # why: .github/ci-notes/dispatch-browser.md#why-the-alone-jobs-blob-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -592,9 +598,11 @@ jobs:
         with:
           job: ${{ inputs.job }}
           unit: multiprocess
+          # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
             --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
             --test_env=DISPATCH_E2E_PG_STALL_DIR --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+            --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard and a sign-in against two server processes, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 6
@@ -605,7 +613,8 @@ jobs:
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=DISPATCH_E2E_PG_STALL_DIR
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP //packages/dispatch:e2e_multiprocess
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_multiprocess
       # why: .github/ci-notes/dispatch-browser.md#why-the-two-process-jobs-upload-runs-on-failure-alone
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
@@ -727,9 +736,10 @@ jobs:
         with:
           job: ${{ inputs.job }}
           unit: embedder
+          # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
             --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE --test_env=DISPATCH_E2E_PG_CONNECTIONS
-            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+            --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test the bar's two tiers against a counting embedder, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 4
@@ -739,7 +749,7 @@ jobs:
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
           --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          //packages/dispatch:e2e_embedder
+          --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_embedder
       # `if: failure()`, as the multiprocess job's upload is: the chromium project retries a
       # failed row, but a row that fails after its retries fails this job and this upload runs.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -845,9 +855,10 @@ jobs:
         with:
           job: ${{ inputs.job }}
           unit: visual
+          # LC_ALL and LANG: the runner's locale, as the shard job's step says of the image's.
           flags: >-
             --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS --test_env=GITHUB_WORKSPACE
-            --test_env=RUNNER_TEMP
+            --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard against its baselines, the target by name
         if: inputs.ci-ok-changes == ''
         timeout-minutes: 4
@@ -855,7 +866,8 @@ jobs:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
         run: >-
           bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_CONNECTIONS
-          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP //packages/dispatch:e2e_visual
+          --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
+          //packages/dispatch:e2e_visual
       # why: .github/ci-notes/dispatch-browser.md#why-the-visual-jobs-upload-is-always
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

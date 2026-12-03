@@ -157,6 +157,7 @@ exports_files(
         "//packages/daemon/internal/podsafety:__pkg__",
         "//packages/daemon/internal/runtime/sandbox:__pkg__",
         "//packages/daemon/internal/workspace:__pkg__",
+        "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
     ],
 )

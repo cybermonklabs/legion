@@ -174,11 +174,12 @@ filegroup(
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
-        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
+        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks, and
+        # every Markdown file of docs/rollbacks, which it reads from the directory as it stands.
         "AGENTS.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
-    ],
+    ] + glob(["docs/rollbacks/*.md"]),
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -232,6 +233,17 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/appauth:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".gitignore",
+    ],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
     ],
 )
 

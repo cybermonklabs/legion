@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // olderBuildSigningKey is the one DISPATCH_SIGNING_KEY both builds of the run carry, as every
@@ -121,12 +122,11 @@ func migrateStoreToANewerVersion(t *testing.T, ctx context.Context, pool *store.
 // buildAtNewerVersion builds this tree's envoy-dispatch with its embedded blocks.json raised to
 // newer and declaring the typed block newer at that version, as the release that introduces it
 // would ship it. The change is a Go overlay of the one file, so the tree itself is not touched.
+// The overlay's key is the file in the checkout, where cmdtest's go build reads it (under Bazel
+// the working directory is the runfiles tree, whose path no build reads: testcheckout).
 func buildAtNewerVersion(t *testing.T, newer int) string {
 	t.Helper()
-	source, err := filepath.Abs(blockSchemaFile)
-	if err != nil {
-		t.Fatalf("resolve %s: %v", blockSchemaFile, err)
-	}
+	source := testcheckout.In(t, blockSchemaFile)
 	body, err := os.ReadFile(source)
 	if err != nil {
 		t.Fatalf("read %s: %v", blockSchemaFile, err)

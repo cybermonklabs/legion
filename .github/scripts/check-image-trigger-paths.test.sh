@@ -3108,7 +3108,7 @@ bazel_router "$root" select
 run_bazel_check "$root"
 check "a build whose image target declares every input passes" "$(is "$status" 0)"
 check "  held to the target's data" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
-check "  found by the build's Dockerfile" "$(contains "$(cat "$root/.standin/queries")" 'attr(args, "--file, docker/Dockerfile\[\],\]", tests(//...))')"
+check "  found by the build's Dockerfile, each word of the target's args quoted or not" "$(contains "$(cat "$root/.standin/queries")" "attr(args, \"'?--file'?, '?docker/Dockerfile'?\[\],\]\", tests(//...))")"
 check "  and the target's data" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(data, //:image))) except kind("source file", deps(//:bazel_pins))')"
 
 root=$(fixture bazel-computed-filters)

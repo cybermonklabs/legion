@@ -476,7 +476,7 @@ root=$(fixture pin-bazel-no-file bazel)
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and the row that carries its version" \
-  "$(contains "$out" '^.bazelversion:1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins')"
+  "$(contains "$out" "^.bazelversion${colon}1: this file is missing or is not readable as text, and the bazel row of .github/ci-tools.yaml carries the version it pins")"
 
 echo "case: rule 2 — a .bazelversion and no bazel row"
 root=$(fixture pin-bazel-no-row)
@@ -484,7 +484,7 @@ printf '1.0.0\n' > "$root/.bazelversion"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "says bazelisk would download a Bazel no digest is held to" \
-  "$(contains "$out" '^.bazelversion:1: this file pins Bazel 1.0.0 and .github/ci-tools.yaml holds no bazel row, so bazelisk would download a Bazel no digest is held to')"
+  "$(contains "$out" "^.bazelversion${colon}1: this file pins Bazel 1.0.0 and .github/ci-tools.yaml holds no bazel row, so bazelisk would download a Bazel no digest is held to")"
 
 echo "case: rule 2 — the bun aarch64 row answers to .bun-version, not to a base row"
 # bun-linux-aarch64 has no bun-linux row beside it, by the naming Bun's own assets use, and the

@@ -266,18 +266,35 @@ go_srcs(
 # Job envoy-go-race (leg 6 of envoy-go-race-legs): "Test forced-order.sh's refusals". Its summary
 # case runs the host go's go test -race in a module of its own against the hooked nats-server,
 # which forced-order.sh copies out of the module cache (go mod download fetches what it lacks) and
-# patches with internal/testnats/testdata/hooked: no-sandbox, requires-network.
+# patches with internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
+# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
+# the checkout, as the sibling forced_order_*_test targets run it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
     src = "forced-order.test.sh",
+    checkout = True,
     data = [
         ":files",
+        ":forced_order_test_go_srcs",
+        "//:go_work",
         "//packages/envoy/internal/testnats:all_files",
     ],
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The packages forced-order.test.sh's cases run forced-order.sh on, with every package their tests
+# import.
+# keep
+go_srcs(
+    name = "forced_order_test_go_srcs",
+    testonly = True,
+    deps = [
+        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
+        "//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test",
     ],
 )
 

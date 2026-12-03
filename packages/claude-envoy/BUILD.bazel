@@ -55,15 +55,19 @@ tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same
 """
 
 # Job claude-envoy: "Lint Claude Envoy plugin" (`bun run lint --diagnostic-level=warn
-# --max-diagnostics=none`), with the root biome.json, this package's, and .gitignore, which
-# biome.json's vcs.useIgnoreFile reads.
+# --max-diagnostics=none`), with this package's biome.json named on the command line
+# (--config-path). That file is self-contained (`"root": false`, no `extends`), and in the
+# job's first Bazel run Biome checked the copy under the root biome.json alone (semicolons added
+# to 52 of 53 files, which is what the root configuration alone answers): named, it is the one
+# configuration Biome reads, so the root biome.json and .gitignore are no input of this target.
 bun_script_test(
     name = "lint",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
+        "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_config"],
+    data = _PACKAGE,
 )
 
 # Job claude-envoy: "Typecheck Claude Envoy plugin" (`bun run typecheck`: contracts' gen-api.ts,

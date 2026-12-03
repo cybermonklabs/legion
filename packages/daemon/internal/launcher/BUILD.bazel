@@ -130,6 +130,12 @@ go_test(
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
     embed = [":launcher"],
+    # The role layouts of namespaceScratch (rolenamespace_test.go) sit outside /tmp, which a role
+    # mounts over, under HOME, with a unix socket under them that holds at most 107 bytes. The HOME
+    # .bazelrc gives a test is its $TEST_TMPDIR, whose path under the output base passes that before
+    # the socket's own; the runner's HOME is short, as the job's go test had it (and outside the
+    # sandbox, which this target runs without, it is writable).
+    env_inherit = ["HOME"],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

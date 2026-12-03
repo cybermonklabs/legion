@@ -32,6 +32,17 @@ exports_files(
     ],
 )
 
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        ".gitignore",
+    ],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
+    ],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.

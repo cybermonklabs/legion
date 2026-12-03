@@ -24,12 +24,16 @@ filegroup(
 # file; no Postgres)", one pool entry per group that --groups prints: harness.sh runs each group,
 # over two shards. The real docker CLI and its Compose plugin resolve the compose file, and the
 # cases run the Compose 2.12.2 image the job pulls first, through the runner's Docker: no-sandbox,
-# requires-network. The job also sets up the en_US.UTF-8 locale the cases read.
+# requires-network. The job also sets up the en_US.UTF-8 locale the cases read. A case reads what
+# git ignores in packages/envoy/deploy/compose, from the checkout (autodeploy_test_env.sh): the two
+# .gitignore files whose rules reach that directory are in its data.
 harness_test(
     name = "autodeploy_test",
     src = "autodeploy_test.sh",
     data = [
         ":files",
+        "//:.gitignore",
+        "//packages/envoy:.gitignore",
         "//packages/envoy:deploy_compose",
     ],
     parts = "--groups",
