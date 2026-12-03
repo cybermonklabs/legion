@@ -37,7 +37,9 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 			ctx := t.Context()
 			st := emptyStore(t)
 			migrateThrough(t, st, migrations.OutboxKinds)
-			const kinds = `select kind from outbox_kinds order by kind`
+			// In byte order, as slices.Sort orders want: the database's own collation can order
+			// gate_seed after gated_steps_publish.
+			const kinds = `select kind from outbox_kinds order by kind collate "C"`
 			mainKinds := rowsAsText(t, st, kinds)
 			if err := queueRowOfKind(st, "retention_end"); !refusedForItsKind(err) {
 				t.Fatalf("queue retention_end before the insert: %v, want a foreign-key refusal", err)
