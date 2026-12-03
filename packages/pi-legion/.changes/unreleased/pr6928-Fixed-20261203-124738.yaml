@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The legion-worker skill lists all four reasons to label a pull request to run a slow suite: an issue check, a test that only that suite runs to prove the change, a fix for the suite failure that removed the pull request from the merge queue, or a migration change for which the changes job lists the suite as held back. Keep the label while an issue ci_check names the job. The CI notes explain when to remove other labels.'
+time: 2026-12-03T12:47:38.53285612Z
+custom:
+    Issue: pr6928

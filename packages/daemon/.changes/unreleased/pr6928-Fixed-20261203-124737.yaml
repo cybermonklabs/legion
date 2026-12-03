@@ -1,0 +1,5 @@
+kind: Fixed
+body: The implementer prompt follows all of the target repository’s rules for adding a label that runs a slow suite, not just checks the issue names. For Legion, read CONTRIBUTING.md for when to add the label and the CI notes for when to remove it. Keep the label while an issue ci_check names the job.
+time: 2026-12-03T12:47:37.046051057Z
+custom:
+    Issue: pr6928
