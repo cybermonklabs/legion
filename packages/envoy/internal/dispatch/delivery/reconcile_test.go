@@ -964,6 +964,102 @@ func leasedReconciles(t *testing.T, ctx context.Context, pool *store.Pool, recon
 	}, reads
 }
 
+type testPullRequestCloser func(context.Context, time.Time) error
+
+func (close testPullRequestCloser) ClosePass(ctx context.Context, now time.Time) error {
+	return close(ctx, now)
+}
+
+func TestAReconcilePassRunsTheCloseAfterTheHeadRefresh(t *testing.T) {
+	t.Parallel()
+	closeErr := errors.New("GitHub would not answer the close step")
+	for _, tt := range []struct {
+		name       string
+		configured bool
+		closeErr   error
+	}{
+		{"no delivery settings", false, closeErr},
+		{"close fails with delivery settings", true, closeErr},
+		{"close succeeds with delivery settings", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			previous := time.Now().Add(-time.Minute).Truncate(time.Microsecond)
+			if tt.configured {
+				seedDeliverySettings(t, ctx, pool)
+				if err := RecordReconcileSuccess(ctx, pool, previous); err != nil {
+					t.Fatalf("record the previous pass: %v", err)
+				}
+			}
+			const number = 56
+			const freshSHA = "5656565656565656565656565656565656565656"
+			issue := seedHeadIssue(t, ctx, pool, number)
+			seedUnreadHead(t, ctx, pool, number)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, map[string]http.HandlerFunc{
+				"GET /repos/acme/widgets/pulls/56": func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, map[string]any{
+						"number": number, "title": issue + ": the work", "state": "open",
+						"head": map[string]any{
+							"ref": "topic", "sha": freshSHA, "repo": map[string]any{"full_name": deliveryRepo},
+						},
+						"base": map[string]any{"ref": "main"},
+					})
+				},
+			})
+			var calls []time.Time
+			closer := testPullRequestCloser(func(ctx context.Context, now time.Time) error {
+				calls = append(calls, now)
+				head := readHead(t, ctx, pool, deliveryRepo, number)
+				if head.HeadSHA != freshSHA || head.CheckedAt == nil || !head.CheckedAt.Equal(now.Truncate(time.Microsecond)) {
+					t.Errorf("at ClosePass, head = %q, checked_at = %v; want %q and the pass time %v",
+						head.HeadSHA, head.CheckedAt, freshSHA, now)
+				}
+				return tt.closeErr
+			})
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).ClosePullRequests(closer)
+			pass, reads := leasedReconciles(t, ctx, pool, reconcile)
+
+			pass()
+
+			if len(calls) != 1 {
+				t.Fatalf("ClosePass called %d times, want once", len(calls))
+			}
+			wantSucceeded, wantCause := tt.closeErr == nil, ""
+			if tt.closeErr != nil {
+				wantCause = "close pull requests: " + tt.closeErr.Error()
+			}
+			got := reads.take()
+			if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile ||
+				got[0].succeeded != wantSucceeded || got[0].cause != wantCause {
+				t.Fatalf("the pass recorded %+v, want one %s attempt with succeeded = %v, cause = %q",
+					got, githubreads.DeliveryReconcile, wantSucceeded, wantCause)
+			}
+			if !tt.configured {
+				return
+			}
+			settings, err := GetSettings(ctx, pool)
+			if err != nil {
+				t.Fatalf("GetSettings after the pass: %v", err)
+			}
+			wantAt := previous
+			if wantSucceeded {
+				wantAt = calls[0].Truncate(time.Microsecond)
+				if settings.LastError != nil {
+					t.Errorf("last_error = %q, want none", *settings.LastError)
+				}
+			} else if settings.LastError == nil {
+				t.Errorf("last_error is nil, want %q", wantCause)
+			} else if *settings.LastError != wantCause {
+				t.Errorf("last_error = %q, want %q", *settings.LastError, wantCause)
+			}
+			if settings.LastReconcileAt == nil || !settings.LastReconcileAt.Equal(wantAt) {
+				t.Errorf("last_reconcile_at = %v, want %v", settings.LastReconcileAt, wantAt)
+			}
+		})
+	}
+}
+
 // Each leased reconcile pass records its attempt at reading GitHub, which GET /healthz answers: a
 // pass with no delivery settings and no pull request head to read asks GitHub nothing and records
 // nothing; a pass whose first request GitHub answered 503 -- the permission check's installation
