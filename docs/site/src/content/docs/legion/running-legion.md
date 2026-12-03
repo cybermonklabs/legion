@@ -861,7 +861,11 @@ What each part is for:
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
   lease it needs. The daemon finds each App's installations itself. `installations` (owner to
   installation id) is optional, and an App with `token_command` takes none, since the command's
-  release names each installation.
+  release names each installation. The daemon refuses one App for both roles at boot, since the
+  workflow tells the reviewer's reviews by the review App's login. `one_app_for_both_roles: true`
+  lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
+  Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
+  other deployment.
 - **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
   document), `criteria` (its Verification document) and `spec` (its primary document), in the
   order a person approves them. No phase of the tree starts, no released child starts and no
