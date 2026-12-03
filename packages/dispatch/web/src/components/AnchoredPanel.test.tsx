@@ -603,6 +603,103 @@ test("a dialog drawn inside a panel's own element closes neither that panel, nor
   }
 });
 
+// INFRA-3135, round 43: the panel took every Escape pressed inside its element, the field of a
+// dialog drawn there among them, and closed, taking the dialog with it. While a dialog drawn
+// inside the panel stands open it is the layer in front, and Escape is its own: it closes the
+// dialog alone, and the focus goes back to the control that opened it, in the panels still open.
+test("Escape in a dialog drawn inside a panel's own element closes the dialog alone, and every panel stays open", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <OpenPanel label="Filters">
+        <OpenPanel label="Due">
+          <DueChoices />
+        </OpenPanel>
+      </OpenPanel>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Filters" }));
+    await user.click(screen.getByRole("button", { name: "Due" }));
+    await user.click(screen.getByRole("button", { name: "Time" }));
+    const pick = screen.getByRole("button", { name: "Pick a date" });
+    await user.click(pick);
+    const calendar = screen.getByRole("dialog", { name: "Calendar" });
+    await waitFor(() => expect(within(calendar).getByRole("textbox")).toHaveFocus());
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("dialog", { name: "Calendar" }),
+      "Escape left the date picker open"
+    ).toBeNull();
+    const open = ["Filters", "Due", "Time"].filter(
+      (name) => screen.queryByRole("dialog", { name }) !== null
+    );
+    expect(open, "the panels left open by the date picker's Escape").toEqual([
+      "Filters",
+      "Due",
+      "Time",
+    ]);
+    expect(
+      pick,
+      `the date picker gave the focus to ${document.activeElement?.tagName}`
+    ).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+/** The Due panel's content where one press opens two things in one commit: a Time panel, from a
+ *  control inside the Due panel, and, drawn after it, a date picker inside the Due panel's own
+ *  element. */
+function DueAtOnce() {
+  const [both, setBoth] = useState(false);
+  return (
+    <>
+      <button onClick={() => setBoth(true)} type="button">
+        Pick a time and a date
+      </button>
+      {both ? (
+        <>
+          <OpenPanel label="Time" opened>
+            {buttons(["Morning"])}
+          </OpenPanel>
+          <Dialog label="Calendar" onClose={() => setBoth(false)} />
+        </>
+      ) : null}
+    </>
+  );
+}
+
+// INFRA-3135, round 43: a panel was counted by the panel it was opened from inside only once the
+// browser had drawn it, after the layout phase in which a dialog opening in the same commit was
+// heard: the dialog, drawn inside the outer panel, then closed the inner panel as a stranger's.
+// A panel is counted in the layout phase of the commit that opens it, so it stays open with the
+// panel it was opened from.
+test("a panel opened in the commit that opens a dialog drawn inside the panel it was opened from stays open", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <KeymapProvider>
+      <OpenPanel label="Due">
+        <DueAtOnce />
+      </OpenPanel>
+    </KeymapProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Due" }));
+    await user.click(screen.getByRole("button", { name: "Pick a time and a date" }));
+    expect(screen.getByRole("dialog", { name: "Due" })).toContainElement(
+      screen.getByRole("dialog", { name: "Calendar" })
+    );
+    expect(
+      screen.queryByRole("dialog", { name: "Time" }),
+      "the date picker closed the panel opened with it"
+    ).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 // INFRA-3135, round 26: Firefox left a control the Tab key reached partly outside a scrolled
 // panel's box - Remove Assignee: everyone filter in the Inbox's Filter panel, 19 px below it -
 // where Chromium and WebKit scroll it in themselves. Here no engine scrolls the panel itself.

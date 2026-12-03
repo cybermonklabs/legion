@@ -96,9 +96,9 @@ const openingHeard = new Set<(container: HTMLElement) => void>();
 
 /** Hears each dialog that has an element as it opens, by that element: in the layout phase of the
  *  commit that opens it, before it reads where the focus is, so a listener that moves the focus
- *  moves where the dialog gives it back as it closes. A shared panel the dialog would open under
- *  closes then, and hands the focus it holds to its anchor (`AnchoredPanel`). Answers what stops
- *  hearing. */
+ *  moves where the dialog gives it back as it closes. A shared panel, or a popover of
+ *  `usePanelDismiss`, that the dialog would open under closes then, and hands the focus it holds
+ *  to its anchor (`closeUnderDialogs`). Answers what stops hearing. */
 export function hearDialogsOpen(hear: (container: HTMLElement) => void): () => void {
   openingHeard.add(hear);
   return () => {
@@ -130,8 +130,22 @@ interface FocusRecord {
 // a commit's layout cleanups run before its passive cleanups, so a closing dialog never finds
 // itself here. A record's `giveBackTo` is written as its dialog opens, and by other dialogs only
 // through three functions below, each in one phase: `takeOverTargetOfInner` (layout),
-// `giveBackToField` (frame) and `handOverFocus` (passive cleanup). `ownField` reads the map.
+// `giveBackToField` (frame) and `handOverFocus` (passive cleanup). `ownField` and
+// `dialogOpenWithin` read the map.
 const focusRecords = new Map<HTMLElement, FocusRecord>();
+
+/** Whether an open dialog's element stands inside one of `layers`: a dialog opened from a panel
+ *  and drawn inside it, which stands in front of that panel while it is open. Escape is then the
+ *  dialog's wherever the focus is, and the panel passes over it and stays open behind it
+ *  (`AnchoredPanel`, `usePanelDismiss`). Read from the dialogs' records, which a dialog's layout
+ *  effect writes in the commit that opens it. */
+export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
+  for (const layer of layers) {
+    if (layer === null) continue;
+    for (const container of focusRecords.keys()) if (layer.contains(container)) return true;
+  }
+  return false;
+}
 
 /** Layout phase, by a dialog (`container`, its `record`) opening with the focus already inside
  *  its element, before it adds its own record to the map, so every record found here is
@@ -230,8 +244,8 @@ export interface DialogHandle<T extends HTMLElement> {
  * dialog handed it; where that element has gone, to the element marked `DIALOG_RETURN_ATTRIBUTE`
  * nearest around it as a dialog opened from it, while that one is on the page; else to the body.
  * Before a dialog with an element reads where the focus is as it opens, every listener of
- * `hearDialogsOpen` hears it: a shared panel the dialog would open under closes then, and hands
- * the focus it holds to its anchor.
+ * `hearDialogsOpen` hears it: a shared panel or a popover the dialog would open under closes
+ * then, and hands the focus it holds to its anchor (`closeUnderDialogs`).
  */
 export function useDialog<T extends HTMLElement>({
   initialFocusRef,
@@ -278,8 +292,8 @@ export function useDialog<T extends HTMLElement>({
       return;
     }
     const container = containerRef.current;
-    // A shared panel this dialog would open under closes first, and hands the focus it holds to
-    // its anchor, which is then where this dialog gives it back (`hearDialogsOpen`).
+    // A shared panel or a popover this dialog would open under closes first, and hands the focus
+    // it holds to its anchor, which is then where this dialog gives it back (`closeUnderDialogs`).
     if (container !== null) {
       for (const hear of [...openingHeard]) {
         hear(container);
