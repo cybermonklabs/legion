@@ -53,8 +53,7 @@ const repeated =
 const firstAnswer =
   "Keep the orchard artifacts thirty days.\nSeven days lost two bisects in the last quarter.";
 /** The person's answer to the second ask of the same question (`two-matches-best-first`). */
-const secondAnswer =
-  "Keep them fourteen days instead.\nThe bucket's budget changed in November.";
+const secondAnswer = "Keep them fourteen days instead.\nThe bucket's budget changed in November.";
 /** The `##` section the decisions.md of another issue records, and the question its words make. */
 const decisionHeading = "Rotate the quarry gateway signing key every ninety days";
 const decisionQuestion = "Rotate the quarry gateway signing key every ninety days?";
@@ -203,7 +202,11 @@ interface RepeatCandidate {
 }
 
 interface ForcedRecord {
-  readonly past: readonly { readonly kind: string; readonly ref: string; readonly heading?: string }[];
+  readonly past: readonly {
+    readonly kind: string;
+    readonly ref: string;
+    readonly heading?: string;
+  }[];
   readonly not_made?: boolean;
 }
 
@@ -219,7 +222,8 @@ async function askOpenedEvents(key: string): Promise<{ id: number; payload: Json
     type: string;
     payload: Json;
   }[];
-  if (events.length >= 200) throw new Error(`${key} holds a full page of events, so they cannot be counted`);
+  if (events.length >= 200)
+    throw new Error(`${key} holds a full page of events, so they cannot be counted`);
   return events.filter((event) => event.type === "ask.opened");
 }
 
@@ -241,13 +245,25 @@ async function askRead(id: string): Promise<{ ask: AskRow; forced?: ForcedRecord
  *  one row for each answer the check gave an agent session's ask create, naming the ask it let in
  *  (`ask`, null on a refusal) and each candidate with the score the check read. */
 async function nearCopyAskRows(): Promise<
-  { outcome: string; title: string; ask: string | null; candidates: { key: string; score: number }[] }[]
+  {
+    outcome: string;
+    title: string;
+    ask: string | null;
+    candidates: { key: string; score: number }[];
+  }[]
 > {
   const page = (await asSession("GET", `/api/v1/near-copy-checks?project=${project}`)) as {
-    checks: { kind: string; outcome: string; title: string; ask: string | null; candidates: { key: string; score: number }[] }[];
+    checks: {
+      kind: string;
+      outcome: string;
+      title: string;
+      ask: string | null;
+      candidates: { key: string; score: number }[];
+    }[];
     next_after: string | null;
   };
-  if (page.next_after !== null) throw new Error(`the near-copy record of ${project} runs past one page`);
+  if (page.next_after !== null)
+    throw new Error(`the near-copy record of ${project} runs past one page`);
   return page.checks.filter((check) => check.kind === "ask");
 }
 
@@ -312,7 +328,8 @@ function refusalProblem(answer: CreateAnswer, earlier: readonly Earlier[]): stri
   }
   for (const [index, ask] of earlier.entries()) {
     const candidate = answer.candidates[index] as RepeatCandidate;
-    if (candidate.kind !== "ask") return `candidate ${ask.ref} is of kind ${candidate.kind}, want ask`;
+    if (candidate.kind !== "ask")
+      return `candidate ${ask.ref} is of kind ${candidate.kind}, want ask`;
     if (!candidate.href.includes(ask.id)) {
       return `candidate ${ask.ref} links ${candidate.href}, which names no ask ${ask.id}`;
     }
@@ -360,7 +377,8 @@ function commandRefusalProblem(
   if (run.code !== 1) return `${runText(argv, run)}, want 1`;
   for (const ask of earlier) {
     for (const words of [ask.ref, ask.firstLine, ask.answeredAt]) {
-      if (!printed.includes(words)) return `${runText(argv, run)}: its output names no ${JSON.stringify(words)}`;
+      if (!printed.includes(words))
+        return `${runText(argv, run)}: its output names no ${JSON.stringify(words)}`;
     }
   }
   if (!printed.includes("dispatch ask --force")) {
@@ -415,7 +433,13 @@ async function answerAsPerson(key: string, id: string, text: string): Promise<Ea
   })) as AskRow;
   if (answered.answer === null) throw new Error(`ask ${id} reads no answer after the person's`);
   const [firstLine, laterLine] = text.split("\n") as [string, string];
-  return { answeredAt: answeredAtOf(answered.answer.at), firstLine, id, laterLine, ref: askRef(key, id) };
+  return {
+    answeredAt: answeredAtOf(answered.answer.at),
+    firstLine,
+    id,
+    laterLine,
+    ref: askRef(key, id),
+  };
 }
 
 /** The asks of `rows` that `before` does not hold. */
@@ -469,13 +493,18 @@ console.log(
 
 /** A repeat asked on an issue: the session's create is refused naming `earlier`, the command exits
  *  1 naming the same, and the issue's ask and ask.opened counts read before and after are equal. */
-async function refusedOnIssue(key: string, earlier: readonly Earlier[]): Promise<string | undefined> {
+async function refusedOnIssue(
+  key: string,
+  earlier: readonly Earlier[]
+): Promise<string | undefined> {
   const before = await countsOf(key);
   note(`before: ${before}`);
   const refusal = await sessionCreate(issuePath(key, "/asks"), repeated);
   note(`POST ${issuePath(key, "/asks")} answered ${refusal.status} ${refusal.code}`);
   for (const candidate of refusal.candidates) {
-    note(`candidate ${candidate.kind} ${candidate.ref} answered ${candidate.answered_at} by ${candidate.answered_by}: ${candidate.answer}`);
+    note(
+      `candidate ${candidate.kind} ${candidate.ref} answered ${candidate.answered_at} by ${candidate.answered_by}: ${candidate.answer}`
+    );
   }
   note(`error text: ${JSON.stringify(refusal.error)}`);
   const problem = refusalProblem(refusal, earlier);
@@ -509,13 +538,17 @@ await runCase("repeat-project-document", async () => {
   const refusal = await sessionCreate(path, repeated);
   note(`POST ${path} answered ${refusal.status} ${refusal.code}`);
   for (const candidate of refusal.candidates) {
-    note(`candidate ${candidate.kind} ${candidate.ref} answered ${candidate.answered_at}: ${candidate.answer}`);
+    note(
+      `candidate ${candidate.kind} ${candidate.ref} answered ${candidate.answered_at}: ${candidate.answer}`
+    );
   }
   const problem = refusalProblem(refusal, [first]);
   if (problem !== undefined) return problem;
   const argv = ["ask", "--project", project, "--artifact", documentSlug, "--question", repeated];
   const run = await runDispatch(argv);
-  note(`dispatch ask --project ${project} --artifact ${documentSlug} exited ${run.code}: ${JSON.stringify(run.stdout.trim())}`);
+  note(
+    `dispatch ask --project ${project} --artifact ${documentSlug} exited ${run.code}: ${JSON.stringify(run.stdout.trim())}`
+  );
   const commandProblem = commandRefusalProblem(argv, run, [first]);
   if (commandProblem !== undefined) return commandProblem;
   const after = ((await asSession("GET", path)) as AskRow[]).length;
@@ -528,12 +561,16 @@ await runCase("repeat-decision", async () => {
     content: `## ${decisionHeading}\n\nRotate the quarry gateway signing key every ninety days, after each audit of the gateway.\n\n## Unrelated choice\n\nKeep the boiler pressure steady.\n`,
     name: "decisions.md",
   })) as { artifact: { slug: string } };
-  note(`${issueC} holds decisions.md as ${uploaded.artifact.slug}, its section "## ${decisionHeading}"`);
+  note(
+    `${issueC} holds decisions.md as ${uploaded.artifact.slug}, its section "## ${decisionHeading}"`
+  );
   const before = await countsOf(issueA);
   const refusal = await sessionCreate(issuePath(issueA, "/asks"), decisionQuestion);
   note(`POST ${issuePath(issueA, "/asks")} answered ${refusal.status} ${refusal.code}`);
   for (const candidate of refusal.candidates) {
-    note(`candidate ${candidate.kind} ${candidate.ref} heading ${JSON.stringify(candidate.heading)} decided ${candidate.answered_at}`);
+    note(
+      `candidate ${candidate.kind} ${candidate.ref} heading ${JSON.stringify(candidate.heading)} decided ${candidate.answered_at}`
+    );
   }
   note(`error text: ${JSON.stringify(refusal.error)}`);
   if (refusal.status !== 409 || refusal.code !== "POSSIBLE_REPEAT") {
@@ -558,7 +595,8 @@ await runCase("repeat-decision", async () => {
   const printed = `${run.stdout}${run.stderr}`;
   if (run.code !== 1) return `${runText(argv, run)}, want 1`;
   for (const words of [decision.ref, `decision: ${decisionHeading}`, "dispatch ask --force"]) {
-    if (!printed.includes(words)) return `${runText(argv, run)}: its output names no ${JSON.stringify(words)}`;
+    if (!printed.includes(words))
+      return `${runText(argv, run)}: its output names no ${JSON.stringify(words)}`;
   }
   const after = await countsOf(issueA);
   note(`before: ${before}; after: ${after}`);
@@ -570,20 +608,30 @@ let second: Earlier | undefined;
 
 await runCase("two-matches-best-first", async () => {
   // The person opens it: a session's ask of this question is what every case here refuses.
-  const opened = (await asPerson("POST", issuePath(issueB, "/asks"), { question: repeated })) as AskRow;
+  const opened = (await asPerson("POST", issuePath(issueB, "/asks"), {
+    question: repeated,
+  })) as AskRow;
   second = await answerAsPerson(issueB, opened.id, secondAnswer);
   note(`second ask ${second.ref}, opened and answered ${second.answeredAt} by ${person}`);
   const before = await countsOf(issueA);
   const refusal = await sessionCreate(issuePath(issueA, "/asks"), repeated);
-  note(`POST ${issuePath(issueA, "/asks")} answered ${refusal.status} ${refusal.code}: ${refusal.candidates.map((candidate) => candidate.ref).join(", ")}`);
+  note(
+    `POST ${issuePath(issueA, "/asks")} answered ${refusal.status} ${refusal.code}: ${refusal.candidates.map((candidate) => candidate.ref).join(", ")}`
+  );
   // The scores are the near-copy record's: the refusal's own row, the newest refused ask row of
   // the question that names two matches, holds each with the score the check read. Best first is
   // the higher score first, and of two equal scores the newer ask (settleAskRepeatCandidates).
   const row = (await nearCopyAskRows())
-    .filter((check) => check.outcome === "refused" && check.title === repeated && check.candidates.length === 2)
+    .filter(
+      (check) =>
+        check.outcome === "refused" && check.title === repeated && check.candidates.length === 2
+    )
     .at(-1);
-  if (row === undefined) return `the project's near-copy record holds no refused row of the question naming two matches`;
-  note(`near-copy record of the refusal: ${row.candidates.map((candidate) => `${candidate.key} score ${candidate.score.toFixed(3)}`).join(", ")}`);
+  if (row === undefined)
+    return `the project's near-copy record holds no refused row of the question naming two matches`;
+  note(
+    `near-copy record of the refusal: ${row.candidates.map((candidate) => `${candidate.key} score ${candidate.score.toFixed(3)}`).join(", ")}`
+  );
   const openedOrder = [first.ref, second.ref];
   const bestFirst = [...row.candidates]
     .sort((a, b) => b.score - a.score || openedOrder.indexOf(b.key) - openedOrder.indexOf(a.key))
@@ -615,7 +663,10 @@ await runCase("force-records", async () => {
   if (refusal.status !== 409 || found.length === 0) {
     return `the unforced create answered ${refusal.status} ${refusal.code}, want 409 POSSIBLE_REPEAT naming its matches: ${refusal.body}`;
   }
-  const [asksBefore, openedBefore] = await Promise.all([issueAsks(issueA), askOpenedEvents(issueA)]);
+  const [asksBefore, openedBefore] = await Promise.all([
+    issueAsks(issueA),
+    askOpenedEvents(issueA),
+  ]);
   const argv = issueAskArgv(issueA, repeated, true);
   const run = await runDispatch(argv);
   note(`dispatch ask --issue ${issueA} --force exited ${run.code}`);
@@ -628,14 +679,22 @@ await runCase("force-records", async () => {
   const forced = (await askRead(id)).forced as ForcedRecord | undefined;
   note(`GET /api/v1/asks/${id} forced: ${JSON.stringify(forced)}`);
   const past = (forced?.past ?? []).map((match) => match.ref);
-  if (forced === undefined || forced.not_made === true || JSON.stringify(past) !== JSON.stringify(found)) {
+  if (
+    forced === undefined ||
+    forced.not_made === true ||
+    JSON.stringify(past) !== JSON.stringify(found)
+  ) {
     return `the forced ask records ${JSON.stringify(forced)}, want past ${JSON.stringify(found)}`;
   }
   const held = new Set(openedBefore.map((event) => event.id));
   const opened = (await askOpenedEvents(issueA)).filter((event) => !held.has(event.id));
-  note(`ask.opened events: ${openedBefore.length} before, ${openedBefore.length + opened.length} after; the new one's forced ${JSON.stringify(opened[0]?.payload.forced ?? null)}`);
+  note(
+    `ask.opened events: ${openedBefore.length} before, ${openedBefore.length + opened.length} after; the new one's forced ${JSON.stringify(opened[0]?.payload.forced ?? null)}`
+  );
   if (opened.length !== 1) return `the forced ask added ${opened.length} ask.opened events, want 1`;
-  const eventPast = ((opened[0]?.payload.forced as ForcedRecord | undefined)?.past ?? []).map((match) => match.ref);
+  const eventPast = ((opened[0]?.payload.forced as ForcedRecord | undefined)?.past ?? []).map(
+    (match) => match.ref
+  );
   return JSON.stringify(eventPast) === JSON.stringify(found)
     ? undefined
     : `its ask.opened records past ${JSON.stringify(eventPast)}, want ${JSON.stringify(found)}`;
@@ -657,8 +716,12 @@ async function createdAtOnce(key: string, question: string): Promise<string | un
   }
   const id = (created[0] as AskRow).id;
   const read = await askRead(id);
-  const checked = (await nearCopyAskRows()).filter((row) => row.ask === id).map((row) => row.outcome);
-  note(`created ${askRef(key, id)}, ${read.ask.state}, forced ${JSON.stringify(read.forced ?? null)}, the check's row ${checked.join(", ") || "absent"}`);
+  const checked = (await nearCopyAskRows())
+    .filter((row) => row.ask === id)
+    .map((row) => row.outcome);
+  note(
+    `created ${askRef(key, id)}, ${read.ask.state}, forced ${JSON.stringify(read.forced ?? null)}, the check's row ${checked.join(", ") || "absent"}`
+  );
   if (read.forced !== undefined && read.forced !== null) {
     return `the ask records forced ${JSON.stringify(read.forced)}, want none`;
   }
@@ -685,18 +748,25 @@ await runCase("open-ask-not-a-match", async () => {
 
 await runCase("person-asks-again", async () => {
   const before = await countsOf(issueA);
-  const created = (await asPerson("POST", issuePath(issueA, "/asks"), { question: repeated })) as Json;
+  const created = (await asPerson("POST", issuePath(issueA, "/asks"), {
+    question: repeated,
+  })) as Json;
   const id = String(created.id);
   const read = await askRead(id);
   const checked = (await nearCopyAskRows()).filter((row) => row.ask === id).length;
-  note(`the person's POST ${issuePath(issueA, "/asks")} created ${askRef(issueA, id)}, forced ${JSON.stringify(read.forced ?? null)}, ${checked} rows of the check`);
+  note(
+    `the person's POST ${issuePath(issueA, "/asks")} created ${askRef(issueA, id)}, forced ${JSON.stringify(read.forced ?? null)}, ${checked} rows of the check`
+  );
   const after = await countsOf(issueA);
   note(`before: ${before}; after: ${after}`);
   if (read.forced !== undefined && read.forced !== null) {
     return `the person's ask records forced ${JSON.stringify(read.forced)}, want none`;
   }
-  if (checked !== 0) return `the check holds ${checked} rows of the person's ask, want none: a person's ask is never checked`;
-  return after === before ? `the counts stayed at ${before}, want one more ask and ask.opened` : undefined;
+  if (checked !== 0)
+    return `the check holds ${checked} rows of the person's ask, want none: a person's ask is never checked`;
+  return after === before
+    ? `the counts stayed at ${before}, want one more ask and ask.opened`
+    : undefined;
 });
 
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
