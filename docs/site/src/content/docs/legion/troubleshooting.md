@@ -2026,20 +2026,26 @@ These arrive as messages on the Dispatch issue:
   parked.
 - **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** The implementer's completion
   of implementing reads GitHub, as the implement App, for the open pull request on the issue's
-  branch, `legion/<KEY>`. The issue moves on only on an open pull request, or one the daemon
-  recorded merged. One the daemon has not recorded yet (its opened webhook lost or still
-  waiting) is recorded there and the issue moves on. A pull request merged while the issue was in
-  `implementing` already told the architect (`pr-merged`), and the completion is applied and moves
-  the issue on. With none, the completion is refused and nothing is recorded: `no open pull
-  request on <owner>/<repo> legion/<KEY>; nothing was recorded. Open the pull request and complete
-  again.` The implementer opens it and completes again at the same commit. When the record holds
-  the issue's pull request closed without merging, the refusal adds `pull request #<n> is closed;
-  your architect was told and decides this issue's phase.`: the close already told the architect,
-  and a pull request closed without merging never moves an issue on. When
+  branch, `legion/<KEY>`. The issue moves on only on a pull request open at the completion's
+  commit, or one the daemon recorded merged. One the daemon has not recorded yet (its opened
+  webhook lost or still waiting) is recorded there and the issue moves on. A pull request merged
+  while the issue was in `implementing` already told the architect (`pr-merged`), and the
+  completion is applied and moves the issue on. With none, the completion is refused and nothing
+  is recorded: `no open pull request on <owner>/<repo> legion/<KEY>; nothing was recorded. Open
+  the pull request and complete again.` The implementer opens it and completes again at the same
+  commit. With the open pull request at another head, the completion is refused too, and nothing
+  is recorded: `the open pull request #<n> on <owner>/<repo> legion/<KEY> is at head <head>, not
+  at this completion's commit <commit>; nothing was recorded. Complete again once the pull
+  request's head is the commit you report.` The implementer pushes that commit to the branch, or
+  completes again at the pull request's head with a handoff record that names it. When the record
+  holds the issue's pull request closed without merging, the refusal adds `pull request #<n> is
+  closed; your architect was told and decides this issue's phase.`: the close already told the
+  architect, and a pull request closed without merging never moves an issue on. When
   GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
   the daemon logs a warning, `api: read the open pull request on a completing implementer's
-  branch; …`; the issue moves on once a pull request is recorded open, and when the daemon's next read of
-  the issue finds none open on the branch the architect is told
+  branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
+  or recorded merged. A pull request recorded open at another head tells the architect, and when
+  the daemon's next read of the issue finds none open on the branch the architect is told too
   ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
@@ -2530,11 +2536,22 @@ open or merged pull request recorded and none GitHub lists open on its branch. T
 when the implementer's completion was applied without GitHub's answer (the read failed), or when
 the pull request was closed without merging since. A pull request merged since tells the architect
 `pr-merged` instead, and the implementer's completion moves the issue on it. The issue stays in
-`implementing` until a pull request is open on the branch. The implementer opens it, and the
-daemon records it from its webhook or its next read of the issue. The daemon then moves the issue
-to its task's next step, or toward its retro where implementing is the last step. When the work should not
-go on, the architect decides the issue's phase as for a pull request closed without merging. The
-notice comes once per handoff commit, from whichever read finds it first.
+`implementing` until a pull request is open on the branch at the handoff commit. The implementer
+opens it, and the daemon records it from its webhook or its next read of the issue. The daemon
+then moves the issue to its task's next step, or toward its retro where implementing is the last
+step. When the work should not go on, the architect decides the issue's phase as for a pull
+request closed without merging. The notice comes once per handoff commit, from whichever read
+finds it first.
+
+The same notice tells of a completion that waits on a pull request open at another head:
+`<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
+legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
+daemon moves an issue on only on a pull request at the commit its implementer's completion
+reports, so a pull request that opens, reopens or is pushed at another head after that completion
+leaves the issue waiting, and so does one recorded at another head when the completion was
+applied without GitHub's answer. The implementer completes again at the pull request's head, with
+a handoff record that names it, or pushes the completion's commit to the branch, and the daemon
+moves the issue on. This notice comes once for each head the pull request reaches.
 
 ## GitHub, NATS and the Secrets Broker
 

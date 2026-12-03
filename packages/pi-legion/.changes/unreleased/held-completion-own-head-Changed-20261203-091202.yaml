@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The `legion` tool's description of `handoff_complete` says that the daemon also refuses the
+    implementer's completion of implementing `HANDOFF_NO_PULL_REQUEST` when the open pull request
+    on `legion/<issue>` stands at another head than the completion's commit, and that such a
+    completion goes through once the pull request's head is the commit it reports.
+time: 2026-12-03T09:12:02Z
+custom:
+    Issue: held-completion-own-head
