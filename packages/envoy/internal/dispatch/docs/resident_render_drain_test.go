@@ -20,6 +20,7 @@ import (
 // before they drain, then moves the replica to only the first update. All four reads must
 // answer the second commit even while the replica holds a rendering of the first.
 func TestAResidentReadBetweenTwoUpdatesOfOneDrainAnswersTheSecond(t *testing.T) {
+	t.Parallel()
 	const inserted = "The first commit inserted this paragraph."
 	const second = "The second commit changed the target."
 	prose := residentLead + proseFixture100KiB(t)
