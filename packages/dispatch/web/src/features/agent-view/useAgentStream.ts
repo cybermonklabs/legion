@@ -1,3 +1,4 @@
+import type { AgentStreamFrame } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
@@ -6,8 +7,8 @@ import { recordLiveOutput } from "../../lib/browser-timings";
 import { rumTracking } from "../../lib/rum";
 import {
   type AgentConversation,
-  applyFrame,
   applyFrames,
+  applyRenderableFrame,
   EMPTY_CONVERSATION,
   isRenderableFrame,
 } from "./conversation";
@@ -73,9 +74,8 @@ function streamStatus(heard: Heard, connection: LiveSocketConnection): AgentStre
   return "connecting";
 }
 
-function readableAssistantFrame(value: unknown) {
-  return isRenderableFrame(value) &&
-    value.kind === "message" &&
+function readableAssistantFrame(value: AgentStreamFrame | undefined) {
+  return value?.kind === "message" &&
     value.message.role === "assistant" &&
     value.message.parts.some(
       (part) => (part.type === "text" || part.type === "reasoning") && part.text.trim() !== ""
@@ -104,8 +104,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     // A new session starts its own count: its first replay is a rebuild of this viewer's
     // transcript as much as a reconnect's is.
     setHeard(NOTHING_HEARD);
-    // Replay and hidden views still advance this set, so their next streaming frame cannot
-    // count as the arrival of a new reply. It does not retain any output text.
+    // Replay and hidden views still mark output as heard. Each accepted replay rebuilds
+    // this set with the transcript, so no earlier replay's dropped IDs accumulate.
     let heardOutput: Set<string> | undefined;
     // The socket calls none of these handlers once the unsubscribe returned here has run.
     return liveSocketFor(queryClient).subscribeAgent(sessionID, {
@@ -128,23 +128,35 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           return;
         }
         const frames: readonly unknown[] = replay.frames;
-        if (rumTracking()) {
-          heardOutput ??= new Set();
-          for (const frame of frames) {
-            const output = readableAssistantFrame(frame);
-            if (output !== undefined) heardOutput.add(output.message.id);
-          }
-        }
+        const previousOutput = heardOutput;
+        const seen = rumTracking() ? new Set<string>() : undefined;
+        heardOutput = seen;
+        const conversation = applyFrames(
+          EMPTY_CONVERSATION,
+          frames,
+          seen === undefined
+            ? undefined
+            : (frame) => {
+                if (
+                  frame.kind === "message" &&
+                  (previousOutput?.has(frame.message.id) ||
+                    readableAssistantFrame(frame) !== undefined)
+                ) {
+                  seen.add(frame.message.id);
+                }
+              }
+        );
         setHeard((previous) => ({
           ...previous,
           answered: true,
-          conversation: applyFrames(EMPTY_CONVERSATION, frames),
+          conversation,
           replays: previous.replays + 1,
         }));
       },
       onFrame: (frame, receivedAt, roundTripMs) => {
+        const renderable = isRenderableFrame(frame) ? frame : undefined;
         if (rumTracking()) {
-          const output = readableAssistantFrame(frame);
+          const output = readableAssistantFrame(renderable);
           if (output !== undefined) {
             heardOutput ??= new Set();
             const id = output.message.id;
@@ -162,7 +174,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         setHeard((previous) => ({
           ...previous,
           answered: true,
-          conversation: applyFrame(previous.conversation, frame),
+          conversation:
+            renderable === undefined
+              ? previous.conversation
+              : applyRenderableFrame(previous.conversation, renderable),
           // A frame is a session speaking, which is the same evidence the responder answer is.
           responding: true,
         }));

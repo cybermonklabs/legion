@@ -1,0 +1,969 @@
+import {
+  ACCEPT_WINDOW,
+  DAY,
+  ISSUE_RUM_VIEW,
+  inWindow,
+  isInboxRumView,
+  type JournalEvent,
+  LIVE_RUM_VIEW,
+  type Mark,
+  type RequestRow,
+  ROUTES,
+  stamp,
+  TimingError,
+  type Turn,
+  timestamp,
+  type Window,
+} from "./expert-path-inputs";
+
+export const STEPS = {
+  "inbox-first": { title: "Inbox first screen", target: 2500 },
+  "inbox-filter": { title: "Inbox Filter", target: 200 },
+  "issue-a-first": { title: "Issue A first screen", target: 2500 },
+  "issue-a-details": { title: "Issue A Details", target: 200 },
+  "issue-b-first": { title: "Issue B first screen", target: 2500 },
+  "issue-b-details": { title: "Issue B Details", target: 200 },
+  "live-first": { title: "Agent live first screen", target: 2500 },
+  "live-help": { title: "Agent live Help", target: 200 },
+  delivery: { title: "Message delivery", target: 1000 },
+  display: { title: "Reply display", target: 1000 },
+} as const;
+
+export type Step = keyof typeof STEPS;
+type Cohort = "configured" | "all";
+const COHORTS: readonly Cohort[] = ["configured", "all"];
+const STEP_IDS = Object.keys(STEPS) as Step[];
+const MINIMUM = 20;
+const PRIMARY = "Whole step";
+const BUILD_UNKNOWN = "Unattributed";
+const CLOCK_UNKNOWN = "No asset in this source";
+const REQUEST_PARTS = {
+  inbox: ["inbox-first", "Server GET /api/v1/inbox"],
+  replies: ["inbox-first", "Server GET /api/v1/me/replies"],
+  issueA: ["issue-a-first", "Server GET issue A"],
+  issueB: ["issue-b-first", "Server GET issue B"],
+  live: ["live-first", "Server GET session messages"],
+} as const;
+const DATABASE_PART = "Database creation to attempt 1 accept";
+const TURN_PART = "Accept to transcript user turn";
+
+export interface Evidence {
+  id: string;
+  url?: () => string;
+}
+
+interface EvidenceSources {
+  request: (row: RequestRow) => Evidence;
+  journal: (event: JournalEvent) => Evidence;
+  rum: (mark: Mark) => Evidence;
+  transcript: (turn: Turn) => Evidence;
+}
+
+export interface Transcript {
+  turns: readonly Turn[];
+  stale: ReadonlySet<string>;
+  unknown: ReadonlySet<string>;
+  warnedStale?: ReadonlySet<string>;
+  loadedAt?: ReadonlyMap<string, number>;
+  unknownWarning: boolean;
+}
+
+interface Inputs {
+  window: Window;
+  requestWindow?: Window;
+  login: string;
+  issues: readonly [string, string];
+  build?: string;
+  requests: readonly RequestRow[];
+  events: readonly JournalEvent[];
+  // Censor only when the reader observes the journal past the end of the acceptance window.
+  journalObservedThrough?: number;
+  transcript?: Transcript;
+  marks: readonly Mark[];
+  sources: EvidenceSources;
+  reviewed?: readonly ReviewedCause[];
+}
+
+export interface ReviewedCause {
+  row: string;
+  sample: string;
+  cause: string;
+  evidence: string;
+}
+
+type Send = Extract<JournalEvent, { kind: "send" }>;
+type Receipt = Extract<JournalEvent, { kind: "receipt" }>;
+type Accept = Extract<JournalEvent, { kind: "accept" }>;
+interface Thread {
+  sends: Send[];
+  receipts: Receipt[];
+  accepts: Accept[];
+}
+
+function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const previous = map.get(key);
+  if (previous === undefined) map.set(key, [value]);
+  else previous.push(value);
+}
+
+// Use the first row strictly after the accept in that session, unless another accept could
+// share it. Include accepts outside the Send cohort. This estimates timing, not message identity.
+function matchTurns(accepts: readonly Accept[], transcript?: Transcript) {
+  const result = new Map<number, Turn | "unmatched" | "ambiguous" | "stale" | "unknown">();
+  if (transcript === undefined) return result;
+  const bySession = new Map<string, Turn[]>();
+  for (const row of transcript.turns) append(bySession, row.session, row);
+  for (const list of bySession.values()) list.sort((a, b) => a.at - b.at || a.seq - b.seq);
+  const acceptTimes = new Map<string, Set<number>>();
+  for (const { session, at } of accepts) {
+    const times = acceptTimes.get(session);
+    if (times === undefined) acceptTimes.set(session, new Set([at]));
+    else times.add(at);
+  }
+  const competing = new Map<Turn, Accept[]>();
+  for (const accept of accepts) {
+    const turns = bySession.get(accept.session);
+    // Find the first row strictly after the accept. A same-millisecond turn cannot prove order.
+    let low = 0;
+    let high = turns?.length ?? 0;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if ((turns?.[mid]?.at ?? Infinity) <= accept.at) low = mid + 1;
+      else high = mid;
+    }
+    const next = turns?.[low];
+    const load = next === undefined ? undefined : transcript.loadedAt?.get(next.host);
+    if (
+      next !== undefined &&
+      (load === undefined ? transcript.stale.has(next.host) : load < next.at)
+    ) {
+      result.set(accept.id, "stale");
+    } else if (transcript.unknownWarning || (next && transcript.unknown.has(next.host))) {
+      result.set(accept.id, "unknown");
+    } else if (
+      turns?.[low - 1]?.at === accept.at ||
+      (next && (turns?.[low + 1]?.at === next.at || acceptTimes.get(accept.session)?.has(next.at)))
+    ) {
+      result.set(accept.id, "ambiguous");
+    } else if (next !== undefined) {
+      append(competing, next, accept);
+    } else {
+      const known = turns?.[0]?.host;
+      result.set(
+        accept.id,
+        known === undefined || transcript.unknown.has(known)
+          ? "unknown"
+          : transcript.stale.has(known)
+            ? "stale"
+            : "unmatched"
+      );
+    }
+  }
+  for (const [row, owners] of competing) {
+    for (const accept of owners) result.set(accept.id, owners.length === 1 ? row : "ambiguous");
+  }
+  return result;
+}
+
+export function deliveryMatches(
+  events: readonly JournalEvent[],
+  observedThrough?: number,
+  transcript?: Transcript
+) {
+  const threads = new Map<string, Thread>();
+  const accepts: Accept[] = [];
+  for (const event of events) {
+    let thread = threads.get(event.message);
+    if (thread === undefined) {
+      thread = { sends: [], receipts: [], accepts: [] };
+      threads.set(event.message, thread);
+    }
+    if (event.kind === "send") thread.sends.push(event);
+    else if (event.kind === "receipt") thread.receipts.push(event);
+    else {
+      accepts.push(event);
+      thread.accepts.push(event);
+    }
+  }
+  const turns = matchTurns(accepts, transcript);
+  return [...threads.values()].flatMap((thread) => {
+    const send = thread.sends[0];
+    if (send === undefined || thread.sends.length !== 1) return [];
+    const uniqueAccepts = thread.accepts.filter(
+      (row) => row.session === send.session && row.at >= send.at
+    );
+    const accept =
+      uniqueAccepts.length === 1 && uniqueAccepts[0]?.attempt === 1 ? uniqueAccepts[0] : undefined;
+    const firstReceipts = thread.receipts.filter(
+      (row) =>
+        row.session === send.session &&
+        row.at >= send.at &&
+        row.at <= send.at + ACCEPT_WINDOW &&
+        row.attempt === 1
+    );
+    const receipt = firstReceipts.length === 1 ? firstReceipts[0] : undefined;
+    const eligible = accept !== undefined || receipt?.mode === "aside" || receipt?.mode === "steer";
+    const matched =
+      accept !== undefined && accept.at - send.at <= ACCEPT_WINDOW && receipt?.mode !== "btw";
+    const late =
+      uniqueAccepts.some((row) => row.attempt > 1 || row.at > send.at + ACCEPT_WINDOW) ||
+      thread.receipts.some(
+        (row) => row.session === send.session && row.attempt > 1 && row.at >= send.at
+      );
+    const mature = observedThrough !== undefined && send.at + ACCEPT_WINDOW < observedThrough;
+    const status = matched
+      ? "accepted"
+      : uniqueAccepts.length > 1 || (accept && receipt?.mode === "btw")
+        ? "conflicting"
+        : eligible
+          ? mature
+            ? "censored"
+            : "not observed for 60 s"
+          : receipt?.mode === "btw"
+            ? "btw"
+            : "unknown attempt 1 mode";
+    return [
+      {
+        send,
+        accept: matched ? accept : undefined,
+        receipt,
+        status,
+        late,
+        turn: matched && accept ? turns.get(accept.id) : undefined,
+      },
+    ];
+  });
+}
+
+export function displayMilliseconds(mark: Mark): number | undefined {
+  const { published, relayed, roundTrip, arrivalToDraw } = mark;
+  if (
+    published === undefined ||
+    published <= 0 ||
+    relayed === undefined ||
+    relayed < published ||
+    roundTrip === undefined ||
+    roundTrip <= 0 ||
+    arrivalToDraw === undefined ||
+    arrivalToDraw <= 0
+  )
+    return;
+  const ms = relayed - published + roundTrip / 2 + arrivalToDraw;
+  if (Number.isFinite(ms)) return ms;
+}
+
+interface Sample {
+  at: number;
+  login: string;
+  ms: number;
+  request?: RequestRow;
+  evidence: Evidence[];
+}
+
+interface Series {
+  step: Step;
+  part: string;
+  build: string;
+  samples: Sample[];
+  window: Window;
+  source: string;
+}
+
+export interface ReportRow {
+  step: Step;
+  part: string;
+  cohort: Cohort;
+  build: string;
+  window: Window;
+  count: number;
+  median?: number;
+  p90?: number;
+  max?: number;
+  source: string;
+  cause?: string;
+}
+
+interface Summary {
+  rows: ReportRow[];
+  notes: string[];
+}
+
+function browserStep(mark: Mark, [a, b]: Inputs["issues"]): Step | undefined {
+  switch (mark.name) {
+    case "dispatch.first-screen":
+      if (isInboxRumView(mark.view)) return "inbox-first";
+      if (mark.view === LIVE_RUM_VIEW) return "live-first";
+      if (mark.issue === a) return "issue-a-first";
+      if (mark.issue === b) return "issue-b-first";
+      break;
+    case "dispatch.inbox.filter":
+      if (isInboxRumView(mark.view)) return "inbox-filter";
+      break;
+    case "dispatch.issue.details":
+      if (mark.view !== ISSUE_RUM_VIEW) break;
+      if (mark.issue === a) return "issue-a-details";
+      if (mark.issue === b) return "issue-b-details";
+      break;
+    case "dispatch.agent-live.help":
+      if (mark.view === LIVE_RUM_VIEW) return "live-help";
+      break;
+    case "dispatch.display":
+      if (mark.view === LIVE_RUM_VIEW) return "display";
+  }
+}
+
+function requestReadPart(row: RequestRow, [a, b]: Inputs["issues"]) {
+  if (row.kind !== "read") return;
+  switch (row.route) {
+    case ROUTES.inbox:
+      return REQUEST_PARTS.inbox;
+    case ROUTES.replies:
+      return REQUEST_PARTS.replies;
+    case ROUTES.issue: {
+      const key = row.path.slice("/api/v1/issues/".length).toUpperCase();
+      if (key === a) return REQUEST_PARTS.issueA;
+      if (key === b) return REQUEST_PARTS.issueB;
+      return;
+    }
+    case ROUTES.live:
+      return REQUEST_PARTS.live;
+  }
+}
+
+function missingStep(step: Step, withRum: boolean): string {
+  if (step === "delivery")
+    return withRum
+      ? "No Send-to-turn session-and-time estimate with matching browser, request and event IDs"
+      : "No historical Send press or verified browser-to-request ID link. See the database and transcript parts";
+  if (step === "display")
+    return withRum
+      ? "No valid publish, relay, round-trip and element draw in a RUM action"
+      : "No historical publish, relay or draw stamp. The dispatch.display RUM action adds these parts";
+  if (step.endsWith("first"))
+    return withRum
+      ? "No exact element draw in a dispatch.first-screen action"
+      : "No historical navigation-to-draw mark. The dispatch.first-screen RUM action adds it";
+  return withRum
+    ? "No exact element draw in the named RUM action"
+    : "The result uses content already held and waits for no read. The named press RUM action adds press-to-draw";
+}
+
+function summaryRow(
+  series: Series,
+  cohort: Cohort,
+  input: Inputs
+): { row: ReportRow; p90Sample?: Sample } {
+  const samples = series.samples.filter(
+    (sample) =>
+      inWindow(sample.at, series.window) && (cohort === "all" || sample.login === input.login)
+  );
+  const { from, to } = series.window;
+  let end = to;
+  if (input.build !== undefined) {
+    for (let day = from + DAY; day < to; day += DAY) {
+      if (samples.filter((sample) => sample.at < day).length >= MINIMUM) {
+        end = day;
+        break;
+      }
+    }
+  }
+  const sorted = samples
+    .filter((sample) => sample.at < end)
+    .sort(
+      (a, b) =>
+        a.ms - b.ms ||
+        a.at - b.at ||
+        (a.evidence[0]?.id ?? "").localeCompare(b.evidence[0]?.id ?? "")
+    );
+  const count = sorted.length;
+  const row = {
+    step: series.step,
+    part: series.part,
+    cohort,
+    build: series.build,
+    window: { from, to: end },
+    count,
+    source: series.source,
+  };
+  if (sorted[0]?.request !== undefined) {
+    const database = sorted.filter((sample) => sample.request?.db !== undefined).length;
+    const pool = sorted.filter((sample) => sample.request?.dbWait !== undefined).length;
+    row.source += ` · Database time present in ${database} of ${count}. Pool wait present in ${pool} of ${count}.`;
+  }
+  if (count < MINIMUM) return { row };
+  const lo = sorted[Math.floor((count - 1) / 2)];
+  const hi = sorted[Math.floor(count / 2)];
+  const max = sorted[count - 1];
+  const ranked = sorted[Math.ceil(0.9 * count) - 1];
+  if (lo === undefined || hi === undefined || max === undefined || ranked === undefined) {
+    throw new TimingError("Cannot rank timing samples.");
+  }
+  return {
+    row: { ...row, median: lo.ms + (hi.ms - lo.ms) / 2, p90: ranked.ms, max: max.ms },
+    p90Sample: ranked,
+  };
+}
+
+export function rowKey(row: ReportRow): string {
+  return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
+}
+
+export function makeReport(input: Inputs): Summary {
+  const series = new Map<string, Series>();
+  function collect(
+    step: Step,
+    part: string,
+    build: string,
+    source: string,
+    sample?: Sample,
+    window = input.window
+  ): void {
+    const key = `${step}\n${part}\n${build}`;
+    let group = series.get(key);
+    if (!group) {
+      group = { step, part, build, source, samples: [], window };
+      series.set(key, group);
+    } else if (sample && group.samples.length === 0) group.source = source;
+    if (sample) group.samples.push(sample);
+  }
+  const primaryBuild = input.build ?? CLOCK_UNKNOWN;
+  for (const step of STEP_IDS)
+    collect(step, PRIMARY, primaryBuild, missingStep(step, input.build !== undefined));
+  const requestWindow = input.requestWindow ?? input.window;
+  const sendRequests = new Map<string, RequestRow[]>();
+  const acceptRequests = new Map<string, RequestRow[]>();
+  for (const row of input.requests) {
+    if (row.kind === "send" && row.message) append(sendRequests, row.message, row);
+    if (row.kind === "accept" && row.message) append(acceptRequests, row.message, row);
+    if (
+      !inWindow(row.at, requestWindow) ||
+      (input.build !== undefined && row.build !== input.build)
+    )
+      continue;
+    const part = requestReadPart(row, input.issues);
+    if (part) {
+      collect(
+        part[0],
+        part[1],
+        row.build ?? BUILD_UNKNOWN,
+        "Request log: handler elapsed milliseconds",
+        {
+          at: row.at,
+          login: row.caller,
+          ms: row.elapsed,
+          request: row,
+          evidence: [input.sources.request(row)],
+        },
+        requestWindow
+      );
+    }
+  }
+  // Keep each historical endpoint visible when it has no rows too.
+  for (const [step, part] of Object.values(REQUEST_PARTS)) {
+    if (![...series.values()].some((row) => row.step === step && row.part === part)) {
+      collect(
+        step,
+        part,
+        input.build ?? BUILD_UNKNOWN,
+        "Request log: no matching successful people’s requests",
+        undefined,
+        requestWindow
+      );
+    }
+  }
+  const notes: string[] = [];
+  const matches = deliveryMatches(input.events, input.journalObservedThrough, input.transcript);
+  const deliveries = new Map<string, (typeof matches)[number]>();
+  collect(
+    "delivery",
+    DATABASE_PART,
+    CLOCK_UNKNOWN,
+    "Dispatch event log: no matched events in selected input"
+  );
+  collect(
+    "delivery",
+    TURN_PART,
+    CLOCK_UNKNOWN,
+    "Transcript metadata and event log: no user turns for a session-and-time estimate"
+  );
+  for (const match of matches) {
+    const { send, accept, turn } = match;
+    deliveries.set(send.message, match);
+    if (!accept || !inWindow(send.at, input.window)) continue;
+    const evidence = [input.sources.journal(send), input.sources.journal(accept)];
+    collect(
+      "delivery",
+      DATABASE_PART,
+      CLOCK_UNKNOWN,
+      "Dispatch event log: two timestamps on its database clock",
+      {
+        at: send.at,
+        login: send.login,
+        ms: accept.at - send.at,
+        evidence,
+      }
+    );
+    if (typeof turn === "object") {
+      collect(
+        "delivery",
+        TURN_PART,
+        CLOCK_UNKNOWN,
+        "Transcript metadata and event log: session-and-time estimate of elapsed time across clocks",
+        {
+          at: send.at,
+          login: send.login,
+          ms: turn.at - accept.at,
+          evidence: [...evidence, input.sources.transcript(turn)],
+        }
+      );
+    }
+  }
+  const observed = matches.filter(({ send }) => inWindow(send.at, input.window));
+  for (const cohort of COHORTS) {
+    const scoped = observed.filter(({ send }) => cohort === "all" || send.login === input.login);
+    const count = (predicate: (match: (typeof matches)[number]) => boolean) =>
+      scoped.filter(predicate).length;
+    notes.push(
+      `${cohortLabel(cohort)} journal: ${scoped.length} person-direct sends. Accepted: ${count((m) => m.status === "accepted")}. At least 60 s without a first-attempt user-turn acceptance in the observed journal: ${count((m) => m.status === "censored")}. Not observed for 60 s: ${count((m) => m.status === "not observed for 60 s")}. Unknown attempt 1 mode: ${count((m) => m.status === "unknown attempt 1 mode")}. BTW: ${count((m) => m.status === "btw")}. Conflicting receipts or accepts: ${count((m) => m.status === "conflicting")}. Later attempts or late accepts (may overlap): ${count((m) => m.late)}.`
+    );
+    notes.push(
+      `${cohortLabel(cohort)} transcript: matched ${count((m) => typeof m.turn === "object")}, ambiguous ${count((m) => m.turn === "ambiguous")}, unmatched ${count((m) => m.turn === "unmatched")}, stale ${count((m) => m.turn === "stale")}, coverage unknown ${count((m) => m.accept !== undefined && (m.turn === "unknown" || m.turn === undefined))}. Normal user-turn elapsed time is a session-and-time estimate, not verified delivery of a specific message. No accepted turn is inferred from a missing row.`
+    );
+  }
+  if (input.transcript !== undefined) {
+    const { stale, unknown, warnedStale, unknownWarning } = input.transcript;
+    notes.push(
+      `Transcript hosts over 30 minutes behind at the window's end: ${[...stale].sort().join(", ") || "none among observed hosts"}. Hosts with no recorded load or unknown coverage: ${[...unknown].sort().join(", ") || "none named"}. A session with no metadata row has unknown coverage.${unknownWarning ? " The tool gave an unrecognized freshness warning. The report excludes unverified matches." : ""}`
+    );
+    if (warnedStale && warnedStale.size > 0) {
+      notes.push(
+        `At read time tq warned of stale loads from: ${[...warnedStale].sort().join(", ")}. A later stale warning does not remove a match if the host loaded the earlier candidate row.`
+      );
+    }
+  }
+  const rumMarks = input.marks.filter(
+    (mark) => mark.build === input.build && inWindow(mark.at, input.window)
+  );
+  const sendMarkCount = new Map<string, number>();
+  for (const mark of rumMarks) {
+    if (mark.name === "dispatch.send" && mark.message)
+      sendMarkCount.set(mark.message, (sendMarkCount.get(mark.message) ?? 0) + 1);
+  }
+  let unmatchedSends = 0;
+  let multipleAttempts = 0;
+  for (const mark of rumMarks) {
+    if (mark.name === "dispatch.send") {
+      if (mark.view === LIVE_RUM_VIEW && mark.message && (mark.requestAttempts ?? 0) > 1) {
+        ++multipleAttempts;
+        continue;
+      }
+      const match = mark.message === undefined ? undefined : deliveries.get(mark.message);
+      const { send, accept, turn } = match ?? {};
+      const sends = mark.message === undefined ? undefined : sendRequests.get(mark.message);
+      const accepts = mark.message === undefined ? undefined : acceptRequests.get(mark.message);
+      const request = sends?.length === 1 ? sends[0] : undefined;
+      const answer = accepts?.length === 1 ? accepts[0] : undefined;
+      if (
+        !mark.message ||
+        sendMarkCount.get(mark.message) !== 1 ||
+        !send ||
+        !accept ||
+        !request ||
+        !answer ||
+        request.caller !== mark.login ||
+        send.login !== mark.login ||
+        request.session !== send.session ||
+        answer.session !== send.session ||
+        request.build !== mark.build ||
+        mark.view !== LIVE_RUM_VIEW ||
+        mark.requestAttempts !== 1 ||
+        mark.elapsed === undefined ||
+        mark.elapsed <= 0 ||
+        typeof turn !== "object"
+      ) {
+        ++unmatchedSends;
+        continue;
+      }
+      // The request line is written on exit, and accept can finish before Send exits. Use the
+      // reconstructed Send entry and the acceptance event, not a sum of overlapping handlers.
+      const start = request.at - request.elapsed;
+      if (
+        !inWindow(start, input.window) ||
+        send.at < start ||
+        send.at > request.at ||
+        accept.at < answer.at - answer.elapsed ||
+        accept.at > answer.at ||
+        Math.abs(mark.at - request.at) > ACCEPT_WINDOW
+      ) {
+        ++unmatchedSends;
+        continue;
+      }
+      const evidence = [
+        input.sources.rum(mark),
+        input.sources.request(request),
+        input.sources.request(answer),
+        input.sources.journal(send),
+        input.sources.journal(accept),
+        input.sources.transcript(turn),
+      ];
+      const sample = {
+        at: start,
+        login: mark.login,
+        ms: mark.elapsed + (turn.at - start),
+        evidence,
+      };
+      collect(
+        "delivery",
+        PRIMARY,
+        mark.build,
+        "RUM, request and event logs, and transcript: Send-to-turn session-and-time estimate across clocks",
+        sample
+      );
+      collect("delivery", "Browser press to Send request", mark.build, "RUM dispatch.send", {
+        ...sample,
+        ms: mark.elapsed,
+      });
+      collect(
+        "delivery",
+        "Send request handler elapsed",
+        mark.build,
+        "Request log: handler elapsed milliseconds",
+        { ...sample, ms: request.elapsed }
+      );
+      collect(
+        "delivery",
+        "Send press to recorded accept",
+        mark.build,
+        "RUM and request/event log: Dispatch acceptance before the session user turn",
+        { ...sample, ms: mark.elapsed + (accept.at - start) }
+      );
+      continue;
+    }
+    const step = browserStep(mark, input.issues);
+    if (step === undefined) continue;
+    const ms = step === "display" ? displayMilliseconds(mark) : mark.elapsed;
+    if (ms === undefined || mark.render === undefined) continue;
+    const sample = { at: mark.at, login: mark.login, ms, evidence: [input.sources.rum(mark)] };
+    collect(
+      step,
+      mark.render === "frame_bound" ? "Draw upper bound" : PRIMARY,
+      mark.build,
+      `RUM ${mark.name}${step === "display" ? ": relay minus publish plus half the round trip plus arrival to draw" : ""}`,
+      sample
+    );
+    if (
+      step === "display" &&
+      mark.published !== undefined &&
+      mark.relayed !== undefined &&
+      mark.roundTrip !== undefined &&
+      mark.arrivalToDraw !== undefined
+    ) {
+      collect(
+        step,
+        "Publish to relay",
+        mark.build,
+        "RUM dispatch.display: host and Dispatch clocks",
+        { ...sample, ms: mark.relayed - mark.published }
+      );
+      collect(
+        step,
+        "Half socket round trip",
+        mark.build,
+        "RUM dispatch.display: estimate of the relay-to-browser interval",
+        { ...sample, ms: mark.roundTrip / 2 }
+      );
+      collect(
+        step,
+        mark.render === "frame_bound" ? "Arrival to draw upper bound" : "Arrival to draw",
+        mark.build,
+        "RUM dispatch.display: browser monotonic clock",
+        { ...sample, ms: mark.arrivalToDraw }
+      );
+    }
+    for (const [part, timing] of [
+      ["Event Timing duration", mark.eventDuration],
+      ["Event Timing input delay", mark.inputDelay],
+      ["Event Timing processing", mark.processing],
+      ["Event Timing presentation", mark.presentation],
+    ] as const) {
+      if (
+        timing !== undefined &&
+        (step.endsWith("filter") || step.endsWith("details") || step.endsWith("help"))
+      ) {
+        collect(step, part, mark.build, `RUM ${mark.name}: ${part}`, { ...sample, ms: timing });
+      }
+    }
+  }
+  if (input.build !== undefined) {
+    notes.push(
+      `RUM Send marks with multiple HTTP attempts: ${multipleAttempts}. No timing uses these marks because the answer does not identify the attempt that wrote the message. Other RUM Send marks excluded from the session-and-time estimate: ${unmatchedSends}. The message ID, login, session, build and timestamp order must agree. A duplicated ID is not a match.`
+    );
+    for (const cohort of COHORTS) {
+      const scoped = rumMarks.filter(
+        (mark) => mark.view === LIVE_RUM_VIEW && (cohort === "all" || mark.login === input.login)
+      );
+      const count = (reason: Mark["missing"]) =>
+        scoped.filter((mark) => mark.name === "dispatch.display-missing" && mark.missing === reason)
+          .length;
+      const unsigned = scoped.filter(
+        (mark) => mark.name === "dispatch.display" && mark.publishMissing
+      ).length;
+      const invalid = scoped.filter(
+        (mark) =>
+          mark.name === "dispatch.display" &&
+          !mark.publishMissing &&
+          displayMilliseconds(mark) === undefined
+      ).length;
+      notes.push(
+        `${cohortLabel(cohort)} display: missing publish ${count("missing_publish") + unsigned}, missing relay ${count("missing_relay")}, legacy missing stamp (publish or relay) ${count("missing_stamp")}, missing round trip ${count("missing_rtt")}, invalid timing ${count("invalid_timing") + invalid}, unrecognized missing-mark reason ${count(undefined)}. Clock skew between the host and Dispatch is unknown. No time uses the frame's conversation timestamp.`
+      );
+    }
+  }
+  const reviewed = new Map(input.reviewed?.map((cause) => [cause.row, cause]));
+  const missingCauses: string[] = [];
+  const rows = STEP_IDS.flatMap((step) =>
+    [...series.values()]
+      .filter((group) => group.step === step)
+      .flatMap((group) =>
+        COHORTS.map((cohort) => {
+          const { row, p90Sample } = summaryRow(group, cohort, input);
+          if (p90Sample === undefined) return row;
+          const ranked = p90Sample.evidence.map(({ id, url }) => ({ id, url: url?.() }));
+          row.source += ` · Ranked sample: ${ranked
+            .map(({ id, url }) => (url === undefined ? id : `[${md(id)}](<${url}>)`))
+            .join(", ")}`;
+          if (row.p90 === undefined || row.p90 <= STEPS[step].target) return row;
+          const cause = reviewed.get(rowKey(row));
+          const sample = ranked.map((ref) => ref.id).join(",");
+          if (cause?.sample === sample && validCause(cause.cause, cause.evidence)) {
+            row.cause = `${md(cause.cause)} [Reviewed evidence](<${cause.evidence}>)`;
+          } else {
+            missingCauses.push(
+              `${STEPS[step].title}: p90 exceeds ${STEPS[step].target} ms without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${ranked.flatMap((ref) => ref.url ?? []).join(" ")}`.trim()
+            );
+          }
+          return row;
+        })
+      )
+  );
+  if (missingCauses.length > 0) throw new TimingError(missingCauses.join("\n"));
+  validateRows(rows);
+  return { rows, notes };
+}
+
+export function md(value: string): string {
+  return value
+    .replaceAll(/\r?\n/g, " ")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll("|", "&#124;")
+    .replaceAll(/[[\]`\\]/g, "\\$&");
+}
+
+export function validEvidence(url: string): boolean {
+  if (!/^https:\/\/[!-~]+$/.test(url) || /[<>|`\\]/.test(url)) return false;
+  try {
+    const address = new URL(url);
+    return (
+      address.hostname !== "" &&
+      address.username === "" &&
+      address.password === "" &&
+      ![...address.searchParams.keys()].some((name) =>
+        /key|secret|token|password|credential|authorization/i.test(name)
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function validCause(cause: string, evidence: string): boolean {
+  return cause.trim().length > 0 && !/[\r\n]/.test(cause) && validEvidence(evidence);
+}
+
+function cohortLabel(cohort: Cohort): string {
+  return cohort === "configured" ? "Configured login" : "All people";
+}
+
+export function validateRows(rows: readonly ReportRow[]): void {
+  const keys = new Set<string>();
+  for (const row of rows) {
+    const name = STEPS[row.step].title;
+    const key = rowKey(row);
+    if (keys.has(key)) throw new TimingError(`${name}: duplicate timing row.`);
+    keys.add(key);
+    if (
+      !Number.isSafeInteger(row.count) ||
+      row.count < 0 ||
+      !Number.isFinite(row.window.from) ||
+      !Number.isFinite(row.window.to) ||
+      row.window.from >= row.window.to ||
+      !row.source.trim() ||
+      !row.part.trim() ||
+      !row.build.trim()
+    )
+      throw new TimingError(`${name}: invalid count, window or source.`);
+    const any = row.median !== undefined || row.p90 !== undefined || row.max !== undefined;
+    if (any && row.count < MINIMUM)
+      throw new TimingError(
+        `${name}: ${row.count} events cannot give figures. At least 20 are required.`
+      );
+    if (!any && row.count >= MINIMUM)
+      throw new TimingError(`${name}: figures are missing for ${row.count} events.`);
+    if (
+      any &&
+      (row.median === undefined ||
+        row.p90 === undefined ||
+        row.max === undefined ||
+        !Number.isFinite(row.median) ||
+        !Number.isFinite(row.p90) ||
+        !Number.isFinite(row.max) ||
+        row.median < 0 ||
+        row.p90 < row.median ||
+        row.max < row.p90)
+    )
+      throw new TimingError(`${name}: invalid timing figures.`);
+    if (row.p90 !== undefined && row.p90 > STEPS[row.step].target) {
+      const cause = /^(\S.*?) \[Reviewed evidence\]\(<?([^<>\s]+)>?\)$/.exec(row.cause ?? "");
+      if (!cause?.[1] || !cause[2] || !validCause(cause[1], cause[2])) {
+        throw new TimingError(
+          `${name}: p90 exceeds ${STEPS[row.step].target} ms without a reviewed cause and evidence link.`
+        );
+      }
+    }
+  }
+  for (const step of STEP_IDS) {
+    for (const cohort of COHORTS) {
+      const whole = rows.filter(
+        (row) => row.step === step && row.part === PRIMARY && row.cohort === cohort
+      );
+      if (whole.length !== 1) {
+        throw new TimingError(
+          `${STEPS[step].title}: ${whole.length === 0 ? "missing" : "duplicate"} timing row for ${cohortLabel(cohort)}.`
+        );
+      }
+    }
+  }
+  const requiredParts = [
+    ...Object.values(REQUEST_PARTS),
+    ["delivery", DATABASE_PART],
+    ["delivery", TURN_PART],
+  ] as const;
+  for (const [step, part] of requiredParts) {
+    for (const cohort of COHORTS) {
+      if (!rows.some((row) => row.step === step && row.part === part && row.cohort === cohort)) {
+        throw new TimingError(
+          `${STEPS[step].title}: missing ${part} row for ${cohortLabel(cohort)}.`
+        );
+      }
+    }
+  }
+}
+
+const HEADER =
+  "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
+const DASH = "—";
+
+export function renderReport(
+  summary: Summary,
+  context: readonly string[],
+  queries: readonly string[]
+): string {
+  validateRows(summary.rows);
+  const lines = [
+    "# Dispatch expert-path timing",
+    "",
+    ...context,
+    "",
+    "The median averages the two middle values for an even count. The p90 is the value at rank ceil(0.9 × count). A count below 20 gives no timing figures. An endpoint read is not first-screen time. The request log cannot tell an initial read from a later refresh. Draw upper bounds are not exact paints. Each row reports one part, not the sum of parallel requests.",
+    "",
+    HEADER,
+    `|${" --- |".repeat(11)}`,
+  ];
+  for (const row of summary.rows) {
+    lines.push(
+      `| ${[
+        STEPS[row.step].title,
+        row.part,
+        cohortLabel(row.cohort),
+        row.build,
+        `${stamp(row.window.from)} to ${stamp(row.window.to)}`,
+        row.count,
+        row.median ?? DASH,
+        row.p90 ?? DASH,
+        row.max ?? DASH,
+        row.source,
+        row.cause ?? DASH,
+      ].join(" | ")} |`
+    );
+  }
+  lines.push(
+    "",
+    "## Coverage",
+    "",
+    ...summary.notes.map((note) => `- ${md(note)}`),
+    "",
+    "## Read-only source queries",
+    "",
+    ...queries,
+    ""
+  );
+  return lines.join("\n");
+}
+
+// Read the same table that renderReport writes. The CLI uses this to check a published record.
+export function checkRecord(markdown: string): void {
+  const lines = markdown.split(/\r?\n/);
+  const header = lines.findIndex(
+    (line) => line.replaceAll(/\s*\|\s*/g, "|") === HEADER.replaceAll(/\s*\|\s*/g, "|")
+  );
+  if (header < 0) throw new TimingError("The record has no expert-path timing table.");
+  const rows = [];
+  for (let i = header + 2; lines[i]?.trimStart().startsWith("|"); ++i) {
+    const cells =
+      lines[i]
+        ?.split("|")
+        .slice(1, -1)
+        .map((value) => value.trim()) ?? [];
+    const [title, part, label, build, span, n, median, p90, max, source, cause] = cells;
+    const step = STEP_IDS.find((id) => STEPS[id].title === title);
+    const cohort = COHORTS.find((id) => cohortLabel(id) === label);
+    const [from, to] = span?.split(" to ").map(timestamp) ?? [];
+    if (
+      cells.length !== 11 ||
+      step === undefined ||
+      cohort === undefined ||
+      from === undefined ||
+      to === undefined ||
+      part === undefined ||
+      build === undefined ||
+      source === undefined ||
+      !/^\d+$/.test(n ?? "")
+    ) {
+      throw new TimingError(
+        `${step === undefined ? "Timing table" : STEPS[step].title}: invalid row.`
+      );
+    }
+    const figure = (cell: string | undefined) =>
+      cell === DASH
+        ? undefined
+        : /^(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/.test(cell ?? "")
+          ? Number(cell)
+          : NaN;
+    rows.push({
+      step,
+      part,
+      cohort,
+      build,
+      window: { from, to },
+      count: Number(n),
+      median: figure(median),
+      p90: figure(p90),
+      max: figure(max),
+      source,
+      cause: cause === DASH ? undefined : cause,
+    });
+  }
+  validateRows(rows);
+}

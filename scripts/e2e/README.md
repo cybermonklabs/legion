@@ -7386,7 +7386,8 @@ The run isolates caller variables for Dispatch, Envoy, NATS, Oh My Pi, Legion, C
 In `--serve` only, it passes `DISPATCH_RUM_APPLICATION_ID`, `DISPATCH_RUM_CLIENT_TOKEN`, `DISPATCH_RUM_SITE`, `DISPATCH_RUM_ENV` and `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the local Dispatch process.
 Use fixture values and set `DISPATCH_TEST_RUM_INTAKE_ORIGIN` to the origin of a loopback HTTP capture.
 The browser sends its batches to Dispatch; Dispatch sends the test batches to the capture.
-The run refuses RUM without the capture.
+If any RUM setting is present without a capture origin, `--serve` exits 2 before setup.
+The shell trace does not include the RUM values.
 `ANTHROPIC_BASE_URL` reaches the sessions alone, and `BUN_INSTALL_CACHE_DIR`, when the caller sets it, reaches `bunx`.
 On any exit the run stops everything it started by the pid it was started as (a session or proxy by its process group, and each keeper after the servers) and drops its database.
 Exit status: 0 pass, or the negative control holds;

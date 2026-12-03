@@ -1,7 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum";
 
-import { displayTiming } from "./browser-timings";
+import { createApiClient } from "../api/client";
+import {
+  displayTiming,
+  identifyBrowserUser,
+  recordSendPress,
+  startBrowserVisit,
+} from "./browser-timings";
+import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 
 const stamp = {
@@ -22,8 +29,11 @@ test("display timing uses the server delta, half the RTT and the browser's own c
 });
 
 test("missing stamps and invalid skew never become a numeric display sample", () => {
-  expect(displayTiming({ ...stamp, publishedAt: undefined }, 63)).toEqual({
-    reason: "missing_stamp",
+  expect(displayTiming({ ...stamp, publishedAt: undefined, relayedAt: undefined }, 63)).toEqual({
+    reason: "missing_publish",
+  });
+  expect(displayTiming({ ...stamp, relayedAt: undefined }, 63)).toEqual({
+    reason: "missing_relay",
   });
   expect(displayTiming({ ...stamp, roundTripMs: undefined }, 63)).toEqual({
     reason: "missing_rtt",
@@ -54,6 +64,23 @@ test("the dashboard refuses missing and non-local RUM forwards", () => {
   expect(readRumConfig(script)).toEqual({ ...config, proxy: "/rum" });
 });
 
+function resourceContext(startTime: number): Parameters<typeof scrubRumEvent>[2] {
+  return { performanceEntry: { startTime } } as Parameters<typeof scrubRumEvent>[2];
+}
+
+test("buffered resources use the SDK's navigation-relative start, not the event date", () => {
+  const event = {
+    date: 1_800_000_000_000,
+    resource: { url: "https://example.test/asset" },
+    type: "resource",
+  } as unknown as RumEvent;
+  expect(scrubRumEvent(event, undefined, resourceContext(41))).toBeFalse();
+  expect(scrubRumEvent(event, 0, resourceContext(0))).toBeTrue();
+  expect(scrubRumEvent(event, 42, resourceContext(41))).toBeFalse();
+  expect(scrubRumEvent(event, 42, resourceContext(42))).toBeFalse();
+  expect(scrubRumEvent(event, 42, resourceContext(43))).toBeTrue();
+});
+
 test("the RUM callback drops errors whole and strips credentials, queries and fragments from nested URLs", () => {
   const url = "https://someone:password@example.test/asset?secret=x#private";
   const view = { referrer: url, url };
@@ -72,7 +99,7 @@ test("the RUM callback drops errors whole and strips credentials, queries and fr
     { long_task: { scripts }, type: "long_task", view },
     { type: "vital", view, vital: { type: "websocket", websocket } },
   ]) {
-    expect(scrubRumEvent(event as unknown as RumEvent)).toBeTrue();
+    expect(scrubRumEvent(event as unknown as RumEvent, 0, resourceContext(0))).toBeTrue();
     expect(event.view).toMatchObject({ referrer: clean, url: clean });
   }
   expect(lcp.resource_url).toBe(clean);
@@ -83,5 +110,88 @@ test("the RUM callback drops errors whole and strips credentials, queries and fr
     requested_protocols: [],
     url: "wss://example.test/ws",
   });
-  expect(scrubRumEvent({ type: "error" } as RumEvent)).toBeFalse();
+  expect(scrubRumEvent({ type: "error" } as RumEvent, 0, resourceContext(0))).toBeFalse();
+});
+
+test("an off-page answer keeps the Send press route, but retries and docked Sends give no time", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const url = location.href;
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const session = "live-session";
+  const live = "/agents/:sessionId/live";
+  const open = (path: string, pattern: string, liveSession: string | null) => {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, pattern, undefined, undefined, liveSession);
+  };
+  const id = "00000000-0000-4000-8000-000000000001";
+  const body = { body: "Fixture", delivery: "steer" } as const;
+  const answer = Promise.withResolvers<Response>();
+  const client = createApiClient(() => answer.promise);
+  try {
+    open(`/agents/${session}/live`, live, session);
+    recordSendPress(session, "delayed", performance.now() - 1);
+    const pending = client.createAgentMessage(session, body, { key: "delayed" });
+    open("/", "/", null);
+    answer.resolve(Response.json({ id }, { status: 201 }));
+    await pending;
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
+      duration_ms: expect.any(Number),
+      message_id: id,
+      request_attempts: 1,
+      send_view: live,
+    });
+
+    recordSendPress(session, "docked", performance.now() - 1);
+    const answered = createApiClient(async () => Response.json({ id }, { status: 201 }));
+    await answered.createAgentMessage(session, body, { key: "docked" });
+    expect(mark).toHaveBeenCalledTimes(1);
+
+    open(`/agents/${session}/live`, live, session);
+    recordSendPress(session, "retried", performance.now() - 1);
+    let requests = 0;
+    const retrying = createApiClient(
+      async (input) =>
+        ++requests === 1
+          ? Response.json(
+              { code: "NOT_FOUND", error: `no route for POST ${input}` },
+              { status: 404 }
+            )
+          : Response.json({ id }, { status: 201 }),
+      undefined,
+      async () => {}
+    );
+    await retrying.createAgentMessage(session, body, { key: "retried" });
+    expect(requests).toBe(2);
+    expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
+      message_id: id,
+      request_attempts: 2,
+      send_view: live,
+    });
+
+    recordSendPress(session, "replayed", performance.now() - 1);
+    const replaying = createApiClient(async () =>
+      Response.json({ id }, { headers: { "Idempotency-Replayed": "?1" }, status: 201 })
+    );
+    await replaying.createAgentMessage(session, body, { key: "replayed" });
+    expect(mark).toHaveBeenCalledTimes(3);
+    expect(mark).toHaveBeenLastCalledWith("dispatch.send", {
+      message_id: id,
+      request_attempts: 2,
+      send_view: live,
+    });
+  } finally {
+    identifyBrowserUser(undefined);
+    history.replaceState(null, "", url);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
 });

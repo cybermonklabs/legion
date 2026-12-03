@@ -951,6 +951,123 @@ DISPATCH_URL=https://dispatch.internal.example MERGE_SHA=<merge commit> \
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud` and `date` that reach nothing past the host.
 
+### Expert-path timing report
+
+`e2e/acceptance/expert-path-timing.ts` reads real use. It starts no browser, sends no message,
+and writes nothing to Dispatch. It prints Markdown only after the report passes validation.
+Use UTC times. The end of each window is exclusive.
+
+From the repository root, run the historical report in a pod with Cloud Logging and transcript
+metadata read access. Set `DISPATCH_TOKEN_FILE` to the pod's Dispatch agent bearer file.
+Set `DISPATCH_URL` to the deployment's HTTPS origin, not the pod's plain-HTTP service address.
+Set `LOGGING_PROJECT`, `LOGGING_LOCATION`, `LOGGING_BUCKET` and `LOGGING_VIEW` to its request log view.
+These values also have corresponding CLI flags.
+Use `--logging-namespace` if the namespace is not `dispatch`.
+
+```bash
+bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
+  --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
+  --from "$JOURNAL_FROM" --logs-from "$REQUEST_LOG_FROM" --to "$WINDOW_END" \
+  --dispatch-url "$DISPATCH_URL" --journal-pages 64 --tq >"$RECORD"
+```
+
+`--logs-from` can start the request log window earlier than the event and transcript window.
+Use the oldest timestamp the request view retains, up to 90 days. The reader splits an
+interval that returns 20,000 rows. It refuses at the cap if the interval is one minute or
+shorter or the run would need more than 128 reads. The fleet announcement identifies a server
+commit, not an individual request.
+A request without the browser asset field remains unattributed.
+
+The event journal returns pages of 1,000 IDs with no timestamp filter. The reader stops at the
+end of the journal, after two pages older than ten minutes before the start, or at the page
+limit. The limit is 64 by default and at most 256. The report gives the IDs and times it read.
+It does not claim a complete extract by timestamp. A capped scan cannot certify a 60 s lower
+bound. Normal user-turn elapsed time is a session-and-time estimate, not verified delivery of a
+specific message. The report uses the session's first user row after acceptance if no other
+accept lies between them. Ambiguous, stale and unknown matches give no time.
+For observed hosts, the reader checks the latest load timestamp in `tq`. A host that stopped
+loading later can still time an earlier row it loaded.
+Historical mode does not use Datadog.
+
+For a file-only read, use the same options for the login, issue keys and dates. Do not give
+`--dispatch-url`, `--tq` or `--rum`:
+
+```bash
+bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
+  --login person@example.test --issue-a EXAMPLE-12 --issue-b EXAMPLE-34 \
+  --from 2026-01-02T00:00:00Z --to 2026-01-03T00:00:00Z --log-file ./dispatch-requests.log
+```
+
+The file accepts one Go `slog` line or JSON object per line, or a Cloud Logging JSON array.
+The reader uses only supported request routes, successful statuses and the recorded caller kind.
+The request times describe endpoint reads, not first-screen paint. The named presses use data
+the page already has. A background read does not time a press.
+
+After rollout, confirm the deployed release contains the merge and serves the exact browser
+asset. Set `DISPATCH_RUM_SITE`, `DISPATCH_RUM_APPLICATION_ID` and `DISPATCH_RUM_ENV` to the
+deployment settings. The runner needs both commit objects locally to check merge ancestry.
+Supply a release link that shows the asset and the server commit. Use `--fleet-until` if
+another server build or asset replaced the one under test. Run after at least one full UTC day:
+
+```bash
+agent-secrets --ttl 900s --reason "Read Dispatch RUM timings for $TRACKING_ISSUE" \
+  DATADOG_DISPATCH_RUM_READ -- bun packages/dispatch/e2e/acceptance/expert-path-timing.ts \
+  --login "$EXPERT_LOGIN" --issue-a "$ISSUE_A" --issue-b "$ISSUE_B" \
+  --rum --browser-build "$BROWSER_ASSET" --server-build "$DEPLOYED_SHA" --merge "$MERGE_SHA" \
+  --fleet-since "$DEPLOYED_AT" --release-proof "$RELEASE_PROOF" \
+  --dispatch-url "$DISPATCH_URL" --journal-pages 128 --tq >"$RECORD"
+```
+
+The reader widens each cohort's reading by whole UTC days, up to seven. A row with fewer
+than 20 events gives its count only. A draw upper bound stays separate from an observed draw.
+Only custom RUM actions contribute timing rows. The Inbox includes `/credentials/*`, but not
+the separate `/credentials/machine` page. The Send action keeps the live route where the press
+happened, even if the browser has moved by the time the answer arrives.
+The report counts marks with multiple HTTP attempts separately. It does not use them to time delivery.
+Send-to-turn totals use the same session-and-time estimate as the historical user-turn row.
+Display uses the publish and relay stamps, half the socket round trip, and time from arrival
+to draw. The skew between host and relay clocks is unknown. Missing publish stamps give no time.
+
+If a p90 exceeds its target, inspect the ranked sample named in the refusal. Supply `--causes`
+with a JSON file of reviewed causes. Each entry has `row`, `sample`, `cause` and `evidence`.
+Copy `row` and `sample` from the refusal. Give the specific cause the evidence supports and an
+HTTPS link that a reader can open. Include no credentials, raw message text or raw query
+arguments. A total database time or an unexplained remainder does not prove a CPU cause.
+
+Run the fixtures and the same record validator that the reader uses:
+
+```bash
+bun test packages/dispatch/e2e/__tests__/expert-path-timing.test.ts
+bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record "$RECORD"
+dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
+  bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record -
+```
+
+To reproduce two source links, use the Logging query and event ID from the report. The first
+command uses the exact Logging filter from the ranked request's link and projects only IDs.
+For the second command, set `EVENT_ID` to the decimal ID from the event link.
+
+```bash
+gcloud logging read "$RANKED_REQUEST_FILTER" --project="$LOGGING_PROJECT" \
+  --location="$LOGGING_LOCATION" --bucket="$LOGGING_BUCKET" --view="$LOGGING_VIEW" \
+  --limit=20 --format='value(insertId)'
+(
+  set -o pipefail
+  printf 'Authorization: Bearer %s\n' "$(cat "$DISPATCH_TOKEN_FILE")" |
+    curl --fail --silent --show-error -H @- \
+      "$DISPATCH_URL/api/v2/events?sort=id&limit=1&after=$((EVENT_ID - 1))" |
+    jq -e --argjson id "$EVENT_ID" \
+      '.items[] | select(.id == $id) | {id, type, created_at}'
+)
+```
+
+Publish only after the reader exits zero and the record passes validation. Use a new artifact
+name for each reading, and leave the first record unchanged:
+
+```bash
+dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RECORD"
+```
+
 `e2e/acceptance/replace-blocks.sh` drives what `doc-edit`'s `replace` does with a `with` that
 names blocks: a list written over a paragraph's whole text, a list written over the text of a
 nested list item, the refusals in a heading, in a table cell and for a `with` opening with the

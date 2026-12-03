@@ -45,8 +45,6 @@ const GENERATED_CODE: GeneratedCode[] = [
   viteRuntimeGeneratedCode(vite),
   { id: /^\0(commonjsHelpers\.js|commonjs-dynamic-modules)$/, packages: [vite] },
   { id: /^\0\/.*\?commonjs-(module|exports)$/, packages: [] },
-  // The plugin below emits only the URL; the SDK chunk has its own source record.
-  { id: /^\0virtual:dispatch-rum-sdk-url$/, packages: [] },
   { id: /\.js\.map$/, packages: [] },
 ];
 
@@ -117,26 +115,24 @@ const precompressedAssets: Plugin = {
   },
 };
 
-// Load this optional chunk natively. Vite's lazy route wrapper dispatches an error
-// that reloads the dashboard if a required chunk fails; RUM is not required.
-const rumSDKEntry = "virtual:dispatch-rum-sdk-url";
-let rumSDKDevelopment = false;
+// Use a native import for the optional SDK. Vite's required-chunk wrapper would ask the
+// dashboard to reload if this import failed. Bun follows the source loader's literal import
+// instead, so the image input check still reads the SDK entry and its dependencies.
+const rumSDKLoader = fileURLToPath(new URL("./src/lib/rum-sdk-loader.ts", import.meta.url));
 const rumSDK: Plugin = {
-  name: "dispatch-rum-sdk-url",
-  configResolved(config) {
-    rumSDKDevelopment = config.command === "serve";
-  },
-  resolveId: (id) => (id === rumSDKEntry ? `\0${rumSDKEntry}` : undefined),
-  load(id) {
-    if (id !== `\0${rumSDKEntry}`) return;
-    if (rumSDKDevelopment) return 'export default "/src/lib/dispatch-rum-sdk.ts"';
+  name: "dispatch-rum-sdk-loader",
+  apply: "build",
+  enforce: "pre",
+  transform(_source, id) {
+    if (id !== rumSDKLoader) return;
     const entry = this.emitFile({
       type: "chunk",
       id: fileURLToPath(new URL("./src/lib/dispatch-rum-sdk.ts", import.meta.url)),
       name: "dispatch-rum-sdk",
       preserveSignature: "strict",
     });
-    return `export default import.meta.ROLLUP_FILE_URL_${entry}`;
+    return `const url = import.meta.ROLLUP_FILE_URL_${entry};
+export const importRumSDK = () => import(/* @vite-ignore */ url);`;
   },
 };
 

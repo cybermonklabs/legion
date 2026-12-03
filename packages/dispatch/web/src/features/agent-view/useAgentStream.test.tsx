@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { AgentStreamFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -13,6 +14,8 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { liveSocketFor } from "../../api/live-socket";
 import type { DeliveryLiveBody, DeliveryLiveView } from "../../api/types";
+import * as browserTimings from "../../lib/browser-timings";
+import * as rum from "../../lib/rum";
 import { useAgentStream } from "./useAgentStream";
 
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -61,13 +64,13 @@ function subscription(socket: FakeLiveSocket, session: string): string {
 
 /** Dispatch answering `session`'s subscription on `socket` with the session's replay, as it does
  *  each time the page sends the subscription. */
-function replay(socket: FakeLiveSocket, session: string): void {
+function replay(socket: FakeLiveSocket, session: string, frames: readonly unknown[] = []): void {
   act(() =>
     socket.receive({
       type: "agent",
       sub: subscription(socket, session),
       event: "replay",
-      data: { frames: [], session_id: session, v: 1 },
+      data: { frames, session_id: session, v: 1 },
     })
   );
 }
@@ -103,6 +106,52 @@ test("replays counts the first replay and the one after a rotation", () => {
   expect(result.current.replays).toBe(1);
   replay(second, PLANNER);
   expect(result.current).toMatchObject({ replays: 2, status: "live" });
+});
+
+test("a replay suppresses its readable replies, but invalid frames do not hide new output", () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(browserTimings, "recordLiveOutput").mockImplementation(() => {});
+  try {
+    const { result } = renderStream(PLANNER);
+    const socket = sockets.latest();
+    act(() => socket.open());
+    const snapshot = (id: string, seq: number): AgentStreamFrame => ({
+      kind: "message",
+      message: {
+        at: seq,
+        id,
+        parts: [{ type: "text", text: "Output" }],
+        role: "assistant",
+        streaming: true,
+      },
+      seq,
+      v: 1,
+    });
+    const frame = (data: unknown) =>
+      act(() =>
+        socket.receive({
+          type: "agent",
+          sub: subscription(socket, PLANNER),
+          event: "frame",
+          data,
+        })
+      );
+    const invalid = { ...snapshot("new", 3), v: 2 };
+    replay(socket, PLANNER, [snapshot("replayed", 1), invalid]);
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["replayed"]);
+    frame(snapshot("replayed", 2));
+    frame(invalid);
+    expect(mark).not.toHaveBeenCalled();
+
+    frame(snapshot("new", 3));
+    frame(snapshot("new", 4));
+    expect(result.current.conversation.messages.map(({ id }) => id)).toEqual(["replayed", "new"]);
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([PLANNER, "new"]);
+  } finally {
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
 });
 
 // The hook watches the session it is given now: another id lets the old subscription go and sends

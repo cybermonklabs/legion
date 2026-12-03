@@ -17,9 +17,9 @@ import {
   matchRoutes,
   Navigate,
   Route,
+  Routes,
   useLocation,
   useNavigate,
-  useRoutes,
 } from "react-router-dom";
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
@@ -337,46 +337,6 @@ function InboxPage(): ReactNode {
       <Inbox />
     </section>
   );
-}
-
-const ISSUE_PATH = "/issues/:key/*";
-const INBOX_CREDENTIALS_PATH = "/credentials/*";
-const dashboardRoutes = createRoutesFromElements(
-  <>
-    <Route element={<InboxPage />} path="/" />
-    <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-    {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-    <Route
-      element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
-      path="/replies"
-    />
-    <Route element={<AgentsPage />} path="/agents" />
-    <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-    <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-    <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-    <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-    <Route element={<MachinesPage />} path="/machines" />
-    <Route element={<MachinePage />} path="/machines/:machine" />
-    <Route element={<IssuePage />} path={ISSUE_PATH} />
-    <Route element={<PrioritiesPage />} path="/priorities" />
-    <Route element={<PriorityPage />} path="/priorities/:id" />
-    <Route element={<ProjectPage />} path="/projects/:key" />
-    <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-    <Route element={<ProjectPage />} path="/projects/:key/issues" />
-    <Route element={<ProjectPage />} path="/projects/:key/documents" />
-    <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-    <Route element={<InboxPage />} path={INBOX_CREDENTIALS_PATH} />
-    <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-    <Route element={<SettingsPage />} path="/settings" />
-    <Route element={<DeliveryPage />} path="/delivery" />
-    <Route element={<PipelinePage />} path="/pipeline" />
-    <Route element={<PersonPage />} path={PERSON_PATH} />
-    <Route element={<NotFoundPage />} path="*" />
-  </>
-);
-
-function DashboardRoutes(): ReactNode {
-  return useRoutes(dashboardRoutes);
 }
 
 /** The sign-in page. A session that lapsed shows what it keeps for its person (`KeptWrites`), and
@@ -753,17 +713,53 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // is the one thing about the live view the router still decides.
   const frontLiveView = liveViewSessionOf(location.pathname) ?? null;
   const { pathname } = location;
+  const dashboardRoutes = useMemo(
+    () => (
+      <>
+        <Route element={<InboxPage />} path="/" />
+        <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+        {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
+        <Route
+          element={<Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />}
+          path="/replies"
+        />
+        <Route element={<AgentsPage />} path="/agents" />
+        <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
+        <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+        <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
+        <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
+        <Route element={<MachinesPage />} path="/machines" />
+        <Route element={<MachinePage />} path="/machines/:machine" />
+        <Route element={<IssuePage />} path="/issues/:key/*" />
+        <Route element={<PrioritiesPage />} path="/priorities" />
+        <Route element={<PriorityPage />} path="/priorities/:id" />
+        <Route element={<ProjectPage />} path="/projects/:key" />
+        <Route element={<ProjectPage />} path="/projects/:key/architecture" />
+        <Route element={<ProjectPage />} path="/projects/:key/issues" />
+        <Route element={<ProjectPage />} path="/projects/:key/documents" />
+        <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+        <Route element={<InboxPage />} path="/credentials/*" />
+        <Route element={<MachineLoginRoute />} path="/credentials/machine" />
+        <Route element={<SettingsPage />} path="/settings" />
+        <Route element={<DeliveryPage />} path="/delivery" />
+        <Route element={<PipelinePage />} path="/pipeline" />
+        <Route element={<PersonPage />} path={PERSON_PATH} />
+        <Route element={<NotFoundPage />} path="*" />
+      </>
+    ),
+    []
+  );
   useLayoutEffect(() => {
     if (!rumTracking()) return;
-    const match = matchRoutes(dashboardRoutes, pathname)?.[0];
+    const match = matchRoutes(createRoutesFromElements(dashboardRoutes), pathname)?.[0];
     const pattern = match?.route.path;
     if (pattern === undefined) return;
     const screen =
-      pattern === ISSUE_PATH
+      pattern === "/issues/:key/*"
         ? "issue"
         : pattern === AGENT_LIVE_PATH
           ? "live"
-          : pattern === "/" || pattern === INBOX_CREDENTIALS_PATH
+          : routeIsInbox(pathname)
             ? "inbox"
             : undefined;
     startBrowserVisit(
@@ -773,7 +769,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       screen === "issue" ? parseIssuePath(pathname)?.key : undefined,
       frontLiveView
     );
-  }, [frontLiveView, pathname]);
+  }, [dashboardRoutes, frontLiveView, pathname]);
   // The person's pins, which the shell owns rather than the rail: the registry keeps a sleeping
   // pinned view and discards a sleeping unpinned one (`live-views.ts`, D8), and the rail is not
   // on the page while the sidebar is collapsed or its sheet is closed.
@@ -1299,7 +1295,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
             <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <DashboardRoutes />
+              <Routes>{dashboardRoutes}</Routes>
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and

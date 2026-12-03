@@ -136,8 +136,8 @@ func TestRUMForwardRejectsWithoutContactingIntake(t *testing.T) {
 	valid := rumForwardTarget("/api/v2/rum")
 	oversized := make([]byte, maxRUMBodyBytes+1)
 	for _, test := range []struct {
-		name, query, code                                 string
-		status                                            int
+		name, query, code                                  string
+		status                                             int
 		guest, bearer, crossOrigin, tooLarge, chunked, get bool
 	}{
 		{name: "no person", query: valid, code: "NO_IDENTITY", status: 401, guest: true},

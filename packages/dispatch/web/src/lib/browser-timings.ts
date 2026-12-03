@@ -18,6 +18,7 @@ type PressName = keyof typeof PRESS_TARGETS;
 
 interface RouteVisit {
   readonly path: string;
+  readonly pattern: string;
   readonly liveSession: string | null;
   readonly issueKey?: string;
 }
@@ -214,7 +215,9 @@ let cancelFirstScreen: (() => void) | undefined;
 let cancelPress: (() => void) | undefined;
 
 export function identifyBrowserUser(login: string | undefined, signingOut?: string): void {
-  if (!setRumUser(login, signingOut)) return;
+  const change = setRumUser(login, signingOut);
+  if (change === undefined) return;
+  if (change !== "navigation") firstVisit = false;
   cancelFirstScreen?.();
   cancelPress?.();
   visit = undefined;
@@ -243,7 +246,7 @@ export function startBrowserVisit(
   cancelFirstScreen?.();
   cancelPress?.();
   for (const cancel of liveDraws.values()) cancel();
-  const route = { issueKey, liveSession, path };
+  const route = { issueKey, liveSession, path, pattern };
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
@@ -316,30 +319,36 @@ export function timePanelPress(name: PressName, event: MouseEvent, opening: bool
 
 interface SendTiming {
   readonly pressedAt: number;
+  readonly view: string;
+  attempts: number;
   durationMs?: number;
 }
 
 const sends = new Map<string, SendTiming>();
 
-export function recordSendPress(key: string, pressedAt: number | undefined): void {
-  if (!rumTracking() || pressedAt === undefined) return;
+export function recordSendPress(
+  sessionId: string,
+  key: string,
+  pressedAt: number | undefined
+): void {
+  if (pressedAt === undefined || visit?.liveSession !== sessionId || !stillHere(visit)) return;
   // The write store owns the request, including retries; this only holds timings in memory.
   if (sends.size === 128) {
     const oldest = sends.keys().next().value;
     if (oldest !== undefined) sends.delete(oldest);
   }
-  sends.set(key, { pressedAt });
+  sends.set(key, { attempts: 0, pressedAt, view: visit.pattern });
 }
 
 export function recordSendRequest(key: string): void {
   const send = sends.get(key);
-  if (send !== undefined && send.durationMs === undefined)
-    send.durationMs = performance.now() - send.pressedAt;
+  if (send === undefined) return;
+  if (++send.attempts === 1) send.durationMs = performance.now() - send.pressedAt;
 }
 
-export function recordSendAnswer(key: string, answer: unknown): void {
+export function recordSendAnswer(key: string, answer: unknown, replayed: boolean): void {
   const send = sends.get(key);
-  if (send?.durationMs === undefined || !(send.durationMs > 0)) return;
+  if (send === undefined || send.attempts === 0) return;
   if (
     typeof answer !== "object" ||
     answer === null ||
@@ -349,7 +358,18 @@ export function recordSendAnswer(key: string, answer: unknown): void {
   )
     return;
   sends.delete(key);
-  rumMark("dispatch.send", { duration_ms: send.durationMs, message_id: answer.id });
+  // Datadog's view is where the answer arrived. The delivery report uses the view at the press.
+  // A replayed write answer does not tell us which HTTP attempt actually made the write.
+  // A replay header also proves at least two attempts if this tab did not send the first.
+  const attempts = replayed ? Math.max(2, send.attempts) : send.attempts;
+  rumMark("dispatch.send", {
+    message_id: answer.id,
+    request_attempts: attempts,
+    send_view: send.view,
+    ...(attempts === 1 && send.durationMs !== undefined && send.durationMs > 0
+      ? { duration_ms: send.durationMs }
+      : {}),
+  });
 }
 
 interface LiveOutput {
@@ -362,7 +382,7 @@ interface LiveOutput {
 const liveDraws = new Map<string, () => void>();
 
 type DisplayTiming =
-  | { reason: "missing_stamp" | "missing_rtt" | "invalid_timing" }
+  | { reason: "missing_publish" | "missing_relay" | "missing_rtt" | "invalid_timing" }
   | {
       arrival_to_draw_ms: number;
       duration_ms: number;
@@ -373,7 +393,8 @@ type DisplayTiming =
 
 export function displayTiming(output: LiveOutput, drawAt: number): DisplayTiming {
   const { publishedAt, relayedAt, roundTripMs } = output;
-  if (publishedAt === undefined || relayedAt === undefined) return { reason: "missing_stamp" };
+  if (publishedAt === undefined) return { reason: "missing_publish" };
+  if (relayedAt === undefined) return { reason: "missing_relay" };
   if (roundTripMs === undefined) return { reason: "missing_rtt" };
   const relayMs = relayedAt - publishedAt;
   const arrivalToDraw = drawAt - output.receivedAt;

@@ -1147,9 +1147,8 @@ export class DispatchApiClient {
       } catch (error) {
         throw new UnreadableAnswerError(response.status, error);
       }
-      if (
-        answerNotKept(response.status, response.headers.has(IDEMPOTENCY_REPLAYED_HEADER), answer)
-      ) {
+      const replayed = response.headers.has(IDEMPOTENCY_REPLAYED_HEADER);
+      if (answerNotKept(response.status, replayed, answer)) {
         const reason = Reflect.get(answer as object, "error");
         throw new AnswerNotKeptError(
           IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -1157,7 +1156,7 @@ export class DispatchApiClient {
           typeof reason === "string" ? reason : "Dispatch did not keep this write's answer"
         );
       }
-      recordSendAnswer(key, answer);
+      recordSendAnswer(key, answer, replayed);
       return answer as T;
     };
     return this.exchange(path, init, deadlineMs, read, progress, key);

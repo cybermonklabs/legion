@@ -62,7 +62,7 @@ export function useSessionSends(sessionId: string, landed?: () => void): Session
     retry: (held) => store.retry(held.mutationKey),
     send: (name, body, delivery, pressedAt) => {
       const sendKey = newSendKey();
-      recordSendPress(sendKey, pressedAt);
+      recordSendPress(sessionId, sendKey, pressedAt);
       store.send([...name, sendKey], {
         anchor: undefined,
         ask: { multiple: false, options: [], urgency: "med" },

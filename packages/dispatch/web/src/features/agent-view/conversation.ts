@@ -210,6 +210,14 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
 
 export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
   if (!isRenderableFrame(frame)) return state;
+  return applyRenderableFrame(state, frame);
+}
+
+/** Applies a frame that already passed `isRenderableFrame` at the input boundary. */
+export function applyRenderableFrame(
+  state: AgentConversation,
+  frame: AgentStreamFrame
+): AgentConversation {
   if (frame.kind === "tool-result") {
     const key = `t:${frame.result.toolCallId}`;
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
@@ -274,9 +282,16 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
 
 export function applyFrames(
   state: AgentConversation,
-  frames: readonly unknown[]
+  frames: readonly unknown[],
+  onRenderable?: (frame: AgentStreamFrame) => void
 ): AgentConversation {
-  return frames.reduce(applyFrame, state);
+  let conversation = state;
+  for (const frame of frames) {
+    if (!isRenderableFrame(frame)) continue;
+    onRenderable?.(frame);
+    conversation = applyRenderableFrame(conversation, frame);
+  }
+  return conversation;
 }
 
 /** One content part of a message assistant-ui renders. */

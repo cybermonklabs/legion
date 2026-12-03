@@ -129,7 +129,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const markdown = useFrameCoalesced(text);
   return (
     <MarkdownBody
-      elementTiming={markdown.trim() === "" ? undefined : "agent-live-content"}
+      elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
       markdown={markdown}
       softBreaks="line"
       surface="agent-turn-text"
@@ -142,7 +142,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
   return (
     <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <MarkdownBody
-        elementTiming={markdown.trim() === "" ? undefined : "agent-live-content"}
+        elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
         markdown={markdown}
         softBreaks="line"
         surface="agent-turn-reasoning"
@@ -785,7 +785,10 @@ export function AgentThread({
                 <p
                   className={`mt-6 text-sm ${textMutedOnCanvas}`}
                   data-testid="agent-thread-empty"
-                  {...{ elementtiming: firstScreenReady ? "agent-live-content" : undefined }}
+                  {...{
+                    elementtiming:
+                      firstScreenReady && rumTracking() ? "agent-live-content" : undefined,
+                  }}
                 >
                   {empty}
                 </p>
