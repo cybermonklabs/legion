@@ -412,6 +412,7 @@ EXCEPTIONS = {
     "scripts/e2e/README.md": NO_CI_JOB,
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/claude-backend-sandbox.sh": NO_CI_JOB,
+    "scripts/e2e/claude-backend-tmux.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
     "scripts/e2e/lib/bridge-tunnel.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,
