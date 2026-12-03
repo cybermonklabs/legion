@@ -1292,8 +1292,8 @@ func olderBuildReadsTheGraph(t *testing.T) {
 // statement would move with it.
 //
 // One relation is not the fork point's, and it is named where it stands: artifacts in the
-// comment read, which INFRA-6655 adds. Where a room holds the document, the read of its anchor
-// block reads the stored head and the document's count of deletes in one statement
+// comment read. Where a room holds the document, the read of its anchor block reads the stored
+// head and the document's count of deletes in one statement
 // (docs.Service.readStoredHeadAndDeletes), so that a room that outlived a delete is absent and
 // the stored document is what the anchor is read from.
 var readRelations = map[string][]string{

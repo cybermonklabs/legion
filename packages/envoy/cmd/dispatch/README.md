@@ -1843,7 +1843,10 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
 - **What the page does with a close and with a read.**
   A page that sends no count, as every page of the build before this one does, is admitted as before.
   The page stops its provider on `4410`, which the provider would otherwise answer by reconnecting with the same count and the same copy of the document, and reads the document again, which opens a new connection with the count of that read.
-  A read that finds the document deleted or gone drops the edits its browser kept of it, as a restore would otherwise let the first editor after it send them: every row where the page has read no count, and otherwise the rows written at the count it last read or lower, a row at a higher count being a tab's that read the document after a restore this page has not heard of.
+  A read of the document's text that finds the document gone or deleted drops the edits its browser kept of it, since no room takes them, and the restore of a deleted one would let the first editor after it send them.
+  Where the document is gone (`404 ARTIFACT_NOT_FOUND`), the read drops every row.
+  Where it is deleted (`410 ARTIFACT_DELETED`), the read drops the rows written at the count the page last read or lower, and every row where the page has read none: a row at a higher count is a tab's that read the document after a restore this page has not heard of.
+  The document's deleted page, which the issue's and the project's document addresses draw in place of the editor, drops by the same rule: the rows written at the count this tab's editor last read or lower, and every row where this tab has read none.
 
 - **A browser's saved edits.**
   The browser's saved edits carry the count too: each row records the count its tab's connection carried when it wrote the row.
