@@ -3673,22 +3673,15 @@ func phaseRowIn(ctx context.Context, store record.Store, tx pgx.Tx, issue string
 }
 
 // workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
-// phases rows in tx (workerClaimOf over the engine's store): what the engine tells a role's worker
-// reaches that agent, a keyed agent on a step of another role included. Where the role's row runs
-// no step of the plan, it is the role's own token.
+// phases rows in tx under issue's project token (record.ReadWorkerClaim over the engine's store):
+// what the engine tells a role's worker reaches that agent, a keyed agent on a step of another role
+// included. Where the role's row runs no step of the plan, it is the role's own token.
 func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
-	return workerClaimOf(ctx, e.store, tx, issue, role)
-}
-
-// workerClaimOf is the claim of the agent that works role's step of issue now, read through phases
-// in tx under issue's project token (record.ReadWorkerClaim): Engine.workerClaim's read, and
-// askAgain's, which the daemon's executor reaches without an engine (MergeForwardAskEnded).
-func workerClaimOf(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return record.ReadWorkerClaim(ctx, phases, tx, project, issue.Key, role)
+	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
 }
 
 // stepWorkers is one read of an issue's phases rows under its project token, what
