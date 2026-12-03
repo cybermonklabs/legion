@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"maps"
-	"math"
 	"net"
 	"net/url"
 	"slices"
@@ -41,7 +40,7 @@ type Proxy struct {
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
-	// (holding).
+	// (relaying).
 	delay time.Duration
 	// conns are both ends of every connection the proxy is relaying.
 	conns map[net.Conn]struct{}
@@ -60,8 +59,8 @@ type Proxy struct {
 	// a freeze's gate: that reader reads nothing more of its client until Restore (gatedReaders).
 	atGate map[string]bool
 	// withholds are the Withholds in force, in the order they were made, each until its Release.
-	// The slice is replaced and never written, so a relay reads the one it was handed
-	// (withholding) without the lock.
+	// The slice is replaced and never written, so a relay reads the one it was handed (relaying,
+	// withholding) without the lock.
 	withholds []*Withheld
 }
 
@@ -141,11 +140,13 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 	p.delay = rtt / 2
 }
 
-// holding is the delay a chunk queued now is held for (SetLatency).
-func (p *Proxy) holding() time.Duration {
+// relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
+// chunk queued now is held for (SetLatency), and the Withholds in force, a slice the caller only
+// reads.
+func (p *Proxy) relaying() (time.Duration, []*Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.delay
+	return p.delay, p.withholds
 }
 
 // Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
@@ -209,8 +210,9 @@ func (p *Proxy) Restore() {
 // neither received nor answered by the server.
 //
 // It holds back only whole operations, which the proxy reads from each connection's first byte as
-// the server's parser does (clientOperations), so a publish the client had begun to send before
-// the call crosses.
+// the server's parser does (clientOperations), so the only publish on subject that crosses
+// unjudged is one of which the proxy had passed bytes on to the server before the call: the rest of
+// it follows them.
 func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	w := &Withheld{proxy: p, subject: subject, contains: []byte(contains), held: make(chan struct{})}
 	p.mu.Lock()
@@ -386,8 +388,9 @@ func (p *Proxy) refusedDials() int {
 // ahead of its rate.
 const proxyReadBuffer = 64 << 10
 
-// proxyChunk is what one read of a relayed connection took, or a publish a Withhold held back from
-// it, to write on to the other end.
+// proxyChunk is bytes one read of a relayed connection took, the whole read or the part of it
+// before a message it offered the Withholds (split), or a publish a Withhold held back from it, to
+// write on to the other end.
 type proxyChunk struct {
 	data []byte
 	// due is when the chunk is written on, or the zero time for one to write as it comes.
@@ -404,16 +407,15 @@ type relayQueue struct {
 	closed bool
 }
 
-// put queues data, which the reader did not queue, to write as it comes, and reports whether the
-// queue took it: one that has closed does not.
-func (q *relayQueue) put(data []byte) bool {
+// put queues data, which the reader did not queue, to write as it comes; a queue that has closed
+// drops it.
+func (q *relayQueue) put(data []byte) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
-		return false
+		return
 	}
 	q.chunks <- proxyChunk{data: data}
-	return true
 }
 
 // close ends the queue: its reader calls it once it reads nothing more, and the writer, which
@@ -452,17 +454,20 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
 			if read > 0 {
+				delay, withholds := p.relaying()
 				var due time.Time
-				if delay := p.holding(); delay > 0 {
+				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
 				var data []byte
 				if operations == nil {
 					data = bytes.Clone(buffer[:read])
 				} else {
-					data = operations.split(buffer[:read], p.withholding(), queue)
+					data = operations.split(buffer[:read], withholds, queue, due)
 				}
-				// A read whose every byte is kept for a Withhold to judge queues nothing.
+				// split queued what of the read crossed ahead of each message it offered the
+				// Withholds, so data is what crossed after the last: none where every byte is
+				// kept for a Withhold to judge, held back or queued by split.
 				if len(data) > 0 {
 					queue.chunks <- proxyChunk{data: data, due: due}
 				}
@@ -527,8 +532,11 @@ type clientOperations struct {
 // split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns
 // what of it crosses now, in order: all of it but what is kept for the Withholds and what one of
 // them holds back, which it holds with queue, the write queue of the stream's connection, for its
-// Release.
-func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *relayQueue) []byte {
+// Release. Before it offers the Withholds a whole message, it queues what of data crossed ahead of
+// that message as a chunk of its own, due at due as the reader queues the rest, so a Release that
+// runs once a Withhold holds the message, while split still reads, queues the held publish after
+// those bytes, as the client sent them.
+func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *relayQueue, due time.Time) []byte {
 	out := make([]byte, 0, len(data))
 	for len(data) > 0 {
 		if s.broken {
@@ -553,6 +561,12 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		s.payload -= taken
 		data = data[taken:]
 		if s.payload == 0 && s.message != nil {
+			// split runs on the reader, the queue's only closer, which closes it only once its
+			// reads have ended, so the queue is open for this send.
+			if len(out) > 0 {
+				queue.chunks <- proxyChunk{data: out, due: due}
+				out = make([]byte, 0, len(data))
+			}
 			if !s.withhold(withholds, queue) {
 				out = append(out, s.message...)
 			}
@@ -602,7 +616,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		s.payload = size + len("\r\n")
 		switch {
 		case !kept:
-		case withheldOn(withholds, s.line[subject[0]:subject[1]]):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == string(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.body = subject, len(s.line)
 		default:
@@ -620,16 +634,6 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	for _, w := range withholds {
 		if w.subject == string(subject) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
-			return true
-		}
-	}
-	return false
-}
-
-// withheldOn reports whether one of withholds is in force on subject.
-func withheldOn(withholds []*Withheld, subject []byte) bool {
-	for _, w := range withholds {
-		if w.subject == string(subject) {
 			return true
 		}
 	}
@@ -662,8 +666,10 @@ func mayBeOperation(line []byte, name string) bool {
 
 // messageLine reads line, a whole PUB or HPUB line, LF included: where its subject lies in it and
 // how many bytes its message holds before the message's CRLF, an HPUB's headers and payload
-// together, or false for a line the server would refuse to read (PUB <subject> [reply-to]
-// <#bytes>, HPUB <subject> [reply-to] <#header bytes> <#total bytes>).
+// together, or false for a line whose form the server refuses (PUB <subject> [reply-to] <#bytes>,
+// HPUB <subject> [reply-to] <#header bytes> <#total bytes>, each size a messageSize and an HPUB's
+// header bytes no more than its total). A limit of the connection, such as its largest payload,
+// is the server's to judge.
 func messageLine(line []byte) (subject [2]int, size int, ok bool) {
 	var fields [6][2]int
 	count := 0
@@ -690,13 +696,33 @@ func messageLine(line []byte) (subject [2]int, size int, ok bool) {
 		return subject, 0, false
 	}
 	last := fields[count-1]
-	for _, digit := range line[last[0]:last[1]] {
-		if digit < '0' || digit > '9' || size > (math.MaxInt-9)/10 {
+	size, ok = messageSize(line[last[0]:last[1]])
+	if !ok {
+		return subject, 0, false
+	}
+	if least == 4 {
+		header := fields[count-2]
+		if headers, valid := messageSize(line[header[0]:header[1]]); !valid || headers > size {
 			return subject, 0, false
+		}
+	}
+	return fields[1], size, true
+}
+
+// messageSize reads field, a size of a message line, as nats-server does (parseSize,
+// server/util.go in v2.15.1): at most 9 digits and nothing else, or false.
+func messageSize(field []byte) (int, bool) {
+	if len(field) > 9 {
+		return 0, false
+	}
+	size := 0
+	for _, digit := range field {
+		if digit < '0' || digit > '9' {
+			return 0, false
 		}
 		size = size*10 + int(digit-'0')
 	}
-	return fields[1], size, true
+	return size, true
 }
 
 // blank reports whether b separates the fields of a control line or ends it.

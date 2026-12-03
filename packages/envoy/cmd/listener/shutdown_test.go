@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -52,7 +53,10 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 //     stream leader (takeOverFrame, relayClaimHolder, readRoleClaimHolder) is held at the proxy,
 //     which Held says. That read is the only one of B's role's claim from the leader here: the
 //     lane reads claims by direct get (Registry.RoleClaim), and a handover reads one only for a
-//     kept lane that holds copies, which B's does not. It is never released.
+//     kept lane that holds copies, which B's does not. It is never released. The read's own
+//     window (roleHolderReadTimeout, 2 s on the listener's clock, readRoleClaimHolder) must cover
+//     the test from Held to the relays' stop: past it the read ends unanswered, and the relay
+//     gives M2 back (NakWithDelay) before the shutdown reaches it.
 //   - M1, a role message to A's role: the lane takes it, and its forward's publish leaves the
 //     listener and is held at the proxy, which Held says, so the stream has neither stored nor
 //     acknowledged it.
@@ -72,9 +76,13 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 //   - M1 reached the holder, and the listener logged its forward after its signal: the shutdown
 //     kept the forward's reply subscription and its connection open until the stream's
 //     acknowledgement came, which a connection that is already draining refuses.
-//   - B's consumer has not acknowledged M2, and the consumer's next owner is handed M2 first: the
-//     shutdown ended the relay's claim read and gave M2 back to the server rather than
-//     acknowledge it with neither a delivery nor a give-back.
+//   - B's session relay did not give M2 back before the signal, which it logs when its claim read
+//     ends unanswered: the read stood at the proxy when the signal came, so the run held M2
+//     across it.
+//   - The shutdown did not acknowledge M2, and B's consumer delivers it again to its next owner:
+//     the consumer's ack floor is below M2, and a pull as its next owner is handed M2 first. A
+//     session consumer delivers a message again once its ack wait passes unacknowledged, so this
+//     holds whether the relay gave M2 back or not.
 //
 // Each verdict is read before the listener's errors, so a lost message fails by its name, with the
 // listener's output after its signal, which holds any error it logged.
@@ -111,9 +119,9 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 
 			holderRole, holderSession := "sigterm-test-"+strconv.Itoa(run), "ses_sigterm_holder_"+strconv.Itoa(run)
 			heldRole, heldSession := "sigterm-held-"+strconv.Itoa(run), "ses_sigterm_held_"+strconv.Itoa(run)
-			for _, claim := range [][2]string{{holderSession, holderRole}, {heldSession, heldRole}} {
-				postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(claim[0], "epoch-1"))
-				postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+claim[0]+`","role":"`+claim[1]+`"}`)
+			for _, registration := range []struct{ session, role string }{{holderSession, holderRole}, {heldSession, heldRole}} {
+				postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(registration.session, "epoch-1"))
+				postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+registration.session+`","role":"`+registration.role+`"}`)
 			}
 			holder := testnats.Connect(t, uri)
 			t.Cleanup(holder.Close)
@@ -124,11 +132,15 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			if _, err := holder.ChanSubscribe(contracts.LegacyAgentSubject(holderSession), taken); err != nil {
 				t.Fatalf("run %d: holder subscribe: %v", run, err)
 			}
-			if err := holder.FlushWithContext(testwait.Context(t)); err != nil {
+			// nats.go refuses a flush whose context shows no deadline, as testwait.Context's has
+			// none under -timeout 0.
+			ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+			defer cancel()
+			if err := holder.FlushWithContext(ctx); err != nil {
 				t.Fatalf("run %d: holder flush: %v", run, err)
 			}
 			var holderTook []string
-			roleMessage := func(role, name string) contracts.Envelope {
+			runRoleMessage := func(role, name string) contracts.Envelope {
 				return contracts.Envelope{
 					EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + name,
 					Source:         "agent",
@@ -146,7 +158,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				}
 			}
 			for index := range 3 {
-				send(roleMessage(holderRole, "warm-"+strconv.Itoa(index)))
+				send(runRoleMessage(holderRole, "warm-"+strconv.Itoa(index)))
 			}
 			for range 3 {
 				holderTook = append(holderTook, eventIDOf(testwait.Receive(t, "the role holder to take a forward through the listener before the signal", taken).Data))
@@ -154,21 +166,21 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 
 			// M2's claim read held at the proxy, the request exactly as the relay's leader read
 			// names the role's key (bus.KeyValue.NewestFromLeader).
-			claim := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"$KV.`+bus.RoleClaimBucket+"."+heldRole+`"`)
-			m2 := roleMessage(heldRole, "m2")
+			claim := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"`+testnats.KVSubject(bus.RoleClaimBucket, heldRole)+`"`)
+			m2 := runRoleMessage(heldRole, "m2")
 			send(m2)
 			testwait.Receive(t, "B's session relay to read the claim of M2's role from the role bucket's leader", claim.Held())
 			js, err := publisher.JetStream()
 			if err != nil {
 				t.Fatalf("run %d: open JetStream: %v", run, err)
 			}
-			stored, err := js.GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(heldSession), natsgo.Context(testwait.Context(t)))
+			stored, err := js.GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(heldSession), natsgo.Context(ctx))
 			if err != nil || eventIDOf(stored.Data) != m2.EventID {
 				t.Fatalf("run %d: B's agent subject does not hold M2 (%s) while B's relay reads its claim: %v", run, m2.EventID, err)
 			}
 			m2Seq := stored.Sequence
 			// M1's forward held at the proxy, once it has left the listener.
-			m1 := roleMessage(holderRole, "m1")
+			m1 := runRoleMessage(holderRole, "m1")
 			forward := proxy.Withhold(contracts.LegacyAgentSubject(holderSession), m1.EventID)
 			send(m1)
 			testwait.Receive(t, "the listener's forward of M1 to its holder to leave the listener", forward.Held())
@@ -203,21 +215,24 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			signal := strings.Index(output, shutdownSignalLine)
 			_, afterSignal, _ := strings.Cut(output, shutdownSignalLine)
 
-			if err := holder.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := holder.FlushWithContext(ctx); err != nil {
 				t.Fatalf("run %d: holder flush after the exit: %v", run, err)
 			}
-			for drained := false; !drained; {
-				select {
-				case msg := <-taken:
-					holderTook = append(holderTook, eventIDOf(msg.Data))
-				default:
-					drained = true
-				}
+			// The test is taken's only reader, so each message its length counts is there to take.
+			for len(taken) > 0 {
+				holderTook = append(holderTook, eventIDOf((<-taken).Data))
 			}
 			forwarded := logRecords(afterSignal, "listener role forwarded", func(record map[string]any) bool { return record["event_id"] == m1.EventID })
 			if !slices.Contains(holderTook, m1.EventID) || forwarded == 0 {
 				t.Fatalf("run %d: M1 (%s), a role forward in flight at the signal, did not reach its holder through the shutdown: the holder took %v, and the listener logged %d forwards of M1 after its signal:\n%s",
 					run, m1.EventID, holderTook, forwarded, afterSignal)
+			}
+			gaveBack := logRecords(output[:signal], "listener session relay gave a role message back to the server: its role's claim could not be read", func(record map[string]any) bool {
+				return record["event_id"] == m2.EventID
+			})
+			if gaveBack > 0 {
+				t.Fatalf("run %d: B's session relay gave M2 (%s) back before the signal: its claim read, which the proxy held, ended on its own window (roleHolderReadTimeout) before the shutdown, so the run did not hold M2 across the signal:\n%s",
+					run, m2.EventID, output)
 			}
 			consumers := observeConsumers(t, uri)
 			info, err := consumers.Info(testwait.Context(t), heldSession)
@@ -235,7 +250,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			defer pull.Stop()
 			next, err := pull.Next(testwait.Context(t))
 			if err != nil || eventIDOf(next.Data) != m2.EventID {
-				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v), want M2 (%s, stream sequence %d), which the shutdown gave back:\n%s",
+				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v), want M2 (%s, stream sequence %d):\n%s",
 					run, eventIDOf(next.Data), next.StreamSeq, err, m2.EventID, m2Seq, afterSignal)
 			}
 
