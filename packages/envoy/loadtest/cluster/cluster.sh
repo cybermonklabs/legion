@@ -2677,7 +2677,7 @@ typing_plan_step() {
 # The jq program over a replay bundle's window.jsonl (typing_docs_replay): each document's agent
 # writes in the sub-window, the artifact.version events that the replay sends as an edit or an
 # upload (not a person's, which a browser made; a named version is one with or without a diff,
-# since a build since INFRA-7337 stores none), at $from <= created_at - state.json at < $to seconds; the documents of state.json
+# since Dispatch stores none on a new one), at $from <= created_at - state.json at < $to seconds; the documents of state.json
 # (kind doc) that public.loadtest_replay_ids maps ($ids: "<logged id>|<local id>" lines), most writes
 # first (ties by logged id), the first $k as their local ids.
 # shellcheck disable=SC2016 # jq's variables

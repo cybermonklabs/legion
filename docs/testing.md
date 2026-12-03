@@ -1316,6 +1316,14 @@ A test changes no server setting (`fsync`, `full_page_writes`, `max_wal_size`): 
 `DISPATCH_TEST_DATABASE_URL` names can hold other databases, such as the local Dispatch's on
 `packages/envoy/scripts/dev-postgres.sh`'s container.
 
+A test that calls `storetest.Restore` (`packages/envoy/internal/dispatch/store/storetest/restore.go`) needs `pg_dump` and `pg_restore` of the server's PostgreSQL major.
+Restore dumps the test's database with `pg_dump` and restores the dump into a new database with `pg_restore`, and it fails the test, never skips it, when either tool does not run or its major is not the server's.
+It runs the tools from `PATH`, or, where `DISPATCH_TEST_PG_TOOLS` (`storetest.PGToolsEnv`) is set, through the command prefix it names, split on spaces.
+Wherever that prefix runs them, the tools dial the host and port of the URL in `DISPATCH_TEST_DATABASE_URL`, with the password in `PGPASSWORD`, so a prefix works only where that host and port reach the server.
+CI's race jobs (`.github/workflows/ci-job-envoy-go-race.yaml` and `ci-job-envoy-go-race-api.yaml`) set the prefix to `docker exec -i -e PGPASSWORD <the service container>`: the runner holds no PostgreSQL 18 client and the service container does, and the service publishes its port 5432 as the runner's 5432, so the URL's `localhost:5432` is the server inside that container too.
+That prefix does not reach the development database: `packages/envoy/scripts/dev-postgres.sh` runs the container `dispatch-pg` with its port 5432 published as the host's `127.0.0.1:55432`, the address of the URL it prints, and inside the container nothing listens at 55432.
+With `dispatch-pg`, install the PostgreSQL 18 client tools on the host and leave `DISPATCH_TEST_PG_TOOLS` unset, or set it to a prefix that runs the tools on the host's network.
+
 ## A test reads a lock wait from pg_locks
 
 A Go test that waits for a backend to queue on a lock, or checks that one still waits, reads it

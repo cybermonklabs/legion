@@ -1,7 +1,7 @@
-// request_keys_retention_test.go holds R4 of dispatch://INFRA-7337: a keyed route that writes
-// nothing keeps its success's status alone under its key and keeps and replays its refusal, every
-// delete of an expired key logs what it held, the 24-hour rule holds on a restored database, and
-// the route a key was made under is its registered pattern, which the sizes of keys are grouped by.
+// request_keys_retention_test.go holds what the keyed layer keeps and deletes: a keyed route that
+// writes nothing keeps its success's status alone under its key and keeps and replays its refusal,
+// every delete of an expired key logs what it held, the 24-hour rule holds on a restored database,
+// and a key's route is the registered pattern it was made under, which key sizes are grouped by.
 package api
 
 import (
@@ -160,8 +160,8 @@ func TestEveryRouteThatWritesNothingKeepsItsStatusAlone(t *testing.T) {
 // first status, marked replayed, as an answer not kept because the route writes nothing; a repeat
 // with another body is refused 422 KEY_REUSED; and the sweep deletes the key past 24 hours as any
 // other. A keyed comment beside them keeps its answer. The test logs, for each registered route of
-// the fixture, the bytes its keys keep under the rule and the bytes they kept before it, under the
-// 1 MiB cap alone (keyedAnswerKept).
+// the fixture, the bytes its keys keep and the bytes they would keep under the 1 MiB cap alone
+// (keyedAnswerKept).
 func TestARoundTripKeepsItsStatusAloneUnderItsKey(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -218,8 +218,8 @@ func TestARoundTripKeepsItsStatusAloneUnderItsKey(t *testing.T) {
 }
 
 // logKeptBytes logs, for each registered route of the keys database holds, how many keys, the
-// bytes of answer they keep, and the bytes they kept before the rule: each answer whole up to
-// keyedAnswerKept, by the answer's length answered names for its key.
+// bytes of answer they keep, and the bytes they would keep under keyedAnswerKept alone: each
+// answer whole up to it, by the answer's length answered names for its key.
 func logKeptBytes(t *testing.T, database *store.Store, routes *http.ServeMux, answered map[string]int) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -277,7 +277,8 @@ func TestEveryDeleteOfAnExpiredKeyLogsWhatItHeld(t *testing.T) {
 		status    int
 		response  *string
 	}{
-		// An earlier build kept a round trip's success; this one keeps none.
+		// A round trip's success stored with its body, which this build never writes and a key the
+		// table holds can still carry: its bytes are counted in no_write_answer_bytes.
 		{"rt-a", "/api/v1/markdown/round-trip", minute.Add(5 * time.Second), http.StatusOK, new(strings.Repeat("r", 300))},
 		{"rt-b", "/api/v2/markdown-round-trips", minute.Add(59 * time.Second), http.StatusOK, nil},
 		// A round trip's refusal is kept as any route's, and its bytes are in answer_bytes alone.
@@ -420,11 +421,10 @@ func TestTheTwentyFourHourRuleHoldsOnARestoredDatabase(t *testing.T) {
 // code and its words, and contracts.TextRefusalHeader, which is how `dispatch artifact` tells
 // Dispatch's refusal of the text from a call that failed (packages/envoy-client's
 // dispatch-commands/stored-text.ts). The cap of nothing a route that writes nothing keeps
-// (keyedNoWriteAnswerKept) is for its answer of the text, whose bytes are the round trips' 87% of
-// kept answers; a refusal is a few hundred bytes, and a refusal answered ANSWER_NOT_KEPT is one
-// no client asks again (contracts' answerNotKept reads a 2xx alone), so `dispatch artifact` would
+// (keyedNoWriteAnswerKept) is for its answer of the text, whose bytes would be most of the bytes
+// keys keep; a refusal is a few hundred bytes, and a refusal answered ANSWER_NOT_KEPT is one no
+// client asks again (contracts' answerNotKept reads a 2xx alone), so `dispatch artifact` would
 // refuse its upload as a check that could not run, in place of Dispatch's refusal of the text.
-// The base build replays the refusal; this test fails until the head does too.
 func TestARefusedRoundTripRepeatsItsRefusalUnderItsKey(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{})

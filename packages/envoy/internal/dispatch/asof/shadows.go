@@ -51,11 +51,11 @@ func ShadowedTables() []string {
 	return tables
 }
 
-// createdByTheCut is the shadow of a table whose rows are only inserted (one writer deletes rows
-// of one of them, below): each row whose insert began at or before the cut, as the row stands.
-// created_at is the inserting transaction's now(), the clock events keep. Every column of the
-// table is the row's own, so a column added later is answered with no change here. These writers
-// change such a row after its insert, and the row as it stands is right at the cut too:
+// createdByTheCut is the shadow of a table whose rows are inserted and never updated into a past
+// state: each row whose insert began at or before the cut, as the row stands. created_at is the
+// inserting transaction's now(), the clock events keep. Every column of the table is the row's
+// own, so a column added later is answered with no change here. These writers change such a row
+// after its insert, and the row as it stands is right at the cut too:
 //   - artifact_reviews.event_seq: the transaction of the review's insert writes it (docs.QueueReview).
 //   - artifact_versions.accepted_from: the transaction that inserts the version writes it, the
 //     accept of a suggestion (api/comment_actions.go).
@@ -73,10 +73,11 @@ func ShadowedTables() []string {
 // approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
 // its insert.
 //
-// One writer deletes rows of such a table: the check-result retention (api/results_retention.go)
-// deletes a superseded before_merge result of two issues done a week, and its retraction goes with
-// it (check_result_retractions cascades). Neither is kept anywhere, so a read at a cut before that
-// delete leaves out the deleted result and its retraction, which the cut held.
+// A deleted row is left out at every cut, since the shadow reads the present rows. The
+// check-result retention (api/results_retention.go) deletes rows of check_results, a superseded
+// before_merge result of two issues done a week, and with each its rows of
+// check_result_retractions (the foreign key cascades), keeping no copy, so a read at a cut before
+// such a delete leaves out the result and its retraction, which the cut held.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut

@@ -33,18 +33,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// This file holds the events rule of dispatch://INFRA-7337 (R3, check c-events-rule): a new
-// artifact.version event stores no diff, and every read of an event written before the rule
-// answers as it did, on a restore of the database too. Its three tests share one fixture
-// (writeEventsFixture): the events the code before the rule writes, one at least of every event
-// type Dispatch writes (contracts.DispatchEventTypes), each appended through events.Broker.
+// This file holds the events rule: a new artifact.version event stores no diff, and every read of
+// an event written before the rule answers as it did, on a restore of the database too. Its three
+// tests share one fixture (writeEventsFixture): the events the code before the rule writes, one at
+// least of every event type Dispatch writes (contracts.DispatchEventTypes), each appended through
+// events.Broker.
 
-// eventsBytesPreRuleWrites is the negative control's switch of check c-events-rule, false in
-// every commit. True makes each new artifact.version event as the code before the rule made it,
-// its payload carrying a 4,096-byte diff: the artifact.version batch and the production-shaped
-// sequence of TestTheBytesAnEventAddsStayWithinTheStatedBound, whose batch then adds more than its
-// stated bound, so the test fails naming events and artifact.version; and each new named version
-// of TestEveryReadOfAnOldEventAnswersTheSameAfterTheRuleAndARestore, which the test then appends
+// eventsBytesPreRuleWrites is the negative control's switch, false in every commit. True makes
+// each new artifact.version event as the code before the rule made it, its payload carrying a
+// 4,096-byte diff: the artifact.version batch and the production-shaped sequence of
+// TestTheBytesAnEventAddsStayWithinTheStatedBound, whose batch then adds more than its stated
+// bound, so the test fails naming events and artifact.version; and each new named version of
+// TestEveryReadOfAnOldEventAnswersTheSameAfterTheRuleAndARestore, which the test then appends
 // through events.Broker in place of the route's. It is the test's own: the server holds no switch.
 const eventsBytesPreRuleWrites = false
 
@@ -168,13 +168,13 @@ var retainedEventTypes = map[string]string{
 	"settings.repo_project.updated": `packages/contracts/src/dispatch-api-events.ts ("A retained event: no build writes it now"); events/broker.go (Quiet: "This build writes no settings.repo_project.updated")`,
 }
 
-// eventBytesBounds is the most bytes one new event of each written type adds to the events table:
-// the handoff states each one, and the bound test holds each batch to it. A bound is the figure
-// the test measures for its type, rounded up to the next 64 bytes, plus the page-rounding
-// allowance of one batch. The figure is the growth of pg_total_relation_size('events') over the
-// type's batch of 1,000 events, appended to the emptied table (emptyEvents), divided by 1,000. It
-// holds for PostgreSQL 18 with pages of 8,192 bytes: another major or page size can lay the same
-// events out in other pages, and needs the figures measured again.
+// eventBytesBounds is the most bytes one new event of each written type adds to the events table,
+// which the bound test holds each batch to. A bound is the figure the test measures for its type,
+// rounded up to the next 64 bytes, plus the page-rounding allowance of one batch. The figure is
+// the growth of pg_total_relation_size('events') over the type's batch of 1,000 events, appended
+// to the emptied table (emptyEvents), divided by 1,000. It holds for PostgreSQL 18 with pages of
+// 8,192 bytes: another major or page size can lay the same events out in other pages, and needs
+// the figures measured again.
 //
 // The allowance is the pages a batch starts and does not fill, counted from the catalog
 // (eventsAllowancePages) and divided by 1,000: two pages for each index, which starts empty, gains
@@ -256,9 +256,9 @@ var eventBytesBounds = map[string]int64{
 }
 
 // eventBytesMeanBound is the most bytes a new event adds on average over the production-shaped
-// sequence, which the handoff states. It is derived as a type's bound is: the mean the test
-// measures over the sequence, appended to the emptied table, rounded up to the next 64 bytes,
-// which is 1,536, plus the same pages over the sequence's 7,099 events:
+// sequence. It is derived as a type's bound is: the mean the test measures over the sequence,
+// appended to the emptied table, rounded up to the next 64 bytes, which is 1,536, plus the same
+// pages over the sequence's 7,099 events:
 // (2 × 28 + 2) × 8,192 / 7,099 = 67 bytes an event, rounded up.
 //
 // Unlike a batch's figure, the sequence's mean moves between runs, by about ten pages or 12 bytes
@@ -269,9 +269,8 @@ var eventBytesBounds = map[string]int64{
 // to 1,536, and the allowance is 58 pages.
 const eventBytesMeanBound = 1603
 
-// productionEventSample is production's 2% page sample of the events table by type, read at
-// 2026-12-01T23:31:10Z by INFRA's controller (dispatch://INFRA-7337/comment/904ee129-72be-455f-a658-eb4fa4481bfc):
-// for each type, how many of the 35,481 sampled events are of it (the column sampled).
+// productionEventSample is production's 2% page sample of the events table by type: for each
+// type, how many of the 35,481 sampled events are of it (the column sampled).
 var productionEventSample = map[string]int{
 	"artifact.version": 9872, "comment.created": 5209, "issue.updated": 2623, "artifact.created": 2326,
 	"result.recorded": 7020, "message.created": 661, "ask.opened": 278, "issue.created": 345,
@@ -909,8 +908,8 @@ var eventsBuilders = map[string]func(t *testing.T, f *eventsFixture) eventsPaylo
 		})}
 	},
 	"settings.repo_project.updated": func(t *testing.T, f *eventsFixture) eventsPayload {
-		// No build writes it now: the payload is the contract's RepoProjectUpdatedEventPayload,
-		// the mapping as an earlier build stored it.
+		// No build writes it: the payload is the contract's RepoProjectUpdatedEventPayload, the
+		// mapping as a stored event of the type holds it.
 		return eventsPayload{source: "packages/contracts' RepoProjectUpdatedEventPayload (retained)", owner: eventsOnProject, actor: eventsPerson, payload: map[string]any{
 			"mapping": map[string]any{
 				"repo": "acme/widgets", "project": eventsProject, "default": true, "renamed_to": nil,
@@ -1322,16 +1321,16 @@ func measureProductionShape(t *testing.T, f *eventsFixture) (int64, int) {
 	return eventsTableSize(t, f.database) - before, len(sequence)
 }
 
-// The bytes a new event of each type adds to the events table stay within the bound the handoff
-// states for it. The fixture is written first, as the code before the rule wrote it, and its
+// The bytes a new event of each type adds to the events table stay within its bound
+// (eventBytesBounds). The fixture is written first, as the code before the rule wrote it, and its
 // payloads are kept. Then, for each type of the inventory, the table is emptied and a batch of
 // 1,000 events of that type alone is appended through the broker with the payload its writer
 // builds at the head, at its largest (headPayload): for artifact.version,
 // docs.ArtifactVersionEventPayload's, which carries no diff. A retained type, which no build
 // writes now, gets no bound; its batch, of its fixture payload, is a measurement of the fixture
 // alone. Then the mean over a production-shaped sequence of new events, weighted by production's
-// 2% sample and appended to the emptied table, stays within the mean the handoff states. After
-// each batch, and after the sequence, the table holds that batch's or the sequence's events and no
+// 2% sample and appended to the emptied table, stays within eventBytesMeanBound. After each
+// batch, and after the sequence, the table holds that batch's or the sequence's events and no
 // other.
 //
 // The test empties the table itself, so that what a batch adds follows from the batch alone

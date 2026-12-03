@@ -185,8 +185,9 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 	}
 }
 
-// pullRequest is GitHub's pull request object, the captured #6358 (githubcaptures merged.http)
-// with its number, head, state and title set: merged into main where merged, at mergeCommit.
+// pullRequest is GitHub's pull request object, the captured merged pull request (githubcaptures
+// merged.http) with its number, head, state and title set: merged into main where merged, at
+// mergeCommit.
 func (g *retentionGitHub) pullRequest(repo string, number int, head, state, title, mergeCommit string) map[string]any {
 	object := githubcaptures.Capture(g.t, "merged.http").Objects(g.t)[0]
 	headOf := object["head"].(map[string]any)
@@ -349,15 +350,13 @@ func (r *retentionRig) held() []string {
 	return held
 }
 
-// w0MergedHeadsRead is W0's read of the results at merged heads, statement 2 of the read
-// dispatch://INFRA-7337/comment/923023bd-a17d-4463-927f-e22c1a2cf2ff asks for (its read 1's third,
-// after the read_at and the tables' sizes), letter for letter, so the tests count a merged head as
-// the production read does. It counts each result once, and once each (repository, head) of its
-// check issue's own merged heads, attributed or linked, that a result of that check issue and
-// repository stands at; every name is read under its canonical name (repo_projects.renamed_to, as
-// store.ReadRepoRenames chooses it) but a head row's, which keeps the name it is stored under. It
-// answers the merged heads that hold a result, the results at merged heads, their text bytes and
-// the results of no repository.
+// w0MergedHeadsRead is the read of the results at merged heads run against production's
+// check_results, letter for letter, so the tests count a merged head as that read does. It counts
+// each result once, and once each (repository, head) of its check issue's own merged heads,
+// attributed or linked, that a result of that check issue and repository stands at; every name is
+// read under its canonical name (repo_projects.renamed_to, as store.ReadRepoRenames chooses it) but
+// a head row's, which keeps the name it is stored under. It answers the merged heads that hold a
+// result, the results at merged heads, their text bytes and the results of no repository.
 const w0MergedHeadsRead = `with recursive subjects as (select distinct check_issue_key as key from public.check_results),
      repo_chain as (
        select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
@@ -406,10 +405,10 @@ select (select count(distinct (head_repo, head_sha)) from matched) as merged_hea
        count(*) filter (where result_repo is null) as results_of_no_repository
   from at_heads;`
 
-// The bounds of check_results' sizes after the retention's pass (sizesAfter), which the handoff
-// states. Each is the greatest figure the three tests that log their sizes measured after the
-// pass, the same way, rounded up to the next multiple of 64 bytes, a margin of less than 64 bytes
-// over it: 66 bytes a result in each of them, and 99 bytes a merged head in
+// The bounds of check_results' sizes after the retention's pass (sizesAfter). Each is the greatest
+// figure the three tests that log their sizes measured after the pass, the same way, rounded up to
+// the next multiple of 64 bytes, a margin of less than 64 bytes over it: 66 bytes a result in each
+// of them, and 99 bytes a merged head in
 // TestEveryKeptResultAnswersTheSameAfterTheRetentionAndARestore (3 results at 2 merged heads).
 const (
 	retentionBytesAResultBound     = 128
@@ -417,17 +416,17 @@ const (
 )
 
 // retentionSizes is one reading of check_results' sizes (retentionRig.sizes), each figure as the
-// line the handoff quotes names it (String).
+// line logSizes logs names it (String).
 type retentionSizes struct {
 	// totalBytes is the table's bytes with its indexes and TOAST (pg_total_relation_size), rows
 	// its rows, and bytesARow the one over the other.
 	totalBytes, rows, bytesARow int64
-	// bytesAResult is the mean bytes the text of a result takes: the columns W0's read sums
+	// bytesAResult is the mean bytes the text of a result takes: the columns w0MergedHeadsRead sums
 	// (observed, run, negative_control, surface, actor and screenshots).
 	bytesAResult int64
-	// resultsAtMergedHeads and mergedHeads are W0's read's (w0MergedHeadsRead), and
-	// bytesAMergedHead the text bytes of the results at a merged head: the results at merged
-	// heads times the mean bytes a result over the merged heads, 0 where there is none.
+	// resultsAtMergedHeads and mergedHeads are w0MergedHeadsRead's, and bytesAMergedHead the text
+	// bytes of the results at a merged head: the results at merged heads times the mean bytes a
+	// result over the merged heads, 0 where there is none.
 	resultsAtMergedHeads, mergedHeads, bytesAMergedHead int64
 }
 
@@ -436,8 +435,8 @@ func (s retentionSizes) String() string {
 		s.totalBytes, s.rows, s.bytesARow, s.bytesAResult, s.resultsAtMergedHeads, s.mergedHeads, s.bytesAMergedHead)
 }
 
-// mergedHeads is W0's read (w0MergedHeadsRead) on the rig's database: the merged heads that hold
-// a result, and the results at them.
+// mergedHeads is w0MergedHeadsRead on the rig's database: the merged heads that hold a result, and
+// the results at them.
 func (r *retentionRig) mergedHeads() (heads, results int64) {
 	r.t.Helper()
 	var textBytes *int64
@@ -472,8 +471,8 @@ func (r *retentionRig) sizes() retentionSizes {
 	return sizes
 }
 
-// logSizes logs the rig's check_results sizes in the line the handoff quotes, `check_results
-// sizes: <test> <when>: <figures>`, where when is before or after the pass, and answers them.
+// logSizes logs the rig's check_results sizes in one line, `check_results sizes: <test> <when>:
+// <figures>`, where when is before or after the pass, and answers them.
 func (r *retentionRig) logSizes(when string) retentionSizes {
 	r.t.Helper()
 	sizes := r.sizes()
@@ -522,7 +521,7 @@ func requireRetained(t *testing.T, stored, all, want []string, names map[string]
 	}
 }
 
-// retentionState is one state of a result in the check_results read of 2026-12-01T23:52:36Z
+// retentionState is one state of a result in production's check_results read
 // (retentionProductionStates), and how many results of the read stood in it.
 type retentionState struct {
 	// when is the `when` the result's event recorded.
@@ -538,10 +537,9 @@ type retentionState struct {
 	results                           int
 }
 
-// retentionProductionStates is the check_results read of 2026-12-01T23:52:36Z, of a 20% page
-// sample of production's table (dispatch://INFRA-7337/comment/ef587d23-cfa7-4bae-91bf-20a80c5fbf3e,
-// its "check_results read (20% sample)"): each state the read grouped results by, and how many
-// results stood in it, row by row as the read answered them.
+// retentionProductionStates is a read of a 20% page sample of production's check_results: each
+// state the read grouped results by, and how many results stood in it, row by row as the read
+// answered them.
 var retentionProductionStates = []retentionState{
 	{"after_merge", false, "14d+", false, true, true, 1},
 	{"after_merge", false, "open", false, false, false, 6},
@@ -748,11 +746,11 @@ func (r *retentionRig) productionShape() []shapedResult {
 // or closed less than a week ago, or recorded by such an issue against an old one's check, stays.
 // A check reworded after a result is judged by the `when` the result's event recorded, a result
 // closed exactly a week ago goes, re-runs at one commit leave the newest, and a retracted result
-// goes with its retraction. Every result at a merged head W0's read counts stays, and that read
-// counts one result at one merged head for two merged pull requests at one head, one merged head
-// for two repositories with a merged head at one commit and a result in one of them, one result
-// at one merged head for an issue stored under a rename pair's old name and for the rename pairs
-// of store/repo_renames_test.go, and none for a child's result against its parent's check. A
+// goes with its retraction. Every result at a merged head w0MergedHeadsRead counts stays, and that
+// read counts one result at one merged head for two merged pull requests at one head, one merged
+// head for two repositories with a merged head at one commit and a result in one of them, one
+// result at one merged head for an issue stored under a rename pair's old name and for the rename
+// pairs of store/repo_renames_test.go, and none for a child's result against its parent's check. A
 // block of production's shape (productionShape) keeps and deletes as the rule says, and the test
 // logs check_results' sizes before and after the run and holds them to their bounds (sizesAfter).
 func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
@@ -871,9 +869,9 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 		t.Fatalf("retract a result: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// The merged heads W0's read counts (w0MergedHeadsRead), each case at commits of its own, so
-	// what a case adds to the read is what it counts. Each result here stands at a merged head or
-	// is its check's newest, so the rule keeps it.
+	// The merged heads w0MergedHeadsRead counts, each case at commits of its own, so what a case
+	// adds to the read is what it counts. Each result here stands at a merged head or is its
+	// check's newest, so the rule keeps it.
 	ctx := context.Background()
 	exec := func(what, statement string, arguments ...any) {
 		t.Helper()
@@ -923,13 +921,14 @@ func TestTheResultRetentionDeletesExactlyTheRowsItsRuleNames(t *testing.T) {
 		mergedCases = append(mergedCases, issue)
 	})
 	// The rename pairs of store/repo_renames_test.go: two spellings of one old name renamed to two
-	// new names, of which W0's read keeps acme/gizmos, the greater, as store.ReadRepoRenames does;
-	// a self rename and an empty name, which rename nothing; another pair; and a row of no pair.
-	// The issue is stored under the old name's second spelling, and its result and its pull
-	// request's merged head under the old name. W0's read counts no merged head for a head row
-	// that keeps an old name, as the server's read does not, and the boot's rename pass leaves no
-	// such row (store.RewriteRenamedRepositories): it counts the result at one merged head once
-	// the pull request's row stands under the new name the pairs keep, as that pass leaves it.
+	// new names, of which w0MergedHeadsRead keeps acme/gizmos, the greater, as
+	// store.ReadRepoRenames does; a self rename and an empty name, which rename nothing; another
+	// pair; and a row of no pair. The issue is stored under the old name's second spelling, and its
+	// result and its pull request's merged head under the old name. w0MergedHeadsRead counts no
+	// merged head for a head row that keeps an old name, as the server's read does not, and the
+	// boot's rename pass leaves no such row (store.RewriteRenamedRepositories): it counts the result
+	// at one merged head once the pull request's row stands under the new name the pairs keep, as
+	// that pass leaves it.
 	mergedCase("a result and its merged head stored under an old name of the rename pairs of store/repo_renames_test.go", 1, 1, func() {
 		exec("seed the rename pairs of store/repo_renames_test.go", `
 			insert into repo_projects (repo, project, created_by, renamed_to) values
@@ -1297,8 +1296,7 @@ func TestTheResultRetentionKeepsTheResolvedRepositoryName(t *testing.T) {
 // (retentionReadOrder's and storedRetentionHeads' reads of pull_request_heads), so a superseded
 // result at a merged head is kept whether the head's row stands under the old name of the rename
 // pair oldco/widgets -> acme/widgets or under its new name, and the same result at a commit no head
-// row holds is deleted, the control that makes the other two mean something. It answers the
-// condition of dispatch://INFRA-7337/comment/55a9c681-c699-420c-a226-9e7fdf13ff94.
+// row holds is deleted, the control that makes the other two mean something.
 func TestTheResultRetentionKeepsAResultAtAMergedHeadWhateverNameItIsStoredUnder(t *testing.T) {
 	t.Parallel()
 	c := func(n int) string { return retentionCommit(1500 + n) }
@@ -2061,9 +2059,9 @@ func retentionStatistics(relation string, rows int) string {
 // The pass's statements read check_results through check_results_check, events through their
 // (issue_key, seq) key, and the done issues through issues_done_closed, and scan neither table
 // whole, on statistics of production's size (a statement of no parameters is prepared with one
-// it does not read, as a generic plan needs one) (the 2026-12-01 read of INFRA-7170: 335,317 results,
-// 1,752,802 events; the 13,000 issues and 45,000 documents are this test's own figures, of the
-// same order as production's).
+// it does not read, as a generic plan needs one): production's 335,317 results and 1,752,802
+// events, and this test's own 13,000 issues and 45,000 documents, of the same order as
+// production's.
 func TestTheResultRetentionReadsByItsIndexes(t *testing.T) {
 	t.Parallel()
 	rig := newRetentionRig(t, "RETI")

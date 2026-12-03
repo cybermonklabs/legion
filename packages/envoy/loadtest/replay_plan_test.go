@@ -330,11 +330,10 @@ func TestReplayUnnamedVersionEdit(t *testing.T) {
 	}
 }
 
-// A named version with no diff is a named edit, since a build since dispatch://INFRA-7337 stores
-// none on any new named version and the server's settlement writes an unnamed version: it is
-// planned from its size change as an unnamed edit is, with its summary, a same-size change as a
-// substitute of the same length, and as an upload where uploads are on. A person's version is
-// still a browser's.
+// A named version with no diff is a named edit, since Dispatch stores none on a new named version
+// and the server's settlement writes an unnamed version: it is planned from its size change as an
+// unnamed edit is, with its summary, a same-size change as a substitute of the same length, and as
+// an upload where uploads are on. A person's version is still a browser's.
 func TestReplayNamedVersionWithoutDiffIsANamedEdit(t *testing.T) {
 	summary := "s"
 	grown := rpPlan(t, rpOptions(), []string{rpVersionEvent(1, rpSession, true, nil, &summary, len(rpDocText)+7)}, nil)

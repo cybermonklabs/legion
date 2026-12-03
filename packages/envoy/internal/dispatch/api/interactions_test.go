@@ -2504,9 +2504,9 @@ func TestDoneIssueAllowsOnlyAStatusReopen(t *testing.T) {
 	}
 }
 
-// A named version's artifact.version event stores no diff and serves none (dispatch://INFRA-7337):
-// the version's text is in artifact_versions, so a reader that needs the change reads the two
-// versions, and the event keeps its name, its version and what it moved.
+// A named version's artifact.version event stores no diff and serves none: the version's text is
+// in artifact_versions, so a reader that needs the change reads the two versions, and the event
+// keeps its name, its version and what it moved.
 func TestANamedVersionEventStoresNoDiff(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

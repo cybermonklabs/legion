@@ -1719,8 +1719,8 @@ describe("renderInbound dispatch events", () => {
           diff: "@@ -1 +1 @@\n-MCP\n+JSON",
         },
       },
-      // A named version's event written since Dispatch stopped storing its diff
-      // (dispatch://INFRA-7337) renders with no diff.
+      // A named version's event that carries no diff, as Dispatch writes every new one, renders
+      // with no diff.
       {
         type: "artifact.version",
         payload: {

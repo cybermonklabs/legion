@@ -1959,11 +1959,9 @@ func (s *Service) retrySettleLocked(room string, state *roomState, generation ui
 // wherever it is appended, and it takes what the write moved in the reference graph, so no
 // producer can stay silent about the batched backlink counts it changed.
 //
-// It carries no `diff` (dispatch://INFRA-7337): a named version's event once carried the unified
-// diff from the version before it, cut at 4 KiB, which was 45% of the text of every
-// `artifact.version` event stored. artifact_versions keeps the whole markdown of each version, so
-// a reader that needs the change reads the two versions. An event written before this build keeps
-// its diff, and every reader still serves it.
+// It carries no `diff`: artifact_versions keeps the whole markdown of each version, so a reader
+// that needs the change reads the two versions, and a diff in the event would store a part of that
+// text again. An event stored with a diff keeps it, and every reader serves it.
 func ArtifactVersionEventPayload(
 	artifactID, name string,
 	version model.Version,

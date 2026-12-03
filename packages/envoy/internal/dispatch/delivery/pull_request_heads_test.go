@@ -473,7 +473,7 @@ func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.
 	const merged = "655c3613a8b6a39dd1d8d6277e9902979b6af3e1"
 	mergedAnswer := githubcaptures.Capture(t, "merged.http")
 	template := mergedAnswer.Objects(t)[0]
-	// pullRequest is a copy of the captured #6358 with its number and head set.
+	// pullRequest is a copy of the captured merged pull request with its number and head set.
 	pullRequest := func(number int, head string) map[string]any {
 		copied := maps.Clone(template)
 		headOf := maps.Clone(template["head"].(map[string]any))

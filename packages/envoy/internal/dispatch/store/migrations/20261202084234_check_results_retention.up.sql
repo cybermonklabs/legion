@@ -1,10 +1,9 @@
 -- 20261202084234_check_results_retention.up.sql
 --
--- The state of the check-result retention (api/results_retention.go, dispatch://INFRA-7337), the
--- pass of the maintenance loop that deletes the superseded results of done issues a week after
--- both their issues closed, keeping every result at an open or merged pull request's head, each
--- check's newest result for each role, and every result of a check whose `when` was not
--- before_merge.
+-- The state of the check-result retention (api/results_retention.go), the pass of the maintenance
+-- loop that deletes the superseded results of done issues a week after both their issues closed,
+-- keeping every result at an open or merged pull request's head, each check's newest result for
+-- each role, and every result of a check whose `when` was not before_merge.
 --
 -- check_results_retention is one row: the pass's cursor over the done issues in (closed_at, key)
 -- order, and the run in progress. A run walks that order from its start, judging each done issue
@@ -27,8 +26,9 @@
 --   repository  the repository GitHub is read in for the commit, under its canonical name, in
 --               lower case; '' for a result whose repository resolves to none.
 --   commit_sha  the result's commit.
---   held_at     the pass that last judged the pair and kept it; the pass judges the held issues
---               oldest first, so each is judged in turn.
+--   held_at     the pass that last judged the pair and kept it; the pass judges first the held
+--               issues with a github_unanswered pair never read, then the others oldest first,
+--               so each is judged in turn.
 --   reason      open_pull_request: the commit is the head of an open pull request, which may
 --               still close unmerged; github_unanswered: no read of GitHub has answered whole
 --               for the pair yet.

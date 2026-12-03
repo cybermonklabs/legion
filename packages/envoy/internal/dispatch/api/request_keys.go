@@ -129,11 +129,11 @@ const (
 	// (scopeNoWrite: the four markdown round trips): none, so the key keeps the status and the
 	// headers of that success, and its repeat is answered as one whose answer was not kept, which a
 	// client asks once more under a new key, the request having written nothing
-	// (packages/envoy-client's #writingNothing). The round trips' answers held 85% of the bytes
-	// kept answers held on 2026-12-01 (dispatch://INFRA-7337), and a repeat of one gains nothing a
-	// second run does not give. A refusal of such a route is kept up to keyedAnswerKept and
-	// replayed as any route's (keyedAnswer.kept), since no client asks again a refusal answered
-	// ANSWER_NOT_KEPT. Every answer is still held as every keyed answer is (keyedAnswer.Write).
+	// (packages/envoy-client's #writingNothing). Kept, the round trips' successes would hold most
+	// of the bytes the keys keep, and a repeat of one gains nothing a second run does not give. A
+	// refusal of such a route is kept up to keyedAnswerKept and replayed as any route's
+	// (keyedAnswer.kept), since no client asks again a refusal answered ANSWER_NOT_KEPT. Every
+	// answer is still held as every keyed answer is (keyedAnswer.Write).
 	keyedNoWriteAnswerKept = 0
 	// keyedBodyInMemory is how much of a keyed request's body is held in memory while its digest is
 	// judged; the rest of an upload's body waits in a temporary file, as the multipart parser's own
@@ -1886,7 +1886,8 @@ func sweepRequestKeys(ctx context.Context, pool *store.Pool, period time.Duratio
 }
 
 // requestKeySweepLine is the line each delete of expired keys logs for each UTC minute of
-// creation among the keys it deleted, which the production check of dispatch://INFRA-7337 sums.
+// creation among the keys it deleted; deleteExpiredRequestKeys says what the sum of its lines
+// over a span of minutes gives.
 const requestKeySweepLine = "dispatch: request key sweep"
 
 // noWriteKeyedRoutes is "<method> <path>" of each keyed route of write class scopeNoWrite: the

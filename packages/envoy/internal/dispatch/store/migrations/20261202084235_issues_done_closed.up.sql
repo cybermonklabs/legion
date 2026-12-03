@@ -2,8 +2,8 @@
 -- 20261202084235_issues_done_closed.up.sql
 --
 -- The index of the done issues in (closed_at, key) order, which the check-result retention walks
--- (api/results_retention.go, dispatch://INFRA-7337): each pass takes the next done issues after
--- its cursor, `status = 'done' and (closed_at, key) > (cursor) order by closed_at, key limit n`,
+-- (api/results_retention.go): each pass takes the next done issues after its cursor,
+-- `status = 'done' and (closed_at, key) > (cursor) order by closed_at, key limit n`,
 -- and the run ends once no done issue after the cursor closed a week before. The predicate is
 -- the walk's own clause, so the planner proves it from the read, and the key is the walk's order,
 -- so each pass reads n entries of the index and no row of issues it does not judge. An issue enters

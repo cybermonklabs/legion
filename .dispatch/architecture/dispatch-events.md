@@ -71,7 +71,7 @@ The server observes through a two-connection pool of its own (`store.Pool.Horizo
 A failed observation is logged, and a reader waiting on the horizon gets the error back once every observation has failed for ten seconds, so a horizon that cannot be read never stalls a reader silently.
 Observations and every read capped at the horizon run on the primary.
 
-A new `artifact.version` event carries no `diff` (`docs.ArtifactVersionEventPayload`, `dispatch-docs`), which bounds the bytes that type adds to the log; one stored before that keeps the `diff` it stored, nothing rewrites it, and every reader serves it as stored.
+A new `artifact.version` event carries no `diff` (`docs.ArtifactVersionEventPayload`, `dispatch-docs`), which bounds the bytes that type adds to the log; an event stored with a `diff` keeps it, nothing rewrites it, and every reader serves it as stored.
 
 A read at a past time, the cut, reads the log through the `events` shadow (`internal/dispatch/asof`): the events whose transaction began at or before the cut, each with its payload as its write stored it.
 The three event logs at a cut, an issue's, a document's and `GET /api/v1/events/log`, run their present statements under the cut (`api/events_as_of.go`).

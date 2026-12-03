@@ -942,8 +942,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 			}
 			return act, "", nil
 		}
-		// A named version is a named edit whether or not its event carries a diff: a build since
-		// dispatch://INFRA-7337 stores none, and the server's settlement writes an unnamed
+		// A named version is a named edit whether or not its event carries a diff: Dispatch
+		// stores none on a new named version, and the server's settlement writes an unnamed
 		// version (docs/settlement.go), so no named version is a settlement's. One with no diff
 		// is planned from its size change, as an unnamed edit is.
 		if d == nil {
