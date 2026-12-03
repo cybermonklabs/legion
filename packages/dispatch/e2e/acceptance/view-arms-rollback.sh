@@ -479,7 +479,10 @@ view_arms_load() {
   for name in issues issue_links artifacts components component_depends issue_component_members; do
     marker='node_kind IS NULL'
     [[ "$name" == issues ]] && marker='issue_node.issue_key IS NULL'
+    [[ "$name" == issue_links ]] && marker='link_node.issue_key IS NULL'
     [[ "$name" == artifacts ]] && marker='artifact_node.artifact_id IS NULL'
+    [[ "$name" == components ]] && marker='component_node.id IS NULL'
+    [[ "$name" == issue_component_members ]] && marker='member_node.issue_key IS NULL'
     grep -qF "$marker" "$work/arm.$name" ||
       fail "$section" "$stage the $name arm answers only the rows that name no node" \
         "its text holds no $marker test: $(head -c 600 "$work/arm.$name")"
@@ -1304,7 +1307,7 @@ query "$section" "read the node $stamped names" \
   "select coalesce(n.node_kind || ' ' || n.node_address, '') from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $(lit "$stamped")"
 [[ "$answer" == "issue $stamped" ]] || fail "$section" "$stamped names its node" "its row names '$answer'"
 query "$section" "read the node component legion names" \
-  "select coalesce(node_address, '') from components where project_key = $(lit "$project") and id = 'legion'"
+  "select coalesce(n.node_address, '') from components c left join component_nodes n on n.project_key = c.project_key and n.id = c.id where c.project_key = $(lit "$project") and c.id = 'legion'"
 [[ "$answer" == "$project/legion" ]] || fail "$section" "component legion names its node" "its row names '$answer'"
 # The Go half's scale, by SQL: 500 issues, each but the first a child of the issue at half its
 # number and each waiting on the 100 after it; 5,000 components, each under the one at half its
@@ -1333,30 +1336,47 @@ insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, sou
 select 'issue', i.key, 'child_of', 'issue', i.parent_key, i.created_at, jsonb_build_object('kind', 'user', 'id', 'alice'), 0, true
 from issues i join issue_nodes n on n.issue_key = i.key
 where i.project_key = :'p' and i.number > 1000 and i.parent_key is not null;
-insert into issue_links (issue_key, kind, target_key, created_at, node_kind, node_address)
-select i.key, 'blocked_by', :'p' || '-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day', n.node_kind, n.node_address
-from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
-where i.project_key = :'p' and i.number > 1000;
+with inserted as (
+  insert into issue_links (issue_key, kind, target_key, created_at)
+  select i.key, 'blocked_by', :'p' || '-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day'
+  from issues i cross join generate_series(1, 100) k
+  where i.project_key = :'p' and i.number > 1000
+  returning issue_key, kind, target_key
+)
+insert into issue_link_nodes (issue_key, kind, target_key, node_kind, node_address)
+select l.issue_key, l.kind, l.target_key, n.node_kind, n.node_address
+from inserted l join issue_nodes n on n.issue_key = l.issue_key;
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'issue', l.issue_key, 'needs', 'issue', l.target_key, l.created_at, jsonb_build_object('kind', 'user', 'id', 'alice'), 0, true
-from issue_links l join issues i on i.key = l.issue_key
-where i.project_key = :'p' and i.number > 1000 and l.node_kind is not null;
-insert into components (project_key, id, title, prose, parent, snapshot_id, source_id, node_kind, node_address)
-select :'p', 'bulk-' || n, 'Bulk ' || n, 'A bulk component.', case when n > 1 then 'bulk-' || (n / 2) else 'legion' end,
-       legion.snapshot_id, legion.source_id,
-       case when n % 2 = 0 then 'component' end, case when n % 2 = 0 then :'p' || '/bulk-' || n end
-from components legion cross join generate_series(1, 5000) n
-where legion.project_key = :'p' and legion.id = 'legion';
+from issue_links l
+join issue_link_nodes ln on ln.issue_key = l.issue_key and ln.kind = l.kind and ln.target_key = l.target_key
+join issues i on i.key = l.issue_key
+where i.project_key = :'p' and i.number > 1000;
+with inserted as (
+  insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+  select :'p', 'bulk-' || n, 'Bulk ' || n, 'A bulk component.', case when n > 1 then 'bulk-' || (n / 2) else 'legion' end,
+         legion.snapshot_id, legion.source_id
+  from components legion cross join generate_series(1, 5000) n
+  where legion.project_key = :'p' and legion.id = 'legion'
+  returning project_key, id
+)
+insert into component_nodes (project_key, id, node_kind, node_address)
+select project_key, id, 'component', project_key || '/' || id
+from inserted where substring(id from 6)::int % 2 = 0;
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
-select node.kind, c.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
+select node.kind, cn.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
        node.project_key, node.parties
-from components c join graph_nodes node on node.kind = 'component' and node.id = :'component_node'
-where c.project_key = :'p' and c.id like 'bulk-%' and c.node_kind is not null;
+from components c
+join component_nodes cn on cn.project_key = c.project_key and cn.id = c.id
+join graph_nodes node on node.kind = 'component' and node.id = :'component_node'
+where c.project_key = :'p' and c.id like 'bulk-%';
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-select 'component', c.node_address, 'part_of', 'component', :'p' || '/' || c.parent, s.imported_at,
+select 'component', cn.node_address, 'part_of', 'component', :'p' || '/' || c.parent, s.imported_at,
        jsonb_build_object('kind', 'user', 'id', 'alice'), 0, true
-from components c join architecture_snapshots s on s.id = c.snapshot_id
-where c.project_key = :'p' and c.id like 'bulk-%' and c.node_kind is not null;
+from components c
+join component_nodes cn on cn.project_key = c.project_key and cn.id = c.id
+join architecture_snapshots s on s.id = c.snapshot_id
+where c.project_key = :'p' and c.id like 'bulk-%';
 insert into component_depends (project_key, from_id, to_id, node_kind, node_address)
 select :'p', 'bulk-' || n, 'bulk-' || (1 + (n - 1 + k) % 5000),
        case when n % 2 = 0 then 'component' end, case when n % 2 = 0 then :'p' || '/bulk-' || n end
@@ -1370,15 +1390,23 @@ join architecture_snapshots s on s.id = c.snapshot_id
 where d.project_key = :'p' and d.from_id like 'bulk-%' and d.node_kind is not null;
 insert into issue_components (issue_key, mode)
 select i.key, 'explicit' from issues i where i.project_key = :'p' and i.number > 1000;
-insert into issue_component_members (issue_key, project_key, component_id, node_kind, node_address)
-select i.key, :'p', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000), n.node_kind, n.node_address
-from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
-where i.project_key = :'p' and i.number > 1000;
+with inserted as (
+  insert into issue_component_members (issue_key, project_key, component_id)
+  select i.key, :'p', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000)
+  from issues i cross join generate_series(1, 100) k
+  where i.project_key = :'p' and i.number > 1000
+  returning issue_key, component_id
+)
+insert into issue_component_member_nodes (issue_key, component_id, node_kind, node_address)
+select m.issue_key, m.component_id, n.node_kind, n.node_address
+from inserted m join issue_nodes n on n.issue_key = m.issue_key;
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at,
        jsonb_build_object('kind', 'user', 'id', 'alice'), 0, true
-from issue_component_members m join issue_components c using (issue_key)
-where m.project_key = :'p' and m.component_id like 'bulk-%' and m.node_kind is not null;
+from issue_component_members m
+join issue_component_member_nodes mn on mn.issue_key = m.issue_key and mn.component_id = m.component_id
+join issue_components c on c.issue_key = m.issue_key
+where m.project_key = :'p' and m.component_id like 'bulk-%';
 analyze;
 SQL
 query "$section" "count the rows the scale wrote" "

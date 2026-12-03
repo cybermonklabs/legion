@@ -636,16 +636,19 @@ var edgesBlockArms = []edgesBlockArm{
 			`EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN ` +
 			`'issue_parent'::text THEN (EXISTS ( SELECT 1 FROM issues projected JOIN issue_nodes projected_node ON projected_node.issue_key = projected.key WHERE p` +
 			`rojected.key = edge.from_id AND projected_node.node_kind = edge.from_kind AND projected_node.node_address = edge.from_id AND projected.parent_key = ed` +
-			`ge.to_id OFFSET 0)) WHEN 'issue_link'::text THEN (EXISTS ( SELECT 1 FROM issue_links p` +
-			`rojected WHERE projected.issue_key = edge.from_id AND projected.kind = 'blocked_by'::text AND projected.target_key = edge.to_id AND projected.node_kin` +
-			`d = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'component_parent'::text THEN (EXISTS ( SELECT 1 FROM components projecte` +
-			`d WHERE ((projected.project_key || '/'::text) || projected.id) = edge.from_id AND projected.node_kind = edge.from_kind AND projected.node_address = ed` +
-			`ge.from_id AND ((projected.project_key || '/'::text) || projected.parent) = edge.to_id OFFSET 0)) WHEN 'component_depends'::text THEN (EXISTS ( SELECT` +
-			` 1 FROM component_depends projected WHERE ((projected.project_key || '/'::text) || projected.from_id) = edge.from_id AND ((projected.project_key || '/` +
-			`'::text) || projected.to_id) = edge.to_id AND projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'componen` +
-			`t_member'::text THEN (EXISTS ( SELECT 1 FROM issue_component_members projected WHERE projected.issue_key = edge.from_id AND ((projected.project_key ||` +
-			` '/'::text) || projected.component_id) = edge.to_id AND projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN` +
-			` 'artifact_ref'::text THEN true WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AN` +
+			`ge.to_id OFFSET 0)) WHEN 'issue_link'::text THEN (EXISTS ( SELECT 1 FROM issue_links projected JOIN issue_link_nodes projected_node ON projected_node.i` +
+			`ssue_key = projected.issue_key AND projected_node.kind = projected.kind AND projected_node.target_key = projected.target_key WHERE projected.issue_key` +
+			` = edge.from_id AND projected.kind = 'blocked_by'::text AND projected.target_key = edge.to_id AND projected_node.node_kind = edge.from_kind AND projec` +
+			`ted_node.node_address = edge.from_id OFFSET 0)) WHEN 'component_parent'::text THEN (EXISTS ( SELECT 1 FROM components projected JOIN component_nodes p` +
+			`rojected_node ON projected_node.project_key = projected.project_key AND projected_node.id = projected.id WHERE ((projected.project_key || '/'::text) |` +
+			`| projected.id) = edge.from_id AND projected_node.node_kind = edge.from_kind AND projected_node.node_address = edge.from_id AND ((projected.project_ke` +
+			`y || '/'::text) || projected.parent) = edge.to_id OFFSET 0)) WHEN 'component_depends'::text THEN (EXISTS ( SELECT 1 FROM component_depends projected W` +
+			`HERE ((projected.project_key || '/'::text) || projected.from_id) = edge.from_id AND ((projected.project_key || '/'::text) || projected.to_id) = edge.t` +
+			`o_id AND projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'component_member'::text THEN (EXISTS ( SELECT` +
+			` 1 FROM issue_component_members projected JOIN issue_component_member_nodes projected_node ON projected_node.issue_key = projected.issue_key AND proje` +
+			`cted_node.component_id = projected.component_id WHERE projected.issue_key = edge.from_id AND ((projected.project_key || '/'::text) || projected.compon` +
+			`ent_id) = edge.to_id AND projected_node.node_kind = edge.from_kind AND projected_node.node_address = edge.from_id OFFSET 0)) WHEN 'artifact_ref'::text` +
+			` THEN true WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AN` +
 			`D projected.node_address = edge.from_id AND projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id OFFSET ` +
 			`0)) WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.` +
 			`from_id OFFSET 0)) WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address ` +

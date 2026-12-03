@@ -300,25 +300,41 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // carry no index over their node columns, so their probe also binds the address each indexes
 // (migrations 0037 and 0038), which the node columns of a marked row repeat.
 func projectionCarries(table, fromKind, alias string) string {
-	if table == "issues" {
+	switch table {
+	case "issues":
 		return `exists (select 1 from issues projected
 		join issue_nodes projected_node on projected_node.issue_key = projected.key
 		where projected.key = ` + alias + `.from_id and projected_node.node_kind = '` + fromKind + `'
 			and projected_node.node_address = ` + alias + `.from_id and projected.parent_key = ` + alias + `.to_id)`
+	case "issue_links":
+		return `exists (select 1 from issue_links projected
+		join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
+			and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key
+		where projected.issue_key = ` + alias + `.from_id and projected.kind = 'blocked_by'
+			and projected.target_key = ` + alias + `.to_id and projected_node.node_kind = '` + fromKind + `'
+			and projected_node.node_address = ` + alias + `.from_id)`
+	case "components":
+		return `exists (select 1 from components projected
+		join component_nodes projected_node on projected_node.project_key = projected.project_key
+			and projected_node.id = projected.id
+		where projected.project_key || '/' || projected.id = ` + alias + `.from_id
+			and projected_node.node_kind = '` + fromKind + `' and projected_node.node_address = ` + alias + `.from_id
+			and projected.project_key || '/' || projected.parent = ` + alias + `.to_id)`
+	case "issue_component_members":
+		return `exists (select 1 from issue_component_members projected
+		join issue_component_member_nodes projected_node on projected_node.issue_key = projected.issue_key
+			and projected_node.component_id = projected.component_id
+		where projected.issue_key = ` + alias + `.from_id
+			and projected.project_key || '/' || projected.component_id = ` + alias + `.to_id
+			and projected_node.node_kind = '` + fromKind + `' and projected_node.node_address = ` + alias + `.from_id)`
 	}
 	pair := ""
 	switch table {
 	// kept for one release: asks-arms
 	case "ask_followers":
 		pair = ` and projected.session_id = ` + alias + `.to_id`
-	case "issue_links":
-		pair = ` and projected.issue_key = ` + alias + `.from_id and projected.kind = 'blocked_by' and projected.target_key = ` + alias + `.to_id`
-	case "components":
-		pair = ` and projected.project_key || '/' || projected.id = ` + alias + `.from_id and projected.project_key || '/' || projected.parent = ` + alias + `.to_id`
 	case "component_depends":
 		pair = ` and projected.project_key || '/' || projected.from_id = ` + alias + `.from_id and projected.project_key || '/' || projected.to_id = ` + alias + `.to_id`
-	case "issue_component_members":
-		pair = ` and projected.issue_key = ` + alias + `.from_id and projected.project_key || '/' || projected.component_id = ` + alias + `.to_id`
 	}
 	return `exists (select 1 from ` + table + ` projected
 		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + pair + `)`
@@ -730,8 +746,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// issue_links_target (target_key, kind), over the rows that name no node; the store
 		// states the wait as the issue's needs, which the view names blocked_by through this
 		// release, answered while the issue_links row of the pair carries its node.
-		{kind: "blocked_by", from: `issue_links l`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
-			fromKind: "issue", fromID: `l.issue_key`, projected: `l.node_kind`, tupleKind: graphstore.TupleNeeds, projectedIn: "issue_links"},
+		{kind: "blocked_by", from: `issue_links l left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
+			fromKind: "issue", fromID: `l.issue_key`, projected: `link_node.issue_key`, tupleKind: graphstore.TupleNeeds, projectedIn: "issue_links"},
 		// artifacts_issue_key, partial on issue_key is not null, over the rows that name no node,
 		// but for the issue's own tree and decisions query (issueOwnArtifact).
 		{kind: TupleAttachedTo, from: `artifacts a left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id`, where: `a.issue_key is not null and not ` + issueOwnArtifact("a"), toID: `a.issue_key`,
@@ -824,8 +840,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// name no node and the rows whose parent was moved in place (store.ComponentParentMoved);
 		// the store states the same fact as the component's part_of, answered while the
 		// component's row carries its node and names that parent (migration 20261126050004).
-		{kind: graphstore.TuplePartOf, from: `components c`, where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
-			fromKind: graphstore.KindComponent, fromID: `c.project_key || '/' || c.id`, projected: `c.node_kind`,
+		{kind: graphstore.TuplePartOf, from: `components c left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id`, where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
+			fromKind: graphstore.KindComponent, fromID: `c.project_key || '/' || c.id`, projected: `component_node.id`,
 			moved: store.ComponentParentMoved, tupleKind: graphstore.TuplePartOf, projectedIn: "components"},
 		// component_depends_to_node, over the rows that name no node; the store states the
 		// dependency as the component's depends_on, answered while the row of the pair carries
@@ -836,8 +852,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// issue_component_members_node, over the rows that name no node; the store states the
 		// attachment as the issue's affects, answered while the row of the issue and the
 		// component carries the issue's node.
-		{kind: graphstore.TupleAffects, from: `issue_component_members m`, toID: `m.project_key || '/' || m.component_id`,
-			fromKind: graphstore.KindIssue, fromID: `m.issue_key`, projected: `m.node_kind`,
+		{kind: graphstore.TupleAffects, from: `issue_component_members m left join issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id`, toID: `m.project_key || '/' || m.component_id`,
+			fromKind: graphstore.KindIssue, fromID: `m.issue_key`, projected: `member_node.issue_key`,
 			tupleKind: graphstore.TupleAffects, projectedIn: "issue_component_members"},
 	},
 	"session": {

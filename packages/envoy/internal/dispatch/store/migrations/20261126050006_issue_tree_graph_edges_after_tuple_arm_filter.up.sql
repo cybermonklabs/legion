@@ -57,8 +57,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
       where newest.asserted
       offset 0))
   union all
-  select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
-  from issue_links where kind = 'blocked_by' and node_kind is null
+  select 'issue', l.issue_key, 'blocked_by', 'issue', l.target_key, l.created_at, null
+  from issue_links l
+  left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+  where l.kind = 'blocked_by' and link_node.issue_key is null
   union all
   select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
   from artifacts a
@@ -114,11 +116,12 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null
   from components c join architecture_snapshots s on s.id = c.snapshot_id
+  left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
   where c.parent is not null
-    and (c.node_kind is null or not exists (
+    and (component_node.id is null or not exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = c.node_kind and tuple.from_id = c.node_address and tuple.kind = 'part_of'
+        where tuple.from_kind = component_node.node_kind and tuple.from_id = component_node.node_address and tuple.kind = 'part_of'
           and tuple.to_kind = 'component' and tuple.to_id = c.project_key || '/' || c.parent
         order by tuple.seq desc
         limit 1
@@ -134,7 +137,8 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at, null
   from issue_component_members m join issue_components c using (issue_key)
-  where m.node_kind is null
+  left join issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id
+  where member_node.issue_key is null
   union all
   select 'block', from_node, kind, to_kind, to_id, created_at, source_seq
   from block_refs
@@ -267,14 +271,18 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             offset 0)
           when 'issue_link' then exists (
             select 1 from issue_links projected
+            join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key
             where projected.issue_key = edge.from_id and projected.kind = 'blocked_by'
-              and projected.target_key = edge.to_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id
+              and projected.target_key = edge.to_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id
             offset 0)
           when 'component_parent' then exists (
             select 1 from components projected
-            where projected.project_key || '/' || projected.id = edge.from_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id and projected.project_key || '/' || projected.parent = edge.to_id
+            join component_nodes projected_node on projected_node.project_key = projected.project_key
+              and projected_node.id = projected.id
+            where projected.project_key || '/' || projected.id = edge.from_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id and projected.project_key || '/' || projected.parent = edge.to_id
             offset 0)
           when 'component_depends' then exists (
             select 1 from component_depends projected
@@ -284,8 +292,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             offset 0)
           when 'component_member' then exists (
             select 1 from issue_component_members projected
+            join issue_component_member_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.component_id = projected.component_id
             where projected.issue_key = edge.from_id and projected.project_key || '/' || projected.component_id = edge.to_id
-              and projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected_node.node_kind = edge.from_kind and projected_node.node_address = edge.from_id
             offset 0)
           when 'artifact_ref' then true
           when 'block_ref' then exists (

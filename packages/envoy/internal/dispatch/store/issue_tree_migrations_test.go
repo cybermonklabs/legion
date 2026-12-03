@@ -90,12 +90,14 @@ var keepsItsShape = []string{
 // issue_head_nodes and issue_head_marks, the head projection of each issue's tree and the marks of
 // the issues whose rows the head read reads (R8), issue_query_marks, the issues whose queries a
 // write left owed a version (R7), artifact_review_carries, the source of each carried review
-// (R27), comment_node_anchors, the node a comment's anchor is on (R31), and issue_nodes and
-// artifact_nodes, the node an issues row and an artifacts row project. Each is created new, by a
-// create table of its own that is the first statement of the set to name it, and no statement of
-// the set fills it from a stored row. A table no migration of the set names is no finding.
+// (R27), comment_node_anchors, the node a comment's anchor is on (R31), and issue_nodes,
+// artifact_nodes, issue_link_nodes, component_nodes and issue_component_member_nodes, the node
+// each held projection table's row projects. Each is created new, by a create table of its own
+// that is the first statement of the set to name it, and no statement of the set fills it from a
+// stored row. A table no migration of the set names is no finding.
 var createdNew = []string{"document_rooms", "version_renders", "issue_trees", "issue_room_blocks", "node_search", "issue_views",
-	"issue_head_nodes", "issue_head_marks", "issue_query_marks", "artifact_review_carries", "comment_node_anchors", "issue_nodes", "artifact_nodes"}
+	"issue_head_nodes", "issue_head_marks", "issue_query_marks", "artifact_review_carries", "comment_node_anchors",
+	"issue_nodes", "artifact_nodes", "issue_link_nodes", "component_nodes", "issue_component_member_nodes"}
 
 // columnAdd is the one statement a table of columnAdds takes from this child: an alter table of it
 // that adds the columns named, each of the type Postgres's parser names (its typeName's names) and
@@ -109,13 +111,9 @@ type columnAdd struct {
 }
 
 // columnAdds are the tables whose one statement from this child is a columnAdd, each taking it
-// once: issue_links, which takes the node column pair, and document_block_versions, which takes
-// the version and the rule of the block index's pass that last stated each document.
+// once: document_block_versions, which takes the version and the rule of the block index's pass
+// that last stated each document.
 var columnAdds = map[string]columnAdd{
-	"issue_links": {
-		what:    "the nullable node column pair, node_kind and node_address",
-		columns: map[string][]string{"node_kind": {"text"}, "node_address": {"text"}},
-	},
 	"document_block_versions": {
 		what:    "the nullable integer columns stated_version and stated_rule",
 		columns: map[string][]string{"stated_version": {"pg_catalog", "int4"}, "stated_rule": {"pg_catalog", "int4"}},
@@ -853,9 +851,8 @@ func requireTheIssueTreeMigrationsKeepToTheLimit(t *testing.T, fsys fs.FS) {
 // set, read as TouchedTables reads it: none names artifact_versions, document_search,
 // artifact_versions_document_search, asks_approval_kind_check or
 // asks_normalize_approval_documents; none is an alter table, a drop table or a truncate of a table
-// R19 keeps whole; the one statement on issue_links is the add of the nullable node column pair
-// with no default, and the one statement on document_block_versions the add of the nullable
-// integer columns stated_version and stated_rule with no default, each made once; and
+// R19 keeps whole; the one statement on document_block_versions is the add of the nullable
+// integer columns stated_version and stated_rule with no default, made once; and
 // each table of createdNew, where the set names it, is created new and filled from no stored row.
 // It reads no pull request, so it runs with no token.
 func TestThisChildsMigrationsTouchNoTableAboveTheCensusLimit(t *testing.T) {

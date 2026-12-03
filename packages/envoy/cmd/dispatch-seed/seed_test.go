@@ -835,9 +835,9 @@ var (
 )
 
 // armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes: the
-// test that keeps it to the rows of its own table that name no node, or for issues and artifacts to
-// the rows with no issue_nodes or artifact_nodes row.
-var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL|issue_node\.issue_key IS NULL|artifact_node\.artifact_id IS NULL`)
+// test that keeps it to the rows of its own table that name no node, or for the held projection
+// tables to the rows with no marker row in their node table.
+var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL|issue_node\.issue_key IS NULL|artifact_node\.artifact_id IS NULL|link_node\.issue_key IS NULL|component_node\.id IS NULL|member_node\.issue_key IS NULL`)
 
 // topLevelUnion is the UNION ALL that joins two arms of graph_edges in pg_get_viewdef's pretty
 // form, which puts every top-level one on a line of its own (docs' readGraphEdgesArms reads the

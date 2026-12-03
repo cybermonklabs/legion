@@ -417,9 +417,9 @@ func horizonWaitEnded(ctx, waiting context.Context, database *store.Store, bound
 	return NewHorizonBoundError(pid, since, time.Now())
 }
 
-// walkedColumnsAnalysis is the statement that gives the planner statistics of the column each walk
-// of the backfill reads its rows by, node_kind of the three projected tables and of the four tables
-// the topic passes walk.
+// walkedColumnsAnalysis is the statement that gives the planner statistics of the column or table
+// each walk of the backfill reads its rows by: node_kind of the three projected tables and of
+// component_depends, and the four marker tables the topic passes walk.
 //
 // Migration 20261109022248 adds those columns with the first release that carries this backfill,
 // after any analysis of the tables, so until autovacuum next analyzes a table the planner holds no
@@ -433,17 +433,14 @@ func horizonWaitEnded(ctx, waiting context.Context, database *store.Store, bound
 // as any analysis does, whatever the table's size, takes SHARE UPDATE EXCLUSIVE, which no read or
 // write waits on, and writes only the statistics catalog.
 //
-// Migration 20261116092210_issue_tree_markers adds the same columns to issue_links, components,
-// component_depends and issue_component_members, and 20261116092212_issue_tree_artifact_nodes
-// creates artifact_nodes, after any analysis of them too. With no statistics of them, over a seed
-// of 20,000 rows owed to each walk, a batch read from the middle of the walk read every row past
-// its cursor: the issue links' and the issue components' walks 9,999 rows of their tables under a
-// custom plan, the component dependencies' walk 9,999 under a generic one, and the orphaned
-// references' walk 10,001 documents under a custom plan, where each reads one batch once the
-// columns and table hold statistics (TestEveryTopicPassWalksOneBatchThroughAnIndex).
+// Migration 20261116092210_issue_tree_markers adds the same columns to component_depends, and
+// migrations 20261116092212 through 20261116092215 create artifact_nodes, issue_link_nodes,
+// component_nodes and issue_component_member_nodes, after any analysis of them too. Analyzing them
+// gives the planner statistics for the topic passes before they walk
+// (TestEveryTopicPassWalksOneBatchThroughAnIndex).
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind),
-	issue_links (node_kind), components (node_kind), component_depends (node_kind), issue_component_members (node_kind),
-	artifact_nodes`
+	component_depends (node_kind),
+	issue_link_nodes, component_nodes, issue_component_member_nodes, artifact_nodes`
 
 // analyzeWalkedColumns runs walkedColumnsAnalysis.
 func analyzeWalkedColumns(ctx context.Context, database *store.Store) error {

@@ -114,12 +114,18 @@ func TestTheComponentBatchesTakeTheStoreLockOrder(t *testing.T) {
 				[]graphstore.Tuple{graphstore.ComponentRelation(graphstore.KindComponent, "LOCK/envoy", graphstore.TuplePartOf, "LOCK/legion", true, alice, importedAt)}); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `
+				insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
+					('LOCK', 'legion', 'Legion', 'The swarm.', null, $1, $2),
+					('LOCK', 'daemon', 'Daemon', 'The daemon.', 'legion', $1, $2),
+					('LOCK', 'envoy', 'Envoy', 'Routing.', 'daemon', $1, $2)
+			`, snapshot, source); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `
-				insert into components (project_key, id, title, prose, parent, snapshot_id, source_id, node_kind, node_address) values
-					('LOCK', 'legion', 'Legion', 'The swarm.', null, $1, $2, null, null),
-					('LOCK', 'daemon', 'Daemon', 'The daemon.', 'legion', $1, $2, null, null),
-					('LOCK', 'envoy', 'Envoy', 'Routing.', 'daemon', $1, $2, 'component', 'LOCK/envoy')
-			`, snapshot, source)
+				insert into component_nodes (project_key, id, node_kind, node_address)
+				values ('LOCK', 'envoy', 'component', 'LOCK/envoy')
+			`)
 			return err
 		})
 
@@ -132,14 +138,21 @@ func TestTheComponentBatchesTakeTheStoreLockOrder(t *testing.T) {
 		if err := graphstore.Write(ctx, node.Tx, []graphstore.Node{graphstore.ComponentNode("LOCK", "daemon", alice, importedAt)}, nil); err != nil {
 			t.Fatalf("hold component LOCK/daemon's node row: %v", err)
 		}
-		row := lockstep.HoldRow(t, database, &lockstep.Hold{
-			Name: "component legion's row", Step: lockstep.StepProjection, Taken: true,
-			Statement: "update components c set node_kind",
-		}, `select 1 from components where project_key = 'LOCK' and id = $1 for no key update`, "legion")
+		row := &lockstep.Hold{
+			Name: "component legion's component_nodes row", Step: lockstep.StepProjection, Taken: true,
+			Statement: "insert into component_nodes (",
+		}
+		lockstep.Begin(t, database, row)
+		if _, err := row.Tx.Exec(ctx, `
+			insert into component_nodes (project_key, id, node_kind, node_address)
+			values ('LOCK', 'legion', 'component', 'LOCK/legion')
+		`); err != nil {
+			t.Fatalf("hold component legion's component_nodes row: %v", err)
+		}
 
 		report := followTheRun(t, database, "writeComponentBatch", onePass(backfillComponents), []*lockstep.Hold{owner, project, node, row})
 		for _, id := range []string{"legion", "daemon", "envoy"} {
-			if kind, address := rowMarker(t, database, `select node_kind, node_address from components where project_key = 'LOCK' and id = $1`, id); kind != graphstore.KindComponent || address != "LOCK/"+id {
+			if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from components c left join component_nodes n on n.project_key = c.project_key and n.id = c.id where c.project_key = 'LOCK' and c.id = $1`, id); kind != graphstore.KindComponent || address != "LOCK/"+id {
 				t.Errorf("component %s's row names node %q/%q, want %s/LOCK/%s", id, kind, address, graphstore.KindComponent, id)
 			}
 		}
@@ -163,9 +176,14 @@ func TestTheComponentBatchesTakeTheStoreLockOrder(t *testing.T) {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into components (project_key, id, title, prose, parent, snapshot_id, source_id, node_kind, node_address) values
-					('LOCK', 'daemon', 'Daemon', 'The daemon.', null, $1, $2, 'component', 'LOCK/daemon'),
-					('LOCK', 'envoy', 'Envoy', 'Routing.', null, $1, $2, 'component', 'LOCK/envoy')
+				with inserted as (
+					insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
+						('LOCK', 'daemon', 'Daemon', 'The daemon.', null, $1, $2),
+						('LOCK', 'envoy', 'Envoy', 'Routing.', null, $1, $2)
+					returning project_key, id
+				)
+				insert into component_nodes (project_key, id, node_kind, node_address)
+				select project_key, id, 'component', project_key || '/' || id from inserted
 			`, snapshot, source); err != nil {
 				return err
 			}
@@ -220,13 +238,20 @@ func TestTheComponentBatchesTakeTheStoreLockOrder(t *testing.T) {
 		})
 
 		owner, project := holdLockOwner(t, database)
-		row := lockstep.HoldRow(t, database, &lockstep.Hold{
-			Name: "the issue's issue_component_members row", Step: lockstep.StepProjection, Taken: true,
-			Statement: "update issue_component_members m set node_kind",
-		}, `select 1 from issue_component_members where issue_key = $1 and component_id = 'envoy' for no key update`, "LOCK-1")
+		row := &lockstep.Hold{
+			Name: "the issue's issue_component_member_nodes row", Step: lockstep.StepProjection, Taken: true,
+			Statement: "insert into issue_component_member_nodes (",
+		}
+		lockstep.Begin(t, database, row)
+		if _, err := row.Tx.Exec(ctx, `
+			insert into issue_component_member_nodes (issue_key, component_id, node_kind, node_address)
+			values ('LOCK-1', 'envoy', 'issue', 'LOCK-1')
+		`); err != nil {
+			t.Fatalf("hold the issue's issue_component_member_nodes row: %v", err)
+		}
 
 		report := followTheRun(t, database, "writeIssueComponentMemberBatch", onePass(backfillIssueComponentMembers), []*lockstep.Hold{owner, project, row})
-		if kind, address := rowMarker(t, database, `select node_kind, node_address from issue_component_members where issue_key = $1`, "LOCK-1"); kind != graphstore.KindIssue || address != "LOCK-1" {
+		if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from issue_component_members m left join issue_component_member_nodes n on n.issue_key = m.issue_key and n.component_id = m.component_id where m.issue_key = $1`, "LOCK-1"); kind != graphstore.KindIssue || address != "LOCK-1" {
 			t.Errorf("the issue's component names node %q/%q, want %s/LOCK-1", kind, address, graphstore.KindIssue)
 		}
 		if got, want := currentComponentRelations(t, database), []string{"LOCK-1 affects LOCK/envoy " + stamp(updatedAt)}; !slices.Equal(got, want) {

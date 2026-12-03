@@ -7,25 +7,27 @@
 -- issue_component_members projects. The architecture importer writes the nodes, their part_of and
 -- their depends_on, and retracts what an import drops, in the transaction that writes the rows;
 -- an issue's components write appends affects and retracts the dropped ones; each names the node
--- on its row, in the node column pair 20261116092210 gave these three tables. This re-states
--- graph_edges so the three arms over those tables answer only the rows no writer of this release
--- wrote, the ones that name no node, and the store answers the rest, while the projection row that
--- names each edge carries its node: a row a process of the release before deletes takes its edge
--- with it, and one it writes again, naming no node, is answered by its old arm alone. The importer
--- of the release before deletes a source's components and inserts them again, so it moves no
--- marked row's parent in place; a marked components row whose parent was moved in place all the
--- same, its node columns left as they were, is answered by the part_of arm while the newest
--- part_of tuple of its node that names its parent does not assert it (store.ComponentParentMoved,
--- R9), until the backfill states the part_of that names it. Each edge keeps the date its old arm
--- gives it: a component's at its snapshot's imported_at, an affects at its issue_components row's
--- updated_at.
+-- in its marker: component_nodes (20261116092214) for components, the node column pair
+-- 20261116092210 gave component_depends, and issue_component_member_nodes (20261116092215) for
+-- issue_component_members. This re-states graph_edges so the three arms over those tables answer
+-- only the rows no writer of this release wrote, the ones that name no node, and the store
+-- answers the rest, while the projection row that names each edge carries its node: a row a
+-- process of the release before deletes takes its edge with it, and one it writes again, naming
+-- no node, is answered by its old arm alone. The importer of the release before deletes a
+-- source's components and inserts them again, so it moves no marked row's parent in place; a
+-- marked components row whose parent was moved in place all the same, leaving its component_nodes
+-- row as it was, is answered by the part_of arm while the newest part_of tuple of its node that
+-- names its parent does not assert it (store.ComponentParentMoved, R9), until the backfill states
+-- the part_of that names it. Each edge keeps the date its old arm gives it: a component's at its
+-- snapshot's imported_at, an affects at its issue_components row's updated_at.
 --
 -- The statement below is store.GraphEdgesView(store.GraphEdgesComponents), held to it byte for
 -- byte by TestEveryGraphEdgesMigrationHoldsTheViewItsSourceGives. Each probe of a projection row
 -- under the tuple arm's CASE, and the part_of arm's probe of the newest tuple under its OR, ends in
--- `offset 0`, so a graph_edges read of one issue probes components, component_depends,
--- issue_component_members and graph_tuples through their own indexes and scans none of them. It
--- adds no column and drops no arm: the three arms over the component tables are the root's to
+-- `offset 0`, so a graph_edges read of one issue probes components, component_nodes,
+-- component_depends, issue_component_members, issue_component_member_nodes and graph_tuples
+-- through their own indexes and scans none of them. It adds no column and drops no arm: the three
+-- arms over the component tables are the root's to
 -- delete. Re-stating the view holds graph_edges ACCESS EXCLUSIVE for the migration's short
 -- transaction, so a reference read waits behind it. Nothing here refuses or rewrites a row.
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
@@ -46,8 +48,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
       where newest.asserted
       offset 0))
   union all
-  select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
-  from issue_links where kind = 'blocked_by' and node_kind is null
+  select 'issue', l.issue_key, 'blocked_by', 'issue', l.target_key, l.created_at, null
+  from issue_links l
+  left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+  where l.kind = 'blocked_by' and link_node.issue_key is null
   union all
   select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
   from artifacts a
@@ -103,11 +107,12 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null
   from components c join architecture_snapshots s on s.id = c.snapshot_id
+  left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
   where c.parent is not null
-    and (c.node_kind is null or not exists (
+    and (component_node.id is null or not exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = c.node_kind and tuple.from_id = c.node_address and tuple.kind = 'part_of'
+        where tuple.from_kind = component_node.node_kind and tuple.from_id = component_node.node_address and tuple.kind = 'part_of'
           and tuple.to_kind = 'component' and tuple.to_id = c.project_key || '/' || c.parent
         order by tuple.seq desc
         limit 1
@@ -123,7 +128,8 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   union all
   select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at, null
   from issue_component_members m join issue_components c using (issue_key)
-  where m.node_kind is null
+  left join issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id
+  where member_node.issue_key is null
   union all
   select 'block', from_node, kind, to_kind, to_id, created_at, source_seq
   from block_refs
@@ -223,14 +229,18 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             offset 0)
           when 'issue_link' then exists (
             select 1 from issue_links projected
+            join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key
             where projected.issue_key = edge.from_id and projected.kind = 'blocked_by'
-              and projected.target_key = edge.to_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id
+              and projected.target_key = edge.to_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id
             offset 0)
           when 'component_parent' then exists (
             select 1 from components projected
-            where projected.project_key || '/' || projected.id = edge.from_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id and projected.project_key || '/' || projected.parent = edge.to_id
+            join component_nodes projected_node on projected_node.project_key = projected.project_key
+              and projected_node.id = projected.id
+            where projected.project_key || '/' || projected.id = edge.from_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id and projected.project_key || '/' || projected.parent = edge.to_id
             offset 0)
           when 'component_depends' then exists (
             select 1 from component_depends projected
@@ -240,8 +250,10 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             offset 0)
           when 'component_member' then exists (
             select 1 from issue_component_members projected
+            join issue_component_member_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.component_id = projected.component_id
             where projected.issue_key = edge.from_id and projected.project_key || '/' || projected.component_id = edge.to_id
-              and projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected_node.node_kind = edge.from_kind and projected_node.node_address = edge.from_id
             offset 0)
           when 'block_ref' then exists (
             select 1 from block_refs projected

@@ -55,14 +55,21 @@ func TestTheIssueLinkBatchTakesTheStoreLockOrder(t *testing.T) {
 	}
 
 	owner, project := holdLockOwner(t, database)
-	row := lockstep.HoldRow(t, database, &lockstep.Hold{
-		Name: "the link's issue_links row", Step: lockstep.StepProjection, Taken: true,
-		Statement: "update issue_links l set node_kind",
-	}, `select 1 from issue_links where issue_key = $1 and target_key = $2 for no key update`, "LOCK-1", "LOCK-2")
+	row := &lockstep.Hold{
+		Name: "the link's issue_link_nodes row", Step: lockstep.StepProjection, Taken: true,
+		Statement: "insert into issue_link_nodes (",
+	}
+	lockstep.Begin(t, database, row)
+	if _, err := row.Tx.Exec(ctx, `
+		insert into issue_link_nodes (issue_key, kind, target_key, node_kind, node_address)
+		values ('LOCK-1', 'blocked_by', 'LOCK-2', 'issue', 'LOCK-1')
+	`); err != nil {
+		t.Fatalf("hold the link's issue_link_nodes row: %v", err)
+	}
 
 	report := followTheBackfill(t, database, "writeIssueLinkBatch", []*lockstep.Hold{owner, project, row})
 	if kind, address := rowMarker(t, database,
-		`select node_kind, node_address from issue_links where issue_key = $1 and target_key = 'LOCK-2'`, "LOCK-1"); kind != graphstore.KindIssue || address != "LOCK-1" {
+		`select n.node_kind, n.node_address from issue_links l left join issue_link_nodes n on n.issue_key = l.issue_key and n.kind = l.kind and n.target_key = l.target_key where l.issue_key = $1 and l.target_key = 'LOCK-2'`, "LOCK-1"); kind != graphstore.KindIssue || address != "LOCK-1" {
 		t.Errorf("the link names node %q/%q, want %s/LOCK-1: the run the test followed is not one that committed", kind, address, graphstore.KindIssue)
 	}
 	needs, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindIssue, "LOCK-1", []string{graphstore.TupleNeeds})

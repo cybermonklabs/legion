@@ -416,7 +416,7 @@ func TestTheIssueRoomStepConvertsOnlyWhileEveryLiveProcessListsTheIssueRoom(t *t
 		treeOfIssue(t, database, second.key)
 		requireUnconverted(t, database, done)
 		if count := conversionCount(t, database, "backfilled issue links", `
-			select count(*) from issue_links where issue_key = $1 and target_key = $2 and node_address is not null`,
+			select count(*) from issue_link_nodes where issue_key = $1 and kind = 'blocked_by' and target_key = $2`,
 			first.key, done.key); count != 1 {
 			t.Fatalf("the step backfilled %d issue links, want 1", count)
 		}

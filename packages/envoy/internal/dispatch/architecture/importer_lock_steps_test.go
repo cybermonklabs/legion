@@ -71,7 +71,7 @@ func TestTheImportTakesTheStoreLockOrder(t *testing.T) {
 	lockstep.Follow(t, database, "stateComponents", pid, done, []*lockstep.Hold{owner, node, row, project})
 
 	rows, err := database.Pool.Query(ctx, `
-		select id || ' ' || coalesce(node_kind, '-') || ' ' || coalesce(node_address, '-') from components where project_key = 'CORE'
+		select c.id || ' ' || coalesce(cn.node_kind, '-') || ' ' || coalesce(cn.node_address, '-') from components c left join component_nodes cn on cn.project_key = c.project_key and cn.id = c.id where c.project_key = 'CORE'
 		union all
 		select n.id || ' ' || n.state from graph_nodes n where n.kind = 'component'
 		union all

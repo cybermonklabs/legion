@@ -1016,9 +1016,14 @@ func (r *storeWriterRig) architectureSourceRemoval() storeWriter {
 					return err
 				}
 				if _, err := tx.Exec(ctx, `
-					insert into components (project_key, id, title, prose, parent, snapshot_id, source_id, node_kind, node_address) values
-						('LOCK', $1, 'Parent', 'The parent.', null, $3, $4, 'component', 'LOCK/' || $1),
-						('LOCK', $2, 'Child', 'The child.', $1, $3, $4, 'component', 'LOCK/' || $2)
+					with inserted as (
+						insert into components (project_key, id, title, prose, parent, snapshot_id, source_id) values
+							('LOCK', $1, 'Parent', 'The parent.', null, $3, $4),
+							('LOCK', $2, 'Child', 'The child.', $1, $3, $4)
+						returning project_key, id
+					)
+					insert into component_nodes (project_key, id, node_kind, node_address)
+					select project_key, id, 'component', project_key || '/' || id from inserted
 				`, parent, child, snapshot, source); err != nil {
 					return err
 				}

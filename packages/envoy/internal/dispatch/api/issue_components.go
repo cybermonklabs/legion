@@ -161,9 +161,14 @@ func writeIssueComponents(ctx context.Context, tx pgx.Tx, key, project string, i
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into issue_component_members (issue_key, project_key, component_id, node_kind, node_address)
-			select $1, $2, id, case when id = any($4::text[]) then $5::text end, case when id = any($4::text[]) then $1::text end
-			from unnest($3::text[]) as id
+			with inserted as (
+				insert into issue_component_members (issue_key, project_key, component_id)
+				select $1, $2, id from unnest($3::text[]) as id
+				returning issue_key, component_id
+			)
+			insert into issue_component_member_nodes (issue_key, component_id, node_kind, node_address)
+			select issue_key, component_id, $5, $1 from inserted
+			where component_id = any($4::text[])
 		`, key, project, input.IDs, marked, graphstore.KindIssue); err != nil {
 			return nil, err
 		}

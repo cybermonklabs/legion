@@ -198,33 +198,50 @@ func seedRollbackScale(t *testing.T, database *store.Store, issueNode, component
 			from issues i join issue_nodes n on n.issue_key = i.key
 			where i.project_key = 'ROLL' and i.number > 1000 and i.parent_key is not null`, nil},
 		{"the issue links", `
-			insert into issue_links (issue_key, kind, target_key, created_at, node_kind, node_address)
-			select i.key, 'blocked_by', 'ROLL-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day', n.node_kind, n.node_address
-			from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
-			where i.project_key = 'ROLL' and i.number > 1000`, nil},
+			with inserted as (
+				insert into issue_links (issue_key, kind, target_key, created_at)
+				select i.key, 'blocked_by', 'ROLL-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day'
+				from issues i cross join generate_series(1, 100) k
+				where i.project_key = 'ROLL' and i.number > 1000
+				returning issue_key, kind, target_key
+			)
+			insert into issue_link_nodes (issue_key, kind, target_key, node_kind, node_address)
+			select l.issue_key, l.kind, l.target_key, n.node_kind, n.node_address
+			from inserted l join issue_nodes n on n.issue_key = l.issue_key`, nil},
 		{"the issue links' needs", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'issue', l.issue_key, 'needs', 'issue', l.target_key, l.created_at, ` + who + `, 0, true
-			from issue_links l join issues i on i.key = l.issue_key
-			where i.project_key = 'ROLL' and i.number > 1000 and l.node_kind is not null`, nil},
+			from issue_links l
+			join issue_link_nodes ln on ln.issue_key = l.issue_key and ln.kind = l.kind and ln.target_key = l.target_key
+			join issues i on i.key = l.issue_key
+			where i.project_key = 'ROLL' and i.number > 1000`, nil},
 		{"the components", `
-			insert into components (project_key, id, title, prose, parent, snapshot_id, source_id, node_kind, node_address)
-			select 'ROLL', 'bulk-' || n, 'Bulk ' || n, 'A bulk component.', case when n > 1 then 'bulk-' || (n / 2) else 'legion' end,
-			       legion.snapshot_id, legion.source_id,
-			       case when n % 2 = 0 then 'component' end, case when n % 2 = 0 then 'ROLL/bulk-' || n end
-			from components legion cross join generate_series(1, 5000) n
-			where legion.project_key = 'ROLL' and legion.id = 'legion'`, nil},
+			with inserted as (
+				insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
+				select 'ROLL', 'bulk-' || n, 'Bulk ' || n, 'A bulk component.', case when n > 1 then 'bulk-' || (n / 2) else 'legion' end,
+				       legion.snapshot_id, legion.source_id
+				from components legion cross join generate_series(1, 5000) n
+				where legion.project_key = 'ROLL' and legion.id = 'legion'
+				returning project_key, id
+			)
+			insert into component_nodes (project_key, id, node_kind, node_address)
+			select project_key, id, 'component', project_key || '/' || id
+			from inserted where substring(id from 6)::int % 2 = 0`, nil},
 		{"the components' nodes", `
 			insert into graph_nodes (` + nodeColumns + `)
-			select node.kind, c.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
+			select node.kind, cn.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
 			       node.project_key, node.parties
-			from components c join graph_nodes node on node.kind = 'component' and node.id = $1
-			where c.project_key = 'ROLL' and c.id like 'bulk-%' and c.node_kind is not null`, []any{componentNode}},
+			from components c
+			join component_nodes cn on cn.project_key = c.project_key and cn.id = c.id
+			join graph_nodes node on node.kind = 'component' and node.id = $1
+			where c.project_key = 'ROLL' and c.id like 'bulk-%'`, []any{componentNode}},
 		{"the components' part_of", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'component', c.node_address, 'part_of', 'component', 'ROLL/' || c.parent, s.imported_at, ` + who + `, 0, true
-			from components c join architecture_snapshots s on s.id = c.snapshot_id
-			where c.project_key = 'ROLL' and c.id like 'bulk-%' and c.node_kind is not null`, nil},
+			select 'component', cn.node_address, 'part_of', 'component', 'ROLL/' || c.parent, s.imported_at, ` + who + `, 0, true
+			from components c
+			join component_nodes cn on cn.project_key = c.project_key and cn.id = c.id
+			join architecture_snapshots s on s.id = c.snapshot_id
+			where c.project_key = 'ROLL' and c.id like 'bulk-%'`, nil},
 		{"the component dependencies", `
 			insert into component_depends (project_key, from_id, to_id, node_kind, node_address)
 			select 'ROLL', 'bulk-' || n, 'bulk-' || (1 + (n - 1 + k) % 5000),
@@ -241,15 +258,23 @@ func seedRollbackScale(t *testing.T, database *store.Store, issueNode, component
 			insert into issue_components (issue_key, mode)
 			select i.key, 'explicit' from issues i where i.project_key = 'ROLL' and i.number > 1000`, nil},
 		{"the issues' component members", `
-			insert into issue_component_members (issue_key, project_key, component_id, node_kind, node_address)
-			select i.key, 'ROLL', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000), n.node_kind, n.node_address
-			from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
-			where i.project_key = 'ROLL' and i.number > 1000`, nil},
+			with inserted as (
+				insert into issue_component_members (issue_key, project_key, component_id)
+				select i.key, 'ROLL', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000)
+				from issues i cross join generate_series(1, 100) k
+				where i.project_key = 'ROLL' and i.number > 1000
+				returning issue_key, component_id
+			)
+			insert into issue_component_member_nodes (issue_key, component_id, node_kind, node_address)
+			select m.issue_key, m.component_id, n.node_kind, n.node_address
+			from inserted m join issue_nodes n on n.issue_key = m.issue_key`, nil},
 		{"the issue component members' affects", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at, ` + who + `, 0, true
-			from issue_component_members m join issue_components c using (issue_key)
-			where m.component_id like 'bulk-%' and m.node_kind is not null`, nil},
+			from issue_component_members m
+			join issue_component_member_nodes mn on mn.issue_key = m.issue_key and mn.component_id = m.component_id
+			join issue_components c on c.issue_key = m.issue_key
+			where m.component_id like 'bulk-%'`, nil},
 		{"the statistics", `analyze`, nil},
 	} {
 		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
@@ -525,21 +550,27 @@ func rollbackCut(t testing.TB, text, part, with string) string {
 // and without the `offset 0` that fences it.
 const (
 	rollbackBlockedByArm = `  union all
-  select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
-  from issue_links where kind = 'blocked_by' and node_kind is null
+  select 'issue', l.issue_key, 'blocked_by', 'issue', l.target_key, l.created_at, null
+  from issue_links l
+  left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+  where l.kind = 'blocked_by' and link_node.issue_key is null
 `
 	rollbackNewestParentProbe = `and (issue_node.issue_key is null or ` + store.IssueParentMoved + `)`
 	rollbackIssueLinkProbe    = `          when 'issue_link' then exists (
             select 1 from issue_links projected
+            join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key
             where projected.issue_key = edge.from_id and projected.kind = 'blocked_by'
-              and projected.target_key = edge.to_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id
+              and projected.target_key = edge.to_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id
             offset 0)`
 	rollbackIssueLinkProbeUnfenced = `          when 'issue_link' then exists (
             select 1 from issue_links projected
+            join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key
             where projected.issue_key = edge.from_id and projected.kind = 'blocked_by'
-              and projected.target_key = edge.to_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id)`
+              and projected.target_key = edge.to_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id)`
 )
 
 // rollbackWaitStep waits until the process, booted over a database whose graph_edges holds the four
@@ -925,15 +956,15 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		edge               rollbackEdge
 		oldArmName, oldArm string
 	}{
-		{"issue_links row", `update issue_links set node_kind = null, node_address = null where issue_key = $1 and kind = 'blocked_by' and target_key = $2`,
+		{"issue_links row", `delete from issue_link_nodes where issue_key = $1 and kind = 'blocked_by' and target_key = $2`,
 			[]any{stamped.Key, target}, standing[0], "blocked_by arm over issue_links", linkArm},
 		{"issues row", `delete from issue_nodes where issue_key = $1`,
 			[]any{stamped.Key}, standing[2], movedRelations[0].oldArmName, movedRelations[0].oldArm},
-		{"components row", `update components set node_kind = null, node_address = null where project_key = 'ROLL' and id = 'envoy'`,
+		{"components row", `delete from component_nodes where project_key = 'ROLL' and id = 'envoy'`,
 			nil, standing[6], movedRelations[1].oldArmName, movedRelations[1].oldArm},
 		{"component_depends row", `update component_depends set node_kind = null, node_address = null where project_key = 'ROLL' and from_id = 'daemon' and to_id = 'envoy'`,
 			nil, standing[9], "depends_on arm over component_depends", dependsArm},
-		{"issue_component_members row", `update issue_component_members set node_kind = null, node_address = null where issue_key = $1 and project_key = 'ROLL' and component_id = 'daemon'`,
+		{"issue_component_members row", `delete from issue_component_member_nodes where issue_key = $1 and component_id = 'daemon'`,
 			[]any{stamped.Key}, standing[11], "affects arm over issue_component_members", membersArm},
 	} {
 		func() {
@@ -1045,13 +1076,13 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		args              []any
 	}{
 		{standing[1], `select created_at from issue_links where issue_key = $1 and target_key = $2`,
-			`select count(*) from issue_links where issue_key = $1 and target_key = $2 and node_kind is null`, []any{oldWaiter, target}},
+			`select count(*) from issue_links l left join issue_link_nodes n on n.issue_key = l.issue_key and n.kind = l.kind and n.target_key = l.target_key where l.issue_key = $1 and l.target_key = $2 and n.issue_key is null`, []any{oldWaiter, target}},
 		{standing[3], `select created_at from issues where key = $1`,
 			`select count(*) from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1 and n.issue_key is null`, []any{oldChild}},
 		{standing[4], `select created_at from artifacts where id = $1::uuid`,
 			`select count(*) from artifacts a left join artifact_nodes n on n.artifact_id = a.id where a.id = $1::uuid and n.artifact_id is null`, []any{document}},
 		{standing[7], componentImported,
-			`select count(*) from components where project_key = 'ROLL' and id = $1 and node_kind is null`, []any{"relay"}},
+			`select count(*) from components c left join component_nodes n on n.project_key = c.project_key and n.id = c.id where c.project_key = 'ROLL' and c.id = $1 and n.id is null`, []any{"relay"}},
 		{standing[10], `select s.imported_at from component_depends d
 				join components c on c.project_key = d.project_key and c.id = d.from_id
 				join architecture_snapshots s on s.id = c.snapshot_id
@@ -1060,7 +1091,7 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 			[]any{"daemon", "listener"}},
 		{standing[12], `select c.updated_at from issue_component_members m join issue_components c using (issue_key)
 				where m.issue_key = $1 and m.component_id = $2`,
-			`select count(*) from issue_component_members where issue_key = $1 and component_id = $2 and node_kind is null`,
+			`select count(*) from issue_component_members m left join issue_component_member_nodes n on n.issue_key = m.issue_key and n.component_id = m.component_id where m.issue_key = $1 and m.component_id = $2 and n.issue_key is null`,
 			[]any{oldWaiter, "envoy"}},
 		{citation, `select created_at from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2`,
 			`select count(*) from refs r join artifacts a on a.id::text = r.from_id

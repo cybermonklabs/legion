@@ -46,8 +46,9 @@ func readComponentStore(t *testing.T, database *store.Store, issue string) compo
 	}
 	return componentStore{
 		rows: read("the components rows", `
-			select id || ' ' || coalesce(node_kind, '-') || ' ' || coalesce(node_address, '-')
-			from components where project_key = 'CORE'`),
+			select c.id || ' ' || coalesce(n.node_kind, '-') || ' ' || coalesce(n.node_address, '-')
+			from components c left join component_nodes n on n.project_key = c.project_key and n.id = c.id
+			where c.project_key = 'CORE'`),
 		depends: read("the component_depends rows", `
 			select from_id || ' depends_on ' || to_id || ' ' || coalesce(node_kind, '-') || ' ' || coalesce(node_address, '-')
 			from component_depends where project_key = 'CORE'`),
@@ -63,8 +64,9 @@ func readComponentStore(t *testing.T, database *store.Store, issue string) compo
 				order by t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.seq desc
 			) held where held.asserted`),
 		members: read("the issue's issue_component_members rows", `
-			select component_id || ' ' || coalesce(node_kind, '-') || ' ' || coalesce(node_address, '-')
-			from issue_component_members where issue_key = $1`, issue),
+			select m.component_id || ' ' || coalesce(n.node_kind, '-') || ' ' || coalesce(n.node_address, '-')
+			from issue_component_members m left join issue_component_member_nodes n on n.issue_key = m.issue_key and n.component_id = m.component_id
+			where m.issue_key = $1`, issue),
 		edges: read("graph_edges", `
 			select from_id || ' ' || kind || ' ' || to_id from graph_edges
 			where to_kind = 'component' and to_id like 'CORE/%' and kind in ('part_of', 'depends_on', 'affects')`),

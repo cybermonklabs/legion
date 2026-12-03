@@ -42,13 +42,17 @@ var issueProjections = []projection{{
 	note: "an issue's waits: the row side is every marked issue_links row as the triple of its issue's node," +
 		" needs and the issue it waits on, against every needs to an issue a present issue node states now",
 	rows: `
-		select 'issue_link ' || l.issue_key || ' ' || l.target_key, l.node_kind, l.node_address,
+		select 'issue_link ' || l.issue_key || ' ' || l.target_key, link_node.node_kind, link_node.node_address,
 		       '` + graphstore.TupleNeeds + `', '` + graphstore.KindIssue + `', l.target_key
 		from issue_links l
-		where l.node_kind is not null and l.kind = 'blocked_by'`,
+		join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+		where l.kind = 'blocked_by'`,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleNeeds+`' and t.to_kind = '`+graphstore.KindIssue+`'`, graphstore.KindIssue),
 	unmarked: `
-		select count(*) from issue_links l where l.node_kind is null and l.kind = 'blocked_by'`,
+		select count(*) from issue_links l
+		where l.kind = 'blocked_by'
+		  and not exists (select 1 from issue_link_nodes link_node
+		                  where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key)`,
 	emptyAgrees: true,
 }}
 
@@ -142,7 +146,10 @@ func backfillIssueLinks(ctx context.Context, database *store.Store) (KindBackfil
 		}
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from issue_links where kind = 'blocked_by' and node_kind is null)
+		select (select count(*) from issue_links l
+		        where l.kind = 'blocked_by'
+		          and not exists (select 1 from issue_link_nodes link_node
+		                          where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key))
 		     + (select count(*)`+orphanedIssueNeeds+`)
 	`).Scan(&done.Remaining); err != nil {
 		return done, fmt.Errorf("count the issue links the store does not state: %w", err)
@@ -159,9 +166,12 @@ func backfillIssueLinks(ctx context.Context, database *store.Store) (KindBackfil
 // once however many batches it takes; TestEveryTopicPassWalksOneBatchThroughAnIndex holds the
 // first to its index.
 const issueLinkRowsStatement = `
-	select issue_key, target_key from issue_links
-	where kind = 'blocked_by' and node_kind is null and (issue_key, target_key) > ($1, $2)
-	order by issue_key, target_key
+	select l.issue_key, l.target_key from issue_links l
+	where l.kind = 'blocked_by'
+	  and not exists (select 1 from issue_link_nodes link_node
+	                  where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key)
+	  and (l.issue_key, l.target_key) > ($1, $2)
+	order by l.issue_key, l.target_key
 	limit $3`
 
 var (
@@ -204,7 +214,9 @@ func writeIssueLinkBatch(ctx context.Context, database *store.Store, batch []iss
 			join unnest($1::text[], $2::text[]) as batch (issue_key, target_key)
 			  on batch.issue_key = l.issue_key and batch.target_key = l.target_key
 			join issue_nodes issue_node on issue_node.issue_key = l.issue_key
-			where l.kind = 'blocked_by' and l.node_kind is null
+			where l.kind = 'blocked_by'
+			  and not exists (select 1 from issue_link_nodes link_node
+			                  where link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key)
 			order by l.issue_key, l.target_key
 		`, issues, targets)
 		if err != nil {
@@ -245,9 +257,10 @@ func writeIssueLinkBatch(ctx context.Context, database *store.Store, batch []iss
 			graphstore.QueueWrite(b, nil, tuples)
 			if len(held) > 0 {
 				b.Queue("", `
-					update issue_links l set node_kind = $3, node_address = l.issue_key
+					insert into issue_link_nodes (issue_key, kind, target_key, node_kind, node_address)
+					select batch.issue_key, 'blocked_by', batch.target_key, $3, batch.issue_key
 					from unnest($1::text[], $2::text[]) as batch (issue_key, target_key)
-					where l.issue_key = batch.issue_key and l.target_key = batch.target_key and l.kind = 'blocked_by'
+					on conflict (issue_key, kind, target_key) do nothing
 				`, heldIssues, heldTargets, graphstore.KindIssue)
 			}
 			graphstore.QueueHeads(b, graphstore.HeadsOf(nil, tuples))

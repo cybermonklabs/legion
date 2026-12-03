@@ -64,7 +64,10 @@ func issueLinkMarker(t *testing.T, database *store.Store, issue, target string) 
 	t.Helper()
 	var kind *string
 	err := database.Pool.QueryRow(context.Background(), `
-		select node_kind from issue_links where issue_key = $1 and target_key = $2 and kind = 'blocked_by'
+		select n.node_kind
+		from issue_links l
+		left join issue_link_nodes n on n.issue_key = l.issue_key and n.kind = l.kind and n.target_key = l.target_key
+		where l.issue_key = $1 and l.target_key = $2 and l.kind = 'blocked_by'
 	`, issue, target).Scan(&kind)
 	if err != nil {
 		return false, ""

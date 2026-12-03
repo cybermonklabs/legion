@@ -1,8 +1,8 @@
 -- 20261116092211_issue_tree_issue_nodes.up.sql — the node an issues row projects.
 --
 -- One row per issue whose issues row is a projection of its node's tuples, keyed by the issue's
--- key, as 20261116092210 gives issue_links, components, component_depends and
--- issue_component_members a node column pair of their own. A node is a thing Dispatch holds and a
+-- key, as 20261116092210 gives component_depends a node column pair of its own. A node is a thing
+-- Dispatch holds and a
 -- tuple is one fact stated about it (20261109013400_graph_store.up.sql).
 --   issue_key      the issues row's key.
 --   node_kind      the `kind` of the issue's node in graph_nodes.

@@ -658,8 +658,10 @@ func readIssueNeeds(ctx context.Context, tx pgx.Tx, issue string) (heldIssueNeed
 		}
 	}
 	rows, err := tx.Query(ctx, `
-		select target_key, node_kind is not null, created_at from issue_links
-		where issue_key = $1 and kind = 'blocked_by'
+		select l.target_key, link_node.issue_key is not null, l.created_at
+		from issue_links l
+		left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+		where l.issue_key = $1 and l.kind = 'blocked_by'
 	`, issue)
 	if err != nil {
 		return heldIssueNeeds{}, err
@@ -748,16 +750,22 @@ func writeIssueNeeds(ctx context.Context, tx pgx.Tx, issue, project, caller stri
 	}
 	if len(marked) > 0 {
 		if _, err := tx.Exec(ctx, `
-			update issue_links set node_kind = $3, node_address = issue_key
-			where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+			insert into issue_link_nodes (issue_key, kind, target_key, node_kind, node_address)
+			select $1, 'blocked_by', target_key, $3, $1 from unnest($2::text[]) as target_key
+			on conflict (issue_key, kind, target_key) do nothing
 		`, issue, marked, graphstore.KindIssue); err != nil {
 			return nil, err
 		}
 	}
 	if len(inserted) > 0 {
 		if _, err := tx.Exec(ctx, `
-			insert into issue_links (issue_key, kind, target_key, created_at, node_kind, node_address)
-			select $1, 'blocked_by', target_key, $3, $4, $1 from unnest($2::text[]) as target_key
+			with inserted as (
+				insert into issue_links (issue_key, kind, target_key, created_at)
+				select $1, 'blocked_by', target_key, $3 from unnest($2::text[]) as target_key
+				returning issue_key, kind, target_key
+			)
+			insert into issue_link_nodes (issue_key, kind, target_key, node_kind, node_address)
+			select issue_key, kind, target_key, $4, issue_key from inserted
 		`, issue, inserted, at, graphstore.KindIssue); err != nil {
 			return nil, err
 		}

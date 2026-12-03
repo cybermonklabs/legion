@@ -23,6 +23,9 @@ var pullRequestMigrations = []string{
 	"20261116092210_issue_tree_markers.up.sql",
 	"20261116092211_issue_tree_issue_nodes.up.sql",
 	"20261116092212_issue_tree_artifact_nodes.up.sql",
+	"20261116092213_issue_tree_issue_link_nodes.up.sql",
+	"20261116092214_issue_tree_component_nodes.up.sql",
+	"20261116092215_issue_tree_issue_component_member_nodes.up.sql",
 	"20261116172615_graph_nodes_proposed_index.up.sql",
 	"20261117042519_block_moved_to_lens.up.sql",
 	"20261117045607_issue_tree_rooms.up.sql",
@@ -73,13 +76,7 @@ var pullRequestMigrations = []string{
 // free often enough that the runner's retries with a short lock wait take it. An index or a TOAST
 // table of a table named here goes with its table.
 var notHeldRelations = map[string]string{
-	"issue_links": "it takes a nullable node column pair with no default, a catalog change, " +
-		"and is not one of the tables the release before's long reads hold",
-	"components": "it takes a nullable node column pair with no default, a catalog change, " +
-		"and is not one of the tables the release before's long reads hold",
 	"component_depends": "it takes a nullable node column pair with no default, a catalog change, " +
-		"and is not one of the tables the release before's long reads hold",
-	"issue_component_members": "it takes a nullable node column pair with no default, a catalog change, " +
 		"and is not one of the tables the release before's long reads hold",
 	"server_processes": "it takes a nullable capabilities column with no default, a catalog change, " +
 		"and is not one of the tables the release before's long reads hold",

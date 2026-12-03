@@ -83,37 +83,38 @@ const (
 // and it panics naming it rather than stating a view nobody declared.
 //
 // Every arm over a projected table that a writer of the store now writes answers only the rows of
-// that table that name no node (`node_kind is null`, and for issues and artifacts no row of
-// issue_nodes or artifact_nodes), and the store answers the rest: the tuple arm answers an edge of
-// such a kind only while the projection row that names that edge carries its node, so a row a
-// process of the release before deletes takes its edge with it, and a row it writes again, naming
-// no node, is answered by the old arm alone. Each correlated probe of a projection row stands
-// under a CASE and ends in `offset 0`, which Postgres keeps as a fence and probes once per edge
-// through the row's own index, where it would otherwise read the whole table as a hashed `= any`
-// that enable_seqscan does not steer (the graph-store spec's commit 0f8b389c).
+// that table that name no node (`node_kind is null`, and for issues, issue_links, artifacts,
+// components and issue_component_members no row of issue_nodes, issue_link_nodes, artifact_nodes,
+// component_nodes or issue_component_member_nodes), and the store answers the rest: the tuple arm
+// answers an edge of such a kind only while the projection row that names that edge carries its
+// node, so a row a process of the release before deletes takes its edge with it, and a row it
+// writes again, naming no node, is answered by the old arm alone. Each correlated probe of a
+// projection row stands under a CASE and ends in `offset 0`, which Postgres keeps as a fence and
+// probes once per edge through the row's own index, where it would otherwise read the whole table
+// as a hashed `= any` that enable_seqscan does not steer (the graph-store spec's commit 0f8b389c).
 //
 // An issue's relations, as GraphEdgesIssueRelations has them: its child_of is answered while the
 // issue's issue_nodes row names the issue's node and its issues row names that parent, its needs
-// to an issue while the issue_links row of the pair carries it, under the kind blocked_by both
-// arms name through this release, and its duplicate_of and filed_from from the store alone, since
-// no row projects either. The release before's PATCH sets issues.parent_key and writes no
-// issue_nodes row, so a marked issue can name a parent its node's child_of does not: such an issue
-// counts as unmarked while that is so (IssueParentMoved, R9 of the issue-tree spec), and the
-// child_of arm answers it, through a probe that stands under an OR and ends in `offset 0` as every
-// probe here does, until the backfill states the child_of that names its parent. A document's
-// attached_to its issue is the part_of the artifact's node states, which the arm over the artifacts
-// whose artifact_nodes row names their node answers by the artifact's uuid and at its row's
-// created_at, as the arm over the artifacts with no such row does: an arm's from_id names an
-// artifact by its uuid, which is what every reader of the view resolves it by, and the store
-// addresses the node by its ref_key.
+// to an issue while the issue_links row of the pair has its issue_link_nodes row, under the kind
+// blocked_by both arms name through this release, and its duplicate_of and filed_from from the
+// store alone, since no row projects either. The release before's PATCH sets issues.parent_key and
+// writes no issue_nodes row, so a marked issue can name a parent its node's child_of does not:
+// such an issue counts as unmarked while that is so (IssueParentMoved, R9 of the issue-tree spec),
+// and the child_of arm answers it, through a probe that stands under an OR and ends in `offset 0`
+// as every probe here does, until the backfill states the child_of that names its parent. A
+// document's attached_to its issue is the part_of the artifact's node states, which the arm over
+// the artifacts whose artifact_nodes row names their node answers by the artifact's uuid and at
+// its row's created_at, as the arm over the artifacts with no such row does: an arm's from_id
+// names an artifact by its uuid, which is what every reader of the view resolves it by, and the
+// store addresses the node by its ref_key.
 //
 // A component's relations, as GraphEdgesComponents has them: its part_of is answered while the
-// components row carries the component's node and names that parent, its depends_on while the
-// component_depends row of the pair carries it, and an issue's affects while the
-// issue_component_members row of the issue and the component carries the issue's node. A marked
-// components row whose parent no longer matches its node's part_of counts as unmarked
-// (ComponentParentMoved), as an issues row does (IssueParentMoved).
-//
+// component's component_nodes row names the component's node and its components row names that
+// parent, its depends_on while the component_depends row of the pair carries it, and an issue's
+// affects while the issue_component_members row of the issue and the component has its
+// issue_component_member_nodes row naming the issue's node. A marked component whose parent no
+// longer matches its node's part_of counts as unmarked (ComponentParentMoved), as an issues row
+// does (IssueParentMoved).
 // A document's references, as GraphEdgesArtifactRefs has them: its mention of a node is answered
 // while the document's artifact_nodes row names its node and the refs row of the pair stands, and
 // by the arm over refs otherwise, and for a far end past the store's bound, of which no tuple is
@@ -220,21 +221,22 @@ const IssueParentMoved = `not exists (
       offset 0)`
 
 // ComponentParentMoved is IssueParentMoved for a component's parent: the test that the components
-// row aliased c, which names its node, names a parent its node does not hang under, the newest
-// part_of tuple out of that node that names the row's parent not asserting it, or there being
-// none. No importer of this release or of the release before moves a row's parent in place - each
-// deletes a source's components and inserts them again, so a row the release before writes names
-// no node - but a row updated in place by anything else, leaving its node columns as they were,
-// counts as unmarked while that is so (R9 of the issue-tree spec): graph_edges' old part_of arm
-// over components answers it, refs.BacklinkCounts counts it the same way, and the backfill states
-// the part_of that names its parent (graphcensus' component pass). It is the complement, over a
-// marked row, of the tuple arm's own test of the same edge, so every parent is answered by exactly
-// one of the two arms. It reads graph_tuples_current and ends in `offset 0`, as IssueParentMoved
-// does and for the same reason.
+// row aliased c, whose component_nodes row aliased component_node names its node, names a parent
+// its node does not hang under, the newest part_of tuple out of that node that names the row's
+// parent not asserting it, or there being none. No importer of this release or of the release
+// before moves a row's parent in place - each deletes a source's components and inserts them
+// again, so a row the release before writes has no component_nodes row - but a row updated in
+// place by anything else, leaving its component_nodes row as it was, counts as unmarked while that
+// is so (R9 of the issue-tree spec): graph_edges' old part_of arm over components answers it,
+// refs.BacklinkCounts counts it the same way, and the backfill states the part_of that names its
+// parent (graphcensus' component pass). It is the complement, over a marked row, of the tuple
+// arm's own test of the same edge, so every parent is answered by exactly one of the two arms. It
+// reads graph_tuples_current and ends in `offset 0`, as IssueParentMoved does and for the same
+// reason.
 const ComponentParentMoved = `not exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = c.node_kind and tuple.from_id = c.node_address and tuple.kind = 'part_of'
+        where tuple.from_kind = component_node.node_kind and tuple.from_id = component_node.node_address and tuple.kind = 'part_of'
           and tuple.to_kind = 'component' and tuple.to_id = c.project_key || '/' || c.parent
         order by tuple.seq desc
         limit 1
@@ -268,8 +270,9 @@ const issueRelationsComponentArms = `  select 'component', c.project_key || '/' 
 // are the root's to delete.
 const unmarkedComponentArms = `  select 'component', c.project_key || '/' || c.id, 'part_of', 'component', c.project_key || '/' || c.parent, s.imported_at, null
   from components c join architecture_snapshots s on s.id = c.snapshot_id
+  left join component_nodes component_node on component_node.project_key = c.project_key and component_node.id = c.id
   where c.parent is not null
-    and (c.node_kind is null or ` + ComponentParentMoved + `)
+    and (component_node.id is null or ` + ComponentParentMoved + `)
   union all
   select 'component', d.project_key || '/' || d.from_id, 'depends_on', 'component', d.project_key || '/' || d.to_id, s.imported_at, null
   from component_depends d
@@ -279,7 +282,8 @@ const unmarkedComponentArms = `  select 'component', c.project_key || '/' || c.i
   union all
   select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at, null
   from issue_component_members m join issue_components c using (issue_key)
-  where m.node_kind is null
+  left join issue_component_member_nodes member_node on member_node.issue_key = m.issue_key and member_node.component_id = m.component_id
+  where member_node.issue_key is null
 `
 
 // componentClasses are the tuple arm's classes of a component's three relations, which
@@ -298,8 +302,10 @@ const componentClasses = `             when tuple.from_kind = 'component' and tu
 // ends in `offset 0`.
 const componentProbes = `          when 'component_parent' then exists (
             select 1 from components projected
-            where projected.project_key || '/' || projected.id = edge.from_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id and projected.project_key || '/' || projected.parent = edge.to_id
+            join component_nodes projected_node on projected_node.project_key = projected.project_key
+              and projected_node.id = projected.id
+            where projected.project_key || '/' || projected.id = edge.from_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id and projected.project_key || '/' || projected.parent = edge.to_id
             offset 0)
           when 'component_depends' then exists (
             select 1 from component_depends projected
@@ -309,8 +315,10 @@ const componentProbes = `          when 'component_parent' then exists (
             offset 0)
           when 'component_member' then exists (
             select 1 from issue_component_members projected
+            join issue_component_member_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.component_id = projected.component_id
             where projected.issue_key = edge.from_id and projected.project_key || '/' || projected.component_id = edge.to_id
-              and projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
+              and projected_node.node_kind = edge.from_kind and projected_node.node_address = edge.from_id
             offset 0)
 `
 
@@ -371,8 +379,10 @@ const graphEdgesHeadToCommentAnchoredTo = `  union all
   where i.parent_key is not null
     and (issue_node.issue_key is null or ` + IssueParentMoved + `)
   union all
-  select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
-  from issue_links where kind = 'blocked_by' and node_kind is null
+  select 'issue', l.issue_key, 'blocked_by', 'issue', l.target_key, l.created_at, null
+  from issue_links l
+  left join issue_link_nodes link_node on link_node.issue_key = l.issue_key and link_node.kind = l.kind and link_node.target_key = l.target_key
+  where l.kind = 'blocked_by' and link_node.issue_key is null
   union all
   select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
   from artifacts a
@@ -699,8 +709,8 @@ const documentBlocksProbe = `          when 'block' then exists (
 const documentBlocksRowless = `          when 'block' then true
 `
 
-// graphEdgesProbesIssues is the probes of an issue's parent and of an issue's wait. The probe of a
-// parent reads the issues row by its key and its issue_nodes row by its primary key.
+// graphEdgesProbesIssues is the probes of an issue's parent and of an issue's wait. Each probe
+// reads the projection row by its key and its marker row by its primary key.
 const graphEdgesProbesIssues = `          when 'issue_parent' then exists (
             select 1 from issues projected
             join issue_nodes projected_node on projected_node.issue_key = projected.key
@@ -709,9 +719,11 @@ const graphEdgesProbesIssues = `          when 'issue_parent' then exists (
             offset 0)
           when 'issue_link' then exists (
             select 1 from issue_links projected
+            join issue_link_nodes projected_node on projected_node.issue_key = projected.issue_key
+              and projected_node.kind = projected.kind and projected_node.target_key = projected.target_key
             where projected.issue_key = edge.from_id and projected.kind = 'blocked_by'
-              and projected.target_key = edge.to_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id
+              and projected.target_key = edge.to_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id
             offset 0)
 `
 

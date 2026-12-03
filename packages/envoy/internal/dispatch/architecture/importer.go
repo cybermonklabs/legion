@@ -732,8 +732,14 @@ func (i *Importer) project(
 			nodeKind, nodeAddress = &kind, &address
 		}
 		components.Queue(`
-			insert into components (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id, node_kind, node_address)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			with inserted as (
+				insert into components (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				returning project_key, id
+			)
+			insert into component_nodes (project_key, id, node_kind, node_address)
+			select project_key, id, $10, $11 from inserted
+			where $10::text is not null
 		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID, nodeKind, nodeAddress)
 	}
 	if err := execBatch(ctx, tx, components, func(index int) string {

@@ -136,7 +136,7 @@ func topicWalks(t *testing.T, pool *store.Pool) []topicWalk {
 	keep := middle(`select artifact_id::text, block_id from decision_keeps order by artifact_id, block_id`)
 	return []topicWalk{
 		{name: "issue links", table: "issue_links", index: "issue_links_pkey",
-			drop:      "alter table issue_links drop constraint issue_links_pkey",
+			drop:      "alter table issue_links drop constraint issue_links_pkey cascade",
 			statement: explaintest.Statement{SQL: issueLinkRowsStatement, Args: append(link, backfillBatch)}},
 		{name: "components", table: "components", index: "components_pkey",
 			drop:      "alter table components drop constraint components_pkey cascade",
@@ -145,7 +145,7 @@ func topicWalks(t *testing.T, pool *store.Pool) []topicWalk {
 			drop:      "alter table component_depends drop constraint component_depends_pkey",
 			statement: explaintest.Statement{SQL: componentDependsRowsStatement, Args: append(dependency, backfillBatch)}},
 		{name: "issue components", table: "issue_component_members", index: "issue_component_members_pkey",
-			drop:      "alter table issue_component_members drop constraint issue_component_members_pkey",
+			drop:      "alter table issue_component_members drop constraint issue_component_members_pkey cascade",
 			statement: explaintest.Statement{SQL: issueComponentMemberRowsStatement, Args: append(member, backfillBatch)}},
 		{name: "check results", table: "check_results", index: "check_results_pkey",
 			drop:      "alter table check_results drop constraint check_results_pkey cascade",
@@ -388,12 +388,11 @@ func seedTopicWalks(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// topicWalkedColumns are the tables whose node_kind the topic walks read by, the issue links, the
-// components, their dependencies and an issue's components (migration
-// 20261116092210_issue_tree_markers), artifact_nodes (migration
-// 20261116092212_issue_tree_artifact_nodes), and the comments (migration 20261109022248), each of
+// topicWalkedColumns are the populated tables whose node_kind the topic walks read by:
+// component_depends (migration 20261116092210_issue_tree_markers), artifact_nodes (migration
+// 20261116092212_issue_tree_artifact_nodes), and comments (migration 20261109022248), each of
 // which the run's analysis gives its statistics (walkedColumnsAnalysis).
-var topicWalkedColumns = []string{"issue_links", "components", "component_depends", "issue_component_members", "artifact_nodes", "comments"}
+var topicWalkedColumns = []string{"component_depends", "artifact_nodes", "comments"}
 
 // askNodeColumn is asks, whose node_kind the approval requests' and the asks' block walks read the
 // rows naming their node by: migration 20261125163550_asks_node adds it after any analysis of the
