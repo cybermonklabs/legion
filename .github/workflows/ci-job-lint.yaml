@@ -351,13 +351,20 @@ jobs:
         with:
           go-version: ${{ steps.setup-go.outputs.go-version }}
 
+      # The check the mode script prints (one or two words), prove with this custom-gcl, and the
+      # lint over the list's patterns that cover a package (one a line); any failure fails at the end.
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
         run: |
+          mode=$(.github/scripts/dispatch-modules-mode.sh)
           cd packages/envoy
-          # shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
-          "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+          status=0
+          go run ./cmd/dispatch-modules $mode || status=1
+          go run ./cmd/dispatch-modules prove --golangci-lint "$RUNNER_TEMP/custom-gcl" || status=1
+          patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
+          if [ -n "$patterns" ]; then "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          exit "$status"
 
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       - name: Check the Dispatch SQL and pgx baselines only shrink

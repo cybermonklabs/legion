@@ -719,12 +719,16 @@ def legion_release_paths_runs():
     return out
 
 
-# lint's boundary step: custom-gcl, golangci-lint at the version the quality report installs
-# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin) built with the sqlowner
-# plugin by CUSTOM_GCL_ACTION, with the envoy module's boundary configuration, over the packages
-# of BOUNDARY_PACKAGE_FILE (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
-# Its run is outside the simple form, so .github/ci-gates/lint.go_notices.py pins the step whole.
-# The run loads BOUNDARY_PACKAGES without their tests: BOUNDARY_CONFIG sets run.tests to false.
+# lint's boundary step (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages):
+# DISPATCH_MODULES_MODE picks `check` or `check --exact`, and from packages/envoy the step runs
+# `go run ./cmd/dispatch-modules` with it, its `prove` with custom-gcl (golangci-lint at the version
+# `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, the one pin, built with the
+# sqlowner plugin by CUSTOM_GCL_ACTION), and custom-gcl with the envoy module's boundary
+# configuration over the patterns of BOUNDARY_PACKAGE_FILE that `patterns` prints. Its run is
+# outside the simple form, so .github/ci-gates/lint.go_notices.py pins the step whole: one Run for
+# the dispatch-modules command, and one for what custom-gcl loads, BOUNDARY_PACKAGES without their
+# tests, since BOUNDARY_CONFIG sets run.tests to false. `patterns` prints the list's patterns that
+# cover a package, so those load no package the whole list does not.
 BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
 BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
 BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
@@ -732,10 +736,16 @@ BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
 BOUNDARY_PIN = "tools/quality/internal/tools/golangci.go"
 CUSTOM_GCL_ACTION = ".github/actions/custom-gcl/action.yml"
 DISPATCH_LINT_ADMISSION = ".github/scripts/dispatch-lint-admission.sh"
+DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 BOUNDARY_SCRIPT = r'''
+mode=$(.github/scripts/dispatch-modules-mode.sh)
 cd packages/envoy
-# shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
-"$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+status=0
+go run ./cmd/dispatch-modules $mode || status=1
+go run ./cmd/dispatch-modules prove --golangci-lint "$RUNNER_TEMP/custom-gcl" || status=1
+patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
+if [ -n "$patterns" ]; then "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+exit "$status"
 '''.strip()
 
 BASELINE_STEP = "Check the Dispatch SQL and pgx baselines only shrink"
@@ -754,6 +764,8 @@ go run ./sqlcheck/cmd/sqlbaseline -check -base "$base" "${admission[@]}"'''
 def boundary_steps():
     return [
         pinned_step("lint", BOUNDARY_STEP, ".", BOUNDARY_SCRIPT, [
+            (ENVOY, ["./cmd/dispatch-modules"], "go run builds dispatch-modules, which runs check, prove and patterns",
+             {"mode": "build"}),
             (ENVOY, BOUNDARY_PACKAGES, "custom-gcl loads and checks the packages without tests", {"mode": "build"}),
         ]),
         pinned_step("lint", BASELINE_STEP, ".", BASELINE_SCRIPT, [

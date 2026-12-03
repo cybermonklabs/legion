@@ -6,12 +6,17 @@
 # the Run is here: the go_notices filter gains the command's own closure, and a change to it also runs
 # the notices step. The tools module's tests run in the text-checks job (text-checks.py).
 #
-# The lint job's boundary steps (BOUNDARY_STEP, which runs custom-gcl, and BASELINE_STEP) run under
-# the notices step's condition, so their gate is this filter too, and their go commands are claimed
-# here: exact entries, since their runs are outside the simple form. The boundary Run stands for what
-# custom-gcl loads, a build of the packages of lint-packages.txt without their tests, which run.tests
-# false leaves out, nothing run. The gate reads the configuration, the pin file, the module notes
-# and the files the analyzer and the baseline step read, so a change to any selects it
+# The lint job's boundary steps (BOUNDARY_STEP, which runs dispatch-modules and custom-gcl, and
+# BASELINE_STEP) run under the notices step's condition, so their gate is this filter too, and their
+# go commands are claimed here: exact entries, since their runs are outside the simple form. The
+# boundary entry's Runs stand for the dispatch-modules command and for what custom-gcl loads, a
+# build of the packages of lint-packages.txt without their tests, which run.tests false leaves out.
+# The gate reads every input of the boundary step's commands that can change a refusal: the module
+# notes, the configuration, the list, cmd/dispatch-modules with its baseline, the pin file, each
+# script the step runs and every non-test Go file, and the files the analyzer and the baseline step
+# read, so a change to any selects it. It reads no move map under tools/moves/registry: a map changes
+# no refusal, and the mode script reads it only to choose check over check --exact for a change to
+# an output, which this gate reads, while a move's Go files are reads of `**/*.go`
 # (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages).
 GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     step_run("lint", QUALITY_BUILD_STEP, "go -C tools/quality/cmd/quality build .", "tools/quality/cmd/quality", ["."], mode="build"),
@@ -25,15 +30,18 @@ GATE = gate("go_notices", "lint", step=NOTICES_STEP, runs=go_notices_runs() + [
     (RELEASE_BUILD_LEGION, f"{NOTICES_LOOPS} runs its link mode for each legion target"),
     (CLIENT_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
     (INFRA_TARGETS, f"{NOTICES_LOOPS}: jq reads it"),
-    (BOUNDARY_CONFIG, f"{at('lint', BOUNDARY_STEP)} passes this configuration to custom-gcl"),
+    (BOUNDARY_CONFIG, f"{at('lint', BOUNDARY_STEP)} passes this configuration to custom-gcl, and dispatch-modules' check and prove read its generated sections"),
     (".custom-gcl.yml", f"{CUSTOM_GCL_ACTION} checks its version and uses it to build custom-gcl"),
-    (BOUNDARY_PIN, f"{CUSTOM_GCL_ACTION} reads GolangciVersion"),
-    (".dispatch/architecture/**", f"{at('lint', BOUNDARY_STEP)} reads module claims through sqlowner"),
-    (f"{ENVOY}/internal/dispatch/tables/**", f"{at('lint', BOUNDARY_STEP)} reads {BOUNDARY_PACKAGE_FILE}; the analyzer and baseline step read the table records and baselines"),
+    (BOUNDARY_PIN, f"{CUSTOM_GCL_ACTION} reads GolangciVersion, and dispatch-modules' prove refuses a golangci-lint of another release"),
+    (".dispatch/architecture/**", f"{at('lint', BOUNDARY_STEP)}: dispatch-modules' check and prove read the module notes, and sqlowner reads module claims"),
+    (f"{ENVOY}/{BOUNDARY_PACKAGE_FILE}", f"{at('lint', BOUNDARY_STEP)}: dispatch-modules' check holds it to the notes and its patterns print the lint's packages"),
+    (f"{ENVOY}/cmd/dispatch-modules/**", f"{at('lint', BOUNDARY_STEP)} runs dispatch-modules, and its check and prove read baseline.txt"),
+    (DISPATCH_MODULES_MODE, f"{at('lint', BOUNDARY_STEP)} runs it first to choose check or check --exact"),
+    (f"{ENVOY}/internal/dispatch/tables/**", "the analyzer and the baseline step read the table records and baselines"),
     (f"{ENVOY}/sqlcheck/**", f"{at('lint', BOUNDARY_STEP)} builds the plugin and {at('lint', BASELINE_STEP)} reads the rules registry"),
     (f"{SCRIPTS}/edited-migrations-base.sh", f"{at('lint', BASELINE_STEP)} resolves and fetches the base commit"),
     (DISPATCH_LINT_ADMISSION, f"{at('lint', BASELINE_STEP)} reads admission for older pull requests"),
-    (f"{SCRIPTS}/fetch-depth-if-shallow.sh", f"{SCRIPTS}/edited-migrations-base.sh runs it to fetch the base"),
+    (f"{SCRIPTS}/fetch-depth-if-shallow.sh", f"{SCRIPTS}/edited-migrations-base.sh runs it to fetch the base, and {DISPATCH_MODULES_MODE} the first parent"),
 ))
 GATE = with_reads(GATE, [
     Read('**/*.go', "filter go_notices held **/*.go by hand before the filters were computed: it selected 945 file(s) no other read of this gate declares", but=('**/*_test.go', 'tools/**')),
