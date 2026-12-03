@@ -963,36 +963,43 @@ func (r *renderedReplica) updateChangesMarkdown(room string) (bool, func() map[s
 // spliceTouched is updateChangesMarkdown's incremental path: it splices the touched blocks'
 // rendering into the replica's markdown (pmdoc.Layout.Splice) and reports whether that changed
 // it, with the ask blocks the update left when it did, or ok false where the update must be
-// rendered whole. Splice wants the document's top-level blocks as many and in the order the layout
-// recorded, which an update that did not change the fragment leaves them, and every touched block
-// among them, which a touched block deleted with its parent's own deletion is not; it checks the
-// rest itself. The ask blocks are those of the blocks the new layout says hold one, read only when
-// asked for: the document node is never an ask, so they are the whole tree's. A block the walk
-// cannot read leaves it with no answer to give, so it logs the failure and answers nil, which
-// records nothing of the update's ask blocks (observeAskBlocksForUpdate), as a whole render that
-// cannot read the document does. The caller holds mu.
+// rendered whole. It hands Splice the touched blocks as changed blocks and every other block as
+// kept, which needs the document's top-level blocks as many and in the order the layout recorded,
+// which an update that did not change the fragment leaves them, and every touched block among
+// them, which a touched block deleted with its parent's own deletion is not; Splice checks the
+// rest itself. The replica keeps no block offsets of a splice (replicaRendering), so it hands
+// Splice none and drops the offsets it answers. The ask blocks are those of the blocks the new
+// layout says hold one, read only when asked for: the document node is never an ask, so they are
+// the whole tree's. A block the walk cannot read leaves it with no answer to give, so it logs the
+// failure and answers nil, which records nothing of the update's ask blocks
+// (observeAskBlocksForUpdate), as a whole render that cannot read the document does. The caller
+// holds mu.
 func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() map[string]struct{}, ok bool) {
 	children := r.fragment.Children()
 	if len(children) != r.rendering.layout.Blocks() {
 		return false, nil, false
 	}
-	touched := make([]int, 0, len(r.touched.blocks))
-	for index, child := range children {
+	runs := make([]pmdoc.BlockRun, 0, 2*len(r.touched.blocks)+1)
+	touched := 0
+	for _, child := range children {
 		element, isElement := child.(*crdt.YXmlElement)
 		if !isElement {
 			return false, nil, false
 		}
+		edit := pmdoc.BlockKept
 		if slices.Contains(r.touched.blocks, crdt.SharedType(element)) {
-			touched = append(touched, index)
+			edit = pmdoc.BlockChanged
+			touched++
 		}
+		runs = pmdoc.AppendBlockRun(runs, edit, 1)
 	}
-	if len(touched) != len(r.touched.blocks) {
+	if touched != len(r.touched.blocks) {
 		return false, nil, false
 	}
 	read := func(index int) (*pmdoc.Node, error) {
 		return pmdoc.ReadBlockForRendering(children[index].(*crdt.YXmlElement))
 	}
-	markdown, layout, ok := r.rendering.layout.Splice(r.rendering.markdown, touched, read)
+	markdown, _, layout, ok := r.rendering.layout.Splice(r.rendering.markdown, nil, runs, read)
 	if !ok {
 		return false, nil, false
 	}

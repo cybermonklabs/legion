@@ -33,6 +33,19 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	return readElement(e, readLiveText, 1, false)
 }
 
+// ReadBlockForRenderingInView is ReadBlockForRendering of element read through view, a view of the
+// document held under its lock (crdt.ApplyView: Doc.View, an apply check or a commit note), where
+// ReadBlockForRendering's ToDelta would take that lock again: it reads each text through the
+// view's delta (viewTextReader), and the rest of the walk takes no lock, as ReadInView's does. It
+// takes no document lock and makes no copy of the document's values, so the caller renders the
+// block and drops it before the view returns. It does not validate the block (Layout.Splice does).
+func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement) (*Node, error) {
+	if element == nil {
+		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
+	}
+	return readElement(element, viewTextReader(view), 1, false)
+}
+
 // ReadInView is ReadForRendering of frag as a remote apply has left it, read through view, the
 // apply's own view of the document (crdt.ApplyView), for the document's apply check
 // (crdt.WithApplyCheck), which runs under the document's write lock: ReadForRendering reads each
