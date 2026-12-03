@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,7 +57,7 @@ var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured from, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "213dfc9d69ab17c93486226ec6c579457b8e9d65"
+	callerAnswersBaseCommit = "aad745bdf1a01eed457768b5b2183dbe8ab1aac8"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
@@ -861,7 +862,8 @@ func callerRekeyed(send sweepSend) sweepSend {
 
 // take keeps got for the table in capture. Otherwise it holds got to its row of the table: the
 // status, the code, the WWW-Authenticate header and the Connection header, each or its absence
-// (pass (a)).
+// (pass (a)); a row whose answer a decided leak fix changes is held to the decided answer
+// (answersFixedByDecision) instead.
 func (run *callerRun) take(t *testing.T, got callerAnswer) {
 	t.Helper()
 	run.mu.Lock()
@@ -876,15 +878,42 @@ func (run *callerRun) take(t *testing.T, got callerAnswer) {
 	}
 	run.mu.Unlock()
 	where := got.where()
+	decided, fixed := answersFixedByDecision[got.row()]
 	switch {
 	case !ok:
 		run.fail(passBase, "%s answered %s, and %s holds no row for it: a mount or a caller the table was not captured with", where, got.answered(), callerAnswersPath)
-	case !got.reply().same(want):
+	case fixed && (got.Status != decided.status || got.Code != decided.code):
+		run.fail(passBase, "%s answered %s, and the leak fix %s answers it %d %s where the base answered %s",
+			where, got.answered(), decided.decision, decided.status, cmp.Or(decided.code, "with no code"), want.answered())
+	case !fixed && !got.reply().same(want):
 		run.fail(passBase, "%s answered %s, and the base answered %s", where, got.answered(), want.answered())
 	default:
 		run.count(passBase, want.Refusal)
 	}
 }
+
+// decidedAnswer is the answer a decided leak fix gives a row of the table in place of the base's,
+// and the decision that made it.
+type decidedAnswer struct {
+	status   int
+	code     string
+	decision string
+}
+
+// answersFixedByDecision are the rows of the table whose answer this pull request changes to fix a
+// leak the sweep found at the base, each with its decided answer. The table keeps the base's
+// answer, as captured. A workload's service-account token names a service and sees no private
+// project, so the base refused its going question of the sweep's private project 404, where its
+// question of a key no project holds is recorded 201: it is now recorded alike (item 7 of the
+// decision).
+var answersFixedByDecision = map[callerRow]decidedAnswer{
+	{"/api/v1/going/requests", http.MethodPost, "off", "service-account", "off"}: {http.StatusCreated, "", goingDecision},
+	{"/api/v2/going-requests", http.MethodPost, "off", "service-account", "off"}: {http.StatusCreated, "", goingDecision},
+}
+
+// goingDecision is the decision that records a going question of a project its asker may not see
+// as one of a key no project holds.
+const goingDecision = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 7)"
 
 // where names the row's mount, caller and server in words.
 func (answer callerAnswer) where() string {
@@ -1514,7 +1543,9 @@ func (rig *callerRig) routeIndexes(t *testing.T) map[string][]byte {
 // the four captured beside the table of the base's answers (callerRouteIndexPath, routeIndexes).
 // A route's caller rule took the place of its Auth and OAuthScopes, and the indexes render the
 // rule as the auth and the scopes the base rendered (callerRule.auth, callerRule.scopes), so
-// nothing an index lists changes.
+// nothing an index lists changes, but the description of a route whose answer a decided leak fix
+// changed (indexDescriptionsDecided), which says what the route now answers: every other field of
+// that route, and every other route whole, is the base's.
 func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
 	t.Parallel()
 	indexes := newCallerRig(t).routeIndexes(t)
@@ -1524,7 +1555,7 @@ func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
 			t.Fatalf("read %s: %v", path, err)
 		}
 		got := indexes[path]
-		if bytes.Equal(got, want) {
+		if bytes.Equal(got, want) || sameIndexButDecidedDescriptions(want, got) {
 			continue
 		}
 		at := 0
@@ -1535,6 +1566,59 @@ func TestTheRouteIndexesAnswerAsAtTheBase(t *testing.T) {
 		t.Errorf("the index %s holds differs from what the server answers now, from byte %d of %d (answered %d bytes):\n"+
 			"captured %s\nanswered %s", path, at, len(want), len(got), want[from:min(len(want), at+200)], got[from:min(len(got), at+200)])
 	}
+}
+
+// indexDescriptionsDecided are the routes whose description this pull request changes, each with
+// the decision whose leak fix changed what the route answers, and which its description now says.
+var indexDescriptionsDecided = map[string]string{
+	"DELETE /api/v1/delivery/session-groups/{id}":              sessionGroupDecision,
+	"PATCH /api/v1/delivery/session-groups/{id}":               sessionGroupDecision,
+	"DELETE /api/v2/session-groups/{id}":                       sessionGroupDecision,
+	"PATCH /api/v2/session-groups/{id}":                        sessionGroupDecision,
+	"POST /api/v1/deploys":                                     deployDecision,
+	"POST /api/v2/deploys":                                     deployDecision,
+	"GET /api/v1/github/app-installation/{owner}/{repo}":       appInstallationDecision,
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": appInstallationDecision,
+}
+
+// The decisions of the leak fixes that changed what a route answers (dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472
+// decides items 6 and 7; item 2, the App's installation, is a leak whose fix it kept as described).
+const (
+	sessionGroupDecision    = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 6)"
+	deployDecision          = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 7)"
+	appInstallationDecision = "dispatch://INFRA-7328/comment/44075918-4176-4e55-8b32-8082c1e87472 (item 2)"
+)
+
+// sameIndexButDecidedDescriptions reports whether the index got is want but for the descriptions
+// of the routes indexDescriptionsDecided names; an index that lists no route is no such index.
+func sameIndexButDecidedDescriptions(want, got []byte) bool {
+	var base, head map[string]any
+	if json.Unmarshal(want, &base) != nil || json.Unmarshal(got, &head) != nil {
+		return false
+	}
+	// /api/v1's index lists its routes under routes, /api/v2's under items.
+	entries := func(index map[string]any) []any {
+		if routes, ok := index["routes"].([]any); ok {
+			return routes
+		}
+		items, _ := index["items"].([]any)
+		return items
+	}
+	baseRoutes, headRoutes := entries(base), entries(head)
+	if len(baseRoutes) == 0 || len(baseRoutes) != len(headRoutes) {
+		return false
+	}
+	for index, route := range baseRoutes {
+		was, _ := route.(map[string]any)
+		now, _ := headRoutes[index].(map[string]any)
+		if was == nil || now == nil {
+			return false
+		}
+		if _, decided := indexDescriptionsDecided[fmt.Sprint(was["method"], " ", was["path"])]; decided {
+			was["description"] = now["description"]
+		}
+	}
+	return reflect.DeepEqual(base, head)
 }
 
 // requireTheBaseRows fails t unless rows hold the answers the base's own tests assert (plan A3),

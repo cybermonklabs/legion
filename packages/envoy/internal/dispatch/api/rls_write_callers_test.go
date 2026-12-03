@@ -24,15 +24,19 @@ type writeCaller struct {
 	login string
 }
 
-// writeCallers are the three callers, each of whom sees every object a write of the test names:
-// bob, a full member no access list names; lena, a limited member every public project of the
-// test lists (callerWorld); and a session the shared token names, which acts for the shared
-// token itself on a route whose body takes no actor.
-var writeCallers = []writeCaller{
-	{name: "full member", login: rlsMember},
-	{name: "limited member", login: rlsGrouped},
-	{name: "session"},
-}
+// The three callers, each of whom sees every object a write of the test names: bob, a full
+// member no access list names; lena, a limited member every public project of the test lists
+// (callerWorld); and a session the shared token names, which acts for the shared token itself on
+// a route whose body takes no actor. A case names its callers by these values, so a case that
+// names a caller writeCallers does not hold does not compile.
+var (
+	fullMemberCaller    = writeCaller{name: "full member", login: rlsMember}
+	limitedMemberCaller = writeCaller{name: "limited member", login: rlsGrouped}
+	sessionCaller       = writeCaller{name: "session"}
+)
+
+// writeCallers are the three callers, in the order the test makes each write.
+var writeCallers = []writeCaller{fullMemberCaller, limitedMemberCaller, sessionCaller}
 
 // callerRefusal is a status a caller's write answers with every project public that is no 2xx,
 // and why it answers it, as on main.
@@ -47,7 +51,7 @@ type callerRefusal struct {
 // for a person.
 type callerCase struct {
 	name, route   string
-	callers       []string
+	callers       []writeCaller
 	write         sessionActorWrite
 	personRefused callerRefusal
 }
@@ -70,22 +74,22 @@ const callerWorld = `
 	create trigger callers_list_lena after insert on public.projects
 	for each row execute function public.callers_list_lena();`
 
-// TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller (INFRA-6168 R1, R2 and R3;
-// INFRA-3862 r-visibility-rule; c-unrelated-private-writes): a private project that a request does
-// not touch changes no answer for a caller who sees every object the request names. Every write
-// route of the server's registered route table, test hooks left out, is made on a public project
-// as each caller of writeCallers: bob and lena at a browser, and a session a shared-token request
-// names in its body. Each write is made first while every project is public and then once SHUT, a
-// project no write names, is private, and each answers the same status both times. With every
-// project public each answers a 2xx, but where callerRefusals or the write names its refusal, the
-// status main gives, and why, or, for the limited member, the refusal the visibility rule gives a
-// write of what it keeps from her, a deployment-wide object she does not see or a new project, in
-// both phases. A refusal that comes only from a write's own bookkeeping row, such as the change
-// log's row of a session group's write, is a defect, not such a refusal. The cases of callerCases
-// are made the same way: the refusals and the other shapes of a write that the caller's own rows
-// decide - the session's own title, which a group name must not be outside the group; its own
-// membership; its own search record, at the rank it holds and at one it does not; the deliveries
-// that reach a session no viewer but its own sees.
+// TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller (c-unrelated-private-writes): a
+// private project that a request does not touch changes no answer for a caller who sees every
+// object the request names. Every write route of the server's registered route table, test hooks
+// left out, is made on a public project as each caller of writeCallers: bob and lena at a
+// browser, and a session a shared-token request names in its body. Each write is made first
+// while every project is public and then once SHUT, a project no write names, is private, and
+// each answers the same status both times. With every project public each answers a 2xx, but
+// where callerRefusals or the write names its refusal, the status main gives, and why, or, for
+// the limited member, the refusal the visibility rule gives a write of what it keeps from her, a
+// deployment-wide object she does not see or a new project, in both phases. A refusal that comes
+// only from a write's own bookkeeping row, such as the change log's row of a session group's
+// write, is a defect, not such a refusal. The cases of callerCases are made the same way: the
+// refusals and the other shapes of a write that the caller's own rows decide - the session's own
+// title, which a group name must not be outside the group; its own membership; its own search
+// record, at the rank it holds and at one it does not; the deliveries that reach a session no
+// viewer but its own sees.
 //
 // The routes are the server's own (routes()), so a route added later fails this test by name until
 // it is given its write in sessionActorWrites or callerOnlyWrites, and a write those tables name
@@ -185,7 +189,7 @@ func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller(t *testing.
 		name    string
 		route   apiRoute
 		write   sessionActorWrite
-		callers []string
+		callers []writeCaller
 		person  callerRefusal
 		isCase  bool
 	}
@@ -214,7 +218,7 @@ func TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller(t *testing.
 		return refusals["person"][row.name]
 	}
 	makes := func(caller writeCaller, row callerRow) bool {
-		return row.callers == nil || slices.Contains(row.callers, caller.name)
+		return row.callers == nil || slices.Contains(row.callers, caller)
 	}
 	answers := make([][][2]int, len(writeCallers))
 	for index := range answers {
@@ -643,12 +647,12 @@ func callerRefusals() map[string]map[string]callerRefusal {
 // by every caller; and a project created naming another person its owner, which the full member
 // makes and the limited member is refused.
 func callerCases() []callerCase {
-	session := []string{"session"}
+	session := []writeCaller{sessionCaller}
 	var cases []callerCase
 	for _, written := range sessionActorCases() {
 		cases = append(cases, callerCase{name: written.name, route: written.route, callers: session, write: written.write})
 	}
-	add := func(name, method, v1, v2 string, callers []string, write sessionActorWrite, person callerRefusal) {
+	add := func(name, method, v1, v2 string, callers []writeCaller, write sessionActorWrite, person callerRefusal) {
 		cases = append(cases,
 			callerCase{name: name, route: method + " /api/v1" + v1, callers: callers, write: write, personRefused: person},
 			callerCase{name: name, route: method + " /api/v2" + v2, callers: callers, write: write, personRefused: person})
@@ -728,9 +732,9 @@ func callerCases() []callerCase {
 		}}
 	}}
 	add("a project created naming alice its default assignee, so its owner", http.MethodPost, "/projects", "/projects",
-		[]string{"full member"}, namedOwner, callerRefusal{})
+		[]writeCaller{fullMemberCaller}, namedOwner, callerRefusal{})
 	add("a project created naming alice its default assignee, so its owner, which she does not see", http.MethodPost, "/projects", "/projects",
-		[]string{"limited member"}, namedOwner, callerRefusal{status: http.StatusNotFound,
+		[]writeCaller{limitedMemberCaller}, namedOwner, callerRefusal{status: http.StatusNotFound,
 			why: "the new project is alice's, outside the list a limited member is kept to, so projects' policy refuses its insert, answered as missing"})
 	return cases
 }

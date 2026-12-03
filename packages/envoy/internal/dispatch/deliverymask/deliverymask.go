@@ -1,9 +1,12 @@
-// Package deliverymask is what a delivery to a session reads as for a reader that may not learn
-// the session exists: the form of a delivery to a session id that does not exist. The api package
-// masks what a request's viewer is answered (api/delivery_sight.go), and the outbox what a subject
-// of the event bus carries (outbox/delivery_subjects.go); both decide which sessions are hidden and
-// hand the set here. Nothing here reads who may see what, and nothing rewrites a stored row or
-// event: the send, the stored attempt and every reader of it that delivers keep the true state.
+// Package deliverymask holds what a delivery to a session reads as for a reader that may not
+// learn the session exists, the form of a delivery to a session id that does not exist, and
+// Readers (readers.go), the one rule for who may learn of which session from a copy of an event:
+// the outbox calls it for what a subject of the event bus carries (outbox/delivery_subjects.go),
+// and the api for each frame Dispatch sends itself (api/delivery_frames.go). The api's reads of a
+// delivery decide for themselves which sessions a request's viewer may not see
+// (api/delivery_sight.go, hiddenDeliverySessions) and hand the set here. Nothing here rewrites a
+// stored row or event: the send, the stored attempt and every reader of it that delivers keep the
+// true state.
 //
 // What a session id that does not exist reads is what Dispatch stores for one, field by field:
 //   - a mention of session:<id> resolves to no session (the api's resolveDeliveryTarget answers

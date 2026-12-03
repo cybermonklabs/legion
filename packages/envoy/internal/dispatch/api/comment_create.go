@@ -1253,8 +1253,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// The answer carries each attempt as it committed, pending: the mention sender settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	// A mention of a session the writer does not see reads as one of a session id that does not
-	// exist (maskCommentDeliveryAnswer).
+	// exist (maskCommentDeliveryAnswer). The mask writes its rows in place, and the event
+	// published above and each mention's send hold the comment's mentions, so the answer masks a
+	// copy: those keep every pin, which each frame masks for its own reader (encodeFrame).
 	comment.Deliveries = attempts
+	comment.Mentions = slices.Clone(comment.Mentions)
 	maskCommentDeliveryAnswer(r.Context(), s.deps.Store.Pool, &comment)
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }

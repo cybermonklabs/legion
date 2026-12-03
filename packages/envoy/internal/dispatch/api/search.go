@@ -240,21 +240,20 @@ func (scope searchProjectScope) matchesFilter(column string) string {
 // function called once for the statement, on q's tsquery and the scope's project
 // (matchesProject), its key column kept in a materialized CTE that the arm joins its table to by
 // that key. Called in the arm's FROM list beside its tables, the function's place among the joins
-// was the planner's to choose, and on a misjudged row count of the arm's table it put that table
-// outside a nested loop and called the function once for each of its rows: on 1,202 documents,
-// with one project private, the document arm called dispatch_document_matches 1,202 times, each
-// call running the document rule on every document it read, and the statement ran 29 s. A
-// materialized CTE runs once, whatever order the arm's joins take.
+// is the planner's to choose, and on a misjudged row count of the arm's table the planner puts that
+// table outside a nested loop and calls the function once for each of its rows. A materialized CTE
+// runs once, whatever order the arm's joins take.
 func matchedOnce(function, key string, scope searchProjectScope) string {
-	return matchedOnceWith(function, key, scope.matchesProject())
+	return matchedOnceWith(function, scope.matchesProject(), key)
 }
 
-// matchedOnceWith is matchedOnce with the function's project argument written out: $2 for a
-// statement whose $2 is the one project, as matchesProject writes it, and the as-of document
-// arm's.
-func matchedOnceWith(function, key, project string) string {
-	return `(with matched as materialized (select m.` + key + ` from q, ` + function + `(q.tsq, ` + project + `) m)
-          select ` + key + ` from matched) found`
+// matchedOnceWith is matchedOnce with the function's second argument written out and its key's
+// columns named: $2 for a statement whose $2 is the one project, as matchesProject writes it, and
+// the as-of document arm's; and the cut of the keyword table at a past time, whose versions
+// dispatch_text_version_matches answers by kind, id and event_seq (searchAsOfVersions).
+func matchedOnceWith(function, argument string, key ...string) string {
+	return `(with matched as materialized (select m.` + strings.Join(key, ", m.") + ` from q, ` + function + `(q.tsq, ` + argument + `) m)
+          select ` + strings.Join(key, ", ") + ` from matched) found`
 }
 
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
