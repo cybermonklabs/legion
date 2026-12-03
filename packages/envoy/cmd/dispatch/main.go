@@ -134,7 +134,8 @@ var processBuild = sync.OnceValue(func() string {
 type bootConfig struct {
 	DatabaseURL string
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
-	// token, the first the current one.
+	// token, the first the current one. Nil when the setting is unset or empty: the API then
+	// accepts no shared agent token.
 	AgentTokens *auth.SharedAgentTokens
 	// ProjectOwnerFallback is DISPATCH_PROJECT_OWNER_FALLBACK, a lowercase email: the full member
 	// the boot makes the owner of every project with no owner (store.EnsureProjectOwners); empty
@@ -2013,15 +2014,14 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
-	agentTokens := env.get("DISPATCH_AGENT_TOKEN")
-	if strings.TrimSpace(agentTokens) == "" {
-		return bootConfig{}, errors.New("DISPATCH_AGENT_TOKEN required")
+	// Unset or empty, no shared agent token is set: boot.AgentTokens stays nil, which matches no
+	// bearer (auth.MatchesSharedAgentToken), so every caller presents a credential of its own.
+	var err error
+	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
+		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
+			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
+		}
 	}
-	tokens, err := auth.ParseSharedAgentTokens(agentTokens)
-	if err != nil {
-		return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
-	}
-	boot.AgentTokens = tokens
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)

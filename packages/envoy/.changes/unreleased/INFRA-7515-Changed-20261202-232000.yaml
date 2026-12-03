@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch starts with `DISPATCH_AGENT_TOKEN` unset, empty or nothing but whitespace. It then
+  accepts no shared agent token: a request that presents a former value gets 401, as any unknown
+  bearer does, and every caller presents a credential of its own (a personal token, a
+  service-account token, a broker-issued token or a signed-in person's cookie). Set, the setting
+  behaves as before: every listed value is accepted, and startup refuses an empty or repeated
+  entry. `envoy-dispatch settings` now marks the setting not required.
+time: 2026-12-02T23:20:00Z
+custom:
+    Issue: INFRA-7515
