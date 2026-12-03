@@ -2,6 +2,7 @@ import { expect, jest, test } from "bun:test";
 import {
   IDEMPOTENCY_KEY_COMMITTED,
   IDEMPOTENCY_KEY_TTL_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
@@ -235,6 +236,64 @@ test("a 503 BODY_TOO_SLOW ends the write after one send, and a 503 BODY_STALLED 
   );
   expect(stalled.attempts).toBe(2);
   expect(stalled.ended).toEqual({ key: "CORE-1" });
+});
+
+/** The `DELETE` of `write-store.test.ts`'s resent removal of an architecture source. */
+const removeSource: WriteRequest = {
+  method: "DELETE",
+  path: "/api/v1/projects/CORE/architecture-sources/legion/arch",
+};
+
+/** How `removeSource` ends where the page has no answer to its first attempt - the fetch failed -
+ *  and Dispatch answers its second `repeat`, on a held clock moved past the wait between the two:
+ *  the attempts it made, and what it resolved or rejected with. */
+async function removalAfterLost(repeat: ApiError): Promise<{ attempts: number; ended: unknown }> {
+  jest.useFakeTimers();
+  try {
+    let attempts = 0;
+    const ending = writeUnderKey(
+      (bounds) => {
+        attempts += 1;
+        bounds.sent?.(removeSource);
+        return Promise.reject(
+          attempts === 1
+            ? new NetworkError(removeSource.path, new TypeError("Failed to fetch"))
+            : repeat
+        );
+      },
+      keyMinted(Date.now()),
+      { carried: null }
+    ).catch((error: unknown) => error);
+    await settle();
+    jest.advanceTimersByTime(MAX_BACKOFF_MS);
+    const ended = await ending;
+    return { attempts, ended };
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+// A `DELETE` whose answer was lost and that Dispatch answers `404 NOT_FOUND` on the next attempt
+// was made: the thing it removes is gone either way, so it lands. A `404` that names no route is
+// not that answer: while a release rolls out, an older build that serves no such route gave it,
+// so nothing ran there, and the lost attempt may have run on the newer build or not at all. The
+// write then ends as one that may have landed, whether the build's own answer reaches the loop or
+// the client's, once its attempts at the route are spent.
+test("a resent DELETE answered 404 NOT_FOUND lands, and one answered no route is not landed", async () => {
+  const gone = await removalAfterLost(
+    new ApiError(404, { code: "NOT_FOUND", error: "architecture source not found" })
+  );
+  expect(gone).toEqual({ attempts: 2, ended: null });
+
+  for (const noRoute of [
+    new ApiError(404, { code: "NOT_FOUND", error: `no route for DELETE ${removeSource.path}` }),
+    new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE }),
+  ]) {
+    const ended = await removalAfterLost(noRoute);
+    expect(ended.attempts).toBe(2);
+    expect(ended.ended).toBe(noRoute);
+    expect(refusedByDispatch(ended.ended)).toBe(false);
+  }
 });
 
 // The key stops only the write that sends it. A `PUT` or a `DELETE` sends none, so Dispatch

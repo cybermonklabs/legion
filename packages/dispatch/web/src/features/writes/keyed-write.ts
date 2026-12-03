@@ -1,4 +1,7 @@
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import {
+  IDEMPOTENCY_KEY_TTL_MS,
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+} from "@legion/contracts/dispatch-api-constants";
 import { pageRetriesUnderKey } from "@legion/contracts/dispatch-api-limits";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
@@ -9,6 +12,7 @@ import {
   goesUnderKey,
   isKeyCommitted,
   isKeyInFlight,
+  isNoRoute,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -395,7 +399,9 @@ export class OneRequestPerWriteError extends Error {
  * reachable all along. However many attempts reach Dispatch, the key makes it act once. Resolves
  * with the 2xx, or `null` for a write that landed with no answer to give - `409 KEY_COMMITTED`,
  * or a replay that did not keep the first answer - and for a `DELETE` an earlier attempt of which
- * may have landed and which Dispatch now answers `404` (the thing is gone either way). Rejects
+ * may have landed and which Dispatch now answers `404` (the thing is gone either way), but for a
+ * `404` that names no route, which no handler gave (`isNoRoute`, or the client's
+ * `NO_ROUTE_ROLLING_RELEASE_MESSAGE` once its own attempts at the route are spent). Rejects
  * with anything else at once: a 4xx or a `503 BODY_TOO_SLOW`, its refusal; an error of the page's
  * own. Every attempt must make the same request, the one the write was `planned` as if it was
  * (`OneRequestPerWriteError`). `signal` stops the trying between attempts - a wait ends at once,
@@ -487,7 +493,15 @@ export async function writeUnderKey<T>(
         backoff = FIRST_BACKOFF_MS;
         unauthorizedWhileSignedIn = false;
       } catch (error) {
-        const gone = error instanceof ApiError && error.status === 404;
+        // A `404` that names no route is not the thing gone: while a release rolls out, an older
+        // build that serves no such route answered (`isNoRoute`, or the client's
+        // `NO_ROUTE_ROLLING_RELEASE_MESSAGE` once its attempts at the route are spent), so nothing
+        // ran there, and the unanswered attempt may have run on the other build or not at all.
+        const gone =
+          error instanceof ApiError &&
+          error.status === 404 &&
+          !isNoRoute(error) &&
+          error.message !== NO_ROUTE_ROLLING_RELEASE_MESSAGE;
         // A write that landed with no answer to give: nothing to resolve with, or, in a repeat,
         // the first answer.
         if (
