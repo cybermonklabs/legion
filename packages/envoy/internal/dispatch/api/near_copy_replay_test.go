@@ -365,7 +365,7 @@ func measureNearCopyGate(
 		scoring := make([]time.Duration, 0, runs)
 		for run := range runs + 1 {
 			started := time.Now()
-			if _, err := srv.readDuplicateCandidates(ctx, corpus.project, title, text, nil, nearCopyGateBound, duplicateNudgeScore); err != nil {
+			if _, err := srv.readDuplicateCandidates(ctx, model.Actor{}, corpus.project, title, text, nil, nearCopyGateBound, duplicateNudgeScore); err != nil {
 				t.Fatalf("the gate did not answer for %s: %v", name, err)
 			}
 			gate := time.Since(started)
@@ -386,7 +386,7 @@ func measureNearCopyGate(
 			lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 			started = time.Now()
 			rows, err := database.Pool.Query(ctx, duplicateScoreQuery,
-				corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, duplicateHeadlineOptions, title)
+				corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, duplicateHeadlineOptions, title, refs.VisibilityArg(model.Actor{}))
 			if err != nil {
 				t.Fatalf("score for %s: %v", name, err)
 			}
@@ -422,7 +422,7 @@ func measureNearCopyGate(
 	}
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 	plan, err := database.Pool.Query(ctx, "explain (analyze, buffers) "+duplicateScoreQuery,
-		corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, duplicateHeadlineOptions, title)
+		corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, duplicateHeadlineOptions, title, refs.VisibilityArg(model.Actor{}))
 	if err != nil {
 		t.Fatalf("explain the scoring statement: %v", err)
 	}
@@ -444,7 +444,7 @@ func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key st
 	started := time.Now()
 	// From zero, not from the gate's own floor: the replay must see the whole distribution to
 	// report the rate at a bar below today's.
-	candidates, err := srv.readDuplicateCandidates(context.Background(), corpus.project,
+	candidates, err := srv.readDuplicateCandidates(context.Background(), model.Actor{}, corpus.project,
 		corpus.firstTitle(key), corpus.firstSpec(key), issue.Ancestors, nearCopyGateBound, 0)
 	score := nearCopyScore{key: key, answered: err == nil, took: time.Since(started)}
 	if err != nil {

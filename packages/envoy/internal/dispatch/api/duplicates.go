@@ -15,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const duplicateHeadlineOptions = "StartSel=" + markStart + ", StopSel=" + markEnd + ", HighlightAll=true"
@@ -112,16 +114,17 @@ func duplicateNamesAnotherIssue(newTitle string) string {
 // so the handler is never held by one.
 const duplicateGateRollback = 2 * time.Second
 
-// duplicateKeyLexemesQuery is what the issues trigger makes of a key of project $1
-// (0057_issues_search_trigger): the compound lexeme, the project's own word and the number.
+// duplicateKeyLexemesQuery is what an issue's vector makes of a key of project $1 (0057's issues
+// trigger, and issue_search_vector's head since 20261105145242): the compound lexeme, the
+// project's own word and the number.
 const duplicateKeyLexemesQuery = `select array(select l.lexeme from unnest(to_tsvector('english', search_text($1 || '-0'))) l)`
 
-// duplicateKeyLexemes reads, as a set, the lexemes an issue key of project contributes to
-// issues.search. The statement reads no table, so it costs the gate one round trip of a
+// duplicateKeyLexemes reads, as a set, the lexemes an issue key of project contributes to an
+// issue's vector. The statement reads no table, so it costs the gate one round trip of a
 // constant expression inside the transaction it already holds.
 //
 // Every such lexeme is dropped from the picked terms before the gate scores anything, so neither
-// the score nor its denominator counts one, and neither does duplicateMinTerms. `issues.search`
+// the score nor its denominator counts one, and neither does duplicateMinTerms. An issue's vector
 // holds the issue's own key, so `infra-431` is a lexeme with the rarest weight in the project,
 // and `skill://dispatch-first` tells a filer to cite the nearest issue it ruled out, so a new
 // spec routinely holds the key of the issue most like it: left in, that one citation would hand
@@ -143,15 +146,126 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 	return set, nil
 }
 
-// duplicateScoreQuery scores the project's open issues against the new text's picked rarest
-// words: the share of the picked weight that a candidate's title vector and its primary
-// document's latest vector hold together.
+// The gate's read of the search table. Each of the gate's statements (nearCopyTermsSQL,
+// duplicateScoreQuery, duplicateEqualLexemesQuery) reads search_items (20261201082431), its term
+// statistics and the live tables, and no structure a keyword trigger keeps: no table's own
+// `search` column, no issues.title_lexemes, no document_search, no search_term_stats.
 //
-// The statement drives from term_weights, one row per picked lexeme and its idf, into
-// issues.search and into document_search (migration 20261101182447, one row per document holding
-// its latest version's vector), so each term is one probe of a GIN index and no candidate's spec
-// vector is read more than once per term. project_key, the status and the ancestors are filters
-// on the rows those index scans produced, never the driving predicate.
+// An issue of the project is read one of two ways, by the reach of the search table's worker
+// (search_items_cursor.reach, store's SearchItemsIndex.batch): the latest time at or before which
+// the worker has taken every event. An issue whose updated_at is at or before the reach is read
+// from its rows of search_items, its own row and its primary document's, joined to issues for the
+// filters read live: its project, its status and the new issue's ancestors. Every other issue, and
+// every issue while the cursor stores no reach, is read live: its vector, its title's lexemes and
+// its primary document's vector are computed in the statement by the functions the worker computes
+// its rows with (store's searchItemSources), and its rows of search_items are left out. The two
+// leave no committed issue out. Every event an issue owns, its primary document's included, moves
+// its updated_at to at least the event's created_at (events.Broker's append), and an issue's
+// title and its primary document change only by a write that appends such an event, so an issue
+// whose updated_at is at or before the reach was last changed by an event the worker has taken,
+// and its rows hold that change. Each statement reads the reach itself, so the reach and the rows
+// it chooses between are of one snapshot.
+//
+// The gate reads no `keyword` mark (search_upkeep_marks). The reach covers events and no mark, but
+// no write that leaves a mark in place of an event writes an issue's title or its primary
+// document: the decided-wording restores and the DecisionStep catch-up rewrite asks (docs'
+// RestoreDecidedWordings and decision_step.go), and a change of visibility alone (graphstore's
+// queueVisibilityMarks) changes no text, and the gate reads visibility live from graph_nodes.
+// TestEveryWriteOfASearchableKindReachesTheSearchTable holds every write of a searchable item to
+// the event or the mark it leaves. A write of an issue's title or primary document that appended
+// no event would need the gate to read the issues its marks name live as well.
+//
+// Each candidate is bound to the creator's visibility, as every read of the graph is
+// (refs.VisibleKind over duplicateVisibilityParam): an issue reserved for another author is no
+// near copy of the creator's text, and a primary document reserved for one adds no word to its
+// issue's candidacy. No production write reserves an issue for its author, so no create's answer
+// changes by it today.
+//
+// The live read costs a vector of each issue changed since the reach, which a worker that keeps up
+// holds to the writes of the last second or so. A worker that has stopped leaves more and more of
+// the project to read live, until the read meets the gate's bound and the create goes in with no
+// check made, as any read past the bound does (duplicateGateBound).
+// TestTheNearCopyGatesLiveReadCoversNIssuesWithinItsBound measures how many changed issues the read
+// covers within the 2 s bound.
+
+// The predicates that bind the creator's visibility into the gate's statements: an issue's node by
+// its key and a document's by its artifact's ref_key, as graph_nodes keys them, each over the
+// creator's credential at the placeholder the statement binds it at (refs.VisibilityArg).
+var (
+	duplicateScoreVisibleIssue    = refs.VisibleKind(graphstore.KindIssue, "i.key", "$8")
+	duplicateScoreVisibleDocument = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$8")
+	duplicateEqualVisibleIssue    = refs.VisibleKind(graphstore.KindIssue, "i.key", "$6")
+	duplicateEqualVisibleDocument = refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$6")
+)
+
+// nearCopyTermsSQL is the gate's term statement (pickRelatedTerms with priceUnknownTerms), in
+// relatedTermsSQL's columns: for every lexeme of the text, its tf, its quoted form, its df in the
+// project, an empty surface and the project's item count. The text is tokenized as
+// relatedTermsSQL tokenizes it, so its lexemes are the ones stored vectors hold.
+//
+// df and the item count are the search table's term statistics of the project
+// (search_items_terms and search_items_term_totals, 20261202123349), which count each item of the
+// project whose node was not reserved for its author when the worker took it. An item reserved
+// since by a change of visibility alone stays counted until the worker takes its `keyword` mark,
+// so the statement subtracts, from each lexeme's ndoc and from the item count, the counted items
+// of the project whose node is reserved for its author now (graph_nodes, read through
+// graph_nodes_author_only, 20261202123350): the weights count no item some reader may not read.
+// A df that the subtraction brings to 0 is priced as a word the statistics do not hold.
+//
+// A project with no totals row has statistics no build has made yet (store's
+// countSearchItemsQuery), and the statement reads none of it: df and the item count are null, so
+// the picker prices no lexeme and takes each at df 1, and every term weighs the same. That is
+// what the gate weighed in a project with no statistics before it read the search table, and a
+// project's statistics are built by the worker's first pass that finds the project holding items.
+//
+// It excludes no owner's items, since the new issue owns none yet, and reads no surface, since the
+// gate names no search words.
+//
+// Parameters: $1 project, $2 text.
+const nearCopyTermsSQL = `
+with text_lexemes as (
+  select u.lexeme, coalesce(array_length(u.positions, 1), 1) as tf
+    from unnest(search_vector('', search_document_text($2::text))) u
+),
+totals as (
+  select t.items from public.search_items_term_totals t where t.project_key = $1
+),
+hidden as (
+  select c.lexemes
+    from public.graph_nodes g
+    left join public.artifacts a on g.kind = 'artifact' and a.ref_key = g.id
+    join public.search_items_counted c
+      on c.kind = case when g.kind = 'artifact' then 'document' else g.kind end
+     and c.id = case when g.kind = 'artifact' then a.id::text else g.id end
+   where g.visibility = 'author' and c.project_key = $1
+),
+hidden_counts as (
+  select u.lexeme, count(*) as n
+    from hidden h cross join lateral unnest(h.lexemes) u(lexeme)
+   where u.lexeme in (select lexeme from text_lexemes)
+   group by u.lexeme
+)
+select l.lexeme, l.tf, quote_literal(l.lexeme),
+       case when t.items is not null and s.ndoc is not null then greatest(s.ndoc - coalesce(h.n, 0), 0) end,
+       ''::text,
+       case when t.items is not null then greatest(t.items - (select count(*) from hidden), 0) end
+  from text_lexemes l
+  left join totals t on true
+  left join public.search_items_terms s on s.project_key = $1 and s.lexeme = l.lexeme
+  left join hidden_counts h on h.lexeme = l.lexeme`
+
+// duplicateScoreQuery scores the project's open issues against the new text's picked rarest
+// words: the share of the picked weight that a candidate's vector, its title and spec, and its
+// primary document's latest vector hold together.
+//
+// An issue the worker has taken is read from search_items (the gate's read of the search table,
+// above). The statement drives from term_weights, one row per picked lexeme and its idf, into
+// search_items, so each term is one probe of its GIN index (search_items_search) and no
+// candidate's spec vector is read more than once per term. The kind, the project, the status, the
+// ancestors, the reach and the creator's visibility are filters on the rows those index scans
+// produced, never the driving predicate. An issue the worker has not taken is read live (`live`),
+// each vector computed once, `materialized` so that the join to the terms does not compute it
+// again per term.
 //
 // Not the obvious shape - one tsquery to find the candidates, then relatedCoordinationRank's
 // per-candidate `sum(idf) from term_weights where search @@ tq` - because that tests each
@@ -159,9 +273,9 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // spec, and a project's specs are long. The per-term join does its work inside the index and is
 // bounded by the picker's own relatedMatchBudget.
 //
-// A term that matches both a candidate's title and its spec counts once: the two arms are joined
-// with `union`, which takes distinct (key, lexeme, idf) before the sum, and idf is a function of
-// the lexeme.
+// A term that matches both a candidate's own vector and its spec's counts once: the arms are
+// joined with `union`, which takes distinct (key, lexeme, idf) before the sum, and idf is a
+// function of the lexeme.
 //
 // A candidate's headline marks the words of its title the new text shares: its query is the
 // shared lexemes, as the title rule it replaces built it.
@@ -170,25 +284,58 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // (duplicateNamesAnotherIssue).
 //
 // Parameters: $1 project, $2 the picked lexemes, $3 their idf, $4 the new issue's ancestors,
-// $5 the lowest score to return, $6 the headline options, $7 the new title.
+// $5 the lowest score to return, $6 the headline options, $7 the new title, $8 the creator's
+// credential (refs.VisibilityArg).
 var duplicateScoreQuery = `
 with term_weights as (
   select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
     from unnest($2::text[], $3::float8[]) w(lexeme, idf)
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
+reach as (
+  select (select c.reach from public.search_items_cursor c where c.id = 1) as at
+),
+live as materialized (
+  select i.key, issue_search_vector(i.key, i.title, issue_embedding_spec(i.key)) as search,
+         spec.search as spec_search
+    from issues i
+    cross join reach r
+    left join lateral (
+      select search_vector('', search_document_text(v.markdown)) as search
+        from artifacts a
+        join artifact_versions v on v.artifact_id = a.id and v.markdown is not null
+       where a.issue_key = i.key and a.kind = 'doc' and a.is_primary
+         and ` + duplicateScoreVisibleDocument + `
+       order by v.number desc
+       limit 1) spec on true
+   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+     and (r.at is null or i.updated_at > r.at)
+     and ` + duplicateScoreVisibleIssue + `
+),
 hits as (
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join issues i on i.search @@ w.tq
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+    join search_items s on s.search @@ w.tq
+    join issues i on i.key = s.id
+   where s.kind = 'issue' and s.project_key = $1
+     and i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+     and i.updated_at <= (select at from reach)
+     and ` + duplicateScoreVisibleIssue + `
   union
   select i.key, w.lexeme, w.idf
     from term_weights w
-    join document_search d on d.search @@ w.tq
-    join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.is_primary
+    join search_items s on s.search @@ w.tq
+    join artifacts a on a.id::text = s.id
     join issues i on i.key = a.issue_key
-   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+   where s.kind = 'document' and s.project_key = $1 and a.kind = 'doc' and a.is_primary
+     and i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+     and i.updated_at <= (select at from reach)
+     and ` + duplicateScoreVisibleIssue + `
+     and ` + duplicateScoreVisibleDocument + `
+  union
+  select l.key, w.lexeme, w.idf
+    from live l
+    join term_weights w on l.search @@ w.tq or l.spec_search @@ w.tq
 ),
 scored as (
   select h.key, sum(h.idf) / nullif((select weight from picked), 0) as score,
@@ -214,22 +361,26 @@ select s.key, i.title, i.status, s.shared, s.score,
 //
 // Each side's lexemes are built the way the row that stores them was built, or the comparison
 // would answer on a difference in construction rather than in words. A title's are
-// title_lexemes() (migration 0088), the function the issues trigger writes issues.title_lexemes
-// with. A spec's are the document vector artifact_versions_search() builds, which 0058's trigger
-// writes on every version and 20261101182454's trigger copies into document_search for the
-// primary document's latest version: search_vector, with an empty head, over
-// search_document_text of the stored markdown, its ask blocks removed and then search_text
-// (20261121060636; 0058 built the same vector with to_tsvector, which search_vector only leaves
-// for text too long to hold in one tsvector). The spec this side reads is the new one as Dispatch
-// would store it, rendered by storedMarkdown, because the stored vector is of the rendering and
-// not of the request's markdown. tsvector_to_array answers a vector's lexemes sorted and each
-// once, as title_lexemes does, so array equality is set equality here.
+// title_lexemes() (migration 0088): an issue the worker has taken reads its row's title_lexemes,
+// which the worker writes with it, and title_lexemes of its title where the row holds none (a row
+// written before 20261202123347, or by the release before, whose upsert names no such column); an
+// issue read live computes title_lexemes of its title (the gate's read of the search table, above).
+// A spec's are the document vector the worker writes on a primary document's row of search_items,
+// and the live read computes the same way: search_vector, with an empty head, over
+// search_document_text of the markdown of the document's latest version that holds any, its ask
+// blocks removed and then search_text (20261121060636's artifact_versions_search, whose vector
+// that is). The spec this side reads is the new one as Dispatch would store it, rendered by
+// storedMarkdown, because the stored vector is of the rendering and not of the request's
+// markdown. tsvector_to_array answers a vector's lexemes sorted and each once, as title_lexemes
+// does, so array equality is set equality here.
 //
 // A spec is compared whether or not either side has one, which covers the architect's rule for
 // both: with no spec on either side the two empty sets are equal and the titles decide, and with
 // one on either side the specs must hold the same lexemes too. An issue whose primary document
 // has no vector - a file upload, a document of ask blocks alone - is read as the empty set, which
-// is what document_search holds for it.
+// is what search_items holds for it (no row), and so is a primary document reserved for another
+// author than the creator. A spec's lexemes are read only for an issue whose title's are the new
+// title's.
 //
 // A title that yields no lexemes at all, every word of it a stopword, matches nothing: there is
 // no text to be a copy of. Without that guard it would name every other such issue in the
@@ -238,24 +389,50 @@ select s.key, i.title, i.status, s.shared, s.score,
 // name different keys hold the same lexemes only when each also writes the other's key.
 //
 // Parameters: $1 project, $2 the new title, $3 the new spec as it would be stored, $4 the new
-// issue's ancestors, $5 the headline options.
+// issue's ancestors, $5 the headline options, $6 the creator's credential (refs.VisibilityArg).
 var duplicateEqualLexemesQuery = `
 with new_text as (
   select title_lexemes($2) as title_lex,
          tsvector_to_array(search_vector('', search_document_text($3))) as spec_lex
+),
+reach as (
+  select (select c.reach from public.search_items_cursor c where c.id = 1) as at
+),
+candidates as (
+  select i.key, i.title, i.status, i.updated_at, r.at is not null and i.updated_at <= r.at as indexed
+    from issues i
+    cross join reach r
+   where i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
+     and ` + duplicateEqualVisibleIssue + `
+),
+titled as (
+  select c.key, c.title, c.status, c.updated_at, c.indexed,
+         coalesce(s.title_lexemes, title_lexemes(c.title)) as title_lex
+    from candidates c
+    join search_items s on s.kind = 'issue' and s.id = c.key
+   where c.indexed
+  union all
+  select c.key, c.title, c.status, c.updated_at, c.indexed, title_lexemes(c.title)
+    from candidates c
+   where not c.indexed
 )
-select i.key, i.title, i.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
-       ts_headline('english', search_text(i.title),
+select t.key, t.title, t.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
+       ts_headline('english', search_text(t.title),
          to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(n.title_lex) x)), $5) as headline
   from new_text n
-  join issues i
-    on i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
-   and i.title_lexemes = n.title_lex
-  left join artifacts a on a.issue_key = i.key and a.kind = 'doc' and a.is_primary
-  left join document_search d on d.artifact_id = a.id
+  join titled t on t.title_lex = n.title_lex
+  left join artifacts a on a.issue_key = t.key and a.kind = 'doc' and a.is_primary
+   and ` + duplicateEqualVisibleDocument + `
+  left join search_items d on t.indexed and d.kind = 'document' and d.id = a.id::text
  where cardinality(n.title_lex) > 0
-   and coalesce(tsvector_to_array(d.search), '{}') = n.spec_lex
- order by i.updated_at desc
+   and coalesce(case when t.indexed then tsvector_to_array(d.search)
+                     else (select tsvector_to_array(search_vector('', search_document_text(v.markdown)))
+                             from artifact_versions v
+                            where v.artifact_id = a.id and v.markdown is not null
+                            order by v.number desc
+                            limit 1)
+                end, '{}') = n.spec_lex
+ order by t.updated_at desc
  limit ` + strconv.Itoa(duplicateCandidateLimit) + `
 `
 
@@ -264,11 +441,12 @@ select i.key, i.title, i.status, cardinality(n.title_lex)::int as shared, 1::flo
 // document, taken as an upload is taken, then pmdoc.Render), without writing anything. Nothing
 // else of those writes is run here, since nothing else of them changes the markdown.
 //
-// The near-copy gate reads it (duplicateEqualLexemesQuery): it compares a new spec with
-// document_search.search, the vector of the markdown the seed stored, and a rendering differs from
-// the text it was parsed from wherever the renderer normalises one: an ordered list is renumbered,
-// and Postgres keeps a list's numbers as lexemes, so `1.` `1.` is stored as `1.` `2.` and an exact
-// copy of that spec would hold different lexemes from the row it copies.
+// The near-copy gate reads it (duplicateEqualLexemesQuery): it compares a new spec with the vector
+// of the markdown the seed stored, a primary document's row of search_items or the vector the
+// gate's live read computes from the stored markdown, and a rendering differs from the text it was
+// parsed from wherever the renderer normalises one: an ordered list is renumbered, and Postgres
+// keeps a list's numbers as lexemes, so `1.` `1.` is stored as `1.` `2.` and an exact copy of that
+// spec would hold different lexemes from the row it copies.
 //
 // An empty answer is what a create seeds for a spec of spaces, tabs, carriage returns and line
 // feeds alone; the seed keeps the other characters strings.TrimSpace empties, which this answers
@@ -382,9 +560,9 @@ func duplicateGateText(title, spec string) string {
 	return title + "\n" + spec
 }
 
-// duplicateGate scores the project's open issues, other than the new issue's ancestors, against
-// its title and spec. Both paths of a create run it, so the record of what a forced create went
-// past is the refusal an unforced one would have met.
+// duplicateGate scores the project's open issues, other than the new issue's ancestors, that who,
+// the creator, may see against its title and spec. Both paths of a create run it, so the record of
+// what a forced create went past is the refusal an unforced one would have met.
 //
 // It runs in a read transaction of its own, bounded by duplicateGateBound on the context and by
 // statement_timeout inside it, because the create waits on it. One bound for both paths: with
@@ -396,7 +574,7 @@ func duplicateGateText(title, spec string) string {
 // failure of the read itself are told apart there and in the log, because the second is the
 // server's own fault - before this gate it was a visible 500 - and happens whatever the bound is.
 func (s *server) duplicateGate(
-	ctx context.Context, project, title, spec string, ancestors []string,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	// The clock starts before the bound does, so a read the bound ends records at least the bound.
@@ -404,7 +582,7 @@ func (s *server) duplicateGate(
 	start := clock.Now()
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, project, title, spec, ancestors, bound, duplicateNudgeScore)
+	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	switch {
 	case err == nil:
@@ -446,11 +624,11 @@ func nearCopyReadStage(err error) string {
 }
 
 // readDuplicateCandidates picks the new text's rarest words and scores the project's open issues
-// against them, in one read transaction, answering those at or above floor, best score first.
-// The gate's floor is duplicateNudgeScore, the lowest score it ever names; the replay that sets
-// the two bars reads from zero, so the whole distribution is visible to it.
+// that who may see against them, in one read transaction, answering those at or above floor,
+// best score first. The gate's floor is duplicateNudgeScore, the lowest score it ever names; the
+// replay that sets the two bars reads from zero, so the whole distribution is visible to it.
 func (s *server) readDuplicateCandidates(
-	ctx context.Context, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, bound time.Duration, floor float64,
 ) (candidates []scoredDuplicate, err error) {
 	// Every error names the step the read was in (nearCopyReadError), set before each step starts.
 	stage := nearCopyStageConnect
@@ -500,6 +678,7 @@ func (s *server) readDuplicateCandidates(
 	if ancestors == nil {
 		ancestors = []string{}
 	}
+	seen := refs.VisibilityArg(who)
 	if len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms {
 		// Too little to score a share of, so the only near copy is one holding the same words:
 		// duplicateEqualLexemesQuery. Either the pick came out short, or the text itself holds
@@ -509,14 +688,14 @@ func (s *server) readDuplicateCandidates(
 		// whose spec mentions a stopped one. Its answer is an equality rather than a score, so
 		// floor does not apply to it - a match is 1 and nothing else is answered.
 		rows, err := tx.Query(ctx, duplicateEqualLexemesQuery,
-			project, title, storedMarkdown(spec), ancestors, duplicateHeadlineOptions)
+			project, title, storedMarkdown(spec), ancestors, duplicateHeadlineOptions, seen)
 		if err != nil {
 			return nil, err
 		}
 		return scanDuplicateCandidates(rows)
 	}
 	rows, err := tx.Query(ctx, duplicateScoreQuery,
-		project, lexemes, weights, ancestors, floor, duplicateHeadlineOptions, title)
+		project, lexemes, weights, ancestors, floor, duplicateHeadlineOptions, title, seen)
 	if err != nil {
 		return nil, err
 	}

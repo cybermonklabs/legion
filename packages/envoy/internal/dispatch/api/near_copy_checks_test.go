@@ -216,14 +216,14 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 	}
 }
 
-// gateTermReadWaiting is the backend of this test's database whose term pick (relatedTermsSQL)
-// waits for a lock on search_term_stats, or 0 when none does.
+// gateTermReadWaiting is the backend of this test's database whose term pick (nearCopyTermsSQL)
+// waits for a lock on search_items_terms, or 0 when none does.
 func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Store) int {
 	t.Helper()
 	var pid int
 	err := database.Pool.QueryRow(ctx, `
 		select l.pid from pg_locks l join pg_stat_activity a on a.pid = l.pid
-		 where not l.granted and l.relation = 'search_term_stats'::regclass
+		 where not l.granted and l.relation = 'search_items_terms'::regclass
 		   and l.database = (select oid from pg_database where datname = current_database())
 		   and a.query like '%search_document_text($2::text)%'
 		 limit 1`).Scan(&pid)
@@ -231,15 +231,16 @@ func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Stor
 		return 0
 	}
 	if err != nil {
-		t.Fatalf("read the waiters on search_term_stats: %v", err)
+		t.Fatalf("read the waiters on search_items_terms: %v", err)
 	}
 	return pid
 }
 
 // A read that does not answer names the step it was waiting at. The server clock is held and
 // the test keeps its long statement_timeout so it can cancel the statement itself.
-// It holds search_term_stats, sees the term pick wait for it, and cancels that statement
-// (SQLSTATE 57014, nearCopyBoundHit). It releases the lock before the related-item check needs it.
+// It holds search_items_terms, the gate's term statistics, which no other step of the create
+// reads, sees the term pick wait for it, and cancels that statement (SQLSTATE 57014,
+// nearCopyBoundHit).
 func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{
@@ -251,14 +252,14 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 		t.Fatalf("begin the lock transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
+	if _, err := lockTx.Exec(context.Background(), "lock table search_items_terms in access exclusive mode"); err != nil {
+		t.Fatalf("lock search_items_terms: %v", err)
 	}
 	answered := createIssueOnTheSide(t, handler, map[string]any{
 		"project": "STEP", "title": "Astrolabe calibration drifts after a reseat", "spec": duplicateSpecAstrolabe,
 	})
 	ctx := testwait.Context(t)
-	reader := testwait.Until(t, "the gate's term pick to wait for search_term_stats", func() (int, bool) {
+	reader := testwait.Until(t, "the gate's term pick to wait for search_items_terms", func() (int, bool) {
 		pid := gateTermReadWaiting(t, ctx, database)
 		return pid, pid != 0
 	})
@@ -273,7 +274,7 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 		return pid, pid != reader
 	})
 	if err := lockTx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release search_term_stats: %v", err)
+		t.Fatalf("release search_items_terms: %v", err)
 	}
 	created := requireCreatedIssue(t, testwait.Receive(t, "the create's answer", answered))
 

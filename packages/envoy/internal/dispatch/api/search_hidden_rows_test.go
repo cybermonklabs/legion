@@ -336,8 +336,11 @@ const (
 
 	hiddenStepsRevokedTitle = "Aurora tidewater chronometer aurora tidewater kestrel quill"
 
-	hiddenStepsNearCopies      = 2
-	hiddenStepsNearCopyTitle   = "Zephyr turbine bearing seizes after a cold start"
+	hiddenStepsNearCopies    = 2
+	hiddenStepsNearCopyTitle = "Zephyr turbine bearing seizes after a cold start"
+	// hiddenStepsNearCopyRetitle is the change step's title of each near copy: it keeps every word
+	// of hiddenStepsNearCopyTitle that is no stopword and adds one, so a retitled near copy still
+	// holds every word of the reader's create and stays a near copy of it.
 	hiddenStepsNearCopyRetitle = "Zephyr turbine bearing seizes after every cold start"
 	hiddenStepsNearCopySpec    = "The zephyr turbine's main bearing seizes whenever the nacelle cools below freezing, " +
 		"so every restart after a cold night trips the vibration alarm. " +
@@ -543,9 +546,9 @@ func (w *hiddenStepsWorld) embed(t *testing.T) {
 }
 
 // index brings every index up to date with every write so far: the windows and the embeddings,
-// the keyword index's worker run to the horizon (store.IndexToHorizon), and the release before's
-// term statistics, which the related-item check and the near-copy gate still read
-// (RefreshEverySearchTermStats).
+// the keyword index's worker run to the horizon (store.IndexToHorizon), which also keeps the term
+// statistics the near-copy gate reads, and the release before's term statistics, which the
+// related-item check still reads (RefreshEverySearchTermStats).
 func (w *hiddenStepsWorld) index(t *testing.T) {
 	t.Helper()
 	w.embed(t)
@@ -775,9 +778,11 @@ func (w *hiddenStepsWorld) searchAtCut(t *testing.T) string {
 
 // nearCopyGate sends the reader's create, whose title and spec the hidden near copies copy, into
 // the gate's project, and answers the gate's answer: refused, naming its candidates, or let in,
-// naming its likely duplicate and title matches. A create the gate lets in is closed at once:
-// no route deletes an issue, and the gate leaves out a done issue, so the next send meets the
-// project as this one did. The gate's project shares no word with any other read of the steps.
+// naming its likely duplicate and title matches. A create the gate lets in is deleted at once
+// (deleteNearCopyCreate), so the next send meets the project as this one did: the project's term
+// statistics count a done issue as they count an open one, so a create only closed would stay in
+// them, and each send would make the near copies' words commoner in the project than the one
+// before. The gate's project shares no word with any other read of the steps.
 func (w *hiddenStepsWorld) nearCopyGate(t *testing.T) string {
 	t.Helper()
 	response := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -804,13 +809,53 @@ func (w *hiddenStepsWorld) nearCopyGate(t *testing.T) string {
 			matches[index] = w.label("issue", match.Key)
 		}
 		settleDocumentNow(t, w.deps.Docs.(*docs.Service), w.database, issue.PrimaryArtifactID)
-		wantStatus(t, "close the reader's near-copy create "+issue.Key, dispatchRequest(t, w.handler, http.MethodPatch,
-			"/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, hiddenStepsReader), http.StatusOK)
+		w.deleteNearCopyCreate(t, issue.Key)
 		return fmt.Sprintf("let in, likely_duplicate=%s, title_matches=[%s], near_copy_check=%q",
 			likely, strings.Join(matches, ", "), suggestions.NearCopyCheck)
 	}
 	t.Fatalf("the reader's near-copy create: status=%d body=%s", response.Code, response.Body.String())
 	return ""
+}
+
+// nearCopyCreateDeletes delete the issue $1 and its documents with every row that names them by a
+// foreign key that does not cascade: the issue's events and read state, and each document's
+// reviews, versions and update log. No route deletes an issue, so these are a hand write, as the
+// write test's deletes an issue row (TestEveryWriteOfASearchableKindReachesTheSearchTable).
+var nearCopyCreateDeletes = []string{
+	`delete from events where issue_key = $1 or artifact_id in (select id from artifacts where issue_key = $1)`,
+	`delete from user_issue_state where issue_key = $1`,
+	`delete from artifact_reviews where artifact_id in (select id from artifacts where issue_key = $1)`,
+	`delete from doc_updates where artifact_id in (select id from artifacts where issue_key = $1)`,
+	`delete from doc_snapshots where artifact_id in (select id from artifacts where issue_key = $1)`,
+	`delete from doc_checkpoints where artifact_id in (select id from artifacts where issue_key = $1)`,
+	`delete from artifact_versions where artifact_id in (select id from artifacts where issue_key = $1)`,
+	`delete from artifacts where issue_key = $1`,
+	`delete from issues where key = $1`,
+}
+
+// deleteNearCopyCreate deletes the reader's create key that the gate let in, its issue row and its
+// primary document, once the server's detached work for it has landed (awaitBackgroundWrites), in
+// one transaction (nearCopyCreateDeletes), and then writes the search table again from the live
+// tables (store.RefillSearchItems), which takes a hand write no event or mark carries and builds
+// every project's term statistics again, so the gate's project holds the fixture's items alone.
+// The gate's read is the last read of a step's phase (readEveryAnswer), so the refill takes no
+// write of the step before any other read of that phase has answered.
+func (w *hiddenStepsWorld) deleteNearCopyCreate(t *testing.T, key string) {
+	t.Helper()
+	awaitBackgroundWrites(t, w.served)
+	if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range nearCopyCreateDeletes {
+			if _, err := tx.Exec(t.Context(), statement, key); err != nil {
+				return fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("delete the reader's near-copy create %s: %v", key, err)
+	}
+	if err := w.database.RefillSearchItems(t.Context(), w.horizon); err != nil {
+		t.Fatalf("write the search table again after the delete of %s: %v", key, err)
+	}
 }
 
 // keyedCreate sends the reader's keyed create into the reader's project, under its key.
