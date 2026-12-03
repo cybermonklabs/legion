@@ -17,8 +17,8 @@ import (
 )
 
 // runningStepsReaders is every non-test reader of an issue's running steps in the daemon: each
-// function that reads record.Issue's Running, or calls its RunningAt, RunsAt, RolesAt, WorkerAt or
-// StepOfAgent, or internal/workflow's OpenStepsOf, FirstOpenStep or OpenRoleSteps, with how many
+// function that reads record.Issue's Running, or calls its RunningAt, RunsAt, RolesAt, WorkerAt,
+// StepOfAgent or FirstOpenStep, or internal/workflow's OpenStepsOf or OpenRoleSteps, with how many
 // times it does and the behaviour tests that hold what it does with what it reads. An issue of
 // several tasks has several running steps, so each reader decides which of them it reads: all of
 // them (a resume path reaches each running step's claim, OpenStepsOf), the ones at one phase
@@ -35,10 +35,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 1, tests: []string{
-		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "newsClaims.holdsRecord"}: {calls: 1, tests: []string{
-		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
 		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
@@ -51,6 +47,10 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/design_news.go", fn: "newsRecords"}: {calls: 1, tests: []string{
 		"TestOwedNewsOwesEachAgentWhatItHasNotTaken", "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken",
 		"TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents"}},
+	{file: "internal/record/news_holders.go", fn: "NewsClaims.HoldsRecord"}: {calls: 1, tests: []string{
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
+		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
@@ -60,6 +60,8 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/record/record.go", fn: "Issue.WorkerAt"}: {calls: 1, tests: []string{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
+	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
+		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
@@ -96,8 +98,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted"}},
 	{file: "internal/workflow/stranded.go", fn: "strandedStep"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestStrandedNamesTheClaimsNothingWillWake"}},
-	{file: "internal/workflow/wake.go", fn: "FirstOpenStep"}: {calls: 1, tests: []string{
-		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/workflow/wake.go", fn: "OpenRoleSteps"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestControllerTickNamesTheSilentIssues"}},
 	{file: "internal/workflow/wake.go", fn: "OpenStepsOf"}: {calls: 1, tests: []string{
@@ -269,8 +269,8 @@ func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
 }
 
 // readOfRunningSteps is what node reads of an issue's running steps: "running" for a selection of
-// record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerAt or StepOfAgent, or a use of
-// internal/workflow's OpenStepsOf, FirstOpenStep or OpenRoleSteps; the name of a gone reader
+// record.Issue's Running, RunningAt, RunsAt, RolesAt, WorkerAt, StepOfAgent or FirstOpenStep, or a
+// use of internal/workflow's OpenStepsOf or OpenRoleSteps; the name of a gone reader
 // (goneRunningReaders) for a selection or a use of one of those; and "" for anything else.
 func readOfRunningSteps(info *types.Info, node ast.Node) string {
 	switch read := node.(type) {
@@ -280,7 +280,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 			return ""
 		}
 		switch name := read.Sel.Name; name {
-		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent":
+		case "Running", "RunningAt", "RunsAt", "RolesAt", "WorkerAt", "StepOfAgent", "FirstOpenStep":
 			return "running"
 		default:
 			if isGoneReader(modulePath+"/internal/record", name) {
@@ -292,7 +292,7 @@ func readOfRunningSteps(info *types.Info, node ast.Node) string {
 		if !ok || used.Pkg() == nil || used.Type().(*types.Signature).Recv() != nil {
 			return ""
 		}
-		if used.Pkg().Path() == modulePath+"/internal/workflow" && slices.Contains([]string{"OpenStepsOf", "FirstOpenStep", "OpenRoleSteps"}, used.Name()) {
+		if used.Pkg().Path() == modulePath+"/internal/workflow" && slices.Contains([]string{"OpenStepsOf", "OpenRoleSteps"}, used.Name()) {
 			return "running"
 		}
 		if isGoneReader(used.Pkg().Path(), used.Name()) {
