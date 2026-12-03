@@ -75,7 +75,7 @@ function focusedApprovalAction(action: keyof typeof ACTION_WORDS): HTMLButtonEle
   if (!(active instanceof HTMLElement)) return null;
   const host = [HEADER, SIDEBAR]
     .map((selector) => document.querySelector(selector))
-    .find((each) => each !== null && each.contains(active));
+    .find((each) => each?.contains(active));
   if (host === null || host === undefined) {
     return null;
   }

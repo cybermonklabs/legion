@@ -42,9 +42,11 @@ export function invalidateAnsweredAskReads(queryClient: QueryClient, ask: Ask): 
   const keys: QueryKey[] = [...ownerReadKeys(ask)];
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const read = queryClient.getQueryData<Artifact>(["artifact", id]);
-    keys.push(
-      ...(read === undefined ? [["artifact", id], ["artifact-reviews", id]] : reviewReadKeys(read))
-    );
+    if (read === undefined) {
+      keys.push(["artifact", id], ["artifact-reviews", id]);
+    } else {
+      keys.push(...reviewReadKeys(read));
+    }
   }
   const seen = new Set<string>();
   for (const queryKey of keys) {

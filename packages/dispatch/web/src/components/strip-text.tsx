@@ -43,3 +43,43 @@ export function StripText({ children }: { children: string }): ReactNode {
     </span>
   );
 }
+
+/** A strip label's own width: zero, so the whole label stays out of the grid's min-content
+ *  width, and a percentage minimum that fills the sized cell and overrides the link's 44 px
+ *  touch floor. */
+export const stripTitleWidth = "w-0 min-w-full!";
+
+/** A strip label's floor: its first three characters and "…" ("INF…"). A label of five
+ *  characters or fewer ("TSK-4") is its own floor: "TSK…" would free about 3 px and drop the
+ *  number that names the item. */
+export function stripFloor(label: string): string {
+  return label.length <= 5 ? label : `${label.slice(0, 3)}…`;
+}
+
+/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
+ *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
+ *  sets its max-content width. The real label fills the cell without sizing it, and the
+ *  generated text adds nothing to the label or its accessible name. */
+export function StripTitle({
+  children,
+  floor,
+  weight = "font-semibold",
+}: {
+  children: ReactNode;
+  floor: string;
+  weight?: string;
+}): ReactNode {
+  return (
+    <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
+      {children}
+      <StripMeasure
+        className={`whitespace-nowrap pe-px text-sm ${weight}`}
+        text={`${firstGrapheme(floor)}…`}
+      />
+      <StripMeasure
+        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
+        text={floor}
+      />
+    </span>
+  );
+}

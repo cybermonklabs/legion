@@ -724,6 +724,12 @@ test("an approval of two documents answers the ask at the revision shown", async
     answer: { at: "2026-10-02T09:01:00Z", selected: ["Approve"], text: null, user: "alice" },
     state: "answered",
   } as unknown as Ask);
+  // A landed answer reviews each document the request names, so the card reads each document
+  // and its reviews again (`inbox/owner-reads.ts`'s `invalidateAnsweredAskReads`). The seeded
+  // reads go stale with it, and the version the column drew is asked for again.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
@@ -738,7 +744,10 @@ test("an approval of two documents answers the ask at the revision shown", async
       selected: ["Approve"],
     });
     await waitFor(() => expect(answered).toEqual([ask.id]));
+    // The refresh's reads land inside the row, so none of them reaches the network after it.
+    await waitFor(() => expect(getArtifactVersion).toHaveBeenCalled());
   } finally {
+    getArtifactVersion.mockRestore();
     answerAsk.mockRestore();
     view.unmount();
   }

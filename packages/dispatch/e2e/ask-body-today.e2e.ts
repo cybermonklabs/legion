@@ -11,7 +11,6 @@
 
 import { readFile, writeFile } from "node:fs/promises";
 import { DECISION_KIND_WORDS } from "../web/src/features/decision-card/decision-card-words";
-import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   answerAsk,
   baseUrl,
@@ -36,8 +35,8 @@ import {
   seedAskToday,
   writeDecision,
 } from "./dashboard-seed";
-import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
-import { documentEditor, setSheet } from "./editor";
+import { literal } from "./dashboard-support";
+import { documentEditor } from "./editor";
 import { focusLabel } from "./focus";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import {

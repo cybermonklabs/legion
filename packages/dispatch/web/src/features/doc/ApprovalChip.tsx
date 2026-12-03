@@ -392,10 +392,11 @@ export interface ApprovalChipProps {
    *  everywhere outside `NoTooltips`, where no caller passes it today and the words to join them
    *  are not loaded, each action is named by its words alone, as on `main`. */
   actionsDocument?: string;
-  /** Whether the actions hold Approve. The Inbox's reading column draws its approval request's
-   *  own Approve beside the chip, which answers the request for every document it covers
-   *  (`inbox/ApprovalRequestReview.tsx`), so its chip passes false and keeps Request changes
-   *  alone. Every other host draws both, the default. */
+  /** Whether the actions hold Approve. A host that draws the request's own Approve beside the
+   *  chip passes false and keeps Request changes alone; in the Inbox that Approve is the card's,
+   *  under the thread (`ask-body/AskBody.tsx`), and the chip there draws its actions only once
+   *  no document of the request waits (`inbox/ApprovalRequestReview.tsx`'s `ApprovalState`).
+   *  Every other host draws both, the default. */
   approve?: boolean;
   artifact: Artifact;
   /** `header`: shown on the document header, with an approval-state chip.

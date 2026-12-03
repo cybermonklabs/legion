@@ -14,6 +14,7 @@ import {
 } from "react";
 
 import { issueQuery } from "../../api/queries";
+import { StripTitle, stripFloor, stripTitleWidth } from "../../components/strip-text";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { canvasText, card } from "../../theme/shell-classes";
@@ -44,7 +45,13 @@ export interface PhoneMore {
 
 /** The issue of the open row, as the strip draws it: one unit, with the status its row carries
  *  (an ask's) or the issue's own read (a thread's, whose row names key and title alone - the
- *  read the thread's own body already holds, so the strip asks for nothing a second time). */
+ *  read the thread's own body already holds, so the strip asks for nothing a second time).
+ *
+ *  It goes through the strip's shared grid (`components/strip-text.tsx`'s `StripTitle`), as the
+ *  owner link's strip form does: the cell is held to the key's own floor - its first three
+ *  characters and an ellipsis, or a key of five characters or fewer whole - and the unit's key
+ *  ends in an ellipsis rather than being clipped where the line is tighter than that, so no
+ *  part of a letter is ever drawn cut. */
 function StripIssue({
   issue,
   status,
@@ -54,12 +61,15 @@ function StripIssue({
 }): ReactNode {
   const read = useQuery({ ...issueQuery(issue.key), enabled: status === undefined });
   return (
-    <IssueUnit
-      className="min-w-0 flex-1"
-      issueKey={issue.key}
-      status={status ?? read.data?.status}
-      title={issue.title}
-    />
+    <StripTitle floor={stripFloor(issue.key)}>
+      <IssueUnit
+        className={stripTitleWidth}
+        issueKey={issue.key}
+        keyMayShorten
+        status={status ?? read.data?.status}
+        title={issue.title}
+      />
+    </StripTitle>
   );
 }
 

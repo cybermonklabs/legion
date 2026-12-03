@@ -3,7 +3,13 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
-import { firstGrapheme, StripMeasure, StripText, stripTextLine } from "../../components/strip-text";
+import {
+  StripText,
+  StripTitle,
+  stripFloor,
+  stripTextLine,
+  stripTitleWidth,
+} from "../../components/strip-text";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
@@ -12,43 +18,6 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
-
-// A zero width keeps the full label out of the grid's min-content width.
-// The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
-const stripTitleWidth = "w-0 min-w-full!";
-
-/** A strip label's floor: its first three characters and "…" ("INF…"). */
-function stripPrefix(label: string): string {
-  return `${label.slice(0, 3)}…`;
-}
-
-/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
- *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
- *  sets its max-content width. The real label fills the cell without sizing it, and the
- *  generated text adds nothing to the label or its accessible name. */
-function StripTitle({
-  children,
-  floor,
-  weight = "font-semibold",
-}: {
-  children: ReactNode;
-  floor: string;
-  weight?: string;
-}): ReactNode {
-  return (
-    <span className="grid min-w-0 grow items-center *:col-start-1 *:row-start-1">
-      {children}
-      <StripMeasure
-        className={`whitespace-nowrap pe-px text-sm ${weight}`}
-        text={`${firstGrapheme(floor)}…`}
-      />
-      <StripMeasure
-        className={`whitespace-normal pe-px text-sm [overflow-wrap:anywhere] ${weight}`}
-        text={floor}
-      />
-    </span>
-  );
-}
 
 /** The issue or project document an ask belongs to, as one truncating link: the issue's key and
  *  title, or the document's project and name. Its hover card is always the owner's. With `askId`
@@ -111,10 +80,8 @@ export function AskOwnerLink({
         )}
       </Link>
     );
-    // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
-    // 3 px and drop the number that names the item.
-    const floor = key.length <= 5 ? key : stripPrefix(key);
-    return fitStrip ? <StripTitle floor={floor}>{link}</StripTitle> : link;
+    // `stripFloor` keeps a key of five characters or fewer ("TSK-4") whole.
+    return fitStrip ? <StripTitle floor={stripFloor(key)}>{link}</StripTitle> : link;
   }
   const document = owner.document;
   if (document === undefined) return null;
@@ -131,7 +98,7 @@ export function AskOwnerLink({
       <TruncatedText title={label}>{label}</TruncatedText>
     </Link>
   );
-  return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
+  return fitStrip ? <StripTitle floor={stripFloor(label)}>{link}</StripTitle> : link;
 }
 
 /** Where an ask's owner opens: with `askId`, the ask inside its issue or project document, else
@@ -177,7 +144,7 @@ export function InboxOwnerLink({
   if (owner === null) {
     const label = "Document ask";
     return fitStrip ? (
-      <StripTitle floor={stripPrefix(label)} weight="font-normal">
+      <StripTitle floor={stripFloor(label)} weight="font-normal">
         <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
           {label}
         </TruncatedText>

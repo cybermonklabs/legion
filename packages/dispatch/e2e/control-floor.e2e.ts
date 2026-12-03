@@ -350,6 +350,15 @@ function normalizeSelector(selector: string): string {
     .replace(/\[([\w-]+)=(["'])([\w-]+)\2\]/g, "[$1=$3]");
 }
 
+/** Whether `ruleSelector`, as the built sheet writes it, is the rule the inventory lists: every
+ *  selector the entry names stands in the rule's own list. The build joins neighbouring rules
+ *  that set the same thing into one list (`.dispatch-inline-link` and the ask card's copy of
+ *  it), so an entry is one of a list's selectors as often as it is the whole list. */
+function listsSelector(ruleSelector: string, entrySelector: string): boolean {
+  const parts = new Set(ruleSelector.split(","));
+  return entrySelector.split(",").every((part) => parts.has(part));
+}
+
 interface StyleRuleRead {
   readonly selector: string;
   readonly media: readonly string[];
@@ -422,7 +431,8 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
         ...new Set(
           rules
             .filter(
-              (rule) => rule.selector === selector && rule.declarations[property] !== undefined
+              (rule) =>
+                listsSelector(rule.selector, selector) && rule.declarations[property] !== undefined
             )
             .map((rule) => mediaPath(rule.media))
         ),
@@ -440,7 +450,8 @@ test("the floor's rule is keyed to any coarse pointer", async ({ browser }) => {
       if (!media.includes(COARSE_FLOOR) && !media.includes(COARSE_INBOX_PHONE_FLOOR)) continue;
       if (
         inventory.some(
-          (rule) => rule.selector === selector && declarations[rule.property] !== undefined
+          (rule) =>
+            listsSelector(selector, rule.selector) && declarations[rule.property] !== undefined
         )
       ) {
         continue;

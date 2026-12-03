@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
@@ -173,15 +174,25 @@ function StateWord({ state, word }: { state: string; word: string }): ReactNode 
  *  clamp hides: a clamped line is still drawn in the box tree, and its words stood under the
  *  head's own controls where the head wraps (the row that no badge of the head overlaps the
  *  title). The key holds the space after it as a no-break space, so the two never draw as one
- *  word there. */
+ *  word there.
+ *
+ *  `keyMayShorten` is the phone strip's alone (`inbox/PhoneReadingView.tsx`): there the unit
+ *  shares one 44 px line with the item's marks and four controls, and a key that cannot shrink
+ *  is clipped by the unit's own box with no ellipsis, which the strip's one rule forbids - no
+ *  part of a letter is drawn cut. With it the key ends in an ellipsis instead, and the strip's
+ *  grid holds the cell to the key's own floor (`components/strip-text.tsx`'s `StripTitle`), so
+ *  the first three characters and "…" are always drawn. Everywhere else the key is never cut. */
 export function IssueUnit({
   className = "",
   issueKey,
+  keyMayShorten = false,
   status,
   title,
 }: {
   className?: string;
   issueKey: string;
+  /** The phone strip's form: the key ends in an ellipsis where the line cannot hold it. */
+  keyMayShorten?: boolean;
   status?: string | undefined;
   title: string;
 }): ReactNode {
@@ -190,7 +201,11 @@ export function IssueUnit({
   const tooltips = useTooltips();
   return (
     <Link
-      className={`flex min-w-0 items-center overflow-hidden text-sm hover:underline ${className}`}
+      className={`${
+        keyMayShorten
+          ? `${stripTextLine} min-w-0 gap-x-0`
+          : "flex min-w-0 items-center overflow-hidden"
+      } text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={tooltips ? `${issueKey} ${title}` : undefined}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
@@ -198,8 +213,23 @@ export function IssueUnit({
       {status === undefined ? null : (
         <StatusIcon className="mr-2 shrink-0 align-[-3px]" status={status} />
       )}
-      <span className={`shrink-0 whitespace-nowrap ${pageMutedText}`}>{`${issueKey}\u00a0`}</span>
-      <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
+      {keyMayShorten ? (
+        <>
+          <span
+            className={`max-w-full shrink-0 truncate ${pageMutedText}`}
+          >{`${issueKey}\u00a0`}</span>
+          <span className={`contents font-medium ${pageInkText}`}>
+            <StripText>{title}</StripText>
+          </span>
+        </>
+      ) : (
+        <>
+          <span
+            className={`shrink-0 whitespace-nowrap ${pageMutedText}`}
+          >{`${issueKey}\u00a0`}</span>
+          <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
+        </>
+      )}
     </Link>
   );
 }
