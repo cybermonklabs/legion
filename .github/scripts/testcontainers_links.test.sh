@@ -199,6 +199,26 @@ check "does not read into the nested module's subtree" \
 check "counts the module's own command" \
   "$(contains "$out" '^nestedmod: 1 of 1 binaries link no testcontainers-go')"
 
+echo "case: a testdata src directory is an analysistest GOPATH tree, pruned with its subtree"
+# An analysistest fixture puts fake packages under testdata/src/ or testdata/<case>/src/ with
+# imports resolved against that GOPATH root rather than the enclosing module: `go list` of this
+# module cannot load them (packages/envoy/internal/lint's testdata trees). The walk prunes any
+# `src` directory under testdata and its whole subtree before go list sees it. Without the prune
+# this case refuses on the missing package imports inside the fixture's main packages.
+shapes "$work" gopathfixture
+gofile "$work/gopathfixture/internal/client/testdata/src/example.com/gopathfixture/internal/fake/fake.go" \
+  'package fake' '' 'func V() int { return 1 }'
+gofile "$work/gopathfixture/internal/client/testdata/src/example.com/gopathfixture/cmd/server/main.go" \
+  'package main' '' 'import "example.com/gopathfixture/internal/fake"' '' 'func main() { _ = fake.V() }'
+gofile "$work/gopathfixture/internal/client/testdata/case1/src/example.com/gopathfixture/cmd/tool/main.go" \
+  'package main' '' 'import "example.com/gopathfixture/internal/other"' '' 'func main() { _ = other.V() }'
+run_check gopathfixture
+check "exits 0" "$(is "$status" 0)"
+check "does not read into a testdata src subtree" \
+  "$(is "$(contains "$out" 'testdata/.*src')" false)"
+check "counts the module's own command" \
+  "$(contains "$out" '^gopathfixture: 1 of 1 binaries link no testcontainers-go')"
+
 echo "case: a module with no main package has not passed"
 module "$work" nomain
 gofile "$work/nomain/lib/lib.go" 'package lib'

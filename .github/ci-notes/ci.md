@@ -803,17 +803,19 @@ workspace's module files are not on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch
 
-The text checks of the three Go modules, the Dispatch API's static source
-checks, and the two pure pins of packages/daemon's supervise table: the tests whose
-subject is a file's words. Their job runs packages/envoy/internal/textcheck,
-packages/envoy/infra/internal/textcheck and packages/daemon/internal/textcheck,
-which the three Go lanes leave out of their own runs, those checks' tests
-by name, and those two pins by name, which the daemon-go plain step skips.
-packages/envoy stays a wide
-root: file_copy_test.go walks every .go file under it (infra included), the API's
-guards and one_expression_guard_test.go walk every non-test .go file of the
-module, and the guard step compiles that package's whole test closure, which
-reaches testdata and goldens across the module.
+The text checks of the three Go modules, the code-rule analyzers' tests and linux
+`go vet -vettool` pass over packages/envoy (`./cmd/code-rules`), the Dispatch API's
+kept static text and migration guards, and the two pure pins of packages/daemon's
+supervise table: the tests whose subject is a file's words or static Go code rules.
+Their job runs packages/envoy/internal/textcheck, packages/envoy/infra/internal/textcheck
+and packages/daemon/internal/textcheck, the packages under packages/envoy/internal/lint
+and packages/envoy/cmd/code-rules, which the three Go lanes leave out of their own runs,
+the linux code-rules vet over packages/envoy, those kept API guard tests by name, and
+those two pins by name, which the daemon-go plain step skips. packages/envoy stays a wide
+root: file_copy_test.go walks every .go file under it (infra included), the code-rules vet
+reads every .go file of the module across its linux tag sets, the kept API guards read its
+SQL migrations and scripts, and the guard step compiles that package's whole test closure,
+which reaches testdata and goldens across the module.
 Of packages/daemon the job reads the .go files its own file_copy_test.go walks,
 the .go files the supervise pins type-check from source - internal/supervise and
 every package of this module it imports - the committed copies
@@ -1123,12 +1125,12 @@ and whenever that job's own definition does, for the same reason
 ## envoy_go_race_api: The API race job. Not packages/envoy/**, as envoy_go_race has: that
 
 The API race job. Not packages/envoy/**, as envoy_go_race has: that root was here
-because internal/dispatch/api's lock_level_test.go, event_insert_guard_test.go,
-issue_route_writer_guard_test.go, review_write_guard_test.go and spec_form_guard_test.go
-walk every non-test .go file of the module, and those source guards carry
-`//go:build !race`, so the race build compiles none of them and the text-check job
-runs their tests instead. one_expression_guard_test.go walks the module the same way
-and is on that side of the tag for the same reason,
+because internal/dispatch/api's static source guards walked every non-test .go file of
+the module behind `//go:build !race` (the Go source rules are now go/analysis analyzers
+under packages/envoy/internal/lint run by text-checks, and the kept text and migration
+guards — issue_route_writer_guard_test.go, keyed_write_guard_test.go and
+one_expression_guard_test.go — still carry `//go:build !race` so the race build compiles
+none of them and text-checks runs their tests instead),
 so no module-wide walk is left in this job's build (dispatch://INFRA-1413). What is
 left is the closure of `go test -race ./internal/dispatch/api/` (`go list -deps
 -test -race` in packages/envoy), one pattern per directory, with what those
@@ -1147,10 +1149,10 @@ by that package's own tests, which run in a job of their own.
 
 The mention sender's claim model's own job: `go test -run` of its two tests in
 ./internal/dispatch/api. A -run moves no closure, so this is what the package's plain
-test build reads. packages/envoy stays a wide root, as text_checks' does: the !race
-source guards that build compiles walk every non-test .go file of the module, infra
-and testdata included, and the package's test closure reaches embedded files,
-migrations and goldens across it.
+test build reads. Its filter includes the non-Go files the kept `!race` text and
+migration guards walk under packages/envoy (SQL migrations, scripts and TypeScript) and
+everything the package's test closure reaches (embedded files, migrations and goldens
+across the module).
 
 ## envoy_go_race_docs: The document service's own race job. Not packages/envoy/**, as envoy_go_race
 
@@ -3637,11 +3639,12 @@ run of the rest of it does, since it is the one package that registers a cleanup
 CLEANUP_DETECTOR), and with -v, so its TestMain's count of services left alive prints. The rows of
 that run that measure time (the xid window tests, the xid rig, the API's issue-list bound and the
 auth service's restart storm) run alone in envoy-go-alone. The API's mention sender claim model is
-out of the race build too, and runs in a job of its own, envoy-go-claim-model; the API's source
-guards, and one_expression_guard_test.go beside them, carry that tag as well and are deliberately
-not here: they read the module's source, the text-check job runs their tests by name,
-and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those tests out of the
-step rather than have each of them run twice. The -run lists are derived in
+out of the race build too, and runs in a job of its own, envoy-go-claim-model; the API's kept
+static text and migration guards (issue_route_writer_guard_test.go, keyed_write_guard_test.go
+and one_expression_guard_test.go) carry that tag as well and are deliberately
+not here: they read non-Go files and open no database, the text-check job runs their tests by
+name, and ci_job_reads.py's CLAIM_MODEL_TESTS and TEXT_CHECK_TESTS leave exactly those tests out
+of the step rather than have each of them run twice. The -run lists are derived in
 .github/scripts/ci_job_reads.py from the race lane's own packages and those files' //go:build !race
 and raceEnabled, so a test added to either and missing from the step fails the ci-filters job naming
 it. 10 minutes each is ample.
@@ -3770,16 +3773,16 @@ The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
-The checks whose subject is text: each module's internal/textcheck package, the Dispatch API's
-static source checks, which read the module's own source, and the two pure pins of
-packages/daemon's supervise table. None of them opens a database or starts a container, so the
-job carries no service and no `bun install`, and the three Go lanes (daemon-go, envoy-go and envoy-infra-build) leave those
-packages, those tests and those two pins out of their own runs
-(.github/scripts/ci_job_reads.py builds both sides). Its filter names the trees those tests
-walk, so it is selected often, which is why the job is kept this cheap: five `go test` calls —
-the four that preceded the supervise pins take 4 minutes 4 seconds with an empty build cache,
-and the pins' call adds about a quarter more cold time
-(.github/workflows/ci-job-text-checks.yaml's header).
+The checks whose subject is text or static Go code rules: each module's internal/textcheck
+package, the code-rule analyzers' tests (`./internal/lint/...` and `./cmd/code-rules/`) and
+linux `go vet -vettool` pass over packages/envoy, the Dispatch API's kept static text and
+migration guards, and the two pure pins of packages/daemon's supervise table. None of them opens
+a database or starts a container, so the job carries no service and no `bun install`, and the
+three Go lanes (daemon-go, envoy-go and envoy-infra-build) leave those packages, those tests and
+those two pins out of their own runs (.github/scripts/ci_job_reads.py builds both sides). Its
+filter names the trees those tests and analyzers read, so it is selected often; its header in
+`.github/workflows/ci-job-text-checks.yaml` records the measured cold and warm times and its
+timeout.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

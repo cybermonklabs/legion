@@ -884,7 +884,6 @@
   - TestTheMountedServerAnswersEachReadOnlyTokenByItsClass  # 14.9 s
   - TestTheOtherCredentialsAreUnaffectedByTheBrokerBranch  # 0.2 s
   - TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid  # 3.2 s
-  - TestThePlainPunctuationIsWhatItsDocCommentLists  # 0.0 s
   - TestTheProjectListRunsNoSubqueryPerProject  # 3.0 s
   - TestThePullRequestLineCarriesNoRunAndNoNegativeControl  # 0.9 s
   - TestThePullRequestLineCarriesTheReading  # 0.9 s
@@ -1485,7 +1484,6 @@
   - TestEveryObjectNodeWriterTakesTheStoreLockOrder  # 7.9 s
   - TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt  # 1.8 s
   - TestEveryPostAndPatchRouteTakesAKey  # 0.5 s
-  - TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters  # 2.2 s
   - TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose  # 4.8 s
   - TestEveryReadOfAnAsksThreadSaysADeletedReplyIsDeletedAndGivesNoneOfIt  # 1.1 s
   - TestEveryRefusalTheRoundTripsDeclareHasATextRefusalRow  # 0.0 s
@@ -1496,7 +1494,6 @@
   - TestEveryWriteRouteChecksWhoPressedIt  # 0.5 s
   - TestEveryWriteThatAddsToADeletedPostIsRefused  # 1.2 s
   - TestEveryWriteThatMovesNoTextStandsOnADeletedPost  # 0.8 s
-  - TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus  # 27.5 s
   - TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites  # 18.3 s
   - TestExternalIssueCreationReusesPullRequestLink  # 0.7 s
   - TestFileReplacementWithNoTokenIsTakenCountedAndLogged  # 0.2 s
@@ -1814,7 +1811,6 @@
   - TestTheListingReadsOpenAsksThroughTheirIndex  # 3.2 s
   - TestTheLiveSocketRefusesAReadOnlyPersonalToken  # 0.5 s
   - TestTheLiveSocketUpgradesForACallerThatTakesGzip  # 0.6 s
-  - TestTheLockSiteListNamesTheSendersLocks  # 31.0 s
   - TestTheMaintenanceLoopResumesOwedDeliveries  # 0.5 s
   - TestTheMaintenancePassEndsAGoingRunNobodyReads  # 0.6 s
   - TestTheMetricsClimbThroughPhaseWorkOutsideTheirWindow  # 0.5 s
@@ -2858,7 +2854,6 @@
   - TestThePlanSourceTagsNameTheStoresSources  # 0.9 s
   - TestTheProjectListCountsWhatMainsSubqueryDid  # 2.6 s
   - TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts  # 0.2 s
-  - TestTheQueryKeyWalkSeesEveryFormThisPackageReadsAKeyIn  # 0.0 s
   - TestTheQueuedTestHookListsWhatThisProcessQueued  # 0.8 s
   - TestTheReadOfPlansKeepsASubMicrosecondBoundsMeaning  # 0.8 s
   - TestTheReconciliationStoresTheExcerptOfAMentionIndexedWithout  # 1.3 s

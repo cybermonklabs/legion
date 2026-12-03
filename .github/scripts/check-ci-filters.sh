@@ -358,8 +358,9 @@
 #      list, a gate declaring a filter whose name the action writes another output under:
 #      `changes`, under which it would write that filter's verdict in place of the list, and which
 #      the fallback file leaves out, or `<another filter>_count` or `_files`,
-#  20. a step's vets for another platform - the Runs of mode vet whose env sets GOOS, one per
-#      tag set, today the three darwin vet steps ci_job_reads.py's darwin_vet pins - that
+#  20. a step's vets for a platform - the Runs of mode vet whose env sets GOOS, one per
+#      tag set, today the three darwin vet steps ci_job_reads.py's darwin_vet pins and the
+#      linux code-rule vet step linux_code_rules_vet pins - that
 #      between them pass over a file go builds for that platform under some tags, naming the
 #      file, the job, the step and the tags that build it. Such a step is its module's one
 #      compile for that platform, and a file outside every set is never read while the vet still
@@ -623,7 +624,7 @@
 # job or the workflow naming anything outside ENV_ALLOWED, a step of the job before it writing
 # $GITHUB_ENV or $GITHUB_PATH or running `go env -w` (a write in its own script is the pin's to
 # hold, and a write after it reaches none of its commands), a shell: or defaults.run.shell, or a
-# container: - `GOFLAGS: -skip=^TestOnlyTheBrokerInsertsEvents$` in the guard step's env would
+# container: - `GOFLAGS: -skip=^TestNoMigrationSpellsWhoWaits$` in the guard step's env would
 # skip that test though its -run names it, and its pin would still match. Put such a setting on
 # the step's own script line instead, where the pin holds it and the entry's Runs can say it. A
 # name with which go compiles the same files and runs the same tests, such as GOMAXPROCS, may join

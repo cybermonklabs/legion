@@ -2297,10 +2297,11 @@ def refuse_off_pin(path: str, where: str, step: dict, holder: dict, job: dict, w
 
     Refused rather than read as reading everything, which a step off its pin once counted as. The
     pin is also the table's word for which tests the step runs - ci_job_reads.py builds the
-    text-check step's -run from TEXT_CHECK_TESTS, the names envoy-go's step of what the race build
-    cannot run leaves out - and reading everything says nothing where the filter selects every Go
-    file already, as the text_checks filter does: a guard test dropped from that -run ran in no job
-    while this check passed, and so did one a `GOFLAGS: -skip=` in the step's env skipped. No pinned
+    text-check step's -run from TEXT_CHECK_TESTS (the kept non-Go text and migration guards of
+    internal/dispatch/api), the names envoy-go's step of what the race build cannot run leaves
+    out - and reading everything says nothing where the filter selects every Go file already, as
+    the text_checks filter does: a guard test dropped from that -run ran in no job while this
+    check passed, and so did one a `GOFLAGS: -skip=` in the step's env skipped. No pinned
     step runs under such an env, shell or container. Entries of two gates pinning one text make one
     refusal, and the gates' entries of one step one refusal of what surrounds it."""
     label = step_label(step)

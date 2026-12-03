@@ -7,19 +7,22 @@ name: CI job text-checks
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# What runs here is the tests whose subject is text: a guide's wording against the code it
-# pins, a file copied from one tree to another, the imports a package may have, the Dispatch
-# API's static source checks - its source guards and one_expression_guard_test.go -
-# which read the module's own source, and the two pure pins of the daemon's supervise table,
+# What runs here is the tests whose subject is text or static Go code rules: a guide's wording
+# against the code it pins, a file copied from one tree to another, the imports a package may
+# have, the code-rule go/analysis analyzers' own tests and their linux `go vet -vettool` pass
+# over packages/envoy (`./cmd/code-rules`), the Dispatch API's kept static text and migration
+# guards (issue_route_writer_guard_test.go, keyed_write_guard_test.go and
+# one_expression_guard_test.go), and the two pure pins of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
-# module. Each module keeps its own package of them, internal/textcheck, and this job runs those
-# three packages, those checks' tests and those two pins; the three product lanes leave
-# exactly those out of their own runs (.github/scripts/ci_job_reads.py's TEXT_CHECK_PACKAGE,
-# TEXT_CHECK_TESTS and SUPERVISE_TABLE_TESTS build both sides), so each of these tests runs
-# once per run of the router.
+# module. Each module keeps its own package of text checks, internal/textcheck, and this job runs
+# those three packages, the code-rule analyzers' packages and vet pass, those kept guards and
+# those two pins; the three product lanes leave those out of their own runs
+# (.github/scripts/ci_job_reads.py's TEXT_CHECK_PACKAGE, LINT_PACKAGES, TEXT_CHECK_TESTS and
+# SUPERVISE_TABLE_TESTS build both sides), so each of these tests runs once per run of the
+# router.
 #
 # packages/envoy/infra is a module of its own, with a go.work of its own binding it and
 # packages/envoy, so its text checks run from inside that directory rather than through the
@@ -31,22 +34,28 @@ name: CI job text-checks
 #
 # The job restores no Actions cache. Each Go cache family
 # .github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs lists is
-# filled for another job's builds, and this job builds
-# five packages: measured here, the four calls this job ran before the supervise pins joined it
-# take 4 minutes 4 seconds with an empty build cache and 34 seconds with a warm one, which is
-# less than the download and extraction of any of those families would cost it. The fifth call
-# is the slowest of them: on the pod where those four take 6 minutes 23 seconds cold the five
-# take 8 minutes 3 seconds, a quarter more, and 86 s of that is the run itself, where
-# TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState type-checks internal/supervise from
-# source and, with it, its whole import closure - the module's internal/claim, phase, runtime,
-# wait, treelifecycle and backoff, what those import, the module cache's pgx/v5 (supervise's own
-# owed.go imports pgconn, and treelifecycle imports the driver), pgpassfile and pgservicefile,
-# which pgconn imports for the password and service files it reads, golang.org/x/text, which
-# pgconn imports for its secure/precis, gopkg.in/yaml.v3, which internal/ghconfig imports, and
-# the standard library - because its checker's importer reads source rather than export data
-# (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`). The timeout below still leaves the job about three times its cold run.
-# setup-go caches nothing either
-# (`cache: false`), as in every job of ci.yaml.
+# filled for another job's builds, and go vet caches a clean vet verdict under a key of the
+# package's compile action ID, vettool ID, flags and deps' vetx without the content of
+# build-ignored files (`pass.IgnoredFiles`, which `testsleep` and `paralleltests` read), so
+# restoring a GOCACHE holding earlier vet results could serve a stale clean result after an edit
+# to an ignored file. Starting with an empty runner GOCACHE keeps every vet run sound; if the
+# pull-request measurement later calls for a `go-envoy-linux-vet` cache, it must hold compile
+# results only or give `go vet` a fresh GOCACHE of its own.
+#
+# Measurements: before the code-rule analyzers joined this job, the four original text-check calls
+# took 4 minutes 4 seconds cold and 34 seconds warm (and 6 minutes 23 seconds vs 8 minutes 3
+# seconds with the supervise pins on the pod that measured the five, where
+# TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState type-checks internal/supervise and
+# its import closure from source through `packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`).
+# Over the 40 newest green pull-request runs of ci.yaml read on 2026-12-02 on ubuntu-24.04-arm
+# (4 CPUs, .github/ci-notes/ci.md), text-checks took 314 s at the median, 334 s at the 90th
+# percentile and 345 s at most. In build Jobs on 16-32 cores with all 48 code-rule analyzers,
+# one `go vet -vettool=code-rules` run over packages/envoy for the first linux tag set took
+# 31-48 s with compiles cached and 83-108 s cold, and the 8-set loop took 193-380 s on 16 cores
+# with later sets sharing the cache. Before the first pull-request measurement on ubuntu-24.04-arm,
+# the timeout below is (108 s * 8 tag sets + 345 s) * 3 = 3,627 s, rounded up to 61 minutes, so
+# the first run is not cut off before it measures the step.
+# setup-go caches nothing either (`cache: false`), as in every job of ci.yaml.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -73,12 +82,12 @@ env:
 jobs:
   text-checks:
     runs-on: ubuntu-24.04-arm
-    # About three times the cold measurement in the header, which is what a runner that restores
-    # no build cache does on every run - the supervise pins' call, a quarter more cold time on
-    # the pod that measured the five against the four, left that nearly as it was.
-    timeout-minutes: 15
+    # Three times the conservative cold bound before the first pull-request measurement on
+    # ubuntu-24.04-arm: (108 s * 8 linux tag sets + 345 s current job max) * 3 = 3,627 s -> 61 min
+    # (see the header for the build-Job and PR measurements).
+    timeout-minutes: 61
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 61 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,22 +118,45 @@ jobs:
       - name: Test the tools module
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
         working-directory: tools
-      # The tests of the API's static source checks read the module's source and
-      # open no database, so they run here rather than in the job that carries Postgres for that
-      # package. They sit in the package they guard, beside its Postgres-backed tests, so this
-      # step selects them by name: the list is generated in .github/scripts/ci_job_reads.py from
-      # TEXT_CHECK_TESTS, the same declaration that leaves exactly these out of envoy-go's
-      # plain step. A guard test added to or renamed in its file must be named there
-      # (ci_job_reads.py refuses the file otherwise), and check-ci-filters.sh refuses this step
-      # when its run: is not the text built from the list, naming this step and each test the one
-      # names and the other lacks, and when an env, shell or container could change which tests
-      # it runs (a GOFLAGS -skip would skip a test the -run names): a test dropped from this
-      # -run, named here and not in the list, or skipped from outside it, fails the ci-filters
-      # job rather than running in no job or in both.
-      # The package's other tests skip without DISPATCH_TEST_DATABASE_URL, and -run keeps this
-      # step from even building their fixtures' work.
+      # The code-rule go/analysis analyzers and their vettool command need no database, so they
+      # run here on every pull request, their one run: envoy-go's unit legs leave them out,
+      # .github/go-legs.yaml naming them under `elsewhere`, which ci_job_reads.py holds to
+      # LINT_PACKAGES.
+      - name: Test the code-rule analyzers
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/code-rules.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/lint/... ./cmd/code-rules/
+        working-directory: packages/envoy
+      # Every package of packages/envoy, its tests and tagged files included, vetted on linux with
+      # the code-rule analyzers (`./cmd/code-rules`). The loop runs every tag set
+      # .github/scripts/go_build_tags.py reads off the module's build constraints before exiting,
+      # so one run reports every finding across every tag set. Pinned whole in
+      # .github/scripts/ci_job_reads.py (linux_code_rules_vet).
+      - name: Vet envoy for linux with the code-rule analyzers, its tagged tests included
+        run: |
+          go build -o "$RUNNER_TEMP/code-rules" ./cmd/code-rules
+          "$RUNNER_TEMP/code-rules" help
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . linux arm64)
+          status=0
+          while IFS= read -r flag; do
+            echo "Vetting for linux with $flag"
+            GOOS=linux GOARCH=arm64 go vet -vettool="$RUNNER_TEMP/code-rules" "$flag" ./... || status=1
+          done <<< "$flags"
+          exit "$status"
+        working-directory: packages/envoy
+      # The API's kept static text and migration guards read non-Go files and open no database,
+      # so they run here rather than in the job that carries Postgres for that package. They sit
+      # in the package they guard, beside its Postgres-backed tests, so this step selects them by
+      # name: the list is generated in .github/scripts/ci_job_reads.py from TEXT_CHECK_TESTS, the
+      # same declaration that leaves exactly these out of envoy-go's plain step. A guard test
+      # added to or renamed in its file must be named there (ci_job_reads.py refuses the file
+      # otherwise), and check-ci-filters.sh refuses this step when its run: is not the text built
+      # from the list, naming this step and each test the one names and the other lacks, and when
+      # an env, shell or container could change which tests it runs (a GOFLAGS -skip would skip a
+      # test the -run names): a test dropped from this -run, named here and not in the list, or
+      # skipped from outside it, fails the ci-filters job rather than running in no job or in
+      # both. The package's other tests skip without DISPATCH_TEST_DATABASE_URL, and -run keeps
+      # this step from even building their fixtures' work.
       - name: Test the Dispatch API's source guards (no database)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-api-source-guards.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestCopyLockComesBeforeEveryPendingRowAndEvent|TestCopyLockOrderGuardFollowsTheLockTakers|TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks|TestEveryReviewReadOrdersByReviewOrder|TestEveryRouteThatTakesABodyRefusesADecisionBlock|TestEveryRouteThatWritesADocumentChecksItsWriter|TestNoForUpdateOnOwnerTables|TestNoServerPackageImportsTheFixtureWriters|TestNoV2HandlerReadsTheRawQuery|TestOneExpressionDecidesWhoWaitsInOneSpelling|TestOnlyQueueReviewWritesReviews|TestOnlyTheBrokerInsertsEvents|TestOnlyTheFormGateOpensOrAnswersAPersonsApproval|TestOnlyTheIssuePatchWritesTheRoute|TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent|TestTheDecisionBlockGuardSeesWhatItGuards|TestTheGuardReadsABodyStringOffARequestType|TestTheJudgedWriterGuardSeesAPlantedWriter|TestTheKeyedWriteGuardSeesWhatItGuards|TestTheReviewOrderGuardReadsBothOrders|TestTheReviewWriterPatternsReadEveryNameOfTheTable|TestTheReviewWriterScanFindsAnIdentifierNamingTheTable|TestTheRouteWriterGuardSeesAPlantedWriter|TestTheSpecWriterExemptionsStillHold|TestTheSpecWriterGuardSeesAPlantedWriter)$' ./internal/dispatch/api
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-api-source-guards.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestNoMigrationOrScriptWritesTheIssueRoute|TestNoMigrationSpellsWhoWaits|TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList)$' ./internal/dispatch/api
         working-directory: packages/envoy
       # The two pure pins of packages/daemon's supervise table: they hold the table to the
       # package's own source — a row or a named ignore for every event in every state, and one

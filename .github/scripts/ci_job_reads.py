@@ -229,6 +229,54 @@ ENVOY_DARWIN_VET = "Vet envoy for darwin, its tagged tests included"
 INFRA_DARWIN_VET = "Vet envoy-infra for darwin, its live-test tags included"
 
 
+def linux_code_rules_vet_script(workdir):
+    """The run of the linux code-rule vet step in `workdir`: build the code-rules vettool,
+    print its analyzer list, read the tag sets BUILD_TAGS prints for linux/arm64, and vet every
+    package of the module under every set before failing, so one run names every finding."""
+    up = "/".join([".."] * len(Path(workdir).parts))
+    return ('go build -o "$RUNNER_TEMP/code-rules" ./cmd/code-rules\n'
+            '"$RUNNER_TEMP/code-rules" help\n'
+            f"flags=$(python3 {up}/{BUILD_TAGS} . linux arm64)\n"
+            "status=0\n"
+            "while IFS= read -r flag; do\n"
+            '  echo "Vetting for linux with $flag"\n'
+            '  GOOS=linux GOARCH=arm64 go vet -vettool="$RUNNER_TEMP/code-rules" "$flag" ./... || status=1\n'
+            'done <<< "$flags"\n'
+            'exit "$status"')
+
+
+def linux_code_rules_vet(job, step, workdir):
+    """A step that builds ./cmd/code-rules and vets every package of a module, its tests and
+    every tagged file included, with the code-rule analyzers as linux/arm64 compiles them. The
+    step loops over the tag sets BUILD_TAGS reads off the module's own build constraints, so it
+    is pinned whole, with one build Run for ./cmd/code-rules and one vet Run per set the script
+    prints for linux/arm64, each carrying the platform and that set; check-ci-filters.sh's rule
+    20 then asks go list whether those vets between them pass over any file linux builds under
+    some tags.
+
+    The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans and
+    whose code the analyzers judge; linux_code_rules_vet_reads names both for the gate's
+    `reads`."""
+    return pinned_step(job, step, workdir, linux_code_rules_vet_script(workdir), [
+        (workdir, ["./cmd/code-rules"], "go build ./cmd/code-rules", {"mode": "build"}),
+        *[
+            (workdir, ["./..."],
+             f"GOOS=linux GOARCH=arm64 go vet -vettool=code-rules -tags {','.join(tags) or '(none)'} ./...",
+             {"tags": ",".join(tags), "mode": "vet", "env": {"GOOS": "linux", "GOARCH": "arm64"}})
+            for tags in tag_sets(Path(workdir), "linux", "arm64")
+        ],
+    ])
+
+
+def linux_code_rules_vet_reads(job, step, workdir):
+    return reads(
+        (BUILD_TAGS, f"{at(job, step)} runs it for the vet's tag sets"),
+        (f"{workdir}/**/*.go", f"{at(job, step)}: {BUILD_TAGS} reads the build constraint of each"),
+    )
+
+
+ENVOY_LINUX_CODE_RULES_VET = "Vet envoy for linux with the code-rule analyzers, its tagged tests included"
+
 def reads(*entries):
     return [Read(glob, why) for glob, why in entries]
 
@@ -1751,6 +1799,72 @@ ADOPTER_STEP = "Test the route adopter under git and jj"
 ADOPTER_PKGS = [f"./{p}/" for p in ADOPTER_PACKAGES]
 ADOPTER_TEXT = "go test -count=1 -v -timeout 4m " + " ".join(ADOPTER_PKGS)
 
+# The code-rule go/analysis analyzers and their vettool command, which text-checks tests in a
+# step of their own: they need no database, so they run there on every pull request, and that
+# step is their one run. Both the `elsewhere` entries in .github/go-legs.yaml (hold_envoy_legs)
+# and the text-checks step are built from this declaration, so no analyzer package runs in both
+# text-checks and envoy-go's unit legs.
+LINT_PACKAGES = [
+    "internal/lint",
+    "internal/lint/appendonly",
+    "internal/lint/askedofexpr",
+    "internal/lint/boardreadpath",
+    "internal/lint/changekindarms",
+    "internal/lint/changekinds",
+    "internal/lint/changelocktakers",
+    "internal/lint/copylockorder",
+    "internal/lint/copyrule",
+    "internal/lint/decisionblock",
+    "internal/lint/deletedwriters",
+    "internal/lint/errorbody",
+    "internal/lint/evalsimports",
+    "internal/lint/eventinsert",
+    "internal/lint/expectsreply",
+    "internal/lint/fixtureimports",
+    "internal/lint/formgate",
+    "internal/lint/gatenames",
+    "internal/lint/goingauthorrule",
+    "internal/lint/headcuts",
+    "internal/lint/headsreads",
+    "internal/lint/historytypes",
+    "internal/lint/indexwriters",
+    "internal/lint/internal/program",
+    "internal/lint/internal/report",
+    "internal/lint/internal/routes",
+    "internal/lint/internal/sqltext",
+    "internal/lint/issuecolumns",
+    "internal/lint/issueroute",
+    "internal/lint/itemwriters",
+    "internal/lint/keyedwrite",
+    "internal/lint/lockorderdoc",
+    "internal/lint/newestreview",
+    "internal/lint/ownerlocks",
+    "internal/lint/paralleltests",
+    "internal/lint/projectionwrites",
+    "internal/lint/punctdoc",
+    "internal/lint/querykeys",
+    "internal/lint/regexguard",
+    "internal/lint/revieworder",
+    "internal/lint/reviewwrite",
+    "internal/lint/revisionfence",
+    "internal/lint/routefacts",
+    "internal/lint/routefiles",
+    "internal/lint/schemawake",
+    "internal/lint/searchcallers",
+    "internal/lint/senderlocks",
+    "internal/lint/specgraphimports",
+    "internal/lint/specwriter",
+    "internal/lint/storereads",
+    "internal/lint/storewriters",
+    "internal/lint/testsleep",
+    "internal/lint/testsleep/sleeplist",
+    "internal/lint/v2rawquery",
+    "cmd/code-rules",
+]
+LINT_STEP = "Test the code-rule analyzers"
+LINT_PKGS = ["./internal/lint/...", "./cmd/code-rules/"]
+LINT_TEXT = "go test -count=1 " + " ".join(LINT_PKGS)
+
 # The packages whose skips envoy-go's unit step counts: each leg runs its packages through
 # packages/envoy/scripts/database-skips.sh --count-table, one `go test -json`, and the script
 # counts the skips of the packages of its default table (DEFAULT_PACKAGES there) among them: the
@@ -1906,8 +2020,9 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     ENVOY_RACE_AND_PLAIN names, so each of those runs plain too, and no other runs twice; and
     `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
-    integration suite, the text checks, envoy-go-build's (NOTE_AND_SPEC_PACKAGES,
-    LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter (ADOPTER_PACKAGES). With go_legs.py's
+    integration suite, the text checks and code-rule analyzers (LINT_PACKAGES), envoy-go-build's
+    (NOTE_AND_SPEC_PACKAGES, LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter
+    (ADOPTER_PACKAGES). With go_legs.py's
     own check, every package of the module then runs
     once in the job it is built for, and every package of the counter's table in a plain leg,
     which counts its skips. check-ci-filters.sh imports this table in the changes and ci-filters
@@ -1956,6 +2071,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
                         f"names are {', '.join(both) or 'none'}: make them one set, so each of those runs plain too, "
                         f"and no other runs twice")
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
+    elsewhere.update({p: "text-checks" for p in LINT_PACKAGES})
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
     if (entry.get(go_legs.ELSEWHERE) or {}) != elsewhere:
@@ -2275,55 +2391,25 @@ def go_top_level_spans(code: str, path) -> list:
     return spans
 
 
-# The static checks of internal/dispatch/api, keyed by their path in this repository: the
-# source guards and one_expression_guard_test.go, which reads the module's text for the same
-# reason. Each reads the module's own source and carries `//go:build !race` for it, so the walk
-# below would put all of their tests in the plain step; they are left out of it instead,
-# because the text-check job runs them by name and a test run twice is a test whose second run
-# tells nobody anything. The exemption is held to the files it is about in three ways, so a
-# further such test cannot quietly rejoin the plain step: a file named here that does not
-# carry the tag is refused, a file whose tests are not exactly the names here is refused
-# (race_impossible_tests_of), and a name here the lane's walk never reads is refused
-# (race_impossible_tests). internal/bus's and internal/dispatch/docs' race-skipped tests are in
-# none of this: they stay in the plain step.
+# The static text and migration guards of internal/dispatch/api, keyed by their path in this
+# repository: issue_route_writer_guard_test.go, keyed_write_guard_test.go and
+# one_expression_guard_test.go (the Go source rules moved to go/analysis analyzers in
+# packages/envoy/internal/lint and run through ./cmd/code-rules). Each reads non-Go files (SQL
+# migrations, scripts and TypeScript) and carries `//go:build !race` for it, so the walk below
+# would put all of their tests in the plain step; they are left out of it instead, because the
+# text-check job runs them by name and a test run twice is a test whose second run tells nobody
+# anything. The exemption is held to the files it is about in three ways, so a further such test
+# cannot quietly rejoin the plain step: a file named here that does not carry the tag is refused,
+# a file whose tests are not exactly the names here is refused (race_impossible_tests_of), and a
+# name here the lane's walk never reads is refused (race_impossible_tests). internal/bus's and
+# internal/dispatch/docs' race-skipped tests are in none of this: they stay in the plain step.
 TEXT_CHECK_TESTS = {
-    f"{ENVOY}/internal/dispatch/api/copy_lock_order_test.go": {
-        "TestCopyLockComesBeforeEveryPendingRowAndEvent",
-        "TestCopyLockOrderGuardFollowsTheLockTakers"},
-    f"{ENVOY}/internal/dispatch/api/decision_block_route_guard_test.go": {
-        "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
-        "TestTheDecisionBlockGuardSeesWhatItGuards",
-        "TestTheGuardReadsABodyStringOffARequestType"},
-    f"{ENVOY}/internal/dispatch/api/event_insert_guard_test.go": {
-        "TestOnlyTheBrokerInsertsEvents"},
     f"{ENVOY}/internal/dispatch/api/issue_route_writer_guard_test.go": {
-        "TestNoServerPackageImportsTheFixtureWriters",
-        "TestOnlyTheIssuePatchWritesTheRoute",
-        "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
-        "TestTheJudgedWriterGuardSeesAPlantedWriter",
-        "TestTheRouteWriterGuardSeesAPlantedWriter"},
+        "TestNoMigrationOrScriptWritesTheIssueRoute"},
     f"{ENVOY}/internal/dispatch/api/keyed_write_guard_test.go": {
-        "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
-        "TestTheKeyedWriteGuardSeesWhatItGuards"},
-    f"{ENVOY}/internal/dispatch/api/lock_level_test.go": {
-        "TestNoForUpdateOnOwnerTables"},
+        "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList"},
     f"{ENVOY}/internal/dispatch/api/one_expression_guard_test.go": {
-        "TestOneExpressionDecidesWhoWaitsInOneSpelling"},
-    f"{ENVOY}/internal/dispatch/api/review_order_guard_test.go": {
-        "TestEveryReviewReadOrdersByReviewOrder",
-        "TestTheReviewOrderGuardReadsBothOrders"},
-    f"{ENVOY}/internal/dispatch/api/review_write_guard_test.go": {
-        "TestOnlyQueueReviewWritesReviews",
-        "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
-        "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable"},
-    f"{ENVOY}/internal/dispatch/api/routes_v2_raw_query_test.go": {
-        "TestNoV2HandlerReadsTheRawQuery"},
-    f"{ENVOY}/internal/dispatch/api/spec_form_guard_test.go": {
-        "TestOnlyTheFormGateOpensOrAnswersAPersonsApproval"},
-    f"{ENVOY}/internal/dispatch/api/spec_writer_route_guard_test.go": {
-        "TestEveryRouteThatWritesADocumentChecksItsWriter",
-        "TestTheSpecWriterExemptionsStillHold",
-        "TestTheSpecWriterGuardSeesAPlantedWriter"},
+        "TestNoMigrationSpellsWhoWaits"},
 }
 
 # The mention sender's claim model (internal/dispatch/api), keyed by path as TEXT_CHECK_TESTS is:
@@ -2611,15 +2697,16 @@ DAEMON_STAMPED_GATE_SCRIPT = (
     "-run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'")
 
 
-# The text-check job: the three modules' text checks, and the tests of the Dispatch API's
-# static checks - its source guards and one_expression_guard_test.go. They read the
-# module's source and no database, so they belong here rather than in the Postgres-backed
-# suites, and they are the one thing here the job cannot name by package: their package holds
-# the API's own Postgres-backed tests too, so the step selects them by name. The -run list is
-# built from TEXT_CHECK_TESTS, the same declaration that leaves exactly those out of
-# envoy-go's plain step, so neither step can lose one of them or run one twice. Each call passes
-# -count=1: these packages read files outside their own modules, which Go's test cache keys on
-# neither, so a cached pass would say nothing about the text as it now stands.
+# The text-check job: the three modules' text checks, the code-rule analyzers' tests and linux
+# vet pass (cmd/code-rules over packages/envoy), and the kept static text and migration guards
+# of internal/dispatch/api. Those API guards read non-Go files and no database, so they belong
+# here rather than in the Postgres-backed suites, and they are the one thing here the job cannot
+# name by package: their package holds the API's own Postgres-backed tests too, so the step
+# selects them by name. The -run list is built from TEXT_CHECK_TESTS, the same declaration that
+# leaves exactly those out of envoy-go's plain step, so neither step can lose one of them or run
+# one twice. Each go test call passes -count=1: these packages read files outside their own
+# modules, which Go's test cache keys on neither, so a cached pass would say nothing about the
+# text as it now stands.
 TEXT_CHECK_JOB = "text-checks"
 TEXT_CHECK_PKG = f"./{TEXT_CHECK_PACKAGE}/"
 TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
