@@ -142,6 +142,18 @@ export const VCS_COMMAND: Wait = { part: "a git or jj command", boundMs: 60_000 
 export const SCRIPT_RUN: Wait = { part: "a bun script", boundMs: 120_000 };
 
 /**
+ * One run of visible-world.ts whose walk of a bubblewrap view of the machine's whole /usr is cold:
+ * the machine's first walk of those names, which its kernel does not yet cache. On a GitHub
+ * ubuntu-24.04 runner that /usr holds 765,648 names, and a cold walk of it took 89.7 s, the same
+ * walk warm 2.1 s (every-job run 46805705820, pi-legion job 143203484147: the view of
+ * visible-world.test.ts's rows and the find visible-world.ts runs in it, timed before the test
+ * step). In job 143165893702 such a walk did not end within SCRIPT_RUN's 120 s. Four times that
+ * walk, 358.8 s, made 360 s, as RIG_STEP is four times the slowest step that finished: it is one
+ * reading on one runner, and a cold walk takes what that runner's disk and load give it.
+ */
+export const COLD_VIEW_WALK: Wait = { part: "a cold walk of a view of /usr", boundMs: 360_000 };
+
+/**
  * One run of label-checkouts.sh: a clone of the fixture repository for the head and one for each
  * label, each with a `bun install`. Its slowest row, of four clones, took 19.4 s at a load of 372.
  */
