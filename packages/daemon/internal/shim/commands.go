@@ -5,12 +5,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -260,15 +257,12 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 	if branch == "" {
 		return dir, nil
 	}
-	issueKey, part, ok := claim.BranchTask(branch)
-	if !ok {
-		return "", fmt.Errorf("worker-shim: the working copy of %s: %q is no branch of an issue or of a task of one", branch, branch)
-	}
 	issue := workspace.IssueWorkspace(dir)
-	if strings.ToLower(issueKey) != filepath.Base(issue) {
-		return "", fmt.Errorf("worker-shim: the working copy of %s: branch %s is of issue %s, not of the issue whose working copy is %s", branch, branch, issueKey, issue)
+	target, err := workspace.TaskDir(issue, branch)
+	if err != nil {
+		return "", fmt.Errorf("worker-shim: the working copy of %s: %w", branch, err)
 	}
-	if part == "" {
+	if target == issue {
 		return dir, nil
 	}
 	git, err := exec.LookPath("git")
