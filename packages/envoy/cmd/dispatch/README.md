@@ -4210,7 +4210,7 @@ It gives that one value, which nothing changes after the read (`refs.Renames`), 
 A read that fails is logged at ERROR and counted as a failure of the pass below, and the server then serves with no pairs.
 
 Before it serves, the boot writes the new name of each pair in place of the old name in every stored repository field of Dispatch (`store.RewriteRenamedRepositories`, a boot task bounded at 30 s), but for the fields it never writes (below).
-It writes twenty-one lines of fields in this order, each line in one transaction:
+It writes twenty-two lines of fields in this order, each line in one transaction:
 `issues.repo`, `projects.default_repo`, `issue_facts.repo`, `check_results.commit_repo`, `issue_external_links.url`, `pull_request_heads.repo` and `.url`, `pull_request_reads_owed.repo`, `pull_request_link_reads.repo`, `pull_request_attribution_moves.repo`, `commit_pull_reads.repo`, `branch_commits.repo`, `commit_holds.repo`, `deploys.repo`, `delivery_pull_requests.repo`, `.url` and `.attribution_cited_issues`, `delivery_runs.repo` and `.url` with `delivery_run_jobs.repo`, `delivery_run_warnings.repo`, `delivery_changes.repo`, `delivery_settings.deploy_repo` and `.excluded_repos`, `delivery_reconcile_progress.scope`, `architecture_sources.repo`, `ci_reconcile_passes.cursor_repository` and `spec_check_run_reads.repository`.
 A `pull_request_texts` row names its head row by a foreign key with `on update cascade` and `on delete cascade`, so it follows that row's new name, and goes with a head row the pass deletes.
 A name matches when its lower case is the pair's old name.
