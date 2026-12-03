@@ -28,6 +28,7 @@
 // origin in DISPATCH_SERVED_ORIGINS.
 //
 // Without a sign-in issuer, the route returns 503 SIGNIN_UNCONFIGURED.
+// This includes a server with none of the DISPATCH_SIGNIN_* settings.
 //
 // Before issuer discovery succeeds, the route returns 503 SIGNIN_UNAVAILABLE and sets no cookie.
 //
@@ -59,9 +60,12 @@
 // invalid or expired state.
 //
 // An issuer error, missing code or state, or a code longer than oidc.MaxCallbackCode returns 400
-// AUTH_PARAMS_INVALID. Dispatch does not contact the issuer. The error says sign-in callback
-// <error>: <description>, sign-in callback: <error>, missing code or state in callback, or that
-// the code is too long.
+// AUTH_PARAMS_INVALID before Dispatch contacts the issuer.
+//
+// An issuer error such as access_denied gives "sign-in callback <error>: <description>".
+// If error_description is empty or absent, the text is "sign-in callback: <error>".
+// A missing code or state gives "missing code or state in callback".
+// A code over the limit gives "the callback's code is longer than 2048 bytes".
 //
 // The callback returns 503 SIGNIN_UNAVAILABLE before issuer discovery succeeds. It also returns
 // this code for a token exchange with status 5xx, 408 or 429, an incomplete body, or no response.
@@ -158,7 +162,8 @@
 //
 // A process with a dashboard build publishes its assets to the database before it serves. If a
 // local /assets/ file is missing, the router reads the entire asset from the database before it
-// responds. It uses assets/<file> as the key and shares a bounded cache across requests.
+// responds. It uses assets/<file> as the key.
+// The process shares a cache capped at maxCachedAssetBytes across requests.
 //
 // The router does not read index.html or other non-asset files from the database.
 //
@@ -168,10 +173,9 @@
 // A store failure returns 502 without the immutable cache header. An expired fetch budget returns
 // 503 with Retry-After. A canceled request can end without a response.
 //
-// The dashboard build writes Brotli and gzip copies when a JavaScript, CSS or SVG asset meets its
-// compression threshold. Dispatch chooses an accepted Brotli copy first, then gzip, then the
-// original. It sends the original file’s Content-Type and identifies a compressed copy in
-// Content-Encoding.
+// The dashboard build writes .br and .gz copies beside each JavaScript, CSS or SVG asset of at
+// least 1 KiB. Dispatch uses Accept-Encoding to choose Brotli first, then gzip, then the original.
+// It sends the original file’s Content-Type and sets Content-Encoding to br or gzip for a copy.
 //
 // JavaScript, CSS and SVG responses under /assets/ carry Vary: Accept-Encoding, even if no
 // compressed copy exists.

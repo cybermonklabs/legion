@@ -54,8 +54,8 @@
 // Check responses keep each run’s id, name, status, conclusion, app and check_suite in GitHub’s
 // order. The last two hold only id or null.
 //
-// Trimming can reduce a representative page of results from about 350 KB to about 15 KB. Those
-// figures describe a sample, not a bound on a response.
+// For example, trimming a page of 100 check runs reduces it from about 350 KB to about 15 KB.
+// Those figures describe a sample, not a response size limit.
 //
 // The proxy uses trimmedResponseLimit for upstream check and workflow bodies and
 // proxyResponseLimit for other reads.
@@ -95,22 +95,22 @@
 // The cache stores trimmed check and workflow JSON. It does not store refusals, rate limits or
 // failed reads.
 //
-// The process remembers repositories without an installation in a bounded cache. Until
-// proxyAbsentWindow ends, it returns 503 GITHUB_TOKEN_UNAVAILABLE without another lookup against
-// the App’s rate limit.
+// A process remembers up to proxyAbsentRepositories repositories without an installation.
+// Until proxyAbsentWindow ends, it returns 503 GITHUB_TOKEN_UNAVAILABLE for a remembered
+// repository without another lookup against the App’s rate limit.
 //
 // The proxy checks the method and path and obtains a repository token before it reads a cached
 // response.
 //
-// The dashboard uses its default freshness window for GitHub reads. It skips them during a full
-// reconnect refresh, because Dispatch events do not change them. A window focus rereads stale
-// GitHub data.
+// GitHub reads use the dashboard’s default freshness window of 30 seconds.
+// The dashboard skips them during a full reconnect refresh because Dispatch events do not
+// change them. A window focus rereads stale GitHub data.
 //
-// A visible pull request link or card polls on the GitHub query interval. Polling pauses in a
-// hidden page.
+// A visible pull request link or GitHub card polls every 30 seconds.
+// Polling pauses while the page is hidden.
 //
-// The proxy freshness window and the dashboard poll interval together determine when a visible
-// card can see a GitHub change.
+// With successful reads, a GitHub change usually reaches a visible card within about 45 seconds.
+// That estimate combines proxyFreshWindow and the dashboard poll interval.
 //
 // After 503 GITHUB_TOKEN_UNAVAILABLE, a link or card neither polls nor retries that failure.
 package githubapi

@@ -108,9 +108,12 @@
 // POST /api/v2/artifacts/{id}/edits returns 400 REPLACE_FIELDS if a replace operation names a
 // member that replace does not accept.
 //
-// Some PUT routes create the object at the requested path: /api/v2/issues/{key}/plans/{id},
-// /api/v2/projects/{key}/architecture-sources/{owner}/{repo} and /api/v2/issues/{key}/steps/{id}.
-// A step run’s rating or experiment PUT can also create the run if it provides the run identity.
+// PUT can create a plan at /api/v2/issues/{key}/plans/{id} or an architecture source at
+// /api/v2/projects/{key}/architecture-sources/{owner}/{repo}.
+//
+// PUT /api/v2/issues/{key}/steps/{id} and its /rating and /experiment subroutes can create the
+// step run only if the request supplies the run identity.
+// A write for an unknown run ID without the run identity returns 404 STEP_NOT_FOUND.
 //
 // # API v1 deprecation and successors
 //
@@ -166,8 +169,9 @@
 // A legion_issue frame without an issue, or with project, window, at or query, returns
 // INVALID_FRAME.
 //
-// The view updates when the project daemon’s intake records a read or state events, when a PUT or
-// DELETE changes the daemon, or when a changed issue run commits.
+// The view updates when the project daemon’s intake records a read or state events.
+// PUT or DELETE /api/v1/projects/{key}/legion/daemon also updates the view when it sets or
+// removes the daemon. The view also updates when a changed issue run commits.
 //
 // After the hub connects its Postgres listener, it rereads legion and legion_issue views to
 // recover notifications missed while disconnected.
@@ -180,26 +184,31 @@
 // Resume an event subscription with a decimal event ID.
 //
 // events_start reports replay_complete: true when the resume ID is no higher than the head and the
-// replay fits the event and byte bounds. The server replays every later event before it sends live
-// events. A complete replay needs no full refresh. Without a resume ID, above the head or past
-// either bound, replay_complete is false.
+// replay fits both bounds: maxLiveReplay events and maxLiveReplayBytes of encoded event data.
+// The server replays every later event before it sends live events.
+// A complete replay needs no full refresh.
+// If the resume ID is absent or above the head, or the replay exceeds a bound, replay_complete
+// is false.
 //
-// If the event subscription falls behind the relay buffer, it tries to catch up from the stored
-// log within the same replay bounds.
+// If an event subscription overflows the relay’s liveEventsBuffer, it tries to catch up from
+// the stored log within the same replay bounds.
 //
 // If catch-up exceeds a bound or the log was reset, the subscription ends as behind. The dashboard
 // subscribes again.
 //
-// An agent view ends as behind when its queued frames exceed its byte budget.
+// An agent view ends as behind when its queued frames exceed agentStreamBufferBytes.
 //
 // If a page stops reading, the socket writer reaches its own deadline. The agent view’s budget
-// applies while the socket writes more slowly than the agent produces frames.
+// (agentStreamBufferBytes) applies while the socket writes more slowly than the agent produces
+// frames.
 //
 // The writer uses liveSocketWriteWait and separate queue bounds liveSocketQueue for hub frames and
 // liveSocketStream for stream frames.
 //
-// The socket rotates with code 4001 at a randomized age. With DISPATCH_IDENTITY=iap it also uses
-// 4001 and reason credential expired when the assertion on the upgrade expires.
+// The socket rotates with code 4001 at a random age from contracts.LiveSocketMinAge
+// (inclusive) to contracts.LiveSocketMaxAge (exclusive).
+// With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
+// on the upgrade expires.
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
@@ -209,19 +218,22 @@
 // The dashboard passes web_build, the entry chunk named by its index.html.
 //
 // The server tests retirement only for a valid entry chunk within pageBuildMaxBytes. The fleet
-// must have one live build with a different entry chunk. That build must be older than
-// buildRetiredAfter. No other build can have served within that interval.
+// must have one live build with a different entry chunk.
+// That build’s dashboard_builds.first_started_at must be more than buildRetiredAfter ago.
+// No other build can have served within that interval.
 //
 // Server start updates last_started_at. A registry deletion during shutdown or pruning updates
 // last_live_at. A stale row still in the registry contributes its last heartbeat.
+// Pruning does not remove a dead process until its last heartbeat is older than processes.PruneAge
+// (ten minutes by default).
 //
 // The retirement interval begins no earlier than the last time another build served. It applies
 // after a rollout, rollback or partial rollout that was undone, regardless of how old the
 // remaining build is.
 //
 // Dispatch accepts a retired build’s socket, then closes it with 4002 and reason build retired.
-// The close log names the live entry as live_entry. The upgrade log names the page entry as
-// web_build.
+// The close log message is "dispatch: live socket closed: its page's build is retired".
+// It reports the live entry in live_entry. The upgrade log reports the page entry in web_build.
 //
 // Completing the upgrade lets the browser see the close code. A rejected upgrade only exposes 1006
 // to the page.
@@ -267,7 +279,7 @@
 // processes serving the database, regardless of which process receives the request.
 //
 // POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
-// settlements.
+// settlements. A 200 response means each called process that still holds its lock has quiesced.
 //
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
@@ -406,8 +418,8 @@
 // Inherited-priority events store notify: false and do not wake a route, claimant or author. Their
 // issue topic carries quiet: true. The event log, feed and live socket still carry them.
 //
-// The Legion daemon recognizes an inherited-priority-only event when changed contains only
-// resolved_priority, priority_from or both.
+// Only inherited-priority issue.updated events list resolved_priority, priority_from or both
+// and no other field in changed. The Legion daemon uses that rule to recognize them.
 //
 // During a mixed-version rollout, a publisher without the inherited-priority quiet rule can send
 // quiet: false. The stored notify: false still prevents wake notifications.
@@ -431,22 +443,25 @@
 // ask.asked_of names the previous and next recipient instead of thread readers. The hand-on moves
 // the ask between the recipients’ lists.
 //
-// user_state.updated names changed pin, read or dismissal fields. A snooze or unsnooze writes
-// changed: ["snoozed"] only if the Inbox row changed.
+// In user_state.updated, changed lists which of pinned, last_read_seq and dismissed moved.
+// PUT or DELETE /api/v1/me/asks/{id}/snooze writes changed: ["snoozed"] only if the Inbox row
+// changed.
 //
 // A snooze event contains only login and changed: ["snoozed"].
 //
 // Every signed-in event feed can replay that event, so it does not identify the ask or issue
 // state. The affected user’s other tabs and devices refresh their Inbox.
 //
-// user_thread_state.updated reports an Inbox thread read change for one viewer. It includes
-// thread_id for a write that marks one thread.
+// user_thread_state.updated reports an Inbox thread read change for one viewer.
+// It includes thread_id only for a write that marks one thread, such as
+// PUT /api/v1/me/threads/{id}/read.
 //
-// Mark-all and dismissal omit thread_id. Each emits one user_thread_state.updated event per
-// affected project.
+// POST /api/v1/me/inbox/read and POST /api/v1/me/inbox/dismiss omit thread_id.
+// Each emits one user_thread_state.updated event per affected project.
 //
-// A successful create, update or delete of a priority appends priority.updated with exactly id and
-// change. change is created, updated or deleted.
+// POST /api/v1/priorities and PATCH or DELETE /api/v1/priorities/{id} append priority.updated
+// after a successful write. The payload contains only id and change.
+// The change is created, updated or deleted.
 //
 // The priority event has no issue or project owner. It has null issue_key, empty project and zero
 // seq. It sends no wake or NATS subject. The dashboard refreshes its priorities. On deletion it
