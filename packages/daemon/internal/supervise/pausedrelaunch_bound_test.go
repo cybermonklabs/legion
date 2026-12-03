@@ -129,9 +129,8 @@ func (c stopOverACompaction) resumed(h *takeHarness) {
 // the claim's view is whole, and the held suspension's deadline where it is not, as after the
 // hello no answer followed.
 //
-// The negative control is the head this test was written at, where the pause's stop names a
-// deadline of now: a second past the wake's turn the take is already taken back and the claim
-// suspended.
+// Giving the pause's stop an immediate deadline instead of time for the report takes back the
+// task and suspends the claim before the test checks that the take is still held.
 func TestTakeWhoseReportMissesItsBoundUnderAPausedDelayedRelaunchIsTakenBackBeforeTheSuspension(t *testing.T) {
 	for _, delayed := range delayedReplacements {
 		t.Run(delayed.name+"'s turn under the pause", func(t *testing.T) {

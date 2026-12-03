@@ -16,25 +16,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The eight quarry cases also check that each refusal is stored at the current
-// revision and leaves the original value available.
+// Each kind of hold must store the refusal at the current revision and leave the original value
+// available.
 func TestTakeIsRefusedByEachHoldByName(t *testing.T) {
-	quarry := map[string]bool{
+	holds := map[string]bool{
 		"issue in turn": true, "suspension": true, "update round": true, "launch waits": true,
 		"stale plugin": true, "root hears": true, "provider error": true, "session not held": true,
 	}
 	for _, tc := range takeHoldCases() {
-		if !quarry[tc.name] {
+		if !holds[tc.name] {
 			continue
 		}
-		delete(quarry, tc.name)
+		delete(holds, tc.name)
 		t.Run(tc.hold, func(t *testing.T) {
 			h, _ := tc.arrange(t)
 			wantHeldTake(t, h, tc.hold)
 		})
 	}
-	if len(quarry) != 0 {
-		t.Fatalf("missing quarry hold fixtures: %v", quarry)
+	if len(holds) != 0 {
+		t.Fatalf("missing hold fixtures: %v", holds)
 	}
 }
 

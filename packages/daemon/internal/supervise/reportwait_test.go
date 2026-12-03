@@ -646,8 +646,8 @@ func TestAPutBackLeavesHeldWorkToTheTakesTurnOrTheSecondBound(t *testing.T) {
 // before the take's run started (repoint, reserveWake).
 //
 // If the hold blocks the turn-start wait after put-back (claimHold), no bound stops the claim.
-// If heldForReport stays set during the take's turn, the wake is spent into the hold rather than
-// run when the turn ends.
+// If reportHolds still reports a wait during the take's turn, the wake is spent into the hold
+// rather than ending the hold and cutting the turn.
 func TestAWakeWhileHeldWorkWaitsOnTheTakeIsSpentIntoTheHoldOutsideATurn(t *testing.T) {
 	delayedUnderAHold := func(t *testing.T) (h *takeHarness, number, g uint64, due time.Time) {
 		t.Helper()

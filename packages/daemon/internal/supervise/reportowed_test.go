@@ -25,8 +25,8 @@ func (h *takeHarness) wantReportOwed(want bool, when string) {
 // its text ran), in waitTurn (the take's turn running: the claim is stored working already), or in
 // waitFinish (the report came and the store refused its finish, which the end-frame bound makes).
 //
-// The negative control is the head this test was written at, where no published claim says the
-// report is owed.
+// Removing the publication of Claim.ReportOwed leaves the claim reporting no wait when the
+// take's turn has ended and its report has not arrived.
 func TestTakeWhoseTurnEndedIsPublishedAsOwingItsReportInWaitReportAlone(t *testing.T) {
 	for _, harness := range []struct {
 		name string
