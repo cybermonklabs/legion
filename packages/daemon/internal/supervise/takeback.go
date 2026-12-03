@@ -209,12 +209,11 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // take goes (ConfirmedAt, TakenText, TurnStarted, TakeTold), and its copy of the news of the
 // approved design with it (Delivery.Carried, credit). It goes back as a turn cut off
 // (Delivery.Interrupted, and outOfMemory as Delivery.OutOfMemory), so its next accepted take
-// carries the sentence of its interruption (Delivery.message), where inTurn says the take-back
-// cut a turn of it off, and where the take awaits its turn and that turn may have run with no
-// frame of it reaching the machine (turnMayHaveRunUnseen: the claim's connection does not show
-// every frame of its turns, or the take is marked so), for every take-back that keeps the task
-// pending. That is read off the pending take, so d is
-// that take, or a copy of it no step has cleared yet.
+// carries the sentence of its interruption (Delivery.message). cutTurn means the take-back
+// cuts a running turn (cutsTurn) or the take's own turn already ran (takesTurnRan).
+// An awaiting take also goes back interrupted if its turn may have run without a frame
+// reaching the machine (turnMayHaveRunUnseen). That check reads the pending take, so d
+// is that take or a copy of it no step has cleared yet.
 //
 // A take that goes back as a cut turn before the let-go of the claim's process records anything
 // is marked for that record (Machine.cutTurnOf), by the caller, where its take-back lands in
@@ -224,8 +223,8 @@ func (m *Machine) clearTake(p *Delivery, cause string) (claimMoved, cut bool) {
 // (Delivery.message). takeBackUnstarted marks nothing: the let-go it follows recorded first,
 // reading the take's own mark (recordEnd, Machine.turnUnseen), and letGo cleared cutTurnOf, so a
 // mark set there would stand into the let-go of the next process.
-func (m *Machine) dropTake(d *Delivery, inTurn, outOfMemory bool) (cut bool) {
-	cut = inTurn || m.turnMayHaveRunUnseen()
+func (m *Machine) dropTake(d *Delivery, cutTurn, outOfMemory bool) (cut bool) {
+	cut = cutTurn || m.turnMayHaveRunUnseen()
 	d.clearTake()
 	if cut {
 		d.Interrupted, d.OutOfMemory = true, outOfMemory

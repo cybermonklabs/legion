@@ -115,6 +115,44 @@ func TestTakeGoesBackUnstartedWhenItsProcessDiesDuringCompaction(t *testing.T) {
 	}
 }
 
+func TestTakeGoesBackInterruptedWhenItsTurnDiesAfterAFalseCompactionDeath(t *testing.T) {
+	h, sent := takenBeforeACompaction(t)
+	locator, generation := h.locator(), h.generation()
+	release, compacted := h.compactHeld()
+	t.Cleanup(release)
+	unavailable := brokenConnection()
+	h.store.fail("PutDelivery", unavailable)
+	gone := RuntimeObservation{Observation: runtime.Observation{
+		Locator: locator, Kind: runtime.Gone, At: h.clock.Now(),
+	}}
+	if err := h.handle(gone); !errors.Is(err, unavailable) {
+		t.Fatalf("first death answered %v, want the take-back write failure", err)
+	}
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
+	}
+	h.observe(runtime.Alive)
+	h.store.fail("PutDelivery", nil)
+	if c := h.claim(); c.ProcessGone || c.Locator == nil || *c.Locator != locator {
+		t.Fatalf("running verdict left process gone=%t, locator=%+v; want the original process running", c.ProcessGone, c.Locator)
+	}
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.observe(runtime.Gone)
+
+	h.wantState(StateLaunching)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if e := c.EndedWork; !e.Died || e.Generation != generation || !e.TaskTurn {
+			t.Errorf("ended work = %+v; want the death of generation %d with the task's turn cut off", e, generation)
+		}
+		if p := c.Pending; p == nil || p.ID != sent.DeliveryID || p.Number != sent.Number ||
+			p.taken() || p.TurnStarted || !p.Interrupted {
+			t.Errorf("pending = %+v; want task %d given back interrupted", p, sent.Number)
+		}
+	}
+}
+
 func TestHeldSuspensionDoesNotCutAnUnstartedTakeAfterCompactionLostItsProcess(t *testing.T) {
 	h, sent := takenBeforeACompaction(t)
 	release, compacted := h.compactHeld()
@@ -149,7 +187,8 @@ func TestHeldSuspensionDoesNotCutAnUnstartedTakeAfterCompactionLostItsProcess(t 
 }
 
 func TestHeldStopTakesBackTheTaskAtReconnectDeadlineAfterCompactionLostItsProcess(t *testing.T) {
-	h, _ := overATakesEndedTurn(t, queuedClaim())
+	h, number := overATakesEndedTurn(t, queuedClaim())
+	kept := h.locator()
 	release, compacted := h.compactHeld()
 	t.Cleanup(release)
 	h.must(StreamClosed{Claim: h.token})
@@ -172,10 +211,15 @@ func TestHeldStopTakesBackTheTaskAtReconnectDeadlineAfterCompactionLostItsProces
 	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
 		t.Fatalf("compaction answered %v, want ErrCompactProcessGone", err)
 	}
+	h.store.fail("PutDelivery", nil)
 
 	h.advance(due.Sub(h.clock.Now()))
 
-	h.wantCalls("Release", 0)
+	h.wantStoppedFrom(kept)
+	h.wantTakenBackWithItsNote(number)
+	if p := h.store.load(h.token).Pending; p == nil || p.Number != number || p.taken() || !p.Interrupted {
+		t.Fatalf("stored pending = %+v; want task %d given back interrupted because its turn had ended", p, number)
+	}
 	if lines := h.logs.lines(reportMissedLine, "the reconnect deadline"); len(lines) != 1 {
 		t.Fatalf("logged %q, want one take-back attempt before the held stop", lines)
 	}

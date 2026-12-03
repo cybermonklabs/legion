@@ -33,8 +33,9 @@ func (m *Machine) takeClaim() bool {
 }
 
 // queuesTake uses the recorded session as proof that an agent has registered on the claim.
-// A claim whose agent registered at contract 0 keeps its session, even while suspended or
-// after its pod is released, so its tasks stay push rows.
+// A claim whose agent registered at contract 0 keeps queuing push rows until it forgets
+// that session (forgetSession). With takes enabled, it then numbers the next task; a
+// registration below the take contract converts that row back to push.
 func (m *Machine) queuesTake() bool {
 	return m.takeClaim() || (m.deps.TaskTakeContract != 0 && m.claim.PluginContract == 0 &&
 		m.claim.Session == "")

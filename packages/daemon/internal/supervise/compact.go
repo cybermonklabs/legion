@@ -248,17 +248,22 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // asked for in that window would be refused as one already running, after Machine.Compact had
 // already answered the first caller that its compaction was over (api's refuseState).
 //
-// The one reader it is kept for is the record of what the process's end cut off (recordEnd),
+// The dropped compaction is kept for the record of what the process's end cut off (recordEnd),
 // which runs after the drop: in the death or the displacement that follows it, and again at the
 // let-go, which a parked relaunch makes at the wake's turn. The compaction put the claim in
 // working with no turn running (compactStart), and with nothing left to say so that record would
 // read the working as a turn cut off and tell the next process its turn was interrupted. So the
-// dropped compaction stays on the machine for that record alone until the let-go clears it
-// (Machine.lostCompaction, endState), and a second gone verdict over the same dead process,
-// which finds no compaction in flight, leaves it as it is.
+// dropped compaction stays on the machine until the let-go clears it (Machine.lostCompaction,
+// endState), and a second gone verdict over the same dead process, which finds no compaction
+// in flight, leaves it as it is.
 //
-// What the drop gives up is the compaction's one reader that is not its end or that record: a
-// late agent_end from the dead connection is no longer recorded on the compaction
+// The controller's turn limit (endTurnPastBound) and stall backstop (backstopStalledTurn) also
+// read endState. For a take, recordGoneEnd, interruptedTake, reportMissedAtDeadline and
+// suspendTakeAtTimeout read it through cutsTurn. A running verdict over a numbered task
+// clears the dropped compaction (reportedProcess), so a later end does not read it.
+//
+// What the drop gives up is the compaction's one reader that is not its end or those of
+// endState: a late agent_end from the dead connection is no longer recorded on the compaction
 // (turnStartedWhileBusy, turnEnded) but read as the end of the claim's own turn, which writes the
 // turn's end line and idles the claim. Nothing is sent on it, since every send of a claim whose
 // launch waits its turn waits with it (sendPending's launchWaits), and the wake's turn relaunches

@@ -649,6 +649,9 @@ func (m *Machine) endState() ClaimState {
 	return StateWorking
 }
 
+// cutsTurn reports whether a let-go or a deadline that takes a task back would cut off
+// a running turn. Use it instead of inTurn for those decisions: endState also accounts
+// for a compaction the gone verdict dropped and a held suspension running at turn end.
 func (m *Machine) cutsTurn() bool { return m.endState() == StateWorking }
 
 // launchActivity is the activity report the store holds for the launch the claim records now

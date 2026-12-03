@@ -2242,13 +2242,16 @@ type Machine struct {
 	// then ends it (askTurnOver).
 	compacting *compacting
 	// lostCompaction is the compaction a gone verdict dropped with the process it ran over
-	// (compactionLostProcess), kept for the let-go of that process alone and cleared by letGo,
-	// nil for none. The verdict drops the compaction before the death or the displacement
-	// records what the process ended, and a relaunch the wake pacing parks lets the process go
-	// a wake's turn later with the claim still in the working the compaction took it to, so
-	// recordEnd reads this, as it reads compacting, to tell that working from a turn's
-	// (endState). Nothing else reads it: for the rest of the daemon the compaction is gone. It
-	// is memory only, as compacting is.
+	// (compactionLostProcess), kept for the let-go of that process and cleared by letGo, and for
+	// a numbered task also by a running verdict (reportedProcess), nil for none. The verdict
+	// drops the compaction before the death or the displacement records what the process ended,
+	// and a relaunch the wake pacing parks lets the process go a wake's turn later with the claim
+	// still in the working the compaction took it to, so recordEnd reads this, as it reads
+	// compacting, to tell that working from a turn's (endState). The other readers of endState
+	// are the controller's turn limit (endTurnPastBound), the stall backstop
+	// (backstopStalledTurn) and, for a take, cutsTurn (recordGoneEnd, interruptedTake,
+	// reportMissedAtDeadline, suspendTakeAtTimeout): for the rest of the daemon the compaction is
+	// gone. It is memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):
@@ -6433,6 +6436,9 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 		judged := ended.Died && ended.Generation == m.claim.Generation
 		cleared = m.claim.DeathCharged || judged
 		m.processGone, m.goneDeath, m.claim.DeathCharged = false, runtime.Observation{}, false
+		if pendingNumber(m.claim.Pending) != 0 {
+			m.lostCompaction = nil
+		}
 		// A task an earlier false death took back keeps its mark where this death took nothing
 		// back: the death's record carried it (recordEnd).
 		sentAgain := ended.SentAgain
