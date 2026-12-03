@@ -146,6 +146,14 @@ function seedDocument(
   }
 }
 
+/** The reads the column makes beside its own read of a document of issue CORE-1, which the
+ *  document makes again as it mounts - its blocks, and its issue's asks - answered from the
+ *  cache, for a test whose read of the document itself fails or never lands. */
+function seedDocumentSideReads(client: QueryClient, artifactId: string): void {
+  client.setQueryData(["artifact", artifactId, "blocks"], []);
+  client.setQueryData(["asks", "CORE-1"], []);
+}
+
 /** The document the headless engine builds for `markdown`: what the editor would hold, which is
  *  what the version marks its baseline against. */
 function renderedDocument(markdown: string): ProseMirrorNode {
@@ -1626,7 +1634,10 @@ test("Open page of a decision block with no heading above it in a second documen
 
 test("Open page of a decision block in a second document the column cannot read opens that document at the block", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
-  const { view } = renderPane({ ask: talkDecisionAsk() });
+  const { view } = renderPane({
+    ask: talkDecisionAsk(),
+    seed: (client) => seedDocumentSideReads(client, "artifact-2"),
+  });
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
@@ -1871,7 +1882,9 @@ test("Open page of a decision block's Reply thread whose document cannot be read
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { view } = renderThread(askThread(ask));
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocumentSideReads(client, "artifact-2"),
+  });
 
   try {
     await waitFor(() =>
@@ -1890,7 +1903,9 @@ test("Open page of a decision block's Reply thread opens the thread's own page w
   getArtifact.mockImplementation(() => new Promise(() => {}));
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
-  const { view } = renderThread(askThread(ask));
+  const { view } = renderThread(askThread(ask), {
+    seed: (client) => seedDocumentSideReads(client, "artifact-2"),
+  });
 
   try {
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
@@ -2036,7 +2051,10 @@ test("Open page of a comment thread anchored in a project document opens the thr
 
 test("a document that cannot be read falls back to the card, with Open page at the head", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
-  const { opened, view } = renderPane({ ask: decisionAsk() });
+  const { opened, view } = renderPane({
+    ask: decisionAsk(),
+    seed: (client) => seedDocumentSideReads(client, "artifact-1"),
+  });
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();

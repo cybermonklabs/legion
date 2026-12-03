@@ -65,6 +65,27 @@ function ownerSubscription(owner: AskOwner): OwnerSubscription | undefined {
   return undefined;
 }
 
+/** The read of the subscribers of the ask's owner that the card makes for its recipients, under
+ *  its key and its freshness, for the card and for a host that starts it before the card mounts:
+ *  the Inbox's column, whose decision block draws the card only once the editor has drawn the
+ *  block. `human` is whether the sign-in read says the principal is a user (`useIsHuman`). */
+export function askSubscribersQuery(owner: AskOwner, human: boolean) {
+  const subscription = ownerSubscription(owner);
+  // Same key as the issue header (`IssueHeader`) and the project document page
+  // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
+  // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
+  // while rather than refetched on every mount and focus; the event feed's invalidation still
+  // refreshes it. An ask with no owner has no list to read, and `enabled` holds the read. The
+  // subscribers endpoints need the `person` scope, which a signed-in browser holds, so the read
+  // waits until the principal is known to be a user, and nothing without the scope cycles on a
+  // 403.
+  return {
+    ...ownerSubscribersQuery(subscription?.owner),
+    enabled: subscription !== undefined && human,
+    staleTime: 30_000,
+  };
+}
+
 export interface AskRecipientsProps {
   askId: string;
   /** The session holding the claim on the ask's issue, from the same thread read. */
@@ -237,20 +258,8 @@ export function AskRecipients({
 }: AskRecipientsProps): ReactNode {
   const queryClient = useQueryClient();
   const subscription = ownerSubscription(owner);
-  // The subscribers endpoints need the `person` scope, which a signed-in browser holds; the card
-  // only asks once the sign-in read says the principal is a user, so nothing without the scope
-  // cycles on a 403.
   const human = useIsHuman();
-  // Same key as the issue header (`IssueHeader`) and the project document page
-  // (`DocumentPage`), so an Inbox of cards on one issue shares one fetch with its header. Each
-  // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
-  // while rather than refetched on every mount and focus; the event feed's invalidation still
-  // refreshes it. An ask with no owner has no list to read, and `enabled` holds the read.
-  const subscribersRead = useQuery({
-    ...ownerSubscribersQuery(subscription?.owner),
-    enabled: subscription !== undefined && human,
-    staleTime: 30_000,
-  });
+  const subscribersRead = useQuery(askSubscribersQuery(owner, human));
   const subscriberRows = subscribersRead.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({

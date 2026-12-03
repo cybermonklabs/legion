@@ -9,12 +9,23 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import {
+  artifactBlocksQuery,
   artifactQueryOptions,
   issueQuery,
   liveTextQueryOptions,
+  ownerAsksQuery,
   whoAmIQuery,
 } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
@@ -37,6 +48,14 @@ import { holdSection, type SectionHold } from "./pane-placement";
  * holding `j` down a list of thirty questions opens one room, not thirty.
  */
 export const DOCUMENT_SETTLE_MS = 200;
+
+/**
+ * Whether the row the column shows is one the page landed on rather than one the reader moved to
+ * (`PaneSelection.landed`), which the Inbox says around the column it draws. A landing is no
+ * move to settle on, so the column reads that row's document at once (`useSettledOnDocument`).
+ * Every host that says nothing settles first.
+ */
+export const PaneLandedContext = createContext(false);
 
 /** Where the section bar stands in the column's own scrolled content, in pixels. */
 interface SectionBar {
@@ -122,9 +141,18 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
 
 /** Whether the column has settled on this document: it follows the selection only once the
  *  selection has stood still for `DOCUMENT_SETTLE_MS`, and two questions in one document never
- *  change it. */
+ *  change it. A row the page landed on (`PaneLandedContext`) is settled on from the render that
+ *  first draws it, so its document's reads start in that commit. Once settled on a document the
+ *  column stays settled on it, whether or not the row it shows is still the one the page landed
+ *  on: a column no longer settled would take down the document it has already drawn. */
 export function useSettledOnDocument(artifactId: string): boolean {
-  const [settled, setSettled] = useState<string | undefined>(undefined);
+  const landed = useContext(PaneLandedContext);
+  const [settled, setSettled] = useState<string | undefined>(landed ? artifactId : undefined);
+  // Set while rendering, as React allows for state derived from a change, and not in an effect:
+  // an effect would commit the column unsettled first, and its reads would start a commit late.
+  if (landed && settled !== artifactId) {
+    setSettled(artifactId);
+  }
   useEffect(() => {
     if (settled === artifactId) {
       return;
@@ -277,6 +305,20 @@ function useDocumentAtBlock({
   // the page's own key, and falls back to the card rather than mounting a document that cannot
   // open.
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
+  // The live document's own reads as it mounts (`ProofDocument`): the blocks its reference aside
+  // counts, which it reads for the live document a column always shows, and the asks of its
+  // owner, which its decision blocks are drawn from. The column mounts the document only once
+  // the reads above have answered, so made there they would wait on those; made here, under the
+  // same options and keys, they start beside them, and the document finds them answered or
+  // still out. The owner is the one `PaneDocument` hands the document - an issue's document is
+  // its issue's, a project's is its own - named before the artifact read answers: the question's
+  // ask and the thread are on the issue their document is linked to, and on none in a project's
+  // document, so `issueKey` names the same issue the artifact will.
+  useQuery({ ...artifactBlocksQuery(artifactId), enabled: settled });
+  useQuery({
+    ...ownerAsksQuery(issueKey === null ? { artifact: artifactId } : { issue: issueKey }),
+    enabled: settled,
+  });
 
   const artifact = artifactQuery.data;
   // A document whose own admission failed after this column's read succeeded falls back too: the

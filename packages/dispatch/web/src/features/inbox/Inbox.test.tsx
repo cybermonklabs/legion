@@ -3029,6 +3029,9 @@ test("a short row names its kind: a decision block, an approval request, and any
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
+  // The column reads the document of the row the page lands on at once. The read is held
+  // unanswered, so the column stays on that document's skeleton and asks for nothing more.
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {}));
   const { unmount } = renderInbox();
 
   try {
@@ -3039,6 +3042,7 @@ test("a short row names its kind: a decision block, an approval request, and any
   } finally {
     unmount();
     narrow();
+    getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

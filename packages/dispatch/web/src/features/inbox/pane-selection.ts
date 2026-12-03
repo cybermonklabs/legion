@@ -84,6 +84,14 @@ export interface PaneSelection {
    *  shows none. The one exception is the commit before the column's own pick is made, where the
    *  column already shows the row that pick will select and this is still undefined (`showing`). */
   id: string | undefined;
+  /** Whether the row the column shows is one the page landed on rather than one the reader
+   *  moved to: the column's own pick - where nothing is selected yet, and a selection the column
+   *  made by itself - or the row the address named as it was read (the first visit, a link, a
+   *  reload, the browser's Back). A row the reader stepped, clicked or opened to, and the row a
+   *  selection of theirs is handed on to as its own row leaves, are moves, which the column
+   *  settles on before it opens their document (`useSettledOnDocument`); a row the page landed
+   *  on is no such move, and its document is read at once. */
+  landed: boolean;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
    *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
@@ -151,6 +159,10 @@ export function usePaneSelection({
    *  address would read back as a reader's own navigation and select the row again, one step
    *  behind every `j`. */
   const shownItem = useRef<string | undefined>(undefined);
+  /** The row the page landed on (`landed`), for as long as it is the selection: the one the
+   *  column picked by itself, or the one the address named as it was read. Any other selection
+   *  clears it. */
+  const landedOn = useRef<string | undefined>(undefined);
 
   /** Every row this list holds, a folded band's included: what `?item=` is answered against. */
   const listedRows = useRef<readonly PlacedRow[]>([]);
@@ -191,6 +203,7 @@ export function usePaneSelection({
     setSelectedId(id);
     selectedNow.current = id;
     shownItem.current = id;
+    landedOn.current = mode === "column-default" ? id : undefined;
     const written: InboxEntryState =
       mode === "push"
         ? { inboxOverList: true }
@@ -381,6 +394,7 @@ export function usePaneSelection({
     shownItem.current = filter.item;
     if (id === undefined) return "unlisted";
     setSelectedId(id);
+    landedOn.current = id;
     if (!shown(visible, id)) openFoldedBand();
     return "listed";
   };
@@ -542,6 +556,7 @@ export function usePaneSelection({
   return {
     close: leaveView,
     id: openId,
+    landed: selectedId === undefined || selectedId === landedOn.current,
     neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),

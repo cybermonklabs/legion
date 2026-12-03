@@ -19,6 +19,7 @@ import {
 } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { useIsHuman } from "../../hooks/useIsHuman";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { getAskThread } from "../ask-body/ask-writes";
@@ -32,6 +33,7 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { textSourceOf } from "../refs/text-references";
 import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
+import { askSubscribersQuery } from "./AskRecipients";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { isDecisionAsk } from "./ask-decision";
 import type { InboxListRow } from "./list-row";
@@ -547,6 +549,17 @@ function ApprovalBody({
   );
 }
 
+/** The decision block's own thread, seeded from the row as the card the column falls back to
+ *  seeds it (`QuestionCard`), under the one key every view of the thread reads
+ *  (`useAskThreadRead`). The block draws its card only once the editor has drawn the block, and
+ *  that card's read of the thread, held fresh for as long as the page is open, then finds the
+ *  row's thread there and asks the server for nothing. One for each question, as the read's
+ *  seed is of one ask; it draws nothing. */
+function DecisionThreadSeed({ ask }: { ask: InboxRow }): null {
+  useAskThreadRead({ ask, getAskThread, initialThread: { ask, ...ask.thread } });
+  return null;
+}
+
 /** A question written as a decision block: the live document, drawn by the document page's own
  *  component in its pane surface, scrolled so that the heading of the question's section sits
  *  at the top of the column, with a bar marking the section down to the block. */
@@ -559,31 +572,41 @@ function DecisionBody({
   onSnoozeLive,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  // The block's card lists whom an answer reaches (`AskRecipients`), from a read of the
+  // subscribers of the ask's owner that it makes as it mounts, once the editor has drawn the
+  // block. Made here, under the card's own options, it starts with the column. The card names
+  // its owner by the ask it is drawn for, which is this row's ask: the same issue, or the same
+  // document where the ask is on none.
+  const human = useIsHuman();
+  useQuery(askSubscribersQuery(ask, human));
   return (
-    <DocumentPane
-      anchoredThread={undefined}
-      artifactId={artifactId}
-      blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
-      head={(document) => (
-        <ReadingPaneHead
-          artifact={document.artifact}
-          ask={ask}
-          key={ask.id}
-          onAnswered={onAnswered}
-          onAssignWrite={onAssignWrite}
-          onNextChange={undefined}
-          onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-          onSnoozeLive={onSnoozeLive}
-          sectionBlockId={document.sectionBlockId}
-          viewer={viewer}
-        />
-      )}
-      issueKey={ask.issue_key}
-      item={ask.id}
-      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
-      onAskAnswered={onAnswered}
-    />
+    <>
+      <DecisionThreadSeed ask={ask} key={ask.id} />
+      <DocumentPane
+        anchoredThread={undefined}
+        artifactId={artifactId}
+        blockId={blockId}
+        fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
+        head={(document) => (
+          <ReadingPaneHead
+            artifact={document.artifact}
+            ask={ask}
+            key={ask.id}
+            onAnswered={onAnswered}
+            onAssignWrite={onAssignWrite}
+            onNextChange={undefined}
+            onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
+            onSnoozeLive={onSnoozeLive}
+            sectionBlockId={document.sectionBlockId}
+            viewer={viewer}
+          />
+        )}
+        issueKey={ask.issue_key}
+        item={ask.id}
+        loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
+        onAskAnswered={onAnswered}
+      />
+    </>
   );
 }
 

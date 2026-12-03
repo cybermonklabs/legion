@@ -91,6 +91,7 @@ import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { PaneDivider, usePaneWidth } from "./PaneDivider";
+import { PaneLandedContext } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { type PlacedRow, usePaneSelection } from "./pane-selection";
@@ -2076,16 +2077,20 @@ export function Inbox({
   // with it and mounting a fresh one a commit later.
   const page = (listColumn: ReactNode, subject: InboxListRow | undefined): ReactNode => {
     const readingView = mode === "reading" && subject !== undefined;
-    // The row's reading pane: the same one beside the list and in the reading view.
+    // The row's reading pane: the same one beside the list and in the reading view. It reads a
+    // row the page landed on at once, and settles on a row the reader moved to before it opens
+    // its document (`PaneLandedContext`).
     const readingPane =
       subject === undefined ? null : (
-        <ReadingPane
-          onAnswered={recordAnswered}
-          onAssignWrite={markOwnWrite}
-          onSnoozeLive={onSnoozeLive}
-          row={subject}
-          viewer={viewer}
-        />
+        <PaneLandedContext value={paneSelection.landed}>
+          <ReadingPane
+            onAnswered={recordAnswered}
+            onAssignWrite={markOwnWrite}
+            onSnoozeLive={onSnoozeLive}
+            row={subject}
+            viewer={viewer}
+          />
+        </PaneLandedContext>
       );
     return (
       // Every card this list draws - in the column or the reading view, and in a row of the
