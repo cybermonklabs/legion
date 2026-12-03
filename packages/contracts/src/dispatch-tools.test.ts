@@ -197,7 +197,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note.";
 const reasonOnlyWithDone = (status: string): string =>
@@ -713,6 +713,7 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
+    expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
     const owner =
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit.";
     expect(refusal({})).toEqual([owner]);
@@ -725,9 +726,16 @@ describe("dispatchToolSpecs", () => {
     ).toEqual([
       "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
-    expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1", json: true })).toEqual([
-      "With issue, the read takes at, brief and as_of alone, and this call also carries commit, check, json.",
-    ]);
+    expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
+      false
+    );
+    expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
+    const issueWithProjectFields = { issue: "DSP-1", commit: project.commit, check: "p-1" };
+    const problems = refusal({ ...issueWithProjectFields, json: true });
+    expect(problems).toEqual(refusal(issueWithProjectFields));
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
+      expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
+    }
   });
 
   test("dispatch_send_to_agent takes a session, a body and one delivery mode, and nothing else", () => {
@@ -1051,6 +1059,8 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", components: { mode: "none", reason: "hiring" } },
       { issue: "DSP-1", repo: "acme/widgets" },
       { issue: "DSP-1", repo: "" },
+      { issue: "DSP-1", due_date: "2026-12-03" },
+      { issue: "DSP-1", due_date: null },
       { issue: "DSP-1", before: "DSP-2" },
       { issue: "DSP-1", after: "DSP-2" },
       { issue: "DSP-1", before: "DSP-2", after: "DSP-3" },
@@ -1073,6 +1083,25 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  // A due date is a day of the calendar or null, which clears it. The tools take a day as the
+  // text it is and leave its form to Dispatch, which refuses a text that is no day `YYYY-MM-DD`
+  // with 400 DUE_DATE_INPUT; a number is no text at all, so the tools refuse it before a call.
+  test("dispatch_issue and dispatch_issue_update take a due date, and null clears it", () => {
+    for (const [name, call] of [
+      ["dispatch_issue", { project: "DSP", title: "Native workspace" }],
+      ["dispatch_issue_update", { issue: "DSP-1" }],
+    ] as const) {
+      const schema = schemaFor(name);
+      for (const due_date of ["2026-12-03", null]) {
+        expect(schema.safeParse({ ...call, due_date }), `${name} ${due_date}`).toMatchObject({
+          success: true,
+          data: { due_date },
+        });
+      }
+      expect(schema.safeParse({ ...call, due_date: 20261203 }).success, name).toBe(false);
+    }
   });
 
   test("dispatch_issue_update accepts only Legion lifecycle statuses", () => {

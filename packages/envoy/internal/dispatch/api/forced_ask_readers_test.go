@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // TestAnApprovalRequestIsNotCheckedAndOpensWithNoForced: opening an approval request whose summary
@@ -239,7 +241,9 @@ func TestAForcedAsksOpeningHasTheTreesOfAnOrdinaryOne(t *testing.T) {
 
 	collectTexts := func(ev model.Event) map[string]string {
 		out := map[string]string{}
-		eventPayloadTexts(ev, func(path, text string) { out[path] = text })
+		// Each text with the display mode it is read in, so a forced opening matches an ordinary
+		// one in both.
+		eventPayloadTexts(ev, func(path, text string, mode pmdoc.DisplayMode) { out[path] = fmt.Sprintf("%d:%s", mode, text) })
 		return out
 	}
 	collectTrees := func(ev model.Event) map[string]string {

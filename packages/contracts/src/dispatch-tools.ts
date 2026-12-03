@@ -475,7 +475,7 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 
 const ISSUE_UPDATE_FIELDS_RULE =
-  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, before, or after.";
+  "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, route, parent, blocked_by, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
   "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
@@ -514,6 +514,7 @@ export const ISSUE_UPDATE_PATCH_FIELDS = [
   "advances_revision",
   "components",
   "repo",
+  "due_date",
   "before",
   "after",
 ] as const;
@@ -600,6 +601,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
     readonly advances?: unknown;
     readonly components?: unknown;
     readonly repo?: unknown;
+    readonly due_date?: unknown;
     readonly before?: unknown;
     readonly after?: unknown;
   };
@@ -628,6 +630,8 @@ function issueUpdateProblem(value: unknown): string | undefined {
     Array.isArray(input.advances) ||
     (typeof input.components === "object" && input.components !== null) ||
     typeof input.repo === "string" ||
+    typeof input.due_date === "string" ||
+    input.due_date === null ||
     typeof input.before === "string" ||
     typeof input.after === "string";
   return changesAField ? undefined : ISSUE_UPDATE_FIELDS_RULE;
@@ -1084,10 +1088,10 @@ function resultsProblem(value: unknown): string | undefined {
     }
     return undefined;
   }
-  const projectOnly = ["commit", "check", "json"].filter((field) => input[field] !== undefined);
+  const projectOnly = ["commit", "check"].filter((field) => input[field] !== undefined);
   return projectOnly.length === 0
     ? undefined
-    : `With issue, the read takes at, brief and as_of alone, and this call also carries ${projectOnly.join(", ")}.`;
+    : `With issue, the read takes at, brief, as_of and json alone, and this call also carries ${projectOnly.join(", ")}.`;
 }
 
 /** What a refusal over `SEARCH_QUERY_MAX` tells the caller to send instead; generated into Go
@@ -1245,7 +1249,11 @@ export const dispatchToolSpecs = [
       parent: z
         .string()
         .describe(
-          "Optional parent issue, in any project. A new issue with no priority of its own takes the priority its parent reads (the parent's own, else that of the nearest issue above it that has one), so a create with no priority under a parent that reads P0 needs the p0 scope unless your session is that parent's own architect."
+          "Optional parent issue, in any project. A new issue without its own priority takes the nearest priority above it. " +
+            "A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies " +
+            "or the controller registered for the new issue's project uses its own broker credential. " +
+            "The controller's credential must prove the registered session. The architect's credential must prove its " +
+            "session when the parent's project requires proven sessions."
         )
         .optional(),
       blocked_by: z
@@ -1285,7 +1293,12 @@ export const dispatchToolSpecs = [
       priority: z
         .number({ int: true, min: 0, max: 3 })
         .describe(
-          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). Setting 0 needs the p0 scope. Left out, the new issue takes the priority its parent reads, so under a parent that reads P0 the create needs the p0 scope unless your session is that parent's own architect; a priority from 1 to 3 needs no scope."
+          "Optional coarse priority from 0 (P0, highest) to 3 (P3, lowest). To set 0, use a credential with the p0 scope " +
+            "or the project's registered controller's own broker credential. A priority from 1 to 3 needs no scope. " +
+            "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
+            "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
+            "for the new issue's project uses its own broker credential. The controller's credential must prove the " +
+            "registered session. The architect's credential must prove its session when the parent's project requires proven sessions."
         )
         .optional(),
       assignee: z
@@ -1301,6 +1314,15 @@ export const dispatchToolSpecs = [
           "The repository the issue targets, owner/name. When unset, the issue takes the nearest ancestor's in its own project, and an issue with none above it in its own project takes the project's default."
         )
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` of
+      // dispatch_issue_update does.
+      due_date: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it, so the new issue has no due date, as when it is left out. Dispatch refuses any other form with 400 DUE_DATE_INPUT."
+        ),
     }),
   },
   {
@@ -1317,8 +1339,8 @@ export const dispatchToolSpecs = [
       "run, a document), set its " +
       "route, set or clear its parent (--clear-parent clears it), replace the issues it is " +
       "blocked by, replace the priorities it advances, attach it to " +
-      "architecture components, set the repository it targets, or move it on its project's " +
-      "board. Status is one of " +
+      "architecture components, set the repository it targets, set or clear its due date, or move " +
+      "it on its project's board. Status is one of " +
       `${ISSUE_STATUSES.join(", ")}; outside Legion, move it yourself as the work advances; inside ` +
       "Legion the daemon moves it. labels_add adds labels and keeps every label the issue holds; " +
       "labels replaces the whole set, so a label it does not name is removed, and the two never " +
@@ -1417,7 +1439,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. Setting 0 needs the p0 scope, unless the issue's own priority is 0 already. An issue with no priority of its own takes the priority of the nearest issue above it that has one, and passes it on to each issue under it that has none, so a clear needs the p0 scope too where it would turn the issue's own 1 to 3 into a P0 taken from an issue above it; clearing an own 0 needs none."
+          "Coarse priority from 0 (P0, highest) to 3 (P3, lowest), or null to clear it. A write that changes the issue's " +
+            "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
+            "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
+            "its project's registered controller uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A clear of an own 0 needs neither."
         ),
       assignee: z
         .string()
@@ -1446,7 +1472,11 @@ export const dispatchToolSpecs = [
         .nullable()
         .optional()
         .describe(
-          "Parent issue key, in any project; null clears the parent. A parent in another project passes on no repository, components or legion label. A parent of any project passes on its priority: an issue with no priority of its own takes the priority of the nearest issue above it that has one, so a move under a parent needs the p0 scope where it makes the issue, or an issue under it that takes its priority from it, P0 when it was not. A move that leaves every priority as it was needs no scope, and neither does null, which sets no parent."
+          "Parent issue key, in any project. Null clears the parent. A parent in another project passes on no repository, " +
+            "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
+            "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
+            "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
+            "the registered session. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
       blocked_by: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_BLOCKERS })
@@ -1473,6 +1503,14 @@ export const dispatchToolSpecs = [
           "The repository the issue targets, owner/name. An empty string clears it, so the issue takes the nearest ancestor's in its own project, or the project's default, again."
         )
         .optional(),
+      // Describes last, after `.nullable().optional()`, for the reason `priority` does.
+      due_date: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(
+          "The day the issue is due, YYYY-MM-DD, such as 2026-12-03, a day in the past included; null clears it. Dispatch refuses any other form with 400 DUE_DATE_INPUT."
+        ),
       before: z
         .string()
         .describe(
@@ -2375,11 +2413,12 @@ export const dispatchToolSpecs = [
       "token names: what the document header's Approve and Request changes record. A review " +
       "records an approval or a changes request in the person's name at that version, so it " +
       "works only with a token that names a person who holds approve; Dispatch refuses it to " +
-      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. On a box where " +
-      "the person signed in with agent-secrets login, the review goes through Cipher's proxy " +
-      "instead, with the approve placeholder the session trades that sign-in for; a secrets " +
-      "broker that serves no approve capability refuses that trade 400 invalid_request, with a " +
-      "reason that says so, and nothing is sent to Dispatch. --version is the " +
+      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. A box sign-in " +
+      "whose person confirmed approve in Dispatch after agent-secrets login --approve sends " +
+      "the review straight to Dispatch. Any other box sign-in sends the review through Cipher's " +
+      "proxy with the approve placeholder. A broker that serves no approve capability refuses " +
+      "the placeholder trade with 400 invalid_request and explains why. The session sends no " +
+      "review to Dispatch in that case. --version is the " +
       "version you read, sent in the review route's path, and it must be the version the review " +
       "would record: the document's latest settled version, or, while an approval request is " +
       "open on it, the version that request names for it. Any other is refused 409 " +
@@ -2389,8 +2428,7 @@ export const dispatchToolSpecs = [
       "answers it when that build was stamped with one. With a request open the review answers " +
       "it, and records the same verdict on every document the " +
       "request names, each at the version the request names. A later version makes an approval " +
-      "stale. A review is the one browser action this command takes for a person; every other " +
-      "browser action is dispatch://INFRA-910's. " +
+      "stale. A review is the one browser action this command takes for a person. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -2698,7 +2736,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except the check runs of a check CI proves, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, so that check's result stands at this commit only where it is the head it was read at."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
         )
         .optional(),
       brief: z
@@ -2714,7 +2752,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          "Print the complete results wire answer as JSON; with project, the stored results, one in-toto statement each."
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
         )
         .optional(),
     }),
@@ -3296,7 +3334,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_api",
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
-      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. In a session whose AskGate reviews Dispatch writes it sends GET alone, and refuses each method, naming the dispatch command that makes that write, and exits 1. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
+      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. In a session whose AskGate reviews Dispatch writes it sends GET alone, and refuses each method, naming the dispatch command that makes that write, and exits 1. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY, 503 REQUEST_TIMEOUT or 503 SEARCH_BUSY, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
     arguments: (z) => ({
       path: z
         .string({ min: 1 })
@@ -3402,6 +3440,12 @@ export const dispatchToolSpecs = [
       "answered and each model with its calls and its share of the step's calls in whole " +
       "percent, as anthropic/claude-opus-5-5=41(93%). It prints running for a run not yet " +
       "ended, unknown where Legion does not know the counts, and none for a step with no call. " +
+      "A run whose record holds a commit then prints `at <start>..<end>`: the commits its " +
+      "task's head was at when it started and when it ended, each its first 10 characters, or - " +
+      "for one not recorded yet. A fix of a failed CI check then prints `fix of <check>`, the " +
+      "check's id, which is the rest of the line: as it stands where it is a plain word, and " +
+      "otherwise as one JSON string, so that an id holding a space or a line break neither " +
+      "hides where it begins nor prints a line of a run nobody ran. " +
       "A field with no value prints -, and a run that has not ended prints running for its end " +
       "and its result. A closed issue's steps read too. An issue that no step ran on and that " +
       "has no plan prints 0 steps in 0 tasks, and a key Dispatch does not hold fails as dispatch " +
@@ -3417,23 +3461,27 @@ export const dispatchToolSpecs = [
     description:
       "Print finished issues of a project, newest close first, with the plan Legion ran each " +
       "from, the rating each retro gave that plan with its reason, its time, its count of " +
-      "failed steps, and the experiment and the variant it was drawn into, where its records " +
-      "name one. An issue is finished when its status is done and Dispatch closed it. With " +
+      "failed steps, its count of fixes, and the experiment and the variant it was drawn into, " +
+      "where its records name one. An issue is finished when its status is done and Dispatch " +
+      "closed it. With " +
       `no since, it prints the ${DISPATCH_PLANS_DEFAULT_COUNT} newest finished issues that have a plan or a rating, under the ` +
       "first line `<PROJECT>: <n> of <m> finished issues with a plan or a rating; <total> finished " +
       "in all; --since <RFC 3339 time> prints every finished issue closed since then`. With since, " +
       "it prints every finished issue closed in the window, under the first line `<PROJECT>: <n> " +
       "finished issues`. Then each issue prints one line: `<KEY> " +
       "closed <closed_at> plan <source> (<n> tasks: <steps of the first task>) ratings " +
-      `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n>[ variant <experiment>/<variant>]\`. ` +
+      `<rating>/${LEGION_PLAN_RATING_MOST} "<reason>"[, <rating>/${LEGION_PLAN_RATING_MOST} "<reason>" ...] time <h>h<m>m failed steps <n> on set model <n> off <n> unknown <n> fixes <n>[ variant <experiment>/<variant>]\`. ` +
       "The line ends with variant <experiment>/<variant> where the records of the issue's " +
-      "newest run name an experiment, and at unknown <n> where they name none. " +
+      "newest run name an experiment, and at fixes <n> where they name none. A Dispatch " +
+      "server older than the count of fixes sends no fixes, and the line then leaves fixes " +
+      "<n> out, so it ends at unknown <n> where the records name no experiment. " +
       "source is default (Legion's default steps) or owner (the plan the issue's owner wrote), " +
       `and the plan is the one of the issue's newest run. A rating is ${LEGION_PLAN_RATING_LEAST} (the plan cost the ` +
       `work) to ${LEGION_PLAN_RATING_MOST} (the plan fit the work), one for each retro in the order the retros ran, and ` +
       "its reason prints as a JSON string. time runs from the first start of the issue's steps " +
       "to the last end, in whole hours and minutes rounded down. failed steps counts the runs " +
-      "of a step that failed, retros and merges left out. on set model counts the issue's step " +
+      "of a step that failed, retros and merges left out, and fixes counts the runs of a step " +
+      "that ran as a fix of a failed CI check. on set model counts the issue's step " +
       "records that name an agent and a set model, know their counts and name no other model. " +
       "off counts the records with an agent that name a set model, know their counts and name " +
       "another model. unknown counts every other step record that names an agent. Each of the " +
