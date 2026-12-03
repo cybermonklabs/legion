@@ -1,6 +1,7 @@
 export interface BashPodCandidate {
   key: string;
   matched: boolean;
+  pairingIncomplete?: true;
 }
 
 export interface BashPodGroup<Candidate extends BashPodCandidate = BashPodCandidate> {
@@ -12,6 +13,13 @@ export interface TimedPodRow {
   time: bigint;
   key: string;
   matched: boolean;
+  pairingIncomplete?: true;
+}
+
+export interface PodMatchingCap {
+  expansionCap: number;
+  rowCount: number;
+  candidateCount: number;
 }
 
 const compareTime = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0);
@@ -141,28 +149,39 @@ function rowBoundary(
   return start;
 }
 
-function overlapLimit(
+function firstPositionAtOrAfter(positions: readonly number[], rowIndex: number): number {
+  let lo = 0;
+  let hi = positions.length;
+  while (lo < hi) {
+    const mid = lo + Math.floor((hi - lo) / 2);
+    if ((positions[mid] ?? Infinity) < rowIndex) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function indexOverlap(
   groups: readonly BashPodGroup[],
   rows: readonly TimedPodRow[],
   start: number,
   end: number
-): number {
+): { limit: number; rowsByKey: Map<string, number[]> } {
   const candidateCounts = new Map<string, number>();
   for (const { candidates } of groups)
     for (const { key } of candidates) candidateCounts.set(key, (candidateCounts.get(key) ?? 0) + 1);
-  const rowsByKey = new Map<string, TimedPodRow[]>();
+  const rowsByKey = new Map<string, number[]>();
   for (let i = start; i < end; i++) {
     const row = rows[i];
     if (row === undefined || !candidateCounts.has(row.key)) continue;
     const sameKey = rowsByKey.get(row.key);
-    if (sameKey === undefined) rowsByKey.set(row.key, [row]);
-    else sameKey.push(row);
+    if (sameKey === undefined) rowsByKey.set(row.key, [i]);
+    else sameKey.push(i);
   }
   // A match spends one candidate and one row of the same key.
   let keyLimit = 0;
   for (const [key, sameKey] of rowsByKey)
     keyLimit += Math.min(candidateCounts.get(key) ?? 0, sameKey.length);
-  if (keyLimit === 0) return 0;
+  if (keyLimit === 0) return { limit: 0, rowsByKey };
 
   // Each group can match at most its ordered maximum in its own window, even
   // when it has all those rows to itself.
@@ -172,21 +191,98 @@ function overlapLimit(
     const key = candidates[0]?.key;
     if (key === undefined) continue;
     const oneKey = candidates.every((candidate) => candidate.key === key);
-    const localRows = oneKey ? rowsByKey.get(key) : rows;
-    if (localRows === undefined) continue;
-    const localEnd = oneKey ? localRows.length : end;
-    const lo = rowBoundary(localRows, oneKey ? 0 : start, localEnd, window.started);
-    const hi = rowBoundary(localRows, lo, localEnd, window.ended, true);
+    const lo = rowBoundary(rows, start, end, window.started);
+    const hi = rowBoundary(rows, lo, end, window.ended, true);
     if (lo === hi) continue;
-    if (oneKey) groupLimit += Math.min(candidates.length, hi - lo);
-    else {
+    if (oneKey) {
+      const sameKey = rowsByKey.get(key);
+      if (sameKey === undefined) continue;
+      groupLimit += Math.min(
+        candidates.length,
+        firstPositionAtOrAfter(sameKey, hi) - firstPositionAtOrAfter(sameKey, lo)
+      );
+    } else {
       scores ??= new Uint32Array(end - start + 1);
       scorePrefixes(candidates, rows, 0, candidates.length, lo, hi, scores);
       groupLimit += scores[hi - lo] ?? 0;
     }
-    if (groupLimit >= keyLimit) return keyLimit;
+    if (groupLimit >= keyLimit) return { limit: keyLimit, rowsByKey };
   }
-  return groupLimit;
+  return { limit: groupLimit, rowsByKey };
+}
+
+function matchExactOverlap(
+  groups: readonly BashPodGroup[],
+  rows: readonly TimedPodRow[],
+  start: number,
+  end: number,
+  limit: number,
+  rowsByKey: ReadonlyMap<string, readonly number[]>
+): void {
+  let stateCount = 1;
+  let candidateCount = 0;
+  const indexed = groups.map(({ candidates, window }) => {
+    const stride = stateCount;
+    const radix = candidates.length + 1;
+    stateCount *= radix;
+    candidateCount += candidates.length;
+    const firstRow = rowBoundary(rows, start, end, window.started);
+    return {
+      stride,
+      radix,
+      firstRow,
+      endRow: rowBoundary(rows, firstRow, end, window.ended, true),
+      choices: candidates.map((candidate, index) => {
+        let previous = index - 1;
+        while (previous >= 0 && candidates[previous]?.key !== candidate.key) previous--;
+        return { candidate, previous, positions: rowsByKey.get(candidate.key) };
+      }),
+    };
+  });
+
+  // A mixed-radix state stores the next candidate in each group (at most 5^8 states).
+  // At fixed cursors and skips, a failure also rules out any later start row.
+  // Store the earliest failure as its distance from end; zero means unvisited.
+  const failed: Uint32Array[] = [];
+  function search(state: number, rowIndex: number, remaining: number, skips: number): boolean {
+    if (remaining === skips) return true;
+    const rowsLeft = end - rowIndex;
+    if (rowsLeft < remaining - skips || (failed[skips]?.[state] ?? 0) >= rowsLeft) return false;
+    for (const group of indexed) {
+      const first = Math.max(rowIndex, group.firstRow);
+      if (first >= group.endRow) continue;
+      const cursor = Math.floor(state / group.stride) % group.radix;
+      const last = Math.min(group.choices.length - 1, cursor + skips);
+      for (let j = cursor; j <= last; j++) {
+        const choice = group.choices[j];
+        if (choice?.positions === undefined || choice.previous >= cursor) continue;
+        // For the next pair, the earliest eligible row leaves every later row free.
+        // For that key in this group, the earliest eligible candidate likewise
+        // leaves all later candidates free, so repeated keys need only one branch.
+        const next = choice.positions[firstPositionAtOrAfter(choice.positions, first)];
+        if (next === undefined || next >= group.endRow) continue;
+        const advance = j - cursor + 1;
+        const row = rows[next];
+        if (
+          row !== undefined &&
+          search(state + advance * group.stride, next + 1, remaining - advance, skips - advance + 1)
+        ) {
+          choice.candidate.matched = true;
+          row.matched = true;
+          return true;
+        }
+      }
+    }
+    const memo = failed[skips] ?? new Uint32Array(stateCount);
+    memo[state] = rowsLeft;
+    failed[skips] = memo;
+    return false;
+  }
+
+  // Try the largest possible match first. Increasing skips permits any omitted
+  // candidates; unused rows are implicit in the jumps to the next eligible row.
+  for (let count = limit; count > 0; count--)
+    if (search(0, start, candidateCount, candidateCount - count)) return;
 }
 
 interface PodMatch {
@@ -203,17 +299,16 @@ interface MatchProgress {
   path: PodMatch | undefined;
 }
 
-function matchOverlapping(
+function matchCappedOverlap(
   groups: readonly BashPodGroup[],
   rows: readonly TimedPodRow[],
   start: number,
-  end: number
-): void {
-  // The bounds need not be attainable when calls compete for the same rows.
-  const limit = overlapLimit(groups, rows, start, end);
-  if (limit === 0) return;
+  end: number,
+  limit: number
+): PodMatchingCap | undefined {
   const candidateCount = groups.reduce((count, group) => count + group.candidates.length, 0);
-  const expansionCap = (end - start) * candidateCount;
+  const rowCount = end - start;
+  const expansionCap = rowCount * candidateCount;
   let expansionsLeft = expansionCap;
   const pending: MatchProgress[] = [
     {
@@ -228,6 +323,7 @@ function matchOverlapping(
   const seen = new Map<string, number>();
   let bestCount = 0;
   let bestPath: PodMatch | undefined;
+  let cap: PodMatchingCap | undefined;
   for (let progress = pending.pop(); progress !== undefined; progress = pending.pop()) {
     const { rowIndex, cursors, count, remaining, path } = progress;
     if (count > bestCount) {
@@ -241,8 +337,10 @@ function matchOverlapping(
     const state = `${rowIndex}:${cursors.join(",")}`;
     if ((seen.get(state) ?? -1) >= count) continue;
     // A better path to the same cursors expands again, so it also costs one expansion.
-    if (expansionsLeft === 0)
-      throw new Error(`overlapping pod matching reached its ${expansionCap}-state search cap`);
+    if (expansionsLeft === 0) {
+      cap = { expansionCap, rowCount, candidateCount };
+      break;
+    }
     expansionsLeft--;
     seen.set(state, count);
 
@@ -276,10 +374,24 @@ function matchOverlapping(
     match.candidate.matched = true;
     match.row.matched = true;
   }
+  if (cap !== undefined) {
+    // The selected pairs are valid even if the search could not prove an optimum.
+    for (const { candidates } of groups)
+      for (const candidate of candidates)
+        if (!candidate.matched) candidate.pairingIncomplete = true;
+    for (let i = start; i < end; i++) {
+      const row = rows[i];
+      if (row !== undefined && !row.matched) row.pairingIncomplete = true;
+    }
+  }
+  return cap;
 }
 
-/** Mark a maximum matching without reordering the evidence emitted by the caller. */
-export function matchPodRows(groups: BashPodGroup[], rows: TimedPodRow[]): void {
+/** Mark pairs without reordering the caller's evidence. Report any incomplete components. */
+export function matchPodRows(
+  groups: BashPodGroup[],
+  rows: TimedPodRow[]
+): PodMatchingCap[] | undefined {
   if (groups.length === 0 || rows.length === 0) return;
   groups.sort(
     (a, b) =>
@@ -290,6 +402,7 @@ export function matchPodRows(groups: BashPodGroup[], rows: TimedPodRow[]): void 
 
   // Only overlapping call windows can compete for a row, including at a shared endpoint.
   let rowStart = 0;
+  let caps: PodMatchingCap[] | undefined;
   for (let groupStart = 0; groupStart < groups.length && rowStart < rows.length; ) {
     const first = groups[groupStart];
     if (first === undefined) break;
@@ -315,10 +428,25 @@ export function matchPodRows(groups: BashPodGroup[], rows: TimedPodRow[]): void 
         const overlap = groups.slice(groupStart, groupEnd);
         if (overlap.every(({ candidates }) => candidates.length === 1))
           matchSingletons(overlap, rows, rowStart, rowEnd);
-        else matchOverlapping(overlap, rows, rowStart, rowEnd);
+        else {
+          overlap.sort((a, b) => compareTime(a.window.ended, b.window.ended));
+          const { limit, rowsByKey } = indexOverlap(overlap, rows, rowStart, rowEnd);
+          if (limit > 0) {
+            if (overlap.length <= 8 && overlap.every(({ candidates }) => candidates.length <= 4)) {
+              matchExactOverlap(overlap, rows, rowStart, rowEnd, limit, rowsByKey);
+            } else {
+              const cap = matchCappedOverlap(overlap, rows, rowStart, rowEnd, limit);
+              if (cap !== undefined) {
+                caps ??= [];
+                caps.push(cap);
+              }
+            }
+          }
+        }
       }
     }
     groupStart = groupEnd;
     rowStart = rowEnd;
   }
+  return caps;
 }

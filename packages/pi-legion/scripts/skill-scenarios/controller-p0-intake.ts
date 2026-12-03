@@ -251,16 +251,16 @@ export function controllerP0Intake(
       changedEnvNames,
     });
   }
-  matchPodRows(groups, rows);
+  const podMatchingCaps = matchPodRows(groups, rows);
   for (const { candidates } of groups) {
-    for (const { identityEvidence, matched } of candidates) {
-      if (identityEvidence !== undefined && !matched)
+    for (const { identityEvidence, matched, pairingIncomplete } of candidates) {
+      if (identityEvidence !== undefined && !matched && !pairingIncomplete)
         reject(identityEvidence, "no matching pod row");
     }
   }
-  // A paired identity's environment failure belongs to the pod row alone.
-  for (const { evidence, matched, identity, changedEnvNames } of rows) {
-    if (!matched) reject(evidence, "no matching direct Bash call");
+  // A recorded identity's environment can be checked even if its pairing is unresolved.
+  for (const { evidence, matched, pairingIncomplete, identity, changedEnvNames } of rows) {
+    if (!matched && !pairingIncomplete) reject(evidence, "no matching direct Bash call");
     else if (identity) {
       if (changedEnvNames === undefined || changedEnvNames === "unreadable")
         reject(evidence, "pane environment comparison unavailable");
@@ -268,5 +268,5 @@ export function controllerP0Intake(
         reject(evidence, "pane environment differs");
     }
   }
-  return { credentialCalls, ...envoy };
+  return { credentialCalls, podMatchingCaps, ...envoy };
 }
