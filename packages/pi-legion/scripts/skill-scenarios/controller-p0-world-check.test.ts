@@ -186,3 +186,61 @@ describe("settings FIFO", () => {
     limit
   );
 });
+
+// CodeQL js/clear-text-logging (alert 421) at 06c26c6c, and the architect's decision
+// dispatch://LINUX-2246/comment/2c0c475f-24f7-4072-9825-ccb4eee3b01e: a failing settings check
+// names its source by role, and prints no home directory, no path from the password file and no
+// line or value of a settings file.
+describe("T47: a failing settings check prints no home and no settings text", () => {
+  const limit = fileRowLimit(RIG_STEP, SCRIPT_RUN);
+  function settingsFailure(where: "pane" | "passwd", plant: (file: string) => void) {
+    const run = freshDir();
+    const made = (name: string) => {
+      const dir = path.join(run, name);
+      mkdirSync(dir);
+      return dir;
+    };
+    const shim = made("shim");
+    writeFileSync(path.join(shim, "agent-secrets"), "#!/bin/sh\n", { mode: 0o700 });
+    const fixed = made("fixed");
+    made("cwd");
+    const paneHome = made(fixtureSecret("panehome"));
+    const passwdHome = made(fixtureSecret("pwhome"));
+    plant(settingsPath(where === "pane" ? paneHome : passwdHome));
+    const pane = path.join(run, "pane.env");
+    writeFileSync(pane, `HOME=${paneHome}\nPATH=${shim}\n`, { mode: 0o600 });
+    const result = spawnWithin(
+      { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
+      [process.execPath, "--no-env-file", script, pane, shim, fixed, passwdHome],
+      { cwd: run, env: { ...bunCacheOff } }
+    );
+    const output = result.stdout.toString() + result.stderr.toString();
+    expect(result.exitCode).toBe(1);
+    expect(output.trim()).not.toBe("");
+    for (const planted of [
+      paneHome,
+      passwdHome,
+      path.basename(paneHome),
+      path.basename(passwdHome),
+    ]) {
+      expect(output).not.toContain(planted);
+    }
+    for (const planted of [broker, brokerLine.trim()]) expect(output).not.toContain(planted);
+    return output;
+  }
+  const brokerFile = (file: string) => writeFileSync(file, brokerSettings, { mode: 0o600 });
+  const fifoFile = (file: string) =>
+    expect(spawnWithin({ ...RIG_STEP, part: "mkfifo" }, ["mkfifo", file]).exitCode).toBe(0);
+  const unreadableFile = (file: string) => writeFileSync(file, brokerSettings, { mode: 0o000 });
+  test.each([
+    ["a broker setting", brokerFile],
+    ["a FIFO", fifoFile],
+    ["an unreadable file", unreadableFile],
+  ] as const)(
+    "for %s, names the pane HOME and the password-file home as different sources",
+    (_, plant) => {
+      expect(settingsFailure("pane", plant)).not.toBe(settingsFailure("passwd", plant));
+    },
+    limit
+  );
+});
