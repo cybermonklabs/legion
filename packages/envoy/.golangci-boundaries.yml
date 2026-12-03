@@ -374,6 +374,11 @@ linters:
       - linters: [forbidigo]
         text: Dispatch reaches Envoy's bus only through the operations Envoy publishes, never through the bus client's raw NATS handles
         path: _test\.go$
+      # main's ec2ebf335 (INFRA-6273) reads whether nats.go's own connection is connected, under
+      # nats.go's lock: the bus client's Connected answers from a flag and waits on no lock.
+      - path: ^internal/dispatch/delivery/intake_delivery\.go$
+        linters: [forbidigo]
+        text: ^use of `d\.nats\.Connection`
       # dispatch://INFRA-7179 deletes cireconcile, the redeliver sweep and the window's cistore reads.
       # The verdict App setting uses the listener's shared setting alias reader.
       - path: ^cmd/dispatch/cireconcile\.go$
