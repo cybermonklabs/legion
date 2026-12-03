@@ -65,7 +65,19 @@ function merged(
     writeFileSync(theirsFile, theirs ?? "");
     const result = spawnSync(
       "git",
-      ["merge-file", "-p", "-L", labels[0], "-L", "the merge base", "-L", labels[1], oursFile, baseFile, theirsFile],
+      [
+        "merge-file",
+        "-p",
+        "-L",
+        labels[0],
+        "-L",
+        "the merge base",
+        "-L",
+        labels[1],
+        oursFile,
+        baseFile,
+        theirsFile,
+      ],
       { encoding: "utf8", maxBuffer: 1 << 28 }
     );
     if (result.status === null || result.status < 0)

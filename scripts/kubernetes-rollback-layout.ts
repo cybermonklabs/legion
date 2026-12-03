@@ -253,11 +253,7 @@ function rollbackSections(
     let last = end;
     while (last > start + 1) {
       const line = lines[last - 1];
-      if (
-        line === undefined ||
-        (line.trim() !== "" && !/^<a id="[^"]*"><\/a>$/.test(line))
-      )
-        break;
+      if (line === undefined || (line.trim() !== "" && !/^<a id="[^"]*"><\/a>$/.test(line))) break;
       last--;
     }
     const body = lines.slice(start + 1, last);
@@ -896,7 +892,9 @@ function pageProcedures(text: string): Map<string, string> {
   for (let i = 0; i <= lines.length; i++) {
     const line = lines[i];
     const heading =
-      i === lines.length || line === undefined || inFence[i] === true ? null : /^# (.+)$/.exec(line);
+      i === lines.length || line === undefined || inFence[i] === true
+        ? null
+        : /^# (.+)$/.exec(line);
     if (i < lines.length && !heading) continue;
     if (start >= 0) sections.set(anchor, lines.slice(start, i).join("\n").trimEnd());
     if (heading) {

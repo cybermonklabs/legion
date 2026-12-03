@@ -108,20 +108,24 @@ test(
   GIT_DEADLINE
 );
 
-test("the command leaves a directory at a rollback page path untouched", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-page-type-"));
-  scratchDirectories.push(directory);
-  const page = "docs/rollbacks/sections/rolling-back-idle-release.md";
-  await Bun.write(join(directory, GUIDE), OLD);
-  await mkdir(join(directory, page), { recursive: true });
+test(
+  "the command leaves a directory at a rollback page path untouched",
+  async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-page-type-"));
+    scratchDirectories.push(directory);
+    const page = "docs/rollbacks/sections/rolling-back-idle-release.md";
+    await Bun.write(join(directory, GUIDE), OLD);
+    await mkdir(join(directory, page), { recursive: true });
 
-  const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+    const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
 
-  expect(run.exitCode).toBe(1);
-  expect(run.stderr.toString()).toMatch(/rolling-back-idle-release\.md.*not a regular file/);
-  expect(await readFile(join(directory, GUIDE), "utf8")).toBe(OLD);
-  expect((await stat(join(directory, page))).isDirectory()).toBe(true);
-}, GIT_DEADLINE);
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr.toString()).toMatch(/rolling-back-idle-release\.md.*not a regular file/);
+    expect(await readFile(join(directory, GUIDE), "utf8")).toBe(OLD);
+    expect((await stat(join(directory, page))).isDirectory()).toBe(true);
+  },
+  GIT_DEADLINE
+);
 
 /** A scratch repository at `before`, holding the old guide, with the branch `split`, where the
  * command split it and a later edit changed one moved file, and the branch `pr`, where `edit`
