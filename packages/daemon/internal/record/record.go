@@ -717,6 +717,43 @@ func StandingOfTask(issue Issue, stored *StoredPlan, task PlanTask, line []phase
 	return at, hold
 }
 
+// HeldTask is a task of an issue's plan whose copy stands held (HeldTasks): its id, the phase its
+// hold is from, the role of its step there (roleAt over the step at its place, the role a retry
+// of it starts, which is never the architect's at admitted: no hold is from admitted), and
+// whether it is stopped, whose hold its stop is.
+type HeldTask struct {
+	Task    string
+	From    phase.Phase
+	Role    claim.Role
+	Stopped bool
+}
+
+// HeldTasks is each task of stored, the plan of issue's run, in task id order, whose copy stands
+// held (StandingOfTask, on the line it walks): a held task, a running task whose issue the release
+// before held from its phase, and a stopped task. It is the one rule of which tasks an owner's
+// decision on a hold is of (the workflow's heldScope) and of which held task a retry of a claim is
+// of (api's heldTaskOfRole). None where stored is nil.
+func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
+	if stored == nil {
+		return nil
+	}
+	merging, _ := stored.MergingTask()
+	var held []HeldTask
+	for _, task := range stored.Tasks {
+		steps := stored.Steps[task.Task]
+		at, hold := StandingOfTask(issue, stored, task, Line(steps, task.Task == merging))
+		if at != phase.Held || hold == nil {
+			continue
+		}
+		var stepRole claim.Role
+		if task.Place.Kind == PlaceStep && task.Place.Position >= 1 && task.Place.Position <= len(steps) {
+			stepRole = claim.Role(steps[task.Place.Position-1].Role)
+		}
+		held = append(held, HeldTask{Task: task.Task, From: hold.From, Role: roleAt(hold.From, stepRole), Stopped: task.State == TaskStopped})
+	}
+	return held
+}
+
 // issueStandsAt is the phase of the step issue stands at for task, of stored: where it is held,
 // the phase the hold is from (StandsAt), and where it waits in awaiting_children, the phase of the
 // start the wait holds of that task (heldStartOf), where the task stands (workflow's

@@ -116,6 +116,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
 	// merge, which admitted never is (taskWorks).
 	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
+	// The role of a held task's step at the phase its hold is from, which a retry of a held claim
+	// names its task by (api's heldTaskOfRole); no hold is from admitted.
+	{file: "internal/record/record.go", fn: "HeldTasks"}: {calls: 1, test: "TestARetryOfAClaimRetriesTheHeldTaskOfItsRole"},
 	// Whether the task the per-issue read judges stands in implementing, for an issue with plan
 	// rows: an unheld running step of that task at implementing, which no step at admitted is.
 	{file: "internal/daemon/issue_reads.go", fn: "issueRecords.implementing"}: {calls: 1, test: "TestAHeldTaskIsNotToldItsPullRequestIsMissing"},
