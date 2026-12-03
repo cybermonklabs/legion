@@ -203,7 +203,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"sync_route_roster_session_projects":    definer("route_roster's trigger: it rewrites the projection of every session's listed projects and records reached projects, rows of sessions the writer does not see"),
 	"projects_session_projects_swept":       definer("projects' trigger (projects_session_projects_swept): it sweeps the session_projects pairs of every session for the project, rows of sessions the writer does not see"),
 	"user_threads_record":                   definer("the user_threads bump (0095_user_threads.up.sql:73-77): a reply moves replied_at on every other participant's row of the thread, rows of other logins"),
-	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before"),
+	"events_session_title":                  definer("events' constraint trigger, deferred to the commit (20261117100015, replaced by 20261202060310 and 20261203094538): it upserts the session_titles row of the session the event's actor names, with the title that actor's origin carries, a row no viewer but the session's own passes while a project is private (dispatch_session_visible), so a write of a session that a shared-token request names in its body could not commit; it writes that one row, the session's own record of its own write, reads no other and returns nothing, and session_titles' policy judges every read as before; first it asks store.ClaimedSessionHiddenSQL of the event's actor, reading that session's session_projects pairs, which the caller need not see, and writes nothing for a claimed session tied to a project the request's viewer does not see, whose title is a row the request may not move (TestTheSessionTitleTriggerIsTheBodyGoRenders)"),
 	"dispatch_node_visible":                 definer("graph_nodes' policy, and graph_tuples' through dispatch_tuple_end_visible: a node's rule by its kind reads its item's node, a role's held_by tuples and a session's pairs, so no policy reads graph_tuples or graph_nodes under row security and none recurses"),
 	"dispatch_tuple_end_visible":            definer("graph_tuples' policy: it reads the node an end of the tuple names as the owner, then judges it by dispatch_node_visible"),
 	"dispatch_broadcast_visible":            definer("broadcasts' policy: access.BroadcastClause reads the broadcast and every copy of it, and a copy to a session the viewer may not read must refuse the broadcast, not be skipped under row security; a policy of broadcasts may not read broadcasts again"),
@@ -236,6 +236,11 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"dispatch_search_record_made_by_viewer": invoker,
 	"dispatch_search_record_visible":        definer("search_records' policy: a key a record's filters name is held to the projects the viewer sees, and a record whose search named more projects than it kept to every project of the deployment, which it reads as the owner, so a private project the viewer does not see is not read as a key no project holds"),
 	"dispatch_search_record_id_visible":     definer("search_opened_hits' policy: reads the search record by id as the owner and asks dispatch_search_record_visible, the rule search_records' own policy asks, keeping the child policy from expanding the parent's"),
+
+	// The strict maker match of a search record that names no project (20261202081226): the
+	// viewer's session or person, never a caller that names no viewer; it reads the viewer's
+	// settings alone.
+	"dispatch_search_record_maker_is_viewer": invoker,
 
 	// Plan D6's candidate functions (form F3, 20261129015910): each reads a GIN index that row
 	// security takes from the request role, a condition that is not leakproof, so it runs as its
@@ -384,7 +389,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"comments_search_term_queue":              invoker,
 	"comments_watermark":                      invoker,
 	"comments_written_version":                invoker,
-	"delivery_change_log":                     invoker,
+	"delivery_change_log":                     definer("each Delivery table's trigger calls it to write the change log's row of the write that fired it, which it writes as the owner (20261202234015) and alone: a session group's and the delivery settings' row names no repository, which delivery_changes' policy passes only to an open viewer, so a limited member's own write of either failed the policy's WITH CHECK; it reads no row and returns none"),
 	"delivery_pull_requests_changed":          invoker,
 	"delivery_run_jobs_changed":               invoker,
 	"delivery_runs_changed":                   invoker,
@@ -475,7 +480,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	// server_processes and dashboard_builds are RowSecurityNone machinery.
 	"dashboard_builds_last_live": invoker,
 
-	// The Legion facts consumer and change-log outbox (#5814, migrations 20261117100001,
+	// The Legion facts consumer and change-log outbox (migrations 20261117100001,
 	// 20261117100002, 20261117100019, 20261127133240), each run as its invoker:
 	// - delivery_change_log_pending inserts into delivery_changes_pending (class N, no policy) and
 	//   notifies delivery_changes, so it passes under any role, including a trigger fired by a
@@ -492,7 +497,7 @@ var reviewedFunctionSecurity = map[string]functionSecurity{
 	"issue_facts_changed":         invoker,
 	"issue_filings_changed":       invoker,
 
-	// The search_items queue triggers (#6680, migration 20261201082432), each run as its invoker:
+	// The search_items queue triggers (migration 20261201082432), each run as its invoker:
 	// each inserts at most one (kind, item_id) pair into search_items_queue (class N, no policy)
 	// from the OLD or NEW row the statement wrote, reading no other table, so it passes under any
 	// role including a request write as dispatch_app.

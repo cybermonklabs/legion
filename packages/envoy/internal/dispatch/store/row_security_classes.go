@@ -81,7 +81,8 @@ const (
 	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
 	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
-	// which the role migration revokes: the old build's deployment-wide coverage counters.
+	// which the role migration revokes: the old build's deployment-wide coverage counters, and the
+	// tables of every project's rows that only the system pool touches in this release.
 	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off.
 	RowSecurityNone RowSecurityClass = "N"
@@ -148,6 +149,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_term_totals":             {RowSecurityProject, reasonOwnProject},
 	"near_copy_checks":               {RowSecurityProject, reasonOwnProject},
 	"spec_check_results":             {RowSecurityProject, reasonOwnProject},
+	"spec_check_run_reads":           {RowSecurityProject, reasonOwnProject},
 	"project_access":                 {RowSecurityProject, reasonOwnProject},
 	"project_role_holder_marks":      {RowSecurityProject, reasonOwnProject},
 	"legion_settings":                {RowSecurityProject, reasonOwnProject},
@@ -320,7 +322,8 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +
 		"(dispatch_search_record_made_by_viewer, its caller by the viewer's session or person; a caller that names neither names no viewer), " +
 		"within the projects that viewer still sees, as the read route's rule (api's searchRecordSeenSQL) holds a reader to them (dispatch_search_record_visible); " +
-		"the read route reads it as the owner under that rule (dispatch://INFRA-6168/comment/cdd00284-1d7b-4f99-8905-be441e049976)"},
+		"a record that names no project passes an open viewer and its own maker by the strict match (dispatch_search_record_maker_is_viewer); " +
+		"the read route reads it as the owner under that rule"},
 
 	// SH: through a search record.
 	"search_opened_hits": {RowSecurityThroughSearchRecord, "the search record it names, under the row security of search_records (dispatch_search_record_id_visible)"},

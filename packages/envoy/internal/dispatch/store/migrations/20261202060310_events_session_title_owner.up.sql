@@ -1,5 +1,5 @@
 -- 20261202060310_events_session_title_owner.up.sql — events_session_title, the trigger function
--- that keeps session_titles in step with events, runs as its owner (plan D5, INFRA-6168).
+-- that keeps session_titles in step with events, runs as its owner (plan D5).
 --
 -- events_session_title (20261117100015) is the function of a constraint trigger on events, deferred
 -- to the commit: for each event of a session actor whose origin carries a session_title it upserts
@@ -35,8 +35,7 @@
 -- owner, for whom the function writes the row it wrote before, so rollback is an image rollback
 -- alone.
 --
--- It names no role, so it comes before 20261202101401_dispatch_app_role, which stays the last
--- migration of this release.
+-- It names no role, so it comes before 20261203094600_dispatch_app_role.
 
 create or replace function public.events_session_title() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public as $$

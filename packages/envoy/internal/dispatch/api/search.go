@@ -134,9 +134,10 @@ const (
 // arm testing `search @@ q.tsq` on its table as the request role would read the whole table. The
 // function reads the kind's GIN index as its owner, narrows by the project its scope hands it
 // (searchProjectScope.matchesProject), applies the viewer rule of its table's policy itself,
-// and answers the keys of the rows it found; the arm reads each row by that key under row
-// security, and ranks, filters and shows it from the row the policy let through. So an arm holds
-// the rows it held before for a viewer who sees them all, and none the viewer cannot read.
+// and answers the keys of the rows it found; the arm takes those keys once for the statement, in a
+// materialized CTE (matchedOnce), reads each row by that key under row security, and ranks,
+// filters and shows it from the row the policy let through. So an arm holds the rows it held
+// before for a viewer who sees them all, and none the viewer cannot read.
 //
 // The issue arm is two arms, not one: the issues q.tsq finds, and the issues the query names by
 // key (q.own_keys, searchOwnIssueKeys). A key is indexed with its project ('infra' <-> '-1042'),
@@ -235,6 +236,26 @@ func (scope searchProjectScope) matchesFilter(column string) string {
 	return ""
 }
 
+// matchedOnce is the FROM item a keyword arm takes its candidate function's matches from: the
+// function called once for the statement, on q's tsquery and the scope's project
+// (matchesProject), its key column kept in a materialized CTE that the arm joins its table to by
+// that key. Called in the arm's FROM list beside its tables, the function's place among the joins
+// is the planner's to choose, and on a misjudged row count of the arm's table the planner puts that
+// table outside a nested loop and calls the function once for each of its rows. A materialized CTE
+// runs once, whatever order the arm's joins take.
+func matchedOnce(function, key string, scope searchProjectScope) string {
+	return matchedOnceWith(function, scope.matchesProject(), key)
+}
+
+// matchedOnceWith is matchedOnce with the function's second argument written out and its key's
+// columns named: $2 for a statement whose $2 is the one project, as matchesProject writes it, and
+// the as-of document arm's; and the cut of the keyword table at a past time, whose versions
+// dispatch_text_version_matches answers by kind, id and event_seq (searchAsOfVersions).
+func matchedOnceWith(function, argument string, key ...string) string {
+	return `(with matched as materialized (select m.` + strings.Join(key, ", m.") + ` from q, ` + function + `(q.tsq, ` + argument + `) m)
+          select ` + strings.Join(key, ", ") + ` from matched) found`
+}
+
 // searchWindow is the date window a statement's legs keep: from its start alone (searchSince); or
 // from its start to its end (searchUntil).
 // searchQOpenerIn binds the end, and searchRowFilters reads it, in that form alone.
@@ -253,7 +274,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
          false as own, ` + rank("i.search") + ` as r
-    from q cross join lateral dispatch_issue_matches(q.tsq, ` + projects.matchesProject() + `) found
+    from q cross join ` + matchedOnce("dispatch_issue_matches", "key", projects) + `
     join issues i on i.key = found.key
    where not (i.key = any(q.own_keys))` + projects.matchesFilter("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window) + `
@@ -272,7 +293,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
          false, ` + rank("c.search") + `
-    from q cross join lateral dispatch_comment_matches(q.tsq, ` + projects.matchesProject() + `) found
+    from q cross join ` + matchedOnce("dispatch_comment_matches", "id", projects) + `
     join comments c on c.id = found.id
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
@@ -285,7 +306,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, ` + rank("k.search") + `
-    from q cross join lateral dispatch_ask_matches(q.tsq, ` + projects.matchesProject() + `) found
+    from q cross join ` + matchedOnce("dispatch_ask_matches", "id", projects) + `
     join asks k on k.id = found.id
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = ` + askDocumentID + `
@@ -297,7 +318,7 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
          false, ` + rank("m.search") + `
-    from q cross join lateral dispatch_issue_message_matches(q.tsq, ` + projects.matchesProject() + `) found
+    from q cross join ` + matchedOnce("dispatch_issue_message_matches", "id", projects) + `
     join messages m on m.id = found.id
     join issues i on i.key = m.issue_key
    where true` + projects.matchesFilter("i.project_key") +
@@ -385,7 +406,7 @@ func searchDocumentKeywordLegIn(rank func(searchColumn string) string, projects 
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, v.created_at),
          false, ` + rank("v.search") + `
-    from q cross join lateral dispatch_document_matches(q.tsq, ` + projects.matchesProject() + `) found
+    from q cross join ` + matchedOnce("dispatch_document_matches", "artifact_id", projects) + `
     join document_search v on v.artifact_id = found.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key

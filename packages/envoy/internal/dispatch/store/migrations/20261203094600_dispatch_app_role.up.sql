@@ -1,4 +1,4 @@
--- 20261202101401_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7, INFRA-6168).
+-- 20261203094600_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login
@@ -27,11 +27,14 @@
 -- only on the system pool by the search items worker and fill and read by nothing in this release,
 -- so the request role holds no privilege on it either.
 --
--- It is the last migration of this release because a DO block, a GRANT, a REVOKE and ALTER
--- DEFAULT PRIVILEGES are no statements the census reads, so they take the census's exemptions from
--- every pending migration after them; every row-security migration of this release comes before
--- it. It touches no table's rows, and the census answers 0. The release before this one never
--- takes the role, so rollback is an image rollback, which leaves the role and its grants in place.
+-- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
+-- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a
+-- later migration's catalog-only change, concurrent index build or bounded write of a table above
+-- that limit is refused on size. So no migration a deploy applies after this one may lock a table
+-- above the limit; one that touches only smaller tables, such as a column added to projects with
+-- no backfill, is admitted. Every row-security migration of this release comes before it. It
+-- touches no table's rows, and the census answers 0. The release before this one never takes the
+-- role, so rollback is an image rollback, which leaves the role and its grants in place.
 
 do $$
 begin

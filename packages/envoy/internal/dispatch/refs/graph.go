@@ -115,7 +115,15 @@ func blockKindList(kinds ...string) string {
 // holds no block link, so its own edge stays; an ask's question part holds the links its row
 // holds, so the row's edge is the one hidden.
 func heldByABlock(alias string) string {
-	holders := []string{documentBlockHolds(alias)}
+	return mentionHeldByABlock(alias, documentBlockHolds(alias))
+}
+
+// mentionHeldByABlock is heldByABlock with documentArm, the test that a block of the document the
+// mention edge alias comes from holds a link to its target, beside each item kind's block test
+// (blockHolds). heldByABlock and countHeldByABlock differ in that arm alone, so both build the
+// rest here and the edge list and the counts leave out the same mentions.
+func mentionHeldByABlock(alias, documentArm string) string {
+	holders := []string{documentArm}
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		holders = append(holders, blockHolds(alias, string(item), tables.refs, tables.item))
