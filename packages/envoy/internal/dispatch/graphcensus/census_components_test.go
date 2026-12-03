@@ -200,8 +200,12 @@ func TestTheComponentBatchesTakeTheStoreLockOrder(t *testing.T) {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `
-				insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-				values ('LOCK-1', 'LOCK', 1, 'Holds envoy', '{"kind":"user","id":"alice"}', 'U', 'issue', 'LOCK-1')
+				with issue as (
+					insert into issues (key, project_key, number, title, created_by, rank)
+					values ('LOCK-1', 'LOCK', 1, 'Holds envoy', '{"kind":"user","id":"alice"}', 'U')
+					returning key
+				)
+				insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from issue
 			`); err != nil {
 				return err
 			}

@@ -219,7 +219,7 @@ func TestRowsOwedTheirNameAloneSpendANamingBudgetOfTheirOwn(t *testing.T) {
 			t.Errorf("pass %d opened %d transaction(s), want %d: one a batch of each budget at most", run+1, opened, want.transactions)
 		}
 		var rows int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = 'NAME' and node_kind is not null`).Scan(&rows); err != nil || rows != want.named {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from issues i join issue_nodes n on n.issue_key = i.key where i.project_key = 'NAME'`).Scan(&rows); err != nil || rows != want.named {
 			t.Errorf("after pass %d %d issue(s) of NAME name their node (%v), want %d", run+1, rows, err, want.named)
 		}
 		if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindIssue, "OWED-1"); err != nil || !held {

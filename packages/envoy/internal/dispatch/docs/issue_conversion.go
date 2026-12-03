@@ -1472,8 +1472,9 @@ func (c *issueConversion) movePointers(ctx context.Context) error {
 		return err
 	}
 	refsRows, err := c.tx.Query(ctx, `
-		select coalesce(a.node_kind, ''), coalesce(a.node_address, ''), r.to_id
+		select coalesce(node.node_kind, ''), coalesce(node.node_address, ''), r.to_id
 		from refs r left join artifacts a on a.id::text = r.from_id
+		left join artifact_nodes node on node.artifact_id = a.id
 		where r.from_kind = '`+graphstore.KindArtifact+`' and r.to_kind = '`+refs.BlockNodeKind+`' and r.to_id = any($1::text[])
 	`, old)
 	if err != nil {

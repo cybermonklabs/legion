@@ -83,7 +83,8 @@ func TestTheSeedsDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		// The append that follows a node write starts with the nodes it reads back, and its
 		// insert into graph_tuples comes after them (graphstore's queueAppend).
 		{"the document's tuples", "graph_tuples", "with written as (", holdTable("graph_tuples")},
-		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},
+		// The document's row and its artifact_nodes row are one statement, the row's insert first.
+		{"the document's row", "artifacts", "with artifact as (insert into artifacts (", holdTable("artifacts")},
 		{"the revision fence", "document_block_versions", `copy "artifact_versions"`, holdTable("document_block_versions")},
 		{"the block nodes", "graph_nodes", "insert into graph_nodes (", f.holdBlockNode},
 		{"the block rows", "document_blocks", "insert into document_blocks (", holdTable("document_blocks")},
@@ -163,9 +164,9 @@ func (f *seedLockFixture) holdIndexTuple(t *testing.T, holder pgx.Tx, index int)
 	if node.Project != "" || len(node.Parties) > 0 {
 		before++
 	}
-	marked, err := f.run.carriesNodeMarker(ctx, "artifacts")
+	marked, err := f.run.carriesNodeMarker(ctx, "artifact_nodes")
 	if err != nil {
-		t.Fatalf("read whether the documents' rows carry the node columns: %v", err)
+		t.Fatalf("read whether the database holds artifact_nodes: %v", err)
 	}
 	if marked && document.Issue >= 0 {
 		before++
@@ -205,15 +206,15 @@ func (f *seedLockFixture) nextDocument() int {
 }
 
 // startDocument runs writeDocument over the planned document in a transaction of its own on the
-// run's one connection, as writeDocuments runs a batch of them, with whether the database's rows
-// carry the node columns read first as writeDocuments reads it (carriesNodeMarker), and answers
-// that connection's backend and the channel the write's result arrives on.
+// run's one connection, as writeDocuments runs a batch of them, with whether the database holds
+// artifact_nodes read first as writeDocuments reads it (carriesNodeMarker), and answers that
+// connection's backend and the channel the write's result arrives on.
 func (f *seedLockFixture) startDocument(t *testing.T, index int) (uint32, chan error) {
 	t.Helper()
 	ctx := context.Background()
-	marked, err := f.run.carriesNodeMarker(ctx, "artifacts")
+	marked, err := f.run.carriesNodeMarker(ctx, "artifact_nodes")
 	if err != nil {
-		t.Fatalf("read whether the documents' rows carry the node columns: %v", err)
+		t.Fatalf("read whether the database holds artifact_nodes: %v", err)
 	}
 	var pid int64
 	if err := f.run.database.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {

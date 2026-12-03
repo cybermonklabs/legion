@@ -292,7 +292,7 @@ func TestAnIssueRelationAndItsProjectionCommitTogether(t *testing.T) {
 	createdEvent := eventOf(child, "issue.created")
 	var issueCreated time.Time
 	var issueMarker *string
-	if err := database.Pool.QueryRow(ctx, `select created_at, node_kind from issues where key = $1`, child).Scan(&issueCreated, &issueMarker); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select i.created_at, n.node_kind from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1`, child).Scan(&issueCreated, &issueMarker); err != nil {
 		t.Fatalf("read %s's row: %v", child, err)
 	}
 	childOf := currentRelations(t, database, child, graphstore.TupleChildOf)
@@ -401,7 +401,10 @@ func TestAnIssueRelationAndItsProjectionCommitTogether(t *testing.T) {
 
 	// A row the release before wrote: under the parent, naming no node. A PATCH that states its
 	// wait stamps the row and claims the parent the row names beside the wait.
-	if _, err := database.Pool.Exec(ctx, `update issues set parent_key = $2, node_kind = null, node_address = null where key = $1`, unstamped, parent); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		with moved as (update issues set parent_key = $2 where key = $1)
+		delete from issue_nodes where issue_key = $1
+	`, unstamped, parent); err != nil {
 		t.Fatalf("write %s as the release before: %v", unstamped, err)
 	}
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+unstamped, map[string]any{"needs": []string{first}}, "alice"); response.Code != http.StatusOK {
@@ -409,7 +412,7 @@ func TestAnIssueRelationAndItsProjectionCommitTogether(t *testing.T) {
 	}
 	var unstampedCreated time.Time
 	var unstampedMarker, unstampedAddress *string
-	if err := database.Pool.QueryRow(ctx, `select created_at, node_kind, node_address from issues where key = $1`, unstamped).Scan(
+	if err := database.Pool.QueryRow(ctx, `select i.created_at, n.node_kind, n.node_address from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1`, unstamped).Scan(
 		&unstampedCreated, &unstampedMarker, &unstampedAddress); err != nil {
 		t.Fatalf("read %s's row: %v", unstamped, err)
 	}

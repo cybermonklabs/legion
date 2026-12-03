@@ -241,7 +241,7 @@ func (r Replacement) ArtifactMentions(ctx context.Context, q Queryer, record Ind
 	var at time.Time
 	var author []byte
 	if err := q.QueryRow(ctx, `
-		select coalesce((select a.node_kind is not null from artifacts a where a.id = $1::uuid), true),
+		select coalesce((select exists (select 1 from artifact_nodes n where n.artifact_id = a.id) from artifacts a where a.id = $1::uuid), true),
 		       coalesce($2::timestamptz, now()),
 		       (select a.created_by from artifacts a where a.id = $1::uuid)
 	`, id, r.insertedAt).Scan(&marked, &at, &author); err != nil {

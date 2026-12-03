@@ -76,8 +76,9 @@ func TestAnArtifactNodeHangsUnderItsIssueWithItsBytesAsValues(t *testing.T) {
 		t.Fatalf("the create made %s, want %s: the refused create took a number", issue.Key, key)
 	}
 	var issueKind, issueAddress *string
-	if err := database.Pool.QueryRow(ctx, `select node_kind, node_address from issues where key = $1`, key).
-		Scan(&issueKind, &issueAddress); err != nil {
+	if err := database.Pool.QueryRow(ctx, `
+		select n.node_kind, n.node_address from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1
+	`, key).Scan(&issueKind, &issueAddress); err != nil {
 		t.Fatalf("read the marker of %s: %v", key, err)
 	}
 	if deref(issueKind) != graphstore.KindIssue || deref(issueAddress) != key {
@@ -324,13 +325,13 @@ func readPlacement(t *testing.T, database *store.Store, artifactID string) place
 	t.Helper()
 	var read placement
 	if err := database.Pool.QueryRow(context.Background(), `
-		select a.ref_key, a.node_kind, a.node_address,
-		       exists (select 1 from graph_nodes n where n.kind = $2 and n.id = a.ref_key),
+		select a.ref_key, n.node_kind, n.node_address,
+		       exists (select 1 from graph_nodes g where g.kind = $2 and g.id = a.ref_key),
 		       coalesce((select array_agg(t.to_kind || ':' || t.to_id order by t.seq) from graph_tuples t
 		                 where t.from_kind = $2 and t.from_id = a.ref_key and t.kind = $3), '{}'),
 		       coalesce((select array_agg(t.source_event order by t.seq) from graph_tuples t
 		                 where t.from_kind = $2 and t.from_id = a.ref_key and t.kind = $3), '{}')
-		from artifacts a where a.id = $1::uuid
+		from artifacts a left join artifact_nodes n on n.artifact_id = a.id where a.id = $1::uuid
 	`, artifactID, graphstore.KindArtifact, graphstore.TuplePartOf).Scan(
 		&read.refKey, &read.nodeKind, &read.nodeAddress, &read.nodeHeld, &read.partOf, &read.causes,
 	); err != nil {

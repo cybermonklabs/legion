@@ -48,7 +48,8 @@ func TestTheReferenceBatchTakesTheStoreLockOrder(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			update artifacts set node_kind = $2, node_address = ref_key where id = $1::uuid
+			insert into artifact_nodes (artifact_id, node_kind, node_address)
+			select id, $2, ref_key from artifacts where id = $1::uuid
 		`, document, graphstore.KindArtifact); err != nil {
 			return err
 		}

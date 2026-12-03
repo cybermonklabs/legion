@@ -38,14 +38,14 @@ type objectKind struct {
 	// a row that has none; the row's node is stated under it. issue is the issue that owns a
 	// document, which its part_of names (graphstore.ArtifactPartOf), null for every other row.
 	//
-	// An issue's and a document's row also names its node (node_kind and node_address, migration
-	// 20261116092210), and such a row is read while it names none, so a row whose node an earlier
-	// build wrote with no part_of and named nowhere is walked too; an issue's row is read as well
-	// while it names a parent its node does not hang under, or names none while its node still
-	// hangs under one, each of which the release before's PATCH leaves (issueRowUnmarked). named
-	// is whether the row is read for its name alone: it names no node, and its node marker is set
-	// (not unmarked, not unmarkedDocument) or it is a retired
-	// document's, so its batch names it and writes no node for it (writeObjectBatch); it is false
+	// An issue and a document also name their node in issue_nodes (20261116092211) and
+	// artifact_nodes (20261116092212), and such a row is read while it has no row there, so a row
+	// whose node an earlier build wrote with no part_of and named nowhere is walked too; an
+	// issue's row is read as well while it names a parent its node does not hang under, or names
+	// none while its node still hangs under one, each of which the release before's PATCH leaves
+	// (issueRowUnmarked). named is whether the row is read for its name alone: it has no row in
+	// its marker table, and its node marker is set (not unmarked, not unmarkedDocument) or it is a
+	// retired document's, so its batch names it and writes no node for it (writeObjectBatch); it is false
 	// for an ask and a message. A row that would be read for its name alone is not read where the
 	// store holds its node in another project (nodeInAnotherProject): no pass can name it, since
 	// the write of the node beside the name is refused (graphstore.ErrProjectMoved), so every run
@@ -124,8 +124,9 @@ func ownCreateEvent(a string) string {
 var objectKinds = []objectKind{
 	{kind: graphstore.KindIssue, read: `
 		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key, null::text,
-		       not (` + unmarked(graphstore.KindIssue, "i.key") + `) and i.node_kind is null
+		       not (` + unmarked(graphstore.KindIssue, "i.key") + `) and issue_node.issue_key is null
 		from issues i
+		left join issue_nodes issue_node on issue_node.issue_key = i.key
 		where i.key > $1 and (` + unmarked(graphstore.KindIssue, "i.key") + `
 		  or (` + issueRowUnmarked + ` and not ` + nodeInAnotherProject(graphstore.KindIssue, "i.key", "i.project_key") + `))
 		order by i.key limit $2`,
@@ -166,35 +167,36 @@ var objectKinds = []objectKind{
 // locks of (writeVersionBatch): a version stands under its document's owner.
 var documentObjectKind = objectKind{kind: graphstore.KindArtifact, read: `
 		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text,
-		       a.issue_key, not (` + unmarkedDocument("a") + `) and a.node_kind is null
+		       a.issue_key, not (` + unmarkedDocument("a") + `) and artifact_node.artifact_id is null
 		from artifacts a
+		left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
 		where a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
 		  and (` + unmarkedDocument("a") + `
-		       or (a.node_kind is null and not ` + nodeInAnotherProject(graphstore.KindArtifact, "a.ref_key", "a.project_key") + `))
+		       or (artifact_node.artifact_id is null and not ` + nodeInAnotherProject(graphstore.KindArtifact, "a.ref_key", "a.project_key") + `))
 		order by a.ref_key limit $2`,
 	rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
 	owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`}
 
-// issueRowUnmarked is the test that the issues row aliased i is one its row marker does not mark:
-// it names no node, or it names a parent its node's child_of does not name
-// (store.IssueParentMoved), or it names no parent while its node's child_of names one
-// (issueParentLeft). Only the release before's issue PATCH leaves either of the last two, setting
-// or clearing parent_key in place on a marked row and appending no tuple. graph_edges' old
-// child_of arm answers a moved parent, and no arm answers a cleared one, since the tuple arm
-// answers a child_of only while the row names that parent; the object pass states the child_of
-// claim of the parent the row names, or of none, which retracts every other parent the node holds,
-// after which the tuples answer what the row says.
-var issueRowUnmarked = `(i.node_kind is null or (i.parent_key is not null and ` + store.IssueParentMoved + `)
+// issueRowUnmarked is the test that the issues row aliased i, joined to its issue_nodes row
+// aliased issue_node, is one its marker does not mark: it has no issue_nodes row, or it names a
+// parent its node's child_of does not name (store.IssueParentMoved), or it names no parent while
+// its node's child_of names one (issueParentLeft). Only the release before's issue PATCH leaves
+// either of the last two, setting or clearing parent_key in place on a marked issue and appending
+// no tuple. graph_edges' old child_of arm answers a moved parent, and no arm answers a cleared
+// one, since the tuple arm answers a child_of only while the row names that parent; the object
+// pass states the child_of claim of the parent the row names, or of none, which retracts every
+// other parent the node holds, after which the tuples answer what the row says.
+var issueRowUnmarked = `(issue_node.issue_key is null or (i.parent_key is not null and ` + store.IssueParentMoved + `)
 	or (i.parent_key is null and ` + issueParentLeft + `))`
 
-// issueParentLeft is the test that the node the issues row aliased i names states a child_of now:
-// the newest tuple of some far end of its child_of asserts it (graphstore.CurrentTupleRead), read
-// through graph_tuples_current, whose predicate the kind and the to_kind it states prove. It
-// stands under an OR and ends in `offset 0`, as store.IssueParentMoved does and for the same
-// reason.
+// issueParentLeft is the test that the node the issue_nodes row aliased issue_node names states a
+// child_of now: the newest tuple of some far end of its child_of asserts it
+// (graphstore.CurrentTupleRead), read through graph_tuples_current, whose predicate the kind and
+// the to_kind it states prove. It stands under an OR and ends in `offset 0`, as
+// store.IssueParentMoved does and for the same reason.
 var issueParentLeft = `exists (
       select 1 from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.asserted`,
-	`t.from_kind = i.node_kind and t.from_id = i.node_address and t.kind = '`+graphstore.TupleChildOf+`'
+	`t.from_kind = issue_node.node_kind and t.from_id = issue_node.node_address and t.kind = '`+graphstore.TupleChildOf+`'
 		  and t.to_kind <> '`+graphstore.KindValue+`'`) + `
       ) held
       where held.asserted
@@ -664,13 +666,13 @@ func derefText(value *string) string {
 // (nameArtifactNodes); an issue's child_of to the parent its row names, as a claim
 // (issueParentClaims), so graph_edges answers that parent from the store once the row names its
 // node, and a parent the release before moved in place on a marked row replaces the one the node
-// held, and one it cleared in place is retracted. Then it names each node on its issue's or
-// document's row (node_kind and node_address),
-// after the node rows, as the lock order on api/inbox_read.go's markInboxReadThreads has a
-// projection row follow its node, and last it writes the head rows of every node it named, once
-// (graphstore.WriteHeads), the last rows a write takes. A document retired since the batch was read is owed no live
-// node, since its retirement stated it gone (retiredDocument): no node of it is written, and its
-// row, where it names no node yet, is named with the rest.
+// held, and one it cleared in place is retracted. Then it writes each node's issue_nodes or
+// artifact_nodes row, after the node rows, as the lock order on api/inbox_read.go's
+// markInboxReadThreads has a projection row follow its node, and last it writes the head rows of
+// every node it named, once (graphstore.WriteHeads), the last rows a write takes. A document
+// retired since the batch was read is owed no live node, since its retirement stated it gone
+// (retiredDocument): no node of it is written, and its artifact_nodes row, where it has none yet,
+// is written with the rest.
 //
 // Under those locks it reads the nodes the store holds of the batch (heldNodes). One that is not
 // gone, its row's own (ownLiveStatement, for a document a removal can take; any such one for the
@@ -850,10 +852,11 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			heads = append(heads, graphstore.HeadsOfClaims(claims)...)
 			written.Tuples += parents
 			if _, err := tx.Exec(ctx, `
-				update issues set node_kind = $2, node_address = key
-				where key = any($1::text[]) and node_kind is null
+				insert into issue_nodes (issue_key, node_kind, node_address)
+				select key, $2, key from issues where key = any($1::text[])
+				on conflict (issue_key) do nothing
 			`, writtenIDs, graphstore.KindIssue); err != nil {
-				return fmt.Errorf("name the nodes of an issue batch on their rows: %w", err)
+				return fmt.Errorf("name the nodes of an issue batch: %w", err)
 			}
 		case graphstore.KindArtifact:
 			values, err := nameArtifactNodes(ctx, tx, append(writtenIDs, retired...))
@@ -910,9 +913,13 @@ func heldRowMarks(ctx context.Context, tx pgx.Tx, kind string, ids []string) (ma
 	var read string
 	switch kind {
 	case graphstore.KindIssue:
-		read = `select i.key, ` + issueRowUnmarked + `, i.node_kind is null, i.parent_key from issues i where i.key = any($1::text[])`
+		read = `select i.key, ` + issueRowUnmarked + `, issue_node.issue_key is null, i.parent_key
+			from issues i left join issue_nodes issue_node on issue_node.issue_key = i.key
+			where i.key = any($1::text[])`
 	case graphstore.KindArtifact:
-		read = `select ref_key, node_kind is null, node_kind is null, null::text from artifacts where ref_key = any($1::text[])`
+		read = `select a.ref_key, artifact_node.artifact_id is null, artifact_node.artifact_id is null, null::text
+			from artifacts a left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+			where a.ref_key = any($1::text[])`
 	default:
 		return nil, nil
 	}
@@ -992,12 +999,16 @@ func issueParentClaims(nodes []graphstore.Node, marks map[string]rowMark, create
 // stand as the batch commits.
 func nameArtifactNodes(ctx context.Context, tx pgx.Tx, refKeys []string) ([]graphstore.Tuple, error) {
 	rows, err := tx.Query(ctx, `
-		update artifacts set node_kind = $2, node_address = ref_key
-		where ref_key = any($1::text[]) and node_kind is null
-		returning id::text, kind <> 'doc'
+		with named as (
+			insert into artifact_nodes (artifact_id, node_kind, node_address)
+			select id, $2, ref_key from artifacts where ref_key = any($1::text[])
+			on conflict (artifact_id) do nothing
+			returning artifact_id
+		)
+		select a.id::text, a.kind <> 'doc' from named join artifacts a on a.id = named.artifact_id
 	`, refKeys, graphstore.KindArtifact)
 	if err != nil {
-		return nil, fmt.Errorf("name the nodes of a document batch on their rows: %w", err)
+		return nil, fmt.Errorf("name the nodes of a document batch: %w", err)
 	}
 	var named, files []string
 	var id string

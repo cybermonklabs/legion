@@ -300,13 +300,17 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // carry no index over their node columns, so their probe also binds the address each indexes
 // (migrations 0037 and 0038), which the node columns of a marked row repeat.
 func projectionCarries(table, fromKind, alias string) string {
+	if table == "issues" {
+		return `exists (select 1 from issues projected
+		join issue_nodes projected_node on projected_node.issue_key = projected.key
+		where projected.key = ` + alias + `.from_id and projected_node.node_kind = '` + fromKind + `'
+			and projected_node.node_address = ` + alias + `.from_id and projected.parent_key = ` + alias + `.to_id)`
+	}
 	pair := ""
 	switch table {
 	// kept for one release: asks-arms
 	case "ask_followers":
 		pair = ` and projected.session_id = ` + alias + `.to_id`
-	case "issues":
-		pair = ` and projected.key = ` + alias + `.from_id and projected.parent_key = ` + alias + `.to_id`
 	case "issue_links":
 		pair = ` and projected.issue_key = ` + alias + `.from_id and projected.kind = 'blocked_by' and projected.target_key = ` + alias + `.to_id`
 	case "components":
@@ -401,15 +405,21 @@ func TupleKinds() []string {
 const TupleAttachedTo = "attached_to"
 
 // attachedArtifactStands is the test the view's arm over the artifacts that carry their node makes
-// of the artifacts row aliased a: its node is not gone and its part_of to the issue the row names
-// is the newest tuple of that relation and asserts it (migration 20261126050003).
-const attachedArtifactStands = `a.node_kind is not null
-			and exists (select 1 from graph_nodes live where live.kind = a.node_kind and live.id = a.node_address and live.state <> 'gone')
-			and exists (select 1 from (
+// of the artifacts row aliased a: its artifact_nodes row exists, its node is not gone, and its
+// part_of to the issue the row names is the newest tuple of that relation and asserts it
+// (migration 20261126050003). The probe ends in `offset 0` so the planner starts from artifacts by
+// its issue_key index and probes artifact_nodes by its primary key rather than scanning
+// artifact_nodes whole under a generic plan.
+const attachedArtifactStands = `exists (
+			select 1 from artifact_nodes artifact_node
+			where artifact_node.artifact_id = a.id
+			  and exists (select 1 from graph_nodes live where live.kind = artifact_node.node_kind and live.id = artifact_node.node_address and live.state <> 'gone')
+			  and exists (select 1 from (
 				select t.asserted from graph_tuples t
-				where t.from_kind = a.node_kind and t.from_id = a.node_address and t.kind = 'part_of'
+				where t.from_kind = artifact_node.node_kind and t.from_id = artifact_node.node_address and t.kind = 'part_of'
 				  and t.to_kind = 'issue' and t.to_id = a.issue_key
-				order by t.seq desc limit 1) newest where newest.asserted)`
+				order by t.seq desc limit 1) newest where newest.asserted)
+			offset 0)`
 
 // issueOwnArtifact is true of the artifacts row aliased alias, an issue's, while it is a part of
 // the issue rather than a document anybody attached to it: the issue's tree, whose Yjs document
@@ -714,8 +724,8 @@ var backlinkArms = map[string][]backlinkArm{
 		// and the rows whose parent the release before moved in place (store.IssueParentMoved);
 		// the store states the same fact as the issue's child_of, answered while the issue's row
 		// carries its node and names that parent (migration 20261126050003).
-		{kind: graphstore.TupleChildOf, from: `issues i`, where: `i.parent_key is not null`, toID: `i.parent_key`,
-			fromKind: "issue", fromID: `i.key`, projected: `i.node_kind`, moved: store.IssueParentMoved,
+		{kind: graphstore.TupleChildOf, from: `issues i left join issue_nodes issue_node on issue_node.issue_key = i.key`, where: `i.parent_key is not null`, toID: `i.parent_key`,
+			fromKind: "issue", fromID: `i.key`, projected: `issue_node.issue_key`, moved: store.IssueParentMoved,
 			tupleKind: graphstore.TupleChildOf, projectedIn: "issues"},
 		// issue_links_target (target_key, kind), over the rows that name no node; the store
 		// states the wait as the issue's needs, which the view names blocked_by through this
@@ -724,8 +734,8 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "issue", fromID: `l.issue_key`, projected: `l.node_kind`, tupleKind: graphstore.TupleNeeds, projectedIn: "issue_links"},
 		// artifacts_issue_key, partial on issue_key is not null, over the rows that name no node,
 		// but for the issue's own tree and decisions query (issueOwnArtifact).
-		{kind: TupleAttachedTo, from: `artifacts a`, where: `a.issue_key is not null and not ` + issueOwnArtifact("a"), toID: `a.issue_key`,
-			fromKind: "artifact", fromID: `a.ref_key`, projected: `a.node_kind`},
+		{kind: TupleAttachedTo, from: `artifacts a left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id`, where: `a.issue_key is not null and not ` + issueOwnArtifact("a"), toID: `a.issue_key`,
+			fromKind: "artifact", fromID: `a.ref_key`, projected: `artifact_node.artifact_id`},
 		// The same index, over the rows that carry their node while its part_of to that issue
 		// stands: the view's arm of its own for them, which names the artifact by its uuid. It
 		// leaves out the issue's own tree and decisions query too.
@@ -956,7 +966,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// is counted in the mention's place, as the refs arm's heldByABlock says, of the document the
 		// row names; its own test of the document is the view's state rule and this registry's
 		// predicate made out of one read of the document's node row (liveVisibleNode).
-		arm(`graph_tuples r join artifacts mentioning on mentioning.ref_key = r.from_id and mentioning.node_kind is not null`,
+		arm(`graph_tuples r join artifacts mentioning on mentioning.ref_key = r.from_id join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id`,
 			`r.from_kind = '`+graphstore.KindArtifact+`' and r.kind = '`+graphstore.TupleMentions+`' and `+currentTuple("r")+`
 			and exists (select 1 from refs projected
 				where projected.from_kind = r.from_kind and projected.from_id = mentioning.id::text

@@ -587,7 +587,7 @@ var edgesBlockArms = []edgesBlockArm{
 	{
 		arm: graphViewArm{table: "refs"},
 		from: "FROM refs r WHERE r.from_kind <> 'artifact'::text OR octet_length(r.to_id) > 1024 OR NOT (EXISTS ( SELECT 1 FROM artifacts mentioning " +
-			"WHERE mentioning.id::text = r.from_id AND mentioning.node_kind IS NOT NULL OFFSET 0))",
+			"JOIN artifact_nodes mentioning_node ON mentioning_node.artifact_id = mentioning.id WHERE mentioning.id::text = r.from_id OFFSET 0))",
 	},
 	{
 		arm:  graphViewArm{table: "block_refs", fromKind: "block"},
@@ -615,9 +615,10 @@ var edgesBlockArms = []edgesBlockArm{
 			`AS node_id, tuple_1.kind, tuple_1.to_kind, tuple_1.to_id, tuple_1.at, tuple_1.legacy_source_seq, tuple_1.asserted, tuple_1.seq FROM graph_tuples tuple` +
 			`_1 WHERE tuple_1.from_kind <> 'artifact'::text OR tuple_1.kind <> 'mentions'::text UNION ALL SELECT 'artifact'::text, mentioning.id::text AS id, tuple` +
 			`_1.from_id, tuple_1.kind, tuple_1.to_kind, tuple_1.to_id, projected.created_at, projected.source_seq, tuple_1.asserted, tuple_1.seq FROM graph_tuples ` +
-			`tuple_1 JOIN artifacts mentioning ON mentioning.ref_key = tuple_1.from_id AND mentioning.node_kind IS NOT NULL CROSS JOIN LATERAL ( SELECT stated.crea` +
-			`ted_at, stated.source_seq FROM refs stated WHERE stated.from_kind = tuple_1.from_kind AND stated.from_id = mentioning.id::text AND stated.to_kind = tu` +
-			`ple_1.to_kind AND stated.to_id = tuple_1.to_id OFFSET 0) projected WHERE tuple_1.from_kind = 'artifact'::text AND tuple_1.kind = 'mentions'::text) tup` +
+			`tuple_1 JOIN artifacts mentioning ON mentioning.ref_key = tuple_1.from_id JOIN artifact_nodes mentioning_node ON mentioning_node.artifact_id = mention` +
+			`ing.id CROSS JOIN LATERAL ( SELECT stated.created_at, stated.source_seq FROM refs stated WHERE stated.from_kind = tuple_1.from_kind AND stated.from_id` +
+			` = mentioning.id::text AND stated.to_kind = tuple_1.to_kind AND stated.to_id = tuple_1.to_id OFFSET 0) projected WHERE tuple_1.from_kind = 'artifact':` +
+			`:text AND tuple_1.kind = 'mentions'::text) tup` +
 			`le WHERE tuple.to_kind <> 'value'::text AND (tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text OR NOT (tuple.from_kind = 'block'::t` +
 			`ext AND tuple.from_id ~~ 'lens/%'::text) AND ((tuple.kind = ANY (ARRAY['changed_by_run'::text, 'has_kind'::text, 'triggered_by'::text, 'constrained_by` +
 			`'::text, 'prevented_by'::text])) OR (tuple.kind = ANY (ARRAY['part_of'::text, 'authored_by'::text])) AND (tuple.from_kind = ANY (ARRAY['interaction'::` +
@@ -633,8 +634,9 @@ var edgesBlockArms = []edgesBlockArm{
 			`= edge.node_id WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text OR edge.stated = 'mentions'::text OR block_n` +
 			`ode_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects WHEN 'store'::text THEN true WHEN 'block'::text THEN (` +
 			`EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN ` +
-			`'issue_parent'::text THEN (EXISTS ( SELECT 1 FROM issues projected WHERE projected.key = edge.from_id AND projected.node_kind = edge.from_kind AND pro` +
-			`jected.node_address = edge.from_id AND projected.parent_key = edge.to_id OFFSET 0)) WHEN 'issue_link'::text THEN (EXISTS ( SELECT 1 FROM issue_links p` +
+			`'issue_parent'::text THEN (EXISTS ( SELECT 1 FROM issues projected JOIN issue_nodes projected_node ON projected_node.issue_key = projected.key WHERE p` +
+			`rojected.key = edge.from_id AND projected_node.node_kind = edge.from_kind AND projected_node.node_address = edge.from_id AND projected.parent_key = ed` +
+			`ge.to_id OFFSET 0)) WHEN 'issue_link'::text THEN (EXISTS ( SELECT 1 FROM issue_links p` +
 			`rojected WHERE projected.issue_key = edge.from_id AND projected.kind = 'blocked_by'::text AND projected.target_key = edge.to_id AND projected.node_kin` +
 			`d = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'component_parent'::text THEN (EXISTS ( SELECT 1 FROM components projecte` +
 			`d WHERE ((projected.project_key || '/'::text) || projected.id) = edge.from_id AND projected.node_kind = edge.from_kind AND projected.node_address = ed` +
@@ -1381,7 +1383,8 @@ var edgesFixtureTables = []copyTable{
 	{name: "issue_links", columns: []string{"issue_key", "kind", "target_key", "created_at"}},
 	{name: "issue_components", columns: []string{"issue_key", "mode", "created_at", "updated_at"}},
 	{name: "issue_component_members", columns: []string{"issue_key", "project_key", "component_id"}},
-	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at", "node_kind", "node_address"}},
+	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at"}},
+	{name: "artifact_nodes", columns: []string{"artifact_id", "node_kind", "node_address"}},
 	{name: "issue_trees", columns: []string{"issue_key", "artifact_id"}},
 	{name: "document_rooms", columns: []string{"artifact_id", "room"}},
 	{name: "issue_room_blocks", columns: []string{"tree_artifact_id", "block_id", "document_id"}},
@@ -1488,7 +1491,7 @@ func (w *edgesFixtureWriter) document(issue *string, project, slug string) edges
 		owner = *issue
 	}
 	document := edgesDocument{id: w.uuid(), refKey: owner + "/" + slug}
-	w.add("artifacts", document.id, issue, project, slug, slug, "doc", document.refKey, edgesFixtureActor, w.at(), nil, nil)
+	w.add("artifacts", document.id, issue, project, slug, slug, "doc", document.refKey, edgesFixtureActor, w.at())
 	return document
 }
 
@@ -1502,8 +1505,8 @@ func (w *edgesFixtureWriter) markedDocument(issue *string, project, slug string)
 		owner = *issue
 	}
 	document := edgesDocument{id: w.uuid(), refKey: owner + "/" + slug}
-	w.add("artifacts", document.id, issue, project, slug, slug, "doc", document.refKey, edgesFixtureActor, w.at(),
-		graphstore.KindArtifact, document.refKey)
+	w.add("artifacts", document.id, issue, project, slug, slug, "doc", document.refKey, edgesFixtureActor, w.at())
+	w.add("artifact_nodes", document.id, graphstore.KindArtifact, document.refKey)
 	w.storeNode(graphstore.KindArtifact, document.refKey, graphstore.SupertagDocument, graphstore.StateLive)
 	return document
 }
@@ -1514,7 +1517,7 @@ func (w *edgesFixtureWriter) markedDocument(issue *string, project, slug string)
 // the room adds no edge any read lists; it gives the tables a read of a room reads their size.
 func (w *edgesFixtureWriter) roomOf(key, project string, document edgesDocument, blockID string) {
 	tree := w.uuid()
-	w.add("artifacts", tree, key, project, "tree", "tree", "tree", key+"/tree", edgesFixtureActor, w.at(), nil, nil)
+	w.add("artifacts", tree, key, project, "tree", "tree", "tree", key+"/tree", edgesFixtureActor, w.at())
 	w.add("issue_trees", key, tree)
 	w.add("document_rooms", document.id, tree)
 	w.add("issue_room_blocks", tree, blockID, document.id)
@@ -1659,6 +1662,7 @@ func (w *edgesFixtureWriter) outsideGraph() {
 		key := "OUT-" + strconv.Itoa(index+1)
 		w.issue(key, "OUT", index+1)
 		documents[index] = w.document(new(key), "OUT", "outside-md")
+		w.add("artifact_nodes", documents[index].id, graphstore.KindArtifact, documents[index].refKey)
 		w.documentBlock(documents[index], "b1", "paragraph")
 		w.roomOf(key, "OUT", documents[index], "b1")
 		asks[index], _ = w.item(ItemAsk, edgesItem{issue: new(key)})

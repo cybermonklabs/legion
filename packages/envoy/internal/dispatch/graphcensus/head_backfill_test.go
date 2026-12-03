@@ -64,8 +64,12 @@ func seedReleaseBeforeIssue(t *testing.T, ctx context.Context, database *store.S
 	heading, check := document+"#h", document+"#c1"
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-			values ($1, 'HBF', $2, 'An issue of the release before', '{"kind":"user","id":"alice"}', 'U', 'issue', $1)
+			with issue as (
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ($1, 'HBF', $2, 'An issue of the release before', '{"kind":"user","id":"alice"}', 'U')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from issue
 		`, key, number); err != nil {
 			return err
 		}

@@ -52,14 +52,14 @@ func TestALaterVersionStatesItsBytesInTheStoreLockOrder(t *testing.T) {
 		  perform pg_advisory_xact_lock(`+strconv.Itoa(waitLock)+`);
 		  return null;
 		end $$;
-		create constraint trigger zz_wait_at_commit after update of node_kind on artifacts
+		create constraint trigger zz_wait_at_commit after insert on artifact_nodes
 		deferrable initially deferred
 		for each row execute function test_wait_at_commit();
 	`); err != nil {
 		t.Fatalf("install the trigger that holds the backfill at its commit: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = rig.database.Pool.Exec(context.Background(), `drop trigger if exists zz_wait_at_commit on artifacts`)
+		_, _ = rig.database.Pool.Exec(context.Background(), `drop trigger if exists zz_wait_at_commit on artifact_nodes`)
 	})
 	session := uuid.NewString()
 	for _, race := range []struct {

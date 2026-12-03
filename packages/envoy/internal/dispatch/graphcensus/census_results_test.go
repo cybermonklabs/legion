@@ -41,16 +41,22 @@ func seedLockResult(t *testing.T, database *store.Store) (string, time.Time) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-			values ('LOCK-1', 'LOCK', 1, 'One', '{"kind":"user","id":"alice"}', 'U', 'issue', 'LOCK-1')
+			with issue as (
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ('LOCK-1', 'LOCK', 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from issue
 		`); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `
 			with document as (
-				insert into artifacts (issue_key, project_key, slug, name, kind, created_by, node_kind, node_address)
-				values ('LOCK-1', 'LOCK', 'verification-md', 'verification.md', 'doc', '{"kind":"user","id":"alice"}', 'artifact', $1)
+				insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+				values ('LOCK-1', 'LOCK', 'verification-md', 'verification.md', 'doc', '{"kind":"user","id":"alice"}')
 				returning id
+			), marker as (
+				insert into artifact_nodes (artifact_id, node_kind, node_address) select id, 'artifact', $1 from document
 			)
 			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
 				check_sha256, role, commit_sha, verdict, failed, actor, created_at)

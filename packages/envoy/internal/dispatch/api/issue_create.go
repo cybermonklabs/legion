@@ -612,7 +612,8 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	// (R16 of the issue-tree spec); what that write states waits for the issue.created event
 	// below (graphstore.QueueCaused). It is one of the create's inline writes, before the
 	// ledger's: the spec's version and block index run at Commit, and the index's projection rows
-	// name the spec's node. Each row names its node in the same transaction. Both are nodes this
+	// name the spec's node. Each row names its node in the same transaction, in its issue_nodes or
+	// artifact_nodes row, which the statement that inserts the row inserts. Both are nodes this
 	// write creates (graphstore.Created). The item filed_from names is stated before them where
 	// the store holds no node of it (stateFiledFromNode). The node write and the issue's row go
 	// to the server as one batch (store.WriteBatch), the node write first, as createStoredMessage
@@ -629,9 +630,14 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, node_kind, node_address)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $1)
-			returning created_at
+			with issue as (
+				insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+				returning key, created_at
+			), marker as (
+				insert into issue_nodes (issue_key, node_kind, node_address) select key, $12, key from issue
+			)
+			select created_at from issue
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, graphstore.KindIssue).QueryRow(func(row pgx.Row) error {
 			return row.Scan(&issueCreatedAt)
 		})
@@ -704,8 +710,12 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := tx.Exec(r.Context(), `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, node_kind, node_address)
-		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5, $6, $7)
+		with artifact as (
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+			values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
+			returning id
+		)
+		insert into artifact_nodes (artifact_id, node_kind, node_address) select id, $6, $7 from artifact
 	`, artifactID, key, input.Project, actorJSON, createdAt, graphstore.KindArtifact, specRef); err != nil {
 		s.writeHandlerError(w, err)
 		return

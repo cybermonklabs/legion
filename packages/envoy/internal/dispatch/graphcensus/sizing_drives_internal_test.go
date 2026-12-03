@@ -119,7 +119,7 @@ func drivenDocument(t *testing.T, database *store.Store, slug string) (id, refKe
 			[]graphstore.Tuple{graphstore.ArtifactPartOf(refKey, drivenIssue, drivenAuthor, now)}); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `update artifacts set node_kind = $2, node_address = ref_key where id = $1::uuid`, id, graphstore.KindArtifact)
+		_, err := tx.Exec(ctx, `insert into artifact_nodes (artifact_id, node_kind, node_address) select id, $2, ref_key from artifacts where id = $1::uuid`, id, graphstore.KindArtifact)
 		return err
 	})
 	return id, refKey
@@ -193,9 +193,13 @@ func passDrives(t *testing.T) []StoreDrive {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address) values
-				($1, $3, 1, 'What the drives stand under', '{"kind":"user","id":"alice"}', 'U', 'issue', $1),
-				($2, $3, 2, 'What the drives name', '{"kind":"user","id":"alice"}', 'V', 'issue', $2)
+			with inserted as (
+				insert into issues (key, project_key, number, title, created_by, rank) values
+					($1, $3, 1, 'What the drives stand under', '{"kind":"user","id":"alice"}', 'U'),
+					($2, $3, 2, 'What the drives name', '{"kind":"user","id":"alice"}', 'V')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from inserted
 		`, drivenIssue, drivenTarget, drivenProject)
 		return err
 	})

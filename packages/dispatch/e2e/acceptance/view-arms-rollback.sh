@@ -407,7 +407,7 @@ view_arms_marks() {
     refs) marks=($'\n   FROM refs r') ;;
     issues) marks=("'child_of'::text AS kind" $'\n   FROM issues') ;;
     issue_links) marks=("'blocked_by'::text AS kind" $'\n   FROM issue_links') ;;
-    artifacts) marks=("'attached_to'::text AS kind" 'node_kind IS NULL') ;;
+    artifacts) marks=("'attached_to'::text AS kind" 'artifact_node.artifact_id IS NULL') ;;
     artifacts_marked) marks=("'attached_to'::text AS kind" 'JOIN graph_nodes node') ;;
     components) marks=("'part_of'::text AS kind" $'\n   FROM components c') ;;
     component_depends) marks=("'depends_on'::text AS kind" $'\n   FROM component_depends d') ;;
@@ -468,7 +468,7 @@ view_arms_arm_answers() {
 # does not name the column's value, and the arm over refs answers a document's row only while the
 # document names no node.
 view_arms_load() {
-  local section="$1" stage="$2" name
+  local section="$1" stage="$2" name marker
   query "$section" "read graph_edges out of the catalogue" "
     select count(*) || ' arms: ' || string_agg(coalesce(substring(arm from E'\\n   FROM ([a-z_]+)'), 'a sub-select'), ', ' order by place)
     from $view_arms_split with ordinality as split (arm, place)"
@@ -477,9 +477,12 @@ view_arms_load() {
     view_arms_arm "$section" "$name"
   done
   for name in issues issue_links artifacts components component_depends issue_component_members; do
-    grep -qF 'node_kind IS NULL' "$work/arm.$name" ||
+    marker='node_kind IS NULL'
+    [[ "$name" == issues ]] && marker='issue_node.issue_key IS NULL'
+    [[ "$name" == artifacts ]] && marker='artifact_node.artifact_id IS NULL'
+    grep -qF "$marker" "$work/arm.$name" ||
       fail "$section" "$stage the $name arm answers only the rows that name no node" \
-        "its text holds no node_kind IS NULL test: $(head -c 600 "$work/arm.$name")"
+        "its text holds no $marker test: $(head -c 600 "$work/arm.$name")"
   done
   for name in issues components; do
     grep -qF 'graph_tuples tuple' "$work/arm.$name" ||
@@ -569,7 +572,7 @@ view_arms_once_by_row() {
   local section="$1" stage="$2" edge="$3" issue="$4" what="${5:+ ($5)}" node rows old store old_arm store_arm
   with_vars "$section" "read $issue's row and $edge in one snapshot" "
     begin isolation level repeatable read;
-    select coalesce((select coalesce(node_kind, '') || ' ' || coalesce(node_address, '') from issues where key = :'i'), '(no row)');
+    select coalesce((select coalesce(n.node_kind, '') || ' ' || coalesce(n.node_address, '') from issues i left join issue_nodes n on n.issue_key = i.key where i.key = :'i'), '(no row)');
     $(view_arms_counts_sql "$edge")
     commit;" "i=$issue"
   node="${answer%%$'\n'*}"
@@ -613,11 +616,11 @@ view_arms_once_by_parent() {
       select case when exists (
           select 1 from (
             select t.asserted from graph_tuples t
-            where t.from_kind = i.node_kind and t.from_id = i.node_address and t.kind = 'child_of'
+            where t.from_kind = n.node_kind and t.from_id = n.node_address and t.kind = 'child_of'
               and t.to_kind = 'issue' and t.to_id = i.parent_key
             order by t.seq desc limit 1) newest
           where newest.asserted) then 'stated' else 'moved' end
-      from issues i where i.key = :'i'), '(no row)');
+      from issues i left join issue_nodes n on n.issue_key = i.key where i.key = :'i'), '(no row)');
     $(view_arms_counts_sql "$edge")
     commit;" "i=$issue"
   state="${answer%%$'\n'*}"
@@ -1098,7 +1101,8 @@ done
   printf 'begin;\n'
   cat <<'SQL'
 insert into issue_links (issue_key, kind, target_key, created_at) values (:'waiter', 'blocked_by', :'target', now() - interval '1 day');
-update issues set parent_key = :'parent', node_kind = null, node_address = null where key = :'child';
+update issues set parent_key = :'parent' where key = :'child';
+delete from issue_nodes where issue_key = :'child';
 delete from issue_links where issue_key = :'deleted_link' and target_key = :'target';
 update issues set parent_key = null where key = :'deleted_parent';
 update issues set parent_key = :'moved_to' where key = :'moved';
@@ -1297,7 +1301,7 @@ section=scale
 view_arms_stop head-later
 pass "$section" "stopped the later build"
 query "$section" "read the node $stamped names" \
-  "select coalesce(node_kind || ' ' || node_address, '') from issues where key = $(lit "$stamped")"
+  "select coalesce(n.node_kind || ' ' || n.node_address, '') from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $(lit "$stamped")"
 [[ "$answer" == "issue $stamped" ]] || fail "$section" "$stamped names its node" "its row names '$answer'"
 query "$section" "read the node component legion names" \
   "select coalesce(node_address, '') from components where project_key = $(lit "$project") and id = 'legion'"
@@ -1309,24 +1313,29 @@ query "$section" "read the node component legion names" \
 # each projects; an odd one's name none, as the release before writes them.
 psql_run "$section" "seed the scale of the plan" -v p="$project" -v issue_node="$stamped" \
   -v component_node="$project/legion" <<'SQL'
-insert into issues (key, project_key, number, title, created_by, rank, parent_key, node_kind, node_address)
-select :'p' || '-' || (1000 + n), :'p', 1000 + n, 'Bulk issue ' || n, jsonb_build_object('kind', 'user', 'id', 'alice'),
-       'z' || lpad(n::text, 4, '0'),
-       case when n > 1 then :'p' || '-' || (1000 + n / 2) end,
-       case when n % 2 = 0 then 'issue' end, case when n % 2 = 0 then :'p' || '-' || (1000 + n) end
-from generate_series(1, 500) n;
+with inserted as (
+  insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+  select :'p' || '-' || (1000 + n), :'p', 1000 + n, 'Bulk issue ' || n, jsonb_build_object('kind', 'user', 'id', 'alice'),
+         'z' || lpad(n::text, 4, '0'),
+         case when n > 1 then :'p' || '-' || (1000 + n / 2) end
+  from generate_series(1, 500) n
+  returning key, number
+)
+insert into issue_nodes (issue_key, node_kind, node_address)
+select key, 'issue', key from inserted where (number - 1000) % 2 = 0;
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, parties)
-select node.kind, i.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
+select node.kind, n.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
        node.project_key, node.parties
-from issues i join graph_nodes node on node.kind = 'issue' and node.id = :'issue_node'
-where i.project_key = :'p' and i.number > 1000 and i.node_kind is not null;
+from issues i join issue_nodes n on n.issue_key = i.key
+join graph_nodes node on node.kind = 'issue' and node.id = :'issue_node'
+where i.project_key = :'p' and i.number > 1000;
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'issue', i.key, 'child_of', 'issue', i.parent_key, i.created_at, jsonb_build_object('kind', 'user', 'id', 'alice'), 0, true
-from issues i
-where i.project_key = :'p' and i.number > 1000 and i.node_kind is not null and i.parent_key is not null;
+from issues i join issue_nodes n on n.issue_key = i.key
+where i.project_key = :'p' and i.number > 1000 and i.parent_key is not null;
 insert into issue_links (issue_key, kind, target_key, created_at, node_kind, node_address)
-select i.key, 'blocked_by', :'p' || '-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day', i.node_kind, i.node_address
-from issues i cross join generate_series(1, 100) k
+select i.key, 'blocked_by', :'p' || '-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day', n.node_kind, n.node_address
+from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
 where i.project_key = :'p' and i.number > 1000;
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'issue', l.issue_key, 'needs', 'issue', l.target_key, l.created_at, jsonb_build_object('kind', 'user', 'id', 'alice'), 0, true
@@ -1362,8 +1371,8 @@ where d.project_key = :'p' and d.from_id like 'bulk-%' and d.node_kind is not nu
 insert into issue_components (issue_key, mode)
 select i.key, 'explicit' from issues i where i.project_key = :'p' and i.number > 1000;
 insert into issue_component_members (issue_key, project_key, component_id, node_kind, node_address)
-select i.key, :'p', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000), i.node_kind, i.node_address
-from issues i cross join generate_series(1, 100) k
+select i.key, :'p', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000), n.node_kind, n.node_address
+from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
 where i.project_key = :'p' and i.number > 1000;
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 select 'issue', m.issue_key, 'affects', 'component', m.project_key || '/' || m.component_id, c.updated_at,

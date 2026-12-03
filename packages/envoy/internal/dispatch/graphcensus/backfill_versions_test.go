@@ -37,15 +37,24 @@ func TestTheVersionBatchTakesTheStoreLockOrder(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-			values ('LOCK-1', 'LOCK', 1, 'One', '{"kind":"user","id":"alice"}', 'U', 'issue', 'LOCK-1')
+			with issue as (
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ('LOCK-1', 'LOCK', 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from issue
 		`); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, node_kind, node_address)
-			values ('LOCK-1', 'LOCK', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', 'artifact', $1)
-			returning id::text
+			with artifact as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+				values ('LOCK-1', 'LOCK', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+				returning id
+			), marker as (
+				insert into artifact_nodes (artifact_id, node_kind, node_address) select id, 'artifact', $1 from artifact
+			)
+			select id::text from artifact
 		`, refKey).Scan(&document)
 	})
 	// An older build's version: its row, and no node.
@@ -110,15 +119,24 @@ func TestTheVersionBackfillRestatesAGoneNodeARowAtItsAddressOwes(t *testing.T) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-			values ('FREE-1', 'FREE', 1, 'One', '{"kind":"user","id":"alice"}', 'U', 'issue', 'FREE-1')
+			with issue as (
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ('FREE-1', 'FREE', 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from issue
 		`); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, created_by, node_kind, node_address)
-			values ('FREE-1', 'FREE', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}', 'artifact', $1)
-			returning id::text
+			with artifact as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+				values ('FREE-1', 'FREE', 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')
+				returning id
+			), marker as (
+				insert into artifact_nodes (artifact_id, node_kind, node_address) select id, 'artifact', $1 from artifact
+			)
+			select id::text from artifact
 		`, refKey).Scan(&document); err != nil {
 			return err
 		}

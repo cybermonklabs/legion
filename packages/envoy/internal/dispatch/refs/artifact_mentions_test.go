@@ -211,7 +211,7 @@ func markedDocument(t *testing.T, database *store.Store, slug string, created ti
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{graphstore.ArtifactNode(refKey, "ACME", "", mentionsAuthor, created)}, nil); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `update artifacts set node_kind = $2, node_address = ref_key where id = $1::uuid`, document, graphstore.KindArtifact)
+		_, err := tx.Exec(ctx, `insert into artifact_nodes (artifact_id, node_kind, node_address) select id, $2, ref_key from artifacts where id = $1::uuid`, document, graphstore.KindArtifact)
 		return err
 	}); err != nil {
 		t.Fatalf("seed document %s: %v", slug, err)

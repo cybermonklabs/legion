@@ -104,7 +104,8 @@ func PlanDecisionsQuery(id, slug, key, project string, actor model.Actor, at tim
 
 // planIssueRoomArtifact is the plan of the artifact id of the issue key in project under slug and
 // name, of kind, whose node at refKey is node with the facts stated: the node write, then the
-// artifacts row naming the node, created by actor at at.
+// artifacts row and the artifact_nodes row naming the node, in one statement, created by actor at
+// at.
 func planIssueRoomArtifact(id, slug, key, project, refKey, kind, name string, node graphstore.Node, stated []graphstore.Tuple, actor model.Actor, at time.Time) (IssueRoomArtifact, error) {
 	createdBy, err := json.Marshal(actor)
 	if err != nil {
@@ -116,8 +117,12 @@ func planIssueRoomArtifact(id, slug, key, project, refKey, kind, name string, no
 		rows: []issueRoomRow{{
 			what: "create the " + name + " of the issue",
 			sql: `
-				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, node_kind, node_address)
-				values ($1, $2, $3, $4, $5, '` + kind + `', false, $6, $7, $8, $9)`,
+				with artifact as (
+					insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+					values ($1, $2, $3, $4, $5, '` + kind + `', false, $6, $7)
+					returning id
+				)
+				insert into artifact_nodes (artifact_id, node_kind, node_address) select id, $8, $9 from artifact`,
 			args: []any{id, key, project, slug, name, createdBy, at, graphstore.KindArtifact, refKey},
 		}},
 	}, nil

@@ -83,27 +83,29 @@ const (
 // and it panics naming it rather than stating a view nobody declared.
 //
 // Every arm over a projected table that a writer of the store now writes answers only the rows of
-// that table that name no node (`node_kind is null`), and the store answers the rest: the tuple
-// arm answers an edge of such a kind only while the projection row that names that edge carries
-// its node, so a row a process of the release before deletes takes its edge with it, and a row it
-// writes again, naming no node, is answered by the old arm alone. Each correlated probe of a
-// projection row stands under a CASE and ends in `offset 0`, which Postgres keeps as a fence and
-// probes once per edge through the row's own index, where it would otherwise read the whole table
-// as a hashed `= any` that enable_seqscan does not steer (the graph-store spec's commit 0f8b389c).
+// that table that name no node (`node_kind is null`, and for issues and artifacts no row of
+// issue_nodes or artifact_nodes), and the store answers the rest: the tuple arm answers an edge of
+// such a kind only while the projection row that names that edge carries its node, so a row a
+// process of the release before deletes takes its edge with it, and a row it writes again, naming
+// no node, is answered by the old arm alone. Each correlated probe of a projection row stands
+// under a CASE and ends in `offset 0`, which Postgres keeps as a fence and probes once per edge
+// through the row's own index, where it would otherwise read the whole table as a hashed `= any`
+// that enable_seqscan does not steer (the graph-store spec's commit 0f8b389c).
 //
 // An issue's relations, as GraphEdgesIssueRelations has them: its child_of is answered while the
-// issues row carries the issue's node and names that parent, its needs to an issue while the
-// issue_links row of the pair carries it, under the kind blocked_by both arms name through this
-// release, and its duplicate_of and filed_from from the store alone, since no row projects
-// either. The release before's PATCH sets issues.parent_key and leaves the node columns as they
-// were, so a marked row can name a parent its node's child_of does not: such a row counts as
-// unmarked while that is so (IssueParentMoved, R9 of the issue-tree spec), and the child_of arm
-// answers it, through a probe that stands under an OR and ends in `offset 0` as every probe here
-// does, until the backfill states the child_of that names its parent. A document's attached_to its
-// issue is the part_of the artifact's node states, which the arm over artifacts that carry their
-// node answers by the artifact's uuid and at its row's created_at, as the arm over the rows that
-// carry none does: an arm's from_id names an artifact by its uuid, which is what every reader of
-// the view resolves it by, and the store addresses the node by its ref_key.
+// issue's issue_nodes row names the issue's node and its issues row names that parent, its needs
+// to an issue while the issue_links row of the pair carries it, under the kind blocked_by both
+// arms name through this release, and its duplicate_of and filed_from from the store alone, since
+// no row projects either. The release before's PATCH sets issues.parent_key and writes no
+// issue_nodes row, so a marked issue can name a parent its node's child_of does not: such an issue
+// counts as unmarked while that is so (IssueParentMoved, R9 of the issue-tree spec), and the
+// child_of arm answers it, through a probe that stands under an OR and ends in `offset 0` as every
+// probe here does, until the backfill states the child_of that names its parent. A document's
+// attached_to its issue is the part_of the artifact's node states, which the arm over the artifacts
+// whose artifact_nodes row names their node answers by the artifact's uuid and at its row's
+// created_at, as the arm over the artifacts with no such row does: an arm's from_id names an
+// artifact by its uuid, which is what every reader of the view resolves it by, and the store
+// addresses the node by its ref_key.
 //
 // A component's relations, as GraphEdgesComponents has them: its part_of is answered while the
 // components row carries the component's node and names that parent, its depends_on while the
@@ -113,12 +115,13 @@ const (
 // (ComponentParentMoved), as an issues row does (IssueParentMoved).
 //
 // A document's references, as GraphEdgesArtifactRefs has them: its mention of a node is answered
-// while the document's artifacts row carries its node and the refs row of the pair stands, and by
-// the arm over refs otherwise, and for a far end past the store's bound, of which no tuple is
+// while the document's artifact_nodes row names its node and the refs row of the pair stands, and
+// by the arm over refs otherwise, and for a far end past the store's bound, of which no tuple is
 // stated (ReferenceNotStated). The store addresses the document's node by its ref_key, and the
-// tuple arm reads its mentions through a join to that row (artifactRefTuples), which names the
-// document by its uuid, as the arm over refs and every reader of the view does, and still binds a
-// read of one source or one far end to an index of each relation it reads.
+// tuple arm reads its mentions through a join to the document's artifacts row and its
+// artifact_nodes row (artifactRefTuples), which names the document by its uuid, as the arm over
+// refs and every reader of the view does, and still binds a read of one source or one far end to
+// an index of each relation it reads.
 //
 // From GraphEdgesTupleArmFilter on, the tuple arm's sub-select keeps only the tuples whose
 // `projects` is not null, by the test tupleArmFilter spells from the `when` arms of that case:
@@ -192,22 +195,23 @@ func tupleArmFilter(classes string) string {
 `
 }
 
-// IssueParentMoved is the test that the issues row aliased i, which names its node, names a parent
-// its node does not hang under: the newest child_of tuple out of that node that names the row's
-// parent_key does not assert it, or there is none. Only the release before writes such a row: its
-// issue PATCH sets parent_key in place and leaves node_kind and node_address as they were, and
-// appends no tuple. Such a row counts as unmarked (R9 of the issue-tree spec): graph_edges' old
-// child_of arm answers it, refs.BacklinkCounts counts it the same way, and the backfill states the
-// child_of that names its parent (graphcensus' object pass). It is the complement, over a marked
-// row, of the tuple arm's own test of the same edge, the newest tuple of the relation asserting it
-// while the row names that parent, so every parent is answered by exactly one of the two arms. The
-// probe reads graph_tuples_current, whose columns are the five it binds and then the sequence, and
-// it ends in `offset 0`: it stands under an OR, where Postgres would otherwise read graph_tuples
-// whole as a hashed subplan (the graph-store spec's commit 0f8b389c).
+// IssueParentMoved is the test that the issues row aliased i, whose issue_nodes row aliased
+// issue_node names its node, names a parent its node does not hang under: the newest child_of
+// tuple out of that node that names the row's parent_key does not assert it, or there is none.
+// Only the release before writes such a row: its issue PATCH sets parent_key in place, writes no
+// issue_nodes row and appends no tuple. Such a row counts as unmarked (R9 of the issue-tree spec):
+// graph_edges' old child_of arm answers it, refs.BacklinkCounts counts it the same way, and the
+// backfill states the child_of that names its parent (graphcensus' object pass). It is the
+// complement, over a marked row, of the tuple arm's own test of the same edge, the newest tuple of
+// the relation asserting it while the row names that parent, so every parent is answered by
+// exactly one of the two arms. The probe reads graph_tuples_current, whose columns are the five it
+// binds and then the sequence, and it ends in `offset 0`: it stands under an OR, where Postgres
+// would otherwise read graph_tuples whole as a hashed subplan (the graph-store spec's commit
+// 0f8b389c).
 const IssueParentMoved = `not exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = i.node_kind and tuple.from_id = i.node_address and tuple.kind = 'child_of'
+        where tuple.from_kind = issue_node.node_kind and tuple.from_id = issue_node.node_address and tuple.kind = 'child_of'
           and tuple.to_kind = 'issue' and tuple.to_id = i.parent_key
         order by tuple.seq desc
         limit 1
@@ -321,18 +325,20 @@ const graphEdgesRefs = `  select from_kind, from_id, kind, to_kind, to_id, creat
 
 // ReferenceNotStated is the test that the refs row aliased r is one the store states no tuple of,
 // which graph_edges' arm over refs answers from GraphEdgesArtifactRefs on: a row whose source is
-// not a document, which a comment, a message and an ask write; a document's whose artifacts row
-// names no node, which a process of the release before wrote and the backfill states once it names
-// the node (graphcensus' object pass and its pass over the references); and a far end past the
-// store's bound on an address (referenceAddressBound), which no tuple can hold. Every other row is
-// the store's to answer, through its mentions tuple (refs' artifactMentions), and
+// not a document, which a comment, a message and an ask write; a document's that has no
+// artifact_nodes row, which a process of the release before wrote and the backfill states once it
+// names the node (graphcensus' object pass and its pass over the references); and a far end past
+// the store's bound on an address (referenceAddressBound), which no tuple can hold. Every other row
+// is the store's to answer, through its mentions tuple (refs' artifactMentions), and
 // refs.BacklinkCounts counts the rows the same way. The probe binds the document by its uuid as
-// text, the column the row names it by, which artifacts_id_text indexes, and ends in `offset 0`:
-// it stands under an OR, where Postgres would otherwise read artifacts whole as a hashed subplan.
+// text, the column the row names it by, which artifacts_id_text indexes, then its artifact_nodes
+// row by its primary key, and ends in `offset 0`: it stands under an OR, where Postgres would
+// otherwise read artifacts whole as a hashed subplan.
 const ReferenceNotStated = `(r.from_kind <> 'artifact' or octet_length(r.to_id) > ` + referenceAddressBound + `
       or not exists (
         select 1 from artifacts mentioning
-        where mentioning.id::text = r.from_id and mentioning.node_kind is not null
+        join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id
+        where mentioning.id::text = r.from_id
         offset 0))`
 
 // referenceAddressBound is graphstore.MaxAddressBytes, the store's bound on one address, written
@@ -361,23 +367,27 @@ const graphEdgesHeadWithoutComments = graphEdgesHeadToCommentAnchoredTo + graphE
 const graphEdgesHeadToCommentAnchoredTo = `  union all
   select 'issue', i.key, 'child_of', 'issue', i.parent_key, i.created_at, null
   from issues i
+  left join issue_nodes issue_node on issue_node.issue_key = i.key
   where i.parent_key is not null
-    and (i.node_kind is null or ` + IssueParentMoved + `)
+    and (issue_node.issue_key is null or ` + IssueParentMoved + `)
   union all
   select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
   from issue_links where kind = 'blocked_by' and node_kind is null
   union all
-  select 'artifact', id::text, 'attached_to', 'issue', issue_key, created_at, null
-  from artifacts where issue_key is not null and node_kind is null
+  select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
+  from artifacts a
+  left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+  where a.issue_key is not null and artifact_node.artifact_id is null
   union all
   select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
   from artifacts a
-  join graph_nodes node on node.kind = a.node_kind and node.id = a.node_address
+  join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+  join graph_nodes node on node.kind = artifact_node.node_kind and node.id = artifact_node.node_address
   where a.issue_key is not null and node.state <> 'gone'
     and exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = a.node_kind and tuple.from_id = a.node_address and tuple.kind = 'part_of'
+        where tuple.from_kind = artifact_node.node_kind and tuple.from_id = artifact_node.node_address and tuple.kind = 'part_of'
           and tuple.to_kind = 'issue' and tuple.to_id = a.issue_key
         order by tuple.seq desc
         limit 1
@@ -575,20 +585,21 @@ const graphEdgesTuples = `    from graph_tuples tuple
 // artifactRefTuples is the relation GraphEdgesArtifactRefs' tuple arm reads its tuples from: the
 // log, with each of a document's mentions read through the artifacts row whose node it comes
 // from, which names the document by its uuid and its node by its ref_key (node_id), and beside
-// the refs row of the pair. The artifacts row is joined only while it names its node, so a
-// document whose row names none is the arm over refs' alone (ReferenceNotStated). The refs row is
-// probed per tuple through refs' primary key and the probe ends in `offset 0`, as every probe of
-// a projection row does; a mention whose row is gone - one a process of the release before
-// deleted with no retraction - is read nowhere, and one whose row stands is dated and sequenced by
-// that row, its created_at and its source_seq, as the arm over refs answers it: a row rebuild-refs
-// inserted with no source_seq takes the one a later version's event stamps on it, which its tuple,
-// appended before, cannot. The two parts of the log are read apart rather than through one
-// expression over both, so a read of one source or one far end is pushed into each part and binds
-// an index there: graph_tuples' own for every other tuple, and artifacts_id_text, then
-// graph_tuples_current, for a document's mentions read by the document. The second part names its
-// from_kind as the constant it is, 'artifact', so a read that names the kinds of the nodes it reads
-// out of (graphcensus' graphEdgesOut) cuts that part from its plan where artifact is none of them,
-// as it cuts every other arm whose source kind is a constant.
+// the refs row of the pair. The artifacts row is joined only while its artifact_nodes row names
+// its node, so a document with no such row is the arm over refs' alone (ReferenceNotStated). The
+// refs row is probed per tuple through refs' primary key and the probe ends in `offset 0`, as every
+// probe of a projection row does; a mention whose row is gone - one a process of the release
+// before deleted with no retraction - is read nowhere, and one whose row stands is dated and
+// sequenced by that row, its created_at and its source_seq, as the arm over refs answers it: a row
+// rebuild-refs inserted with no source_seq takes the one a later version's event stamps on it,
+// which its tuple, appended before, cannot. The two parts of the log are read apart rather than
+// through one expression over both, so a read of one source or one far end is pushed into each
+// part and binds an index there: graph_tuples' own for every other tuple, and artifacts_id_text,
+// then artifact_nodes' primary key and graph_tuples_current, for a document's mentions read by the
+// document. The second part names its from_kind as the constant it is, 'artifact', so a read that
+// names the kinds of the nodes it reads out of (graphcensus' graphEdgesOut) cuts that part from
+// its plan where artifact is none of them, as it cuts every other arm whose source kind is a
+// constant.
 const artifactRefTuples = `    from (
       select tuple.from_kind, tuple.from_id, tuple.from_id as node_id, tuple.kind, tuple.to_kind, tuple.to_id,
              tuple.at, tuple.legacy_source_seq, tuple.asserted, tuple.seq
@@ -598,7 +609,8 @@ const artifactRefTuples = `    from (
       select 'artifact', mentioning.id::text, tuple.from_id, tuple.kind, tuple.to_kind, tuple.to_id,
              projected.created_at, projected.source_seq, tuple.asserted, tuple.seq
       from graph_tuples tuple
-      join artifacts mentioning on mentioning.ref_key = tuple.from_id and mentioning.node_kind is not null
+      join artifacts mentioning on mentioning.ref_key = tuple.from_id
+      join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id
       cross join lateral (
         select stated.created_at, stated.source_seq from refs stated
         where stated.from_kind = tuple.from_kind and stated.from_id = mentioning.id::text
@@ -687,11 +699,13 @@ const documentBlocksProbe = `          when 'block' then exists (
 const documentBlocksRowless = `          when 'block' then true
 `
 
-// graphEdgesProbesIssues is the probes of an issue's parent and of an issue's wait.
+// graphEdgesProbesIssues is the probes of an issue's parent and of an issue's wait. The probe of a
+// parent reads the issues row by its key and its issue_nodes row by its primary key.
 const graphEdgesProbesIssues = `          when 'issue_parent' then exists (
             select 1 from issues projected
-            where projected.key = edge.from_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id and projected.parent_key = edge.to_id
+            join issue_nodes projected_node on projected_node.issue_key = projected.key
+            where projected.key = edge.from_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id and projected.parent_key = edge.to_id
             offset 0)
           when 'issue_link' then exists (
             select 1 from issue_links projected

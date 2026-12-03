@@ -55,11 +55,12 @@ var keepsItsShape = []string{
 // issue_head_nodes and issue_head_marks, the head projection of each issue's tree and the marks of
 // the issues whose rows the head read reads (R8), issue_query_marks, the issues whose queries a
 // write left owed a version (R7), artifact_review_carries, the source of each carried review
-// (R27), and comment_node_anchors, the node a comment's anchor is on (R31). Each is created new,
-// by a create table of its own that is the first statement of the set to name it, and no statement
-// of the set fills it from a stored row. A table no migration of the set names is no finding.
+// (R27), comment_node_anchors, the node a comment's anchor is on (R31), and issue_nodes and
+// artifact_nodes, the node an issues row and an artifacts row project. Each is created new, by a
+// create table of its own that is the first statement of the set to name it, and no statement of
+// the set fills it from a stored row. A table no migration of the set names is no finding.
 var createdNew = []string{"document_rooms", "version_renders", "issue_trees", "issue_room_blocks", "node_search", "issue_views",
-	"issue_head_nodes", "issue_head_marks", "issue_query_marks", "artifact_review_carries", "comment_node_anchors"}
+	"issue_head_nodes", "issue_head_marks", "issue_query_marks", "artifact_review_carries", "comment_node_anchors", "issue_nodes", "artifact_nodes"}
 
 // columnAdd is the one statement a table of columnAdds takes from this child: an alter table of it
 // that adds the columns named, each of the type Postgres's parser names (its typeName's names) and

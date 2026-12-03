@@ -76,8 +76,10 @@ func TestAnIssuesTreeArtifactTakesItsSlugItsNodeAndItsIssueTreesRow(t *testing.T
 
 	var kind, slug, refKey, nodeKind, nodeAddress, held string
 	if err := database.Pool.QueryRow(ctx, `
-		select a.kind, a.slug, a.ref_key, a.node_kind, a.node_address, t.artifact_id::text
-		from artifacts a join issue_trees t on t.issue_key = a.issue_key
+		select a.kind, a.slug, a.ref_key, n.node_kind, n.node_address, t.artifact_id::text
+		from artifacts a
+		join artifact_nodes n on n.artifact_id = a.id
+		join issue_trees t on t.issue_key = a.issue_key
 		where a.id = $1`, id).Scan(&kind, &slug, &refKey, &nodeKind, &nodeAddress, &held); err != nil {
 		t.Fatalf("read the tree artifact: %v", err)
 	}

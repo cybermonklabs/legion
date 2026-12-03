@@ -392,7 +392,8 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		t.Fatalf("state the notes document and its mentions: %v", err)
 	}
 	execFixture(t, tx, "mark the notes document", `
-		update artifacts set node_kind = 'artifact', node_address = ref_key where id = $1::uuid
+		insert into artifact_nodes (artifact_id, node_kind, node_address)
+		select id, 'artifact', ref_key from artifacts where id = $1::uuid
 	`, notesID)
 	insertReference(t, tx, "artifact", notesID, "issue", "CORE-1")
 	insertReference(t, tx, "artifact", notesID, "artifact", specRef)

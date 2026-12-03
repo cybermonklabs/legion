@@ -176,26 +176,31 @@ func seedRollbackScale(t *testing.T, database *store.Store, issueNode, component
 		args      []any
 	}{
 		{"the issues", `
-			insert into issues (key, project_key, number, title, created_by, rank, parent_key, node_kind, node_address)
-			select 'ROLL-' || (1000 + n), 'ROLL', 1000 + n, 'Bulk issue ' || n, ` + who + `, 'z' || lpad(n::text, 4, '0'),
-			       case when n > 1 then 'ROLL-' || (1000 + n / 2) end,
-			       case when n % 2 = 0 then 'issue' end, case when n % 2 = 0 then 'ROLL-' || (1000 + n) end
-			from generate_series(1, 500) n`, nil},
+			with inserted as (
+				insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+				select 'ROLL-' || (1000 + n), 'ROLL', 1000 + n, 'Bulk issue ' || n, ` + who + `, 'z' || lpad(n::text, 4, '0'),
+				       case when n > 1 then 'ROLL-' || (1000 + n / 2) end
+				from generate_series(1, 500) n
+				returning key, number
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address)
+			select key, 'issue', key from inserted where (number - 1000) % 2 = 0`, nil},
 		{"the issues' nodes", `
 			insert into graph_nodes (` + nodeColumns + `)
-			select node.kind, i.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
+			select node.kind, n.node_address, node.supertag, node.visibility, node.state, node.attributes, node.made_at, node.made_by, 0,
 			       node.project_key, node.parties
-			from issues i join graph_nodes node on node.kind = 'issue' and node.id = $1
-			where i.project_key = 'ROLL' and i.number > 1000 and i.node_kind is not null`, []any{issueNode}},
+			from issues i join issue_nodes n on n.issue_key = i.key
+			join graph_nodes node on node.kind = 'issue' and node.id = $1
+			where i.project_key = 'ROLL' and i.number > 1000`, []any{issueNode}},
 		{"the issues' child_of", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'issue', i.key, 'child_of', 'issue', i.parent_key, i.created_at, ` + who + `, 0, true
-			from issues i
-			where i.project_key = 'ROLL' and i.number > 1000 and i.node_kind is not null and i.parent_key is not null`, nil},
+			from issues i join issue_nodes n on n.issue_key = i.key
+			where i.project_key = 'ROLL' and i.number > 1000 and i.parent_key is not null`, nil},
 		{"the issue links", `
 			insert into issue_links (issue_key, kind, target_key, created_at, node_kind, node_address)
-			select i.key, 'blocked_by', 'ROLL-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day', i.node_kind, i.node_address
-			from issues i cross join generate_series(1, 100) k
+			select i.key, 'blocked_by', 'ROLL-' || (1001 + (i.number - 1001 + k) % 500), now() - interval '1 day', n.node_kind, n.node_address
+			from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
 			where i.project_key = 'ROLL' and i.number > 1000`, nil},
 		{"the issue links' needs", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -237,8 +242,8 @@ func seedRollbackScale(t *testing.T, database *store.Store, issueNode, component
 			select i.key, 'explicit' from issues i where i.project_key = 'ROLL' and i.number > 1000`, nil},
 		{"the issues' component members", `
 			insert into issue_component_members (issue_key, project_key, component_id, node_kind, node_address)
-			select i.key, 'ROLL', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000), i.node_kind, i.node_address
-			from issues i cross join generate_series(1, 100) k
+			select i.key, 'ROLL', 'bulk-' || (1 + ((i.number - 1001) * 100 + k - 1) % 5000), n.node_kind, n.node_address
+			from issues i left join issue_nodes n on n.issue_key = i.key cross join generate_series(1, 100) k
 			where i.project_key = 'ROLL' and i.number > 1000`, nil},
 		{"the issue component members' affects", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
@@ -523,7 +528,7 @@ const (
   select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
   from issue_links where kind = 'blocked_by' and node_kind is null
 `
-	rollbackNewestParentProbe = `and (i.node_kind is null or ` + store.IssueParentMoved + `)`
+	rollbackNewestParentProbe = `and (issue_node.issue_key is null or ` + store.IssueParentMoved + `)`
 	rollbackIssueLinkProbe    = `          when 'issue_link' then exists (
             select 1 from issue_links projected
             where projected.issue_key = edge.from_id and projected.kind = 'blocked_by'
@@ -686,7 +691,7 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		args      []any
 	}{
 		{"its link, naming no node", `insert into issue_links (issue_key, kind, target_key, created_at) values ($1, 'blocked_by', $2, now() - interval '1 day')`, []any{oldWaiter, target}},
-		{"its parent, on a row naming no node", `update issues set parent_key = $2, node_kind = null, node_address = null where key = $1`, []any{oldChild, parent}},
+		{"its parent, on a row naming no node", `with moved as (update issues set parent_key = $2 where key = $1) delete from issue_nodes where issue_key = $1`, []any{oldChild, parent}},
 		{"its delete of a stamped link", `delete from issue_links where issue_key = $1 and target_key = $2`, []any{deletedLink.Key, target}},
 		{"its clear of a stamped parent", `update issues set parent_key = null where key = $1`, []any{deletedParent.Key}},
 		{"its move of a stamped parent, in place", `update issues set parent_key = $2 where key = $1`, []any{moved.Key, movedTo}},
@@ -922,7 +927,7 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 	}{
 		{"issue_links row", `update issue_links set node_kind = null, node_address = null where issue_key = $1 and kind = 'blocked_by' and target_key = $2`,
 			[]any{stamped.Key, target}, standing[0], "blocked_by arm over issue_links", linkArm},
-		{"issues row", `update issues set node_kind = null, node_address = null where key = $1`,
+		{"issues row", `delete from issue_nodes where issue_key = $1`,
 			[]any{stamped.Key}, standing[2], movedRelations[0].oldArmName, movedRelations[0].oldArm},
 		{"components row", `update components set node_kind = null, node_address = null where project_key = 'ROLL' and id = 'envoy'`,
 			nil, standing[6], movedRelations[1].oldArmName, movedRelations[1].oldArm},
@@ -1042,9 +1047,9 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		{standing[1], `select created_at from issue_links where issue_key = $1 and target_key = $2`,
 			`select count(*) from issue_links where issue_key = $1 and target_key = $2 and node_kind is null`, []any{oldWaiter, target}},
 		{standing[3], `select created_at from issues where key = $1`,
-			`select count(*) from issues where key = $1 and node_kind is null`, []any{oldChild}},
+			`select count(*) from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1 and n.issue_key is null`, []any{oldChild}},
 		{standing[4], `select created_at from artifacts where id = $1::uuid`,
-			`select count(*) from artifacts where id = $1::uuid and node_kind is null`, []any{document}},
+			`select count(*) from artifacts a left join artifact_nodes n on n.artifact_id = a.id where a.id = $1::uuid and n.artifact_id is null`, []any{document}},
 		{standing[7], componentImported,
 			`select count(*) from components where project_key = 'ROLL' and id = $1 and node_kind is null`, []any{"relay"}},
 		{standing[10], `select s.imported_at from component_depends d
@@ -1059,7 +1064,8 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 			[]any{oldWaiter, "envoy"}},
 		{citation, `select created_at from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2`,
 			`select count(*) from refs r join artifacts a on a.id::text = r.from_id
-				where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2 and a.node_kind is null`,
+				left join artifact_nodes n on n.artifact_id = a.id
+				where r.from_kind = 'artifact' and r.from_id = $1 and r.to_kind = 'issue' and r.to_id = $2 and n.artifact_id is null`,
 			[]any{document, target}},
 	} {
 		var createdAt time.Time
@@ -1351,7 +1357,7 @@ func TestGraphEdgesKeepsEveryRelationAcrossARollback(t *testing.T) {
 		}
 		stateRollbackViewText(t, scratch, head)
 
-		stateRollbackViewText(t, scratch, rollbackCut(t, head, rollbackNewestParentProbe, `and i.node_kind is null`))
+		stateRollbackViewText(t, scratch, rollbackCut(t, head, rollbackNewestParentProbe, `and issue_node.issue_key is null`))
 		linkRows, linkReferences, movedRows, leftRows = observed()
 		if movedRows != 0 || leftRows != 0 {
 			t.Errorf("the control, the view whose child_of arm has no probe of the newest tuple, answers the moved parent %d times at its new value and %d at its old, want it under neither arm: the check cannot tell it from a standing one",

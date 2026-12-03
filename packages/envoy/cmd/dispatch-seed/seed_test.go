@@ -176,18 +176,19 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 }
 
 // The seed writes issues, documents and versions as the server of the schema it fills writes them
-// (the issue-tree spec): on this release's, each issue's and document's row names its node, each
-// document an issue owns hangs under that issue through its part_of, and each version is the
-// projection of a version node hanging under its document. On the schema before the marker
-// migration (20261116092210), the release before this one's, which the measurement protocol seeds
-// with --no-migrate, the rows are written without the columns that schema lacks and nothing of the
-// tree is written, as that release's server writes none, so the backfill this release runs over the
-// data set is what writes it. On that schema graph_edges is as the node-visibility spec's one
-// statement of it states it (20261126050002, the view the release before this one carries, which
-// re-states the arms the migrations before the markers gave the view, the asks' among them), and
-// it reads neither column: of the markers it reads the asks' and their followers', which the test
-// leaves. The view of this release reads issues' and artifacts' node_kind, so the test states the
-// older view again before it drops them, and the seed's report reads graph_edges through it.
+// (the issue-tree spec): on this release's, each issue and document names its node in its
+// issue_nodes or artifact_nodes row, each document an issue owns hangs under that issue through its
+// part_of, and each version is the projection of a version node hanging under its document. On the
+// schema before the marker tables (20261116092211, 20261116092212), the release before this one's,
+// which the measurement protocol seeds with --no-migrate, the rows are written with no marker and
+// nothing of the tree is written, as that release's server writes none, so the backfill this
+// release runs over the data set is what writes it. On that schema graph_edges is as the
+// node-visibility spec's one statement of it states it (20261126050002, the view the release before
+// this one carries, which re-states the arms the migrations before the markers gave the view, the
+// asks' among them), and it reads neither table: of the markers it reads the asks' and their
+// followers', which the test leaves. The view of this release reads issue_nodes and artifact_nodes,
+// so the test states the older view again before it drops them, and the seed's report reads
+// graph_edges through it.
 func TestSeedWritesTheIssueTreeMarkersWhereTheSchemaCarriesThem(t *testing.T) {
 	ctx := context.Background()
 	for _, schema := range []struct {
@@ -202,8 +203,7 @@ func TestSeedWritesTheIssueTreeMarkersWhereTheSchemaCarriesThem(t *testing.T) {
 					t.Fatal(err)
 				}
 				if _, err := database.Pool.Exec(ctx, string(view)+`
-					alter table issues drop column node_kind, drop column node_address;
-					alter table artifacts drop column node_kind, drop column node_address;
+					drop table issue_nodes, artifact_nodes;
 				`); err != nil {
 					t.Fatalf("restore the schema before the markers: %v", err)
 				}
@@ -243,8 +243,10 @@ func TestSeedWritesTheIssueTreeMarkersWhereTheSchemaCarriesThem(t *testing.T) {
 			var issues, issuesNamed, documentsNamed int
 			if err := database.Pool.QueryRow(ctx, `
 				select (select count(*) from issues),
-				       (select count(*) from issues where node_kind = 'issue' and node_address = key),
-				       (select count(*) from artifacts where node_kind = 'artifact' and node_address = ref_key)
+				       (select count(*) from issues i join issue_nodes n on n.issue_key = i.key
+				        where n.node_kind = 'issue' and n.node_address = i.key),
+				       (select count(*) from artifacts a join artifact_nodes n on n.artifact_id = a.id
+				        where n.node_kind = 'artifact' and n.node_address = a.ref_key)
 			`).Scan(&issues, &issuesNamed, &documentsNamed); err != nil {
 				t.Fatalf("read the seeded rows' markers: %v", err)
 			}
@@ -833,8 +835,9 @@ var (
 )
 
 // armGatedPerRow matches one of the seven arms over a kind the node and tuple store writes: the
-// test that keeps it to the rows of its own table that name no node.
-var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
+// test that keeps it to the rows of its own table that name no node, or for issues and artifacts to
+// the rows with no issue_nodes or artifact_nodes row.
+var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL|issue_node\.issue_key IS NULL|artifact_node\.artifact_id IS NULL`)
 
 // topLevelUnion is the UNION ALL that joins two arms of graph_edges in pg_get_viewdef's pretty
 // form, which puts every top-level one on a line of its own (docs' readGraphEdgesArms reads the

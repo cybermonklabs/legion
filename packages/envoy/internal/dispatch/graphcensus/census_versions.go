@@ -21,7 +21,7 @@ import (
 // the issue-tree spec): the artifacts table against the artifact nodes, a document's and a
 // query's alike, and artifact_versions against the version nodes, each in both directions.
 //
-// A document's row names its node in the pair 20261116092210 added, so a row that names none is a
+// A document names its node in its artifact_nodes row (20261116092212), so one with none is a
 // difference until the backfill names it (backfillObjectNodes). A version's row names no node in a
 // column of its own (decision 8 of the issue-tree plan): its node is the one its document's
 // ref_key and its number address (graphstore.VersionID), so a version whose node is missing reads
@@ -39,11 +39,12 @@ var versionProjections = []projection{{
 		" newest version's mime, size and sha256, against the node's supertag, the part_of tuples it states now and" +
 		" its current mime, size and sha256 values",
 	rows: `
-		select 'artifact ' || a.ref_key, a.node_kind, a.node_address,
+		select 'artifact ' || a.ref_key, artifact_node.node_kind, artifact_node.node_address,
 		       md5(a.ref_key || '|` + graphstore.SupertagDocument + `|' || ` + statedLinks(
 		`'`+graphstore.TuplePartOf+`>`+graphstore.KindIssue+`:' || a.issue_key`,
 	) + ` || '|' || coalesce(newest.mime || '|' || newest.size::text || '|' || newest.sha256, ''))
 		from artifacts a
+		left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
 		left join lateral (
 			select v.mime, v.size, v.sha256 from artifact_versions v
 			where v.artifact_id = a.id order by v.number desc limit 1

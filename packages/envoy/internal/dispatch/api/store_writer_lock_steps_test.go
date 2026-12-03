@@ -1563,7 +1563,7 @@ func (r *storeWriterRig) documentUpload() storeWriter {
 	return storeWriter{
 		name: "storeArtifact creating a document", projectKeyShare: true,
 		steps: append(append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
+			objectNodeSteps("the document", "artifacts", "with artifact as ( insert into artifacts (")[:2]...),
 			newFenceStep(),
 			heldBlockNodesStep(),
 			blockRowsStep(),
@@ -1654,12 +1654,12 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 			},
 			{
 				name: "the issue's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("issues"), at: "insert into issues (",
+				hold: holdTableWrites("issues"), at: "with issue as ( insert into issues (",
 				takes: []tableLock{{"issues", rowExclusiveMode}},
 			},
 			{
 				name: "the spec's row", order: projectionStep, names: nodes,
-				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
+				hold: holdTableWrites("artifacts"), at: "with artifact as ( insert into artifacts (",
 				takes: []tableLock{{"artifacts", rowExclusiveMode}},
 			},
 			{

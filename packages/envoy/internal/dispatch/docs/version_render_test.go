@@ -312,7 +312,11 @@ func writeQueryNode(t *testing.T, database *store.Store, project, issue, slug, q
 		if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, facts); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update artifacts set node_kind = $2, node_address = $1 where ref_key = $1`, refKey, graphstore.KindArtifact)
+		_, err = tx.Exec(ctx, `
+			insert into artifact_nodes (artifact_id, node_kind, node_address)
+			select id, $2, ref_key from artifacts where ref_key = $1
+			on conflict (artifact_id) do update set node_kind = excluded.node_kind, node_address = excluded.node_address
+		`, refKey, graphstore.KindArtifact)
 		return err
 	}); err != nil {
 		t.Fatalf("write %s as the %s query's node: %v", refKey, query, err)

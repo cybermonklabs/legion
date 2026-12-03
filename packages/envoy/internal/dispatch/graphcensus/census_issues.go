@@ -27,12 +27,13 @@ var issueProjections = []projection{{
 	note: "an issue's parent: the row side is every marked issues row with a parent as the triple of its node," +
 		" child_of and its parent issue, against every child_of a present issue node states now",
 	rows: `
-		select 'issue ' || i.key, i.node_kind, i.node_address, '` + graphstore.TupleChildOf + `', '` + graphstore.KindIssue + `', i.parent_key
+		select 'issue ' || i.key, issue_node.node_kind, issue_node.node_address, '` + graphstore.TupleChildOf + `', '` + graphstore.KindIssue + `', i.parent_key
 		from issues i
-		where i.node_kind is not null and i.parent_key is not null`,
+		join issue_nodes issue_node on issue_node.issue_key = i.key
+		where i.parent_key is not null`,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleChildOf+`'`, graphstore.KindIssue),
 	unmarked: `
-		select count(*) from issues i where i.node_kind is null and i.parent_key is not null`,
+		select count(*) from issues i where i.parent_key is not null and not exists (select 1 from issue_nodes issue_node where issue_node.issue_key = i.key)`,
 	emptyAgrees: true,
 }, {
 	name:     "issue_link",
@@ -79,11 +80,11 @@ func scanIssueLinkPair(row pgx.CollectableRow) (issueLinkRow, error) {
 	return link, err
 }
 
-// currentIssueNeeds is every needs to an issue the node of the issues row aliased i states, the
-// newest tuple of each far end with whether it asserts (graphstore.CurrentTupleRead), read through
-// graph_tuples_current, whose predicate the kind and the to_kind it binds prove.
+// currentIssueNeeds is every needs to an issue the node of the issue_nodes row aliased issue_node
+// states, the newest tuple of each far end with whether it asserts (graphstore.CurrentTupleRead),
+// read through graph_tuples_current, whose predicate the kind and the to_kind it binds prove.
 var currentIssueNeeds = graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.asserted`,
-	`t.from_kind = i.node_kind and t.from_id = i.node_address and t.kind = '`+graphstore.TupleNeeds+`'
+	`t.from_kind = issue_node.node_kind and t.from_id = issue_node.node_address and t.kind = '`+graphstore.TupleNeeds+`'
 		  and t.to_kind = '`+graphstore.KindIssue+`'`)
 
 // orphanedIssueNeeds is the statement shape of the needs to an issue the node of a marked issue
@@ -95,8 +96,9 @@ var currentIssueNeeds = graphstore.CurrentTupleRead(`t.to_id`, `t.to_id, t.asser
 // row and for the same reason.
 var orphanedIssueNeeds = `
 		from issues i
+		join issue_nodes issue_node on issue_node.issue_key = i.key
 		cross join lateral (` + currentIssueNeeds + `) held
-		where i.node_kind is not null and held.asserted and coalesce((
+		where held.asserted and coalesce((
 		  select false from issue_links l
 		  where l.issue_key = i.key and l.kind = 'blocked_by' and l.target_key = held.to_id
 		  limit 1), true)`
@@ -201,7 +203,7 @@ func writeIssueLinkBatch(ctx context.Context, database *store.Store, batch []iss
 			from issue_links l
 			join unnest($1::text[], $2::text[]) as batch (issue_key, target_key)
 			  on batch.issue_key = l.issue_key and batch.target_key = l.target_key
-			join issues i on i.key = l.issue_key and i.node_kind is not null
+			join issue_nodes issue_node on issue_node.issue_key = l.issue_key
 			where l.kind = 'blocked_by' and l.node_kind is null
 			order by l.issue_key, l.target_key
 		`, issues, targets)

@@ -146,8 +146,12 @@ func (w addressingWrites) createIssue(t *testing.T, key string, number int, rank
 			return model.Event{}, err
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-			values ($1, 'CENS', $2, 'Routed and re-routed', $3, $4, $5, $1)
+			with issue as (
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ($1, 'CENS', $2, 'Routed and re-routed', $3, $4)
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, $5, key from issue
 		`, key, number, creator, rank, graphstore.KindIssue); err != nil {
 			return model.Event{}, err
 		}

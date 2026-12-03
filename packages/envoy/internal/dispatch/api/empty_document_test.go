@@ -289,7 +289,7 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		}
 		return row
 	}
-	const artifactRow = `select (to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'node_address' - 'created_at')::text from artifacts a where a.id = $1`
+	const artifactRow = `select (to_jsonb(a) - 'id' - 'slug' - 'name' - 'ref_key' - 'created_at')::text from artifacts a where a.id = $1`
 	versionRow := `select ((to_jsonb(v) - 'id' - 'artifact_id' - 'created_at' - 'markdown' - 'search')
 		|| jsonb_build_object(
 			'doc_update_row', case when v.doc_update_row is null then 'null' else 'set' end,
@@ -322,9 +322,9 @@ func TestANewEmptyDocumentIsANodeOfItsIssue(t *testing.T) {
 		var nodeKind, nodeAddress *string
 		var held bool
 		if err := database.Pool.QueryRow(ctx, `
-			select a.node_kind, a.node_address,
-			       exists (select 1 from graph_nodes n where n.kind = $2 and n.id = a.node_address)
-			from artifacts a where a.id = $1
+			select node.node_kind, node.node_address,
+			       exists (select 1 from graph_nodes n where n.kind = $2 and n.id = node.node_address)
+			from artifacts a left join artifact_nodes node on node.artifact_id = a.id where a.id = $1
 		`, document.id, graphstore.KindArtifact).Scan(&nodeKind, &nodeAddress, &held); err != nil {
 			t.Fatalf("read the node the row of %s names: %v", document.what, err)
 		}

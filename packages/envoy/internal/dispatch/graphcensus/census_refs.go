@@ -40,7 +40,7 @@ var refProjections = []projection{{
 	note: "a document's references: the row side is every refs row of a document whose row names its node and that is not" +
 		" retired, as the triple of that node, mentions and the row's far end, against every mentions a present document node states now",
 	rows: `
-		select 'artifact ' || r.from_id, a.node_kind, a.node_address, '` + graphstore.TupleMentions + `', r.to_kind, r.to_id
+		select 'artifact ' || r.from_id, artifact_node.node_kind, artifact_node.node_address, '` + graphstore.TupleMentions + `', r.to_kind, r.to_id
 		from refs r` + markedReferenceSource + `
 		  and octet_length(r.to_id) <= ` + addressBound,
 	tuples: heldTuples(`t.kind = '`+graphstore.TupleMentions+`'`, graphstore.KindArtifact),
@@ -50,23 +50,27 @@ var refProjections = []projection{{
 	unmarked: `
 		select count(*) from refs r
 		where r.from_kind = '` + graphstore.KindArtifact + `'
-		  and not exists (select 1 from artifacts a where a.id::text = r.from_id and a.node_kind is not null)`,
+		  and not exists (
+		    select 1 from artifacts a
+		    join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+		    where a.id::text = r.from_id)`,
 	emptyAgrees: true,
 }}
 
-// markedReferenceSource joins, to the refs row aliased r, the artifacts row a of the document whose
-// reference it is, while that row names the document's node and the document is not retired
-// (retiredDocument), and keeps the rows of a document alone. It reads the document by its uuid as
-// text, which artifacts_id_text indexes.
+// markedReferenceSource joins, to the refs row aliased r, the artifacts row a and its
+// artifact_nodes row artifact_node of the document whose reference it is, while the document has a
+// row there and is not retired (retiredDocument), and keeps the rows of a document alone. It reads
+// the document by its uuid as text, which artifacts_id_text indexes, and its marker by primary key.
 var markedReferenceSource = `
-		join artifacts a on a.id::text = r.from_id and a.node_kind is not null and not ` + retiredDocument("a") + `
+		join artifacts a on a.id::text = r.from_id and not ` + retiredDocument("a") + `
+		join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
 		where r.from_kind = '` + graphstore.KindArtifact + `'`
 
-// heldReference is the newest mentions tuple out of the node of the artifacts row aliased a to the
-// far end of the refs row aliased r, with whether it asserts (graphstore.CurrentTupleRead), read
-// through graph_tuples_current.
+// heldReference is the newest mentions tuple out of the node of the artifact_nodes row aliased
+// artifact_node to the far end of the refs row aliased r, with whether it asserts
+// (graphstore.CurrentTupleRead), read through graph_tuples_current.
 var heldReference = graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`, `t.asserted`,
-	`t.from_kind = a.node_kind and t.from_id = a.node_address and t.kind = '`+graphstore.TupleMentions+`'
+	`t.from_kind = artifact_node.node_kind and t.from_id = artifact_node.node_address and t.kind = '`+graphstore.TupleMentions+`'
 		  and t.to_kind = r.to_kind and t.to_id = r.to_id`)
 
 // owedReferences is the statement shape of the refs rows of a document whose row names its node
@@ -77,11 +81,11 @@ var owedReferences = `
 		  and octet_length(r.to_id) <= ` + addressBound + `
 		  and not exists (select 1 from (` + heldReference + `) held where held.asserted)`
 
-// heldMentions is every mentions tuple the node of the artifacts row aliased a states, the newest
-// of each far end with whether it asserts (graphstore.CurrentTupleRead), read through
-// graph_tuples_current.
+// heldMentions is every mentions tuple the node of the artifact_nodes row aliased artifact_node
+// states, the newest of each far end with whether it asserts (graphstore.CurrentTupleRead), read
+// through graph_tuples_current.
 var heldMentions = graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-	`t.from_kind = a.node_kind and t.from_id = a.node_address and t.kind = '`+graphstore.TupleMentions+`'`)
+	`t.from_kind = artifact_node.node_kind and t.from_id = artifact_node.node_address and t.kind = '`+graphstore.TupleMentions+`'`)
 
 // orphanedReferences is the statement shape of the mentions a present document node states now
 // whose refs row is gone: a row a process of the release before deleted, which retracts nothing.
@@ -94,7 +98,8 @@ var heldMentions = graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind,
 // (TestEveryTopicPassWalksOneBatchThroughAnIndex).
 var orphanedReferences = `
 		from artifacts a
-		join graph_nodes node on node.kind = a.node_kind and node.id = a.node_address and node.state <> '` + graphstore.StateGone + `'
+		join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+		join graph_nodes node on node.kind = artifact_node.node_kind and node.id = artifact_node.node_address and node.state <> '` + graphstore.StateGone + `'
 		cross join lateral (` + heldMentions + `) held
 		where held.asserted and coalesce((
 		  select false from refs r
@@ -109,10 +114,10 @@ var orphanedReferences = `
 // tuple with no row, never both, so the two keep one order between them. The pass and its count
 // read the same statement, so the count says what the next run would write.
 var owedReferenceMoves = `
-		select r.from_id as document, r.to_kind, r.to_id, coalesce(a.issue_key, '') as issue, a.node_address as node,
+		select r.from_id as document, r.to_kind, r.to_id, coalesce(a.issue_key, '') as issue, artifact_node.node_address as node,
 		       r.created_at, r.source_seq, true as asserted` + owedReferences + `
 		union all
-		select a.id::text, held.to_kind, held.to_id, coalesce(a.issue_key, ''), a.node_address,
+		select a.id::text, held.to_kind, held.to_id, coalesce(a.issue_key, ''), artifact_node.node_address,
 		       null::timestamptz, null::bigint, false` + orphanedReferences
 
 // refBackfills are the backfill's passes over the references an artifact makes (backfillPasses),

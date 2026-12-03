@@ -117,11 +117,11 @@ func TestTheBackfillHangsAnOlderArtifactUnderItsIssue(t *testing.T) {
 		t.Fatalf("run the backfill: %v\n%s", err, out.String())
 	}
 
-	if kind, address := rowMarker(t, database, `select node_kind, node_address from issues where key = $1`, "OLD-1"); kind != graphstore.KindIssue || address != "OLD-1" {
+	if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1`, "OLD-1"); kind != graphstore.KindIssue || address != "OLD-1" {
 		t.Errorf("after the run issue OLD-1 names node %q/%q, want %s/OLD-1", kind, address, graphstore.KindIssue)
 	}
 	for _, refKey := range documents {
-		if kind, address := rowMarker(t, database, `select node_kind, node_address from artifacts where ref_key = $1`, refKey); kind != graphstore.KindArtifact || address != refKey {
+		if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from artifacts a left join artifact_nodes n on n.artifact_id = a.id where a.ref_key = $1`, refKey); kind != graphstore.KindArtifact || address != refKey {
 			t.Errorf("after the run %s names node %q/%q, want %s/%s", refKey, kind, address, graphstore.KindArtifact, refKey)
 		}
 		if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, refKey); err != nil || !held {
@@ -387,7 +387,7 @@ func TestTheBackfillWritesNoNodeForADocumentRemovedWhileItWaited(t *testing.T) {
 		t.Errorf("the backfill wrote %d node(s) and %d tuple(s) for %s, a document removed while the backfill waited: it came back as a node no row names",
 			nodes, tuples, removed)
 	}
-	if kind, address := rowMarker(t, database, `select node_kind, node_address from artifacts where ref_key = $1`, kept); kind != graphstore.KindArtifact || address != kept {
+	if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from artifacts a left join artifact_nodes n on n.artifact_id = a.id where a.ref_key = $1`, kept); kind != graphstore.KindArtifact || address != kept {
 		t.Errorf("the kept document names node %q/%q, want %s/%s", kind, address, graphstore.KindArtifact, kept)
 	}
 	if partOf := artifactPartOf(t, database, kept); len(partOf) != 1 || partOf[0].ToID != "LOCK-1" {
@@ -421,7 +421,7 @@ func TestTheObjectBatchTakesTheStoreLockOrder(t *testing.T) {
 		}, []graphstore.Node{graphstore.IssueNode("LOCK-1", "LOCK", model.Actor{Kind: "user", ID: "alice"}, time.Now())}, nil)
 
 		report := followTheBackfill(t, database, "writeObjectBatch", []*lockstep.Hold{owner, project, node})
-		if kind, address := rowMarker(t, database, `select node_kind, node_address from issues where key = $1`, "LOCK-1"); kind != graphstore.KindIssue || address != "LOCK-1" {
+		if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1`, "LOCK-1"); kind != graphstore.KindIssue || address != "LOCK-1" {
 			t.Errorf("issue LOCK-1 names node %q/%q, want %s/LOCK-1: the run the test followed is not one that committed", kind, address, graphstore.KindIssue)
 		}
 		if done := reportedKind(t, report, graphstore.KindIssue); done.Rows != 1 || !done.Complete {
@@ -445,13 +445,20 @@ func TestTheObjectBatchTakesTheStoreLockOrder(t *testing.T) {
 			Name: "the document's node row", Step: lockstep.StepNode, Taken: true, Kind: graphstore.KindArtifact, ID: refKey,
 			Statement: "insert into graph_nodes (",
 		}, []graphstore.Node{graphstore.ArtifactNode(refKey, "LOCK", "", alice, time.Now())}, nil)
-		row := lockstep.HoldRow(t, database, &lockstep.Hold{
-			Name: "the document's artifacts row", Step: lockstep.StepProjection, Taken: true,
-			Statement: "update artifacts set node_kind",
-		}, `select 1 from artifacts where ref_key = $1 for no key update`, refKey)
+		row := &lockstep.Hold{
+			Name: "the document's artifact_nodes row", Step: lockstep.StepProjection, Taken: true,
+			Statement: "with named as ( insert into artifact_nodes (",
+		}
+		lockstep.Begin(t, database, row)
+		if _, err := row.Tx.Exec(ctx, `
+			insert into artifact_nodes (artifact_id, node_kind, node_address)
+			select id, 'artifact', ref_key from artifacts where ref_key = $1
+		`, refKey); err != nil {
+			t.Fatalf("hold the document's artifact_nodes row: %v", err)
+		}
 
 		report := followTheBackfill(t, database, "writeObjectBatch", []*lockstep.Hold{owner, project, node, row})
-		if kind, address := rowMarker(t, database, `select node_kind, node_address from artifacts where ref_key = $1`, refKey); kind != graphstore.KindArtifact || address != refKey {
+		if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from artifacts a left join artifact_nodes n on n.artifact_id = a.id where a.ref_key = $1`, refKey); kind != graphstore.KindArtifact || address != refKey {
 			t.Errorf("%s names node %q/%q, want %s/%s: the run the test followed is not one that committed", refKey, kind, address, graphstore.KindArtifact, refKey)
 		}
 		if partOf := artifactPartOf(t, database, refKey); len(partOf) != 1 || partOf[0].ToID != "LOCK-1" {
@@ -484,8 +491,12 @@ func seedMarkedLockIssue(t *testing.T, database *store.Store) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-			values ('LOCK-1', 'LOCK', 1, 'One', '{"kind":"user","id":"alice"}', 'U', 'issue', 'LOCK-1')
+			with issue as (
+				insert into issues (key, project_key, number, title, created_by, rank)
+				values ('LOCK-1', 'LOCK', 1, 'One', '{"kind":"user","id":"alice"}', 'U')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from issue
 		`)
 		return err
 	})

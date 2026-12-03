@@ -21,7 +21,7 @@ import (
 // the only version a block index records (refs.PlanBlocks) and the only one search, the
 // related-item check and every anchor read look at.
 func (r *seedRun) writeDocuments(ctx context.Context) error {
-	marked, err := r.carriesNodeMarker(ctx, "artifacts")
+	marked, err := r.carriesNodeMarker(ctx, "artifact_nodes")
 	if err != nil {
 		return err
 	}
@@ -43,12 +43,13 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 // bytes. Every document the seed writes is markdown, so its node carries no bytes values
 // (graphstore.ArtifactBytes).
 //
-// marked is whether artifacts carries the node columns (carriesNodeMarker), which is whether the
-// database is this release's or the one before it. On this release's, the document's row names its
-// node, its node hangs under its issue, and each version is the projection of a version node, as
-// this release's server writes them (the issue-tree spec). On the one before, each is written as
-// that release's server writes it, a document's node and nothing of the tree, so the backfill this
-// release runs over the data set writes the rest, and the sizing reads what it will write.
+// marked is whether the database holds artifact_nodes (carriesNodeMarker), which is whether the
+// database is this release's or the one before it. On this release's, the document's
+// artifact_nodes row names its node, its node hangs under its issue, and each version is the
+// projection of a version node, as this release's server writes them (the issue-tree spec). On
+// the one before, each is written as that release's server writes it, a document's node and
+// nothing of the tree, so the backfill this release runs over the data set writes the rest, and
+// the sizing reads what it will write.
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int, marked bool) error {
 	document := r.plan.documents[index]
 	var issueKey *string
@@ -60,11 +61,12 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int, marke
 	projectKey := r.plan.projects[document.Project].Key
 	created := timeAt(index, len(r.plan.documents))
 	// The document's node goes in before its row, in its project and part_of its issue where an
-	// issue owns it, and the row names it, as the server's upload writes them (api's
-	// storeArtifact); the seed records no event of a document, so what the node write states
-	// carries the sentinel. Every node and tuple the document's write states has its head rows
-	// written once, at the end (heads, below), once every row they read stands, on a database that
-	// holds the head projection (seedRun.noHeadRows).
+	// issue owns it, and the row's artifact_nodes row, inserted by the statement that inserts the
+	// row, names it, as the server's upload writes them (api's storeArtifact); the seed records no
+	// event of a document, so what the node write states carries the sentinel. Every node and tuple
+	// the document's write states has its head rows written once, at the end (heads, below), once
+	// every row they read stands, on a database that holds the head projection
+	// (seedRun.noHeadRows).
 	refKey := graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug)
 	node := graphstore.ArtifactNode(refKey, projectKey, "", seedAuthor, created)
 	var facts []graphstore.Tuple
@@ -81,12 +83,13 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int, marke
 	values := "$1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0"
 	args := []any{document.ID, issueKey, projectKey, document.Slug,
 		r.plan.vocabulary.phrase(r.random, 4), document.Primary, seedActor, created}
+	statement := `insert into artifacts (` + columns + `) values (` + values + `)`
 	if marked {
-		columns += ", node_kind, node_address"
-		values += ", $9, $10"
+		statement = `with artifact as (` + statement + ` returning id)
+			insert into artifact_nodes (artifact_id, node_kind, node_address) select id, $9, $10 from artifact`
 		args = append(args, graphstore.KindArtifact, refKey)
 	}
-	if _, err := tx.Exec(ctx, `insert into artifacts (`+columns+`) values (`+values+`)`, args...); err != nil {
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
 

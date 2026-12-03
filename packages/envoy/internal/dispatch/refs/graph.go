@@ -404,7 +404,8 @@ func keyedTupleArm(blockKind string) string {
 func keyedMentionArm(blockKind string) string {
 	return `select '` + graphstore.KindArtifact + `', mentioning.id::text, r.kind, r.to_kind, r.to_id, projected.created_at, projected.source_seq
 				from graph_tuples r
-				join artifacts mentioning on mentioning.ref_key = r.from_id and mentioning.node_kind is not null
+				join artifacts mentioning on mentioning.ref_key = r.from_id
+				join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id
 				cross join lateral (
 					select stated.created_at, stated.source_seq from refs stated
 					where stated.from_kind = r.from_kind and stated.from_id = mentioning.id::text

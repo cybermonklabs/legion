@@ -79,9 +79,14 @@ func writeDocumentThroughTheRequestPath(t *testing.T, service *Service, database
 	}
 	var artifactID string
 	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, node_kind, node_address, created_at)
-		values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}', $2, $3, $4)
-		returning id::text
+		with artifact as (
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+			values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}', $4)
+			returning id
+		), marker as (
+			insert into artifact_nodes (artifact_id, node_kind, node_address) select id, $2, $3 from artifact
+		)
+		select id::text from artifact
 	`, slug, graphstore.KindArtifact, refKey, createdAt).Scan(&artifactID); err != nil {
 		t.Fatalf("create document %s: %v", slug, err)
 	}

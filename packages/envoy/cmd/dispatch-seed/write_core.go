@@ -120,13 +120,14 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 // each row as it lands. The search vector, the title lexemes and the embedding queue row are the
 // triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
 // the transaction that copies their rows and in each issue's project, with the child_of of each
-// issue that has a parent, and each row names its node (node_kind, node_address), as the server's
-// issue create does (api's createIssue); the seed records no event of an issue, so what the node
-// write states carries the sentinel. A database migrated from a release before the marker migration
-// (20261116092210) carries no node columns on issues, and its rows are written without them
-// (carriesNodeMarker), and without a child_of, which the backfill states with the row's node.
+// issue that has a parent, and each issue names its node in its issue_nodes row, copied after the
+// rows, as the server's issue create does (api's createIssue); the seed records no event of an
+// issue, so what the node write states carries the sentinel. A database migrated from a release
+// before the marker migration (20261116092211) holds no issue_nodes, and its issues are written
+// without one (carriesNodeMarker), and without a child_of, which the backfill states with the
+// issue's node.
 func (r *seedRun) writeIssues(ctx context.Context) error {
-	marked, err := r.carriesNodeMarker(ctx, "issues")
+	marked, err := r.carriesNodeMarker(ctx, "issue_nodes")
 	if err != nil {
 		return err
 	}
@@ -134,12 +135,10 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 		"key", "project_key", "number", "title", "status", "parent_key", "created_by",
 		"created_at", "updated_at", "closed_at", "rank", "repo", "priority",
 	}
-	if marked {
-		columns = append(columns, "node_kind", "node_address")
-	}
 	issues := r.plan.issues
 	return r.inBatches(ctx, "issues", len(issues), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
+		var markers [][]any
 		nodes := make([]graphstore.Node, 0, to-from)
 		var tuples []graphstore.Tuple
 		for index := from; index < to; index++ {
@@ -163,7 +162,7 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 				issue.CreatedAt, issue.CreatedAt, closedAt, issue.Rank, repo, int16(index % 4),
 			}
 			if marked {
-				row = append(row, graphstore.KindIssue, issue.Key)
+				markers = append(markers, []any{issue.Key, graphstore.KindIssue, issue.Key})
 			}
 			rows = append(rows, row)
 			nodes = append(nodes, graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt))
@@ -183,6 +182,11 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"issues"}, columns, pgx.CopyFromRows(rows)); err != nil {
 			return err
 		}
+		if marked {
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_nodes"}, []string{"issue_key", "node_kind", "node_address"}, pgx.CopyFromRows(markers)); err != nil {
+				return err
+			}
+		}
 		if r.noHeadRows {
 			return nil
 		}
@@ -190,18 +194,18 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 	})
 }
 
-// carriesNodeMarker reads whether table carries the node pair migration 20261116092210 adds
-// (node_kind, node_address). The measurement protocol seeds a database migrated from the release
-// before this one with --no-migrate, whose issues and artifacts carry neither column, and an
-// insert naming them fails there; on such a database a row is written as that release's server
-// writes it, naming no node, and its marker is the backfill's to write.
+// carriesNodeMarker reads whether the database holds table, the table migration 20261116092211
+// (issue_nodes) or 20261116092212 (artifact_nodes) creates for the node an issue or a document
+// names. The measurement protocol seeds a database migrated from the release before this one with
+// --no-migrate, which holds neither table; on such a database a row is written as that release's
+// server writes it, naming no node, and its marker is the backfill's to write.
 func (r *seedRun) carriesNodeMarker(ctx context.Context, table string) (bool, error) {
 	var carries bool
 	if err := r.database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = $1 and column_name = 'node_address'
+		select 1 from information_schema.tables
+		where table_schema = current_schema() and table_name = $1
 	)`, table).Scan(&carries); err != nil {
-		return false, fmt.Errorf("read whether %s carries the node columns: %w", table, err)
+		return false, fmt.Errorf("read whether the database holds %s: %w", table, err)
 	}
 	return carries, nil
 }

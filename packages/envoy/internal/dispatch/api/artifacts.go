@@ -674,12 +674,13 @@ func (s *server) writeUploadNoTokenError(w http.ResponseWriter, name string) {
 // between the parties of the conversation that does, and it is the node this create makes
 // (graphstore.Created). It states beside it the facts the row projects: its part_of the issue that
 // owns it, and an image's or a file's bytes, input's under sha (R16 of the issue-tree spec); a
-// project's document and a conversation's file hang under no issue. The row names the node
-// (node_kind, node_address). A ref_key past the store's address bound is no node of it
-// (graphstore.AddressFits), as every writer of the store leaves such an address out, and the write
-// is then the zero Uncaused and the row names none. No row stands at the address, since the slug is
-// free under the owner lock this transaction holds, so a node there that is not gone stands behind
-// no row: a document a build before this one removed, stating nothing, live or at a state a later
+// project's document and a conversation's file hang under no issue. The row's artifact_nodes row,
+// which the statement that inserts the row inserts, names the node. A ref_key past the store's
+// address bound is no node of it (graphstore.AddressFits), as every writer of the store leaves such
+// an address out, and the write is then the zero Uncaused and the row has no artifact_nodes row.
+// No row stands at the address, since the slug is free under the owner lock this transaction
+// holds, so a node there that is not gone stands behind no row: a document a build before this
+// one removed, stating nothing, live or at a state a later
 // release marked it with. The write states it gone and then live, both under this upload's event,
 // so the new document's node carries no statement of the removed one's as its own; it states the
 // two itself, so the node write states no state of its own beside them. Such a node is not
@@ -780,8 +781,13 @@ func (s *server) queueNewArtifact(
 		Band: refs.DocumentBand(target.IssueKey, kind, false, role, slug),
 	}, query)
 	return artifact, documentNode, queueExec(ledger, `
-		insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at, node_kind, node_address)
-		values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10, $11, $12)
+		with artifact as (
+			insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10)
+			returning id
+		)
+		insert into artifact_nodes (artifact_id, node_kind, node_address)
+		select id, $11, $12 from artifact where $11::text is not null
 	`, artifact.ID, target.IssueKey, project, session, slug, name, kind, role, actorJSON, artifact.CreatedAt, nodeKind, nodeAddress)
 }
 
@@ -887,7 +893,9 @@ func statedVersionBytes(ctx context.Context, tx pgx.Tx, artifact model.Artifact,
 		owner = store.IssueOwner(*artifact.IssueKey)
 	}
 	var address *string
-	if err := store.LockOwnerAndRead(ctx, tx, owner, `select node_address from artifacts where id = $1`, []any{artifact.ID}, &address); err != nil {
+	if err := store.LockOwnerAndRead(ctx, tx, owner, `
+		select node.node_address from artifacts a left join artifact_nodes node on node.artifact_id = a.id where a.id = $1
+	`, []any{artifact.ID}, &address); err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("read the node artifact %s names: %w", artifact.ID, err)
 	}
 	if address == nil {

@@ -497,7 +497,7 @@ func writeIssueComponentMemberBatch(ctx context.Context, database *store.Store, 
 			join unnest($1::text[], $2::text[]) as batch (issue_key, component_id)
 			  on batch.issue_key = m.issue_key and batch.component_id = m.component_id
 			join issue_components c on c.issue_key = m.issue_key
-			join issues i on i.key = m.issue_key and i.node_kind is not null
+			join issue_nodes issue_node on issue_node.issue_key = m.issue_key
 			where m.node_kind is null
 			order by m.issue_key, m.component_id
 		`, issues, components)

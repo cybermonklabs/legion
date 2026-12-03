@@ -318,8 +318,9 @@ func seedTopicWalks(t *testing.T, pool *store.Pool) {
 			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			select 'artifact', ref_key, 'artifact', 'project', 'live', '{}'::jsonb, now(), '{"kind":"system","id":"topic-walks"}'::jsonb, 0
 			from artifacts where project_key = 'TWK'`, nil},
-		{"name each document's node on its row", `
-			update artifacts set node_kind = 'artifact', node_address = ref_key where project_key = 'TWK'`, nil},
+		{"name each document's node in artifact_nodes", `
+			insert into artifact_nodes (artifact_id, node_kind, node_address)
+			select id, 'artifact', ref_key from artifacts where project_key = 'TWK'`, nil},
 		{"write a reference no tuple states from each document to its issue", `
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'artifact', id::text, 'issue', issue_key from artifacts where project_key = 'TWK'`, nil},
@@ -388,10 +389,11 @@ func seedTopicWalks(t *testing.T, pool *store.Pool) {
 }
 
 // topicWalkedColumns are the tables whose node_kind the topic walks read by, the issue links, the
-// components, their dependencies, an issue's components and the documents (migration
-// 20261116092210_issue_tree_markers), and the comments (migration 20261109022248), each of which
-// the run's analysis gives its statistics (walkedColumnsAnalysis).
-var topicWalkedColumns = []string{"issue_links", "components", "component_depends", "issue_component_members", "artifacts", "comments"}
+// components, their dependencies and an issue's components (migration
+// 20261116092210_issue_tree_markers), artifact_nodes (migration
+// 20261116092212_issue_tree_artifact_nodes), and the comments (migration 20261109022248), each of
+// which the run's analysis gives its statistics (walkedColumnsAnalysis).
+var topicWalkedColumns = []string{"issue_links", "components", "component_depends", "issue_component_members", "artifact_nodes", "comments"}
 
 // askNodeColumn is asks, whose node_kind the approval requests' and the asks' block walks read the
 // rows naming their node by: migration 20261125163550_asks_node adds it after any analysis of the

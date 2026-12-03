@@ -5,42 +5,44 @@
 -- document's node to each far end a row it inserts names, dated at that row's created_at and
 -- carrying the row's source_seq, and a retraction of each a row it deletes named (refs'
 -- artifactMentions); a comment's, a message's and an ask's references write as before. This
--- re-states graph_edges so the arm over refs answers a document's row only while the document's
--- artifacts row names no node, or while its far end is past the store's address bound, of which no
--- tuple is stated (store.ReferenceNotStated), and every other source's row as before; and so the
--- store answers the rest, while the refs row that names each edge stands: a row a process of the
--- release before deletes takes its edge with it, and a row it writes beside a document this release
--- wrote, which states no tuple, is answered by neither until the backfill states it (graphcensus'
--- pass over the references, which the census reads as a difference first). The tuple arm reads a
--- document's mentions through a join to the artifacts row naming the document's node, which names
--- the document by its uuid, as the arm over refs does and every reader of the view reads it, and
--- beside the refs row of the pair, which dates and sequences the edge as the arm over refs does: a
--- row rebuild-refs inserted with no source_seq takes the one a later version's event stamps on it.
--- The log's other tuples are read as before.
+-- re-states graph_edges so the arm over refs answers a document's row only while the document has
+-- no artifact_nodes row (20261116092212), or while its far end is past the store's address bound,
+-- of which no tuple is stated (store.ReferenceNotStated), and every other source's row as before;
+-- and so the store answers the rest, while the refs row that names each edge stands: a row a
+-- process of the release before deletes takes its edge with it, and a row it writes beside a
+-- document this release wrote, which states no tuple, is answered by neither until the backfill
+-- states it (graphcensus' pass over the references, which the census reads as a difference
+-- first). The tuple arm reads a document's mentions through a join to the document's artifacts row
+-- and its artifact_nodes row, which names the document by its uuid, as the arm over refs does and
+-- every reader of the view reads it, and beside the refs row of the pair, which dates and sequences
+-- the edge as the arm over refs does: a row rebuild-refs inserted with no source_seq takes the one
+-- a later version's event stamps on it. The log's other tuples are read as before.
 --
 -- The statement below is store.GraphEdgesView(store.GraphEdgesArtifactRefs), held to it byte for
 -- byte by TestEveryGraphEdgesMigrationHoldsTheViewItsSourceGives. The arm over refs probes the
--- document's row under an OR, and the tuple arm probes the refs row of each document's mention,
--- each ending in `offset 0`, so a graph_edges read of one node probes refs and artifacts through
--- their own indexes and scans neither. It adds no column and drops no arm. Re-stating the view holds
--- graph_edges ACCESS EXCLUSIVE for the migration's short transaction, so a reference read waits
--- behind it. Nothing here refuses or rewrites a row.
+-- document's rows under an OR, and the tuple arm probes the refs row of each document's mention,
+-- each ending in `offset 0`, so a graph_edges read of one node probes refs, artifacts and
+-- artifact_nodes through their own indexes and scans none of them. It adds no column and drops no
+-- arm. Re-stating the view holds graph_edges ACCESS EXCLUSIVE for the migration's short
+-- transaction, so a reference read waits behind it. Nothing here refuses or rewrites a row.
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
   from refs r
   where (r.from_kind <> 'artifact' or octet_length(r.to_id) > 1024
       or not exists (
         select 1 from artifacts mentioning
-        where mentioning.id::text = r.from_id and mentioning.node_kind is not null
+        join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id
+        where mentioning.id::text = r.from_id
         offset 0))
   union all
   select 'issue', i.key, 'child_of', 'issue', i.parent_key, i.created_at, null
   from issues i
+  left join issue_nodes issue_node on issue_node.issue_key = i.key
   where i.parent_key is not null
-    and (i.node_kind is null or not exists (
+    and (issue_node.issue_key is null or not exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = i.node_kind and tuple.from_id = i.node_address and tuple.kind = 'child_of'
+        where tuple.from_kind = issue_node.node_kind and tuple.from_id = issue_node.node_address and tuple.kind = 'child_of'
           and tuple.to_kind = 'issue' and tuple.to_id = i.parent_key
         order by tuple.seq desc
         limit 1
@@ -51,17 +53,20 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
   select 'issue', issue_key, 'blocked_by', 'issue', target_key, created_at, null
   from issue_links where kind = 'blocked_by' and node_kind is null
   union all
-  select 'artifact', id::text, 'attached_to', 'issue', issue_key, created_at, null
-  from artifacts where issue_key is not null and node_kind is null
+  select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
+  from artifacts a
+  left join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+  where a.issue_key is not null and artifact_node.artifact_id is null
   union all
   select 'artifact', a.id::text, 'attached_to', 'issue', a.issue_key, a.created_at, null
   from artifacts a
-  join graph_nodes node on node.kind = a.node_kind and node.id = a.node_address
+  join artifact_nodes artifact_node on artifact_node.artifact_id = a.id
+  join graph_nodes node on node.kind = artifact_node.node_kind and node.id = artifact_node.node_address
   where a.issue_key is not null and node.state <> 'gone'
     and exists (
       select 1 from (
         select tuple.asserted from graph_tuples tuple
-        where tuple.from_kind = a.node_kind and tuple.from_id = a.node_address and tuple.kind = 'part_of'
+        where tuple.from_kind = artifact_node.node_kind and tuple.from_id = artifact_node.node_address and tuple.kind = 'part_of'
           and tuple.to_kind = 'issue' and tuple.to_id = a.issue_key
         order by tuple.seq desc
         limit 1
@@ -211,7 +216,8 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
       select 'artifact', mentioning.id::text, tuple.from_id, tuple.kind, tuple.to_kind, tuple.to_id,
              projected.created_at, projected.source_seq, tuple.asserted, tuple.seq
       from graph_tuples tuple
-      join artifacts mentioning on mentioning.ref_key = tuple.from_id and mentioning.node_kind is not null
+      join artifacts mentioning on mentioning.ref_key = tuple.from_id
+      join artifact_nodes mentioning_node on mentioning_node.artifact_id = mentioning.id
       cross join lateral (
         select stated.created_at, stated.source_seq from refs stated
         where stated.from_kind = tuple.from_kind and stated.from_id = mentioning.id::text
@@ -234,8 +240,9 @@ create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, cr
             offset 0)
           when 'issue_parent' then exists (
             select 1 from issues projected
-            where projected.key = edge.from_id and projected.node_kind = edge.from_kind
-              and projected.node_address = edge.from_id and projected.parent_key = edge.to_id
+            join issue_nodes projected_node on projected_node.issue_key = projected.key
+            where projected.key = edge.from_id and projected_node.node_kind = edge.from_kind
+              and projected_node.node_address = edge.from_id and projected.parent_key = edge.to_id
             offset 0)
           when 'issue_link' then exists (
             select 1 from issue_links projected

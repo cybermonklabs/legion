@@ -35,9 +35,13 @@ func TestTheIssueLinkBatchTakesTheStoreLockOrder(t *testing.T) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address) values
-				('LOCK-1', 'LOCK', 1, 'Waits', '{"kind":"user","id":"alice"}', 'U', 'issue', 'LOCK-1'),
-				('LOCK-2', 'LOCK', 2, 'Waited on', '{"kind":"user","id":"alice"}', 'V', 'issue', 'LOCK-2')
+			with inserted as (
+				insert into issues (key, project_key, number, title, created_by, rank) values
+					('LOCK-1', 'LOCK', 1, 'Waits', '{"kind":"user","id":"alice"}', 'U'),
+					('LOCK-2', 'LOCK', 2, 'Waited on', '{"kind":"user","id":"alice"}', 'V')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address) select key, 'issue', key from inserted
 		`)
 		return err
 	})
@@ -103,11 +107,16 @@ func TestTheObjectPassStatesTheParentAReparentMovedWhileItWaited(t *testing.T) {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
-			insert into issues (key, project_key, number, title, created_by, rank, parent_key, node_kind, node_address) values
-				('LOCK-1', 'LOCK', 1, 'The first parent', '{"kind":"user","id":"alice"}', 'U', null, 'issue', 'LOCK-1'),
-				('LOCK-2', 'LOCK', 2, 'The second parent', '{"kind":"user","id":"alice"}', 'V', null, 'issue', 'LOCK-2'),
-				('LOCK-3', 'LOCK', 3, 'Moved while the pass waited', '{"kind":"user","id":"alice"}', 'W', 'LOCK-1', null, null),
-				('LOCK-4', 'LOCK', 4, 'Moved in place before the pass', '{"kind":"user","id":"alice"}', 'X', 'LOCK-2', 'issue', 'LOCK-4')
+			with inserted as (
+				insert into issues (key, project_key, number, title, created_by, rank, parent_key) values
+					('LOCK-1', 'LOCK', 1, 'The first parent', '{"kind":"user","id":"alice"}', 'U', null),
+					('LOCK-2', 'LOCK', 2, 'The second parent', '{"kind":"user","id":"alice"}', 'V', null),
+					('LOCK-3', 'LOCK', 3, 'Moved while the pass waited', '{"kind":"user","id":"alice"}', 'W', 'LOCK-1'),
+					('LOCK-4', 'LOCK', 4, 'Moved in place before the pass', '{"kind":"user","id":"alice"}', 'X', 'LOCK-2')
+				returning key
+			)
+			insert into issue_nodes (issue_key, node_kind, node_address)
+			select key, 'issue', key from inserted where key <> 'LOCK-3'
 		`)
 		return err
 	})
@@ -144,7 +153,7 @@ func TestTheObjectPassStatesTheParentAReparentMovedWhileItWaited(t *testing.T) {
 	report := awaitBackfill(t, answered)
 
 	for _, issue := range []string{"LOCK-3", "LOCK-4"} {
-		if kind, address := rowMarker(t, database, `select node_kind, node_address from issues where key = $1`, issue); kind != graphstore.KindIssue || address != issue {
+		if kind, address := rowMarker(t, database, `select n.node_kind, n.node_address from issues i left join issue_nodes n on n.issue_key = i.key where i.key = $1`, issue); kind != graphstore.KindIssue || address != issue {
 			t.Errorf("%s's row names node %q/%q, want %s/%s", issue, kind, address, graphstore.KindIssue, issue)
 		}
 		parents, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindIssue, issue, []string{graphstore.TupleChildOf})

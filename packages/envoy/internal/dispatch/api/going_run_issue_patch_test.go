@@ -101,11 +101,11 @@ func TestAPatchForARunGivesAnIssueWithNoNodeTheNodeTheBackfillGivesIt(t *testing
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("take the issue's node away %s: %d rows, %v", why, tag.RowsAffected(), err)
 		}
-		// A pod of the release before writes an issue's row naming no node: it knows neither
-		// node_kind nor node_address (migration 20261116092210), the marker the backfill's object
-		// pass walks issues by (graphcensus/projects.go's objectKinds).
-		if _, err := database.Pool.Exec(ctx, `update issues set node_kind = null, node_address = null where key = $1`, issue); err != nil {
-			t.Fatalf("take the issue's row's node away %s: %v", why, err)
+		// A pod of the release before writes an issue's row with no issue_nodes row
+		// (20261116092211), the marker the backfill's object pass walks issues by
+		// (graphcensus/projects_backfill.go's objectKinds).
+		if _, err := database.Pool.Exec(ctx, `delete from issue_nodes where issue_key = $1`, issue); err != nil {
+			t.Fatalf("take the issue's marker row away %s: %v", why, err)
 		}
 	}
 	// shape is the issue's node as the store holds it, less its cause: its row, and every base

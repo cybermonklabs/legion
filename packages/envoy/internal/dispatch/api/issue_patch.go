@@ -723,20 +723,16 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		set("repo", repo)
 	}
 	// A write that states a relation of the issue (queueIssueRelations) writes the issue's node,
-	// and graph_edges answers the issue's relations from the store once its row names that node. A
-	// row the release before wrote names none, so such a write stamps the marker on it in this
-	// update and claims below the child_of the row names, whether or not the parent moves: the
-	// row's marker and its node's child_of stand together, as the create and the backfill write
-	// them (R9 of the issue-tree spec). The row is this write's, locked above, so the marker it
-	// reads is the one it updates.
+	// and graph_edges answers the issue's relations from the store once its issue_nodes row names
+	// that node. An issue the release before wrote has none, so such a write stamps the marker on it
+	// in the statement of this update, inserting the issue_nodes row beside it, and claims below the
+	// child_of the row names, whether or not the parent moves: the issue's marker and its node's
+	// child_of stand together, as the create and the backfill write them (R9 of the issue-tree
+	// spec). The row is this write's, locked above, so the marker it reads is the one it stamps.
 	stampsMarker := false
 	if waitsProvided || duplicateProvided || filedProvided || parentChanged {
-		if err := tx.QueryRow(ctx, `select node_kind is null from issues where key = $1`, key).Scan(&stampsMarker); err != nil {
+		if err := tx.QueryRow(ctx, `select not exists (select 1 from issue_nodes where issue_key = $1)`, key).Scan(&stampsMarker); err != nil {
 			return issueWriteResult{}, err
-		}
-		if stampsMarker {
-			set("node_kind", graphstore.KindIssue)
-			sets = append(sets, "node_address = key")
 		}
 	}
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || duplicateProvided || filedProvided || input.Advances != nil
@@ -801,7 +797,15 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// The write phase: the statements from here on run back to back.
 	if changed {
 		sets = append(sets, "updated_at = "+issueUpdatedNow)
-		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
+		update := `update issues set ` + strings.Join(sets, ", ") + ` where key = $1`
+		if stampsMarker {
+			args = append(args, graphstore.KindIssue)
+			update = `with updated as (` + update + ` returning key)
+				insert into issue_nodes (issue_key, node_kind, node_address)
+				select key, $` + strconv.Itoa(len(args)) + `, key from updated
+				on conflict (issue_key) do nothing`
+		}
+		if _, err := tx.Exec(ctx, update, args...); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

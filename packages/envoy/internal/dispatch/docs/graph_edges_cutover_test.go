@@ -495,8 +495,9 @@ func referenceStoredInTheStore(t *testing.T, database *store.Store, row graphEdg
 	t.Helper()
 	var stored bool
 	if err := database.Pool.QueryRow(context.Background(), `
-		select a.node_kind is not null and octet_length(r.to_id) <= $5
+		select node.artifact_id is not null and octet_length(r.to_id) <= $5
 		from refs r left join artifacts a on a.id::text = r.from_id
+		left join artifact_nodes node on node.artifact_id = a.id
 		where r.from_kind = $1 and r.from_id = $2 and r.to_kind = $3 and r.to_id = $4
 	`, row.fromKind, row.fromID, row.toKind, row.toID, graphstore.MaxAddressBytes).Scan(&stored); err != nil {
 		t.Fatalf("read the refs row behind %s: %v", row, err)
