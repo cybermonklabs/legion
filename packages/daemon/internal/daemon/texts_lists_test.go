@@ -2,19 +2,47 @@ package daemon
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
 
 // The check c-daemon-texts-are-facts, third test, at this head: each list of a daemon text names
-// whole what its reader acts on and counts the rest. The samples are the golden file's
-// (goldenSamples), read through the fields they state (goldenFieldsOf).
+// whole each item its reader acts on, names by key alone each item the reader needs to know of and
+// does not act on, and, of items it does not act on that a command lists in full, names the first
+// 20 in that command's order, then counts the rest and gives the command (R3).
+//
+// listRules gives that rule for each list field of each kind on the one list (texts.Entries). Each
+// list field a kind's record declares, at any depth, as encoding/json reads it (listFieldsOf), fails
+// where listRules gives it no rule, and each rule fails where the record declares no such list, so
+// a kind added later with a list field fails until it has a rule. A record of each kind that has a
+// list is built by reflection (listFill), each list at every depth holding 25 items and each value
+// set and of its own, then published as its form is published (listPublished) and read back
+// through the fields it states (goldenFieldsOf):
+//
+//   - each whole list names all 25 items, at every depth, each item with every field set at the
+//     value set; so does each list a source outside the daemon's texts cuts (a launcher's report,
+//     the workspace read's answer, the intake's give-up notice), whose record holds the count of
+//     what that source left out, and where listRules names the daemon's code that reads the
+//     source, that code, given 25 items, names the first 20 in the order given and counts the
+//     other 5 (listCutHolds);
+//   - each list of keys is a list of strings, and names all 25, each at its value;
+//   - each bounded list's record holds, beside the list, the count of the rest (an integer) and the
+//     command that lists them all (a string), and the daemon's own builder of it, given 25 items,
+//     names the first 20 in the order given, counts the other 5 and gives a command (listCutHolds).
+//
+// The samples of the golden file (goldenSamples), read through the fields they state, hold the
+// lists of the daemon's builders over real inputs:
 //
 //   - A catch-up, of a root's architect and of a child's own architect
 //     alike, over a tree of 60 issues: the 20 recorded issues that are not done with their fields
@@ -47,6 +75,8 @@ import (
 //     digest and each of the 30 settings by its key, with no value.
 func TestEveryListNamesWhatNeedsAction(t *testing.T) {
 	t.Parallel()
+	listRulesHold(t, goldenRenderings[0])
+
 	samples := goldenSamples(t)
 	fieldsOf := func(kind texts.Kind, variant string, n int) goldenFields {
 		t.Helper()
@@ -313,4 +343,723 @@ func goldenListAt(values map[string]string, path string) []string {
 		items[i] = values[fmt.Sprintf("%s[%d]", path, i)]
 	}
 	return items
+}
+
+// The rules of R3 that a list field follows (listRule.rule).
+const (
+	// listWhole names every item, each with every field of it.
+	listWhole = "whole"
+	// listKeys names every item, each a string: a key alone, with no field.
+	listKeys = "keys"
+	// listBounded names at most listNamed items, in the order given, then the count of the rest
+	// (listRule.count) and the command that lists them all (listRule.command). Only a builder cuts
+	// such a list (listRule.build).
+	listBounded = "bounded"
+	// listSource names every item the daemon's source gives, beside the count of the rest that the
+	// source's own bound left out (listRule.count): a part outside the daemon's texts cuts it.
+	listSource = "source"
+)
+
+const (
+	// listItems is how many items the test gives each list: more than listNamed.
+	listItems = 25
+	// listNamed is the most items a bounded list names.
+	listNamed = 20
+)
+
+// listRule is the R3 rule of one list field of one kind.
+type listRule struct {
+	kind texts.Kind
+	// path is the field's path as encoding/json names it: a.b for a field of a nested object, a[].b
+	// for a list in each item of list a.
+	path string
+	// rule is listWhole, listKeys, listBounded or listSource.
+	rule string
+	// count is the path of the field that counts the items the list leaves out (bounded, source),
+	// and command the path of the field that holds the command that lists them all (bounded).
+	count, command string
+	// build is the record the daemon's own code builds to issue from items items, with those items
+	// in the order given: the builder that cuts a bounded list, or the code that reads a source
+	// list from the source that cuts it.
+	build func(t *testing.T, r goldenRendering, issue string, items int) listBuilt
+}
+
+// listBuilt is a record that a builder of the daemon's made, and the items it was given, in the
+// order given: each item as the text names it, its fields by their names, or a value at "".
+type listBuilt struct {
+	rec   any
+	items []map[string]string
+}
+
+// listRules is the R3 rule of every list field of every kind on the list. A comment gives the
+// reason where the field's name does not make the rule plain.
+var listRules = []listRule{
+	{kind: texts.PhaseAssignment, path: "steps", rule: listWhole},
+	{kind: texts.PhaseAssignment, path: "reported", rule: listWhole},
+	{kind: texts.PhaseAssignment, path: "not_passed", rule: listWhole},
+	{kind: texts.PhaseAssignment, path: "skipped", rule: listWhole},
+	{kind: texts.PhaseAssignment, path: "not_passed_statuses", rule: listWhole},
+	{kind: texts.PhaseAssignment, path: "stopped_tasks", rule: listWhole},
+	{kind: texts.PhaseResume, path: "steps", rule: listWhole},
+	{kind: texts.PhaseResume, path: "reported", rule: listWhole},
+	{kind: texts.RootResume, path: "options", rule: listWhole},
+	{kind: texts.RootResume, path: "basis_ended", rule: listWhole},
+	{kind: texts.RootResume, path: "with_person", rule: listWhole},
+	{kind: texts.RootResume, path: "waiting_on_you", rule: listWhole},
+	{kind: texts.ArchitectStart, path: "gates", rule: listWhole},
+	{kind: texts.ArchitectStart, path: "gated", rule: listWhole},
+	// Each word is an act the architect does first.
+	{kind: texts.ArchitectStart, path: "first_act", rule: listWhole},
+	// Each word is a condition the architect brings about or waits out before the first phase.
+	{kind: texts.ArchitectStart, path: "first_phase_waits_for", rule: listWhole},
+	{kind: texts.KeptDecisions, path: "kept", rule: listWhole},
+	{kind: texts.PodWake, path: "not_passed", rule: listWhole},
+	{kind: texts.PodWake, path: "skipped", rule: listWhole},
+	{kind: texts.PodWake, path: "not_passed_statuses", rule: listWhole},
+	// The phases a move back of the issue reaches, of which a request_backward_move picks one.
+	{kind: texts.DesignNews, path: "back", rule: listKeys},
+	{kind: texts.DesignNews, path: "items", rule: listWhole},
+	{kind: texts.DesignNews, path: "sections", rule: listWhole},
+	{kind: texts.DesignNews, path: "blocks", rule: listWhole},
+	// Each row says how to read an item: one that stands approved on an ancestor's approval.
+	{kind: texts.DesignNews, path: "bases", rule: listWhole},
+	// R8 keeps INFRA-175's R5: each issue of the tree with what changed for it, and the item each is
+	// owed. The architect answers some of them itself and reads how each other one is told.
+	{kind: texts.DesignNews, path: "members", rule: listWhole},
+	{kind: texts.DesignNews, path: "owed", rule: listWhole},
+	// Each row is the key of a move back of a member, its issue and the phase, of which the
+	// architect picks one.
+	{kind: texts.DesignNews, path: "member_back", rule: listWhole},
+	{kind: texts.ChildrenMerged, path: "merged", rule: listWhole},
+	// R8 keeps INFRA-3320's R8: a row for each resting root and each of its steps that rests there.
+	{kind: texts.RestingRoots, path: "resting", rule: listWhole},
+	{kind: texts.RelaunchNote, path: "stopped", rule: listWhole},
+	{kind: texts.WorkerBackgroundStalled, path: "work", rule: listWhole},
+	{kind: texts.PRBlocked, path: "children", rule: listWhole},
+	{kind: texts.PRMerged, path: "waiting_for", rule: listWhole},
+	{kind: texts.ChildClosed, path: "under_not_done", rule: listWhole},
+	// The issues the child waited on, now done: the architect starts nothing for them.
+	{kind: texts.ChildStatus, path: "waited_on", rule: listKeys},
+	{kind: texts.ChildStatus, path: "under_not_done", rule: listWhole},
+	{kind: texts.ChildrenFirst, path: "children", rule: listWhole},
+	// The architect acts on the children, and is told for which repositories GitHub answered.
+	{kind: texts.ChildReleaseStalled, path: "repos", rule: listKeys},
+	{kind: texts.ChildReleaseStalled, path: "unrecorded", rule: listWhole},
+	{kind: texts.ChildReleaseStalled, path: "let_go", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.gates", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.issues", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.done", rule: listKeys},
+	{kind: texts.CatchUp, path: "catch_up.unreleased", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.accepting", rule: listWhole},
+	// R8 keeps INFRA-3320's R8: a row for each root resting on this architect's approval, with each
+	// of its steps that rests there. The architect moves none of them.
+	{kind: texts.CatchUp, path: "catch_up.resting", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.resting[].steps", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.kept.decisions", rule: listWhole},
+	{kind: texts.CatchUp, path: "catch_up.kept.decisions[].options", rule: listWhole},
+	{kind: texts.CatchUp, path: "relaunch.stopped", rule: listWhole},
+	{kind: texts.ReviewStuck, path: "not_passed", rule: listWhole},
+	{kind: texts.ReviewStuck, path: "skipped", rule: listWhole},
+	{kind: texts.ReviewStuck, path: "not_passed_statuses", rule: listWhole},
+	// The architect may give any of those versions again, and the first step deletes their rows,
+	// so no command lists them after.
+	{kind: texts.PlanNotTaken, path: "not_taken", rule: listWhole},
+	// The architect acts on a version, and is told which claims gave it.
+	{kind: texts.PlanNotTaken, path: "not_taken[].earlier_givers", rule: listKeys},
+	{kind: texts.PlanNotTaken, path: "runs_earlier_givers", rule: listKeys},
+	{kind: texts.RetroHeld, path: "waiting_for", rule: listWhole},
+	{kind: texts.AwaitingChildren, path: "children", rule: listWhole},
+	// R3: the controller's lists in a tick, which its daily report names.
+	{kind: texts.Tick, path: "openCapabilities", rule: listWhole},
+	{kind: texts.Tick, path: "blocked", rule: listWhole},
+	{kind: texts.Tick, path: "blocked[].blockedBy", rule: listWhole},
+	{kind: texts.Tick, path: "held", rule: listWhole},
+	{kind: texts.Tick, path: "held[].heldBy", rule: listWhole},
+	{kind: texts.Tick, path: "silent", rule: listWhole},
+	{kind: texts.KeptDecisionNotice, path: "options", rule: listWhole},
+	// R3: each changed image by a short digest, and each changed setting by its key.
+	{kind: texts.UpdateStalled, path: "update.images", rule: listKeys},
+	{kind: texts.UpdateStalled, path: "update.settings", rule: listKeys},
+	{kind: texts.UpdateStalled, path: "update.waiting", rule: listWhole},
+	// The controller reads it outside the pod, and a read of a disk a pause holds also counts
+	// commits only Git holds, which no one command lists: the read's own bound
+	// (shimwire.MaxWorkspaceWorkCommits) counts the rest.
+	{kind: texts.UpdateStalled, path: "commit_ids", rule: listSource, count: "more_commit_ids"},
+	{kind: texts.TreeStalled, path: "members", rule: listWhole},
+	{kind: texts.TreeStalled, path: "members[].turns", rule: listWhole},
+	{kind: texts.TreeStalled, path: "decide", rule: listWhole},
+	// R8 keeps INFRA-1575's spec: the notice names at most 100 give-ups (record's giveUpNoticeNames)
+	// and counts them all.
+	{kind: texts.IntakeGaveUp, path: "giveUps", rule: listSource, count: "count"},
+	// The requirements the root's checks serve, and the root's steps that rest there: the architect
+	// acts on none of them.
+	{kind: texts.BasisChangesRequested, path: "serves", rule: listKeys},
+	{kind: texts.RestingRoot, path: "steps", rule: listKeys},
+	{kind: texts.RestingRoot, path: "serves", rule: listKeys},
+	{kind: texts.CISettled, path: "not_passed", rule: listWhole},
+	{kind: texts.CISettled, path: "skipped", rule: listWhole},
+	{kind: texts.CISettled, path: "not_passed_statuses", rule: listWhole},
+	{kind: texts.GateMoved, path: "bases", rule: listWhole},
+	{kind: texts.ApprovedRoundStuck, path: "not_passed", rule: listWhole},
+	{kind: texts.ApprovedRoundStuck, path: "skipped", rule: listWhole},
+	{kind: texts.ApprovedRoundStuck, path: "not_passed_statuses", rule: listWhole},
+	{kind: texts.HookPrompt, path: "counts", rule: listWhole},
+	// R3: each changed image by a short digest and each changed setting by its key, and the fixed
+	// words of what goes with the pod: the reader does the round's steps, not an act for each.
+	{kind: texts.UpdateAsk, path: "images", rule: listKeys},
+	{kind: texts.UpdateAsk, path: "settings", rule: listKeys},
+	{kind: texts.UpdateAsk, path: "goes_with_pod", rule: listKeys},
+	// The read's own bound (shimwire.MaxWorkspaceWorkCommits) names the first 20 and counts the
+	// rest; the command that lists them all in the reader's workspace is the same in every text of
+	// the kind, so R2 puts it in the reader's prompt (go/worker-common.md, go/architect-common.md)
+	// and not in a field.
+	{kind: texts.IdleReleaseDeclined, path: "commit_ids", rule: listSource, count: "more_commit_ids", build: listDeclined},
+	{kind: texts.PodKept, path: "commit_ids", rule: listSource, count: "more_commit_ids", build: listPodKept},
+	// R3's own bounded case: the worker does nothing with a child.
+	{kind: texts.PhaseEnded, path: "children", rule: listBounded, count: "more_children", command: "list_children", build: listPhaseEnded},
+	// R8 keeps INFRA-2009's R4: the notice names what the launcher's report carries, and the
+	// launcher's own bound counts the rest.
+	{kind: texts.VolumeNearFull, path: "volume.refusedReads", rule: listSource, count: "volume.refusedReadsOmitted"},
+	{kind: texts.VolumeNearFull, path: "volume.sizes", rule: listSource, count: "volume.sizesOmitted"},
+	{kind: texts.VolumeNearFull, path: "volume.sizesMissing", rule: listSource, count: "volume.sizesMissingOmitted"},
+	{kind: texts.VolumeNearFull, path: "volume.faults", rule: listSource, count: "volume.faultsOmitted"},
+	// Its readers include the controller, outside the pod, and a read of a disk a pause holds also
+	// counts commits only Git holds: the read's own bound counts the rest.
+	{kind: texts.WorkspaceKept, path: "commit_ids", rule: listSource, count: "more_commit_ids"},
+	{kind: texts.WorkspaceKept, path: "claims", rule: listWhole},
+	{kind: texts.WorkspaceTaken, path: "not_answered", rule: listWhole},
+	// The work was on a disk the pod's replacement took, so no command lists it: the read's own
+	// bound counts the rest.
+	{kind: texts.WorkspaceTaken, path: "commit_ids", rule: listSource, count: "more_commit_ids"},
+}
+
+// listPhaseEnded is the phase-ended message the daemon builds (record.PhaseEnded.Record) to the
+// worker of issue, a parent whose phase the move into awaiting_children ended, over items open
+// children.
+func listPhaseEnded(t *testing.T, r goldenRendering, issue string, items int) listBuilt {
+	t.Helper()
+	children := make([]texts.NotDoneIssue, items)
+	named := make([]map[string]string, items)
+	for i := range children {
+		children[i] = texts.NotDoneIssue{Key: r.key(600 + i), Status: []string{"todo", "in_progress", "in_review"}[i%3]}
+		named[i] = map[string]string{"key": children[i].Key, "status": children[i].Status}
+	}
+	ended := record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
+		Reason: r.words("lists/held", 40), Project: r.prefix, Children: children}
+	return listBuilt{rec: ended.Record(issue), items: named}
+}
+
+// listDeclined is the idle-release-declined message the daemon builds (declinedRecord) over a read
+// of issue's workspace that found items work commits (listWorkspaceRead).
+func listDeclined(t *testing.T, r goldenRendering, issue string, items int) listBuilt {
+	t.Helper()
+	work, named := listWorkspaceRead(t, r, issue, items)
+	return listBuilt{rec: declinedRecord(issue, work), items: named}
+}
+
+// listPodKept is the pod-kept message the daemon builds (podKeptRecord) over a read of issue's
+// workspace that found items work commits (listWorkspaceRead).
+func listPodKept(t *testing.T, r goldenRendering, issue string, items int) listBuilt {
+	t.Helper()
+	work, named := listWorkspaceRead(t, r, issue, items)
+	return listBuilt{rec: podKeptRecord(issue, "pod-"+r.id("lists/pod"), r.words("lists/drift", 30), work), items: named}
+}
+
+// listWorkspaceRead is a read of issue's workspace that found items work commits, as a role's
+// shim or the pod's launcher answers it (shimwire.AnswerWorkspaceWork) and the daemon reads that
+// answer (runtime.WorkspaceWorkOf), with those commits in the order the read found them.
+func listWorkspaceRead(t *testing.T, r goldenRendering, issue string, items int) (runtime.WorkspaceWork, []map[string]string) {
+	t.Helper()
+	commits := make([]string, items)
+	named := make([]map[string]string, items)
+	for i := range commits {
+		commits[i] = r.sha(fmt.Sprintf("lists/commit/%d", i))
+		named[i] = map[string]string{"": commits[i]}
+	}
+	answer, refused := shimwire.AnswerWorkspaceWork(shimwire.WorkspaceWork{ID: "lists-read", Issue: issue, TimeoutMs: 1000},
+		func() (string, bool, []string, error) { return r.sha("lists/head"), true, commits, nil })
+	if refused != nil {
+		t.Fatalf("the shim refuses the read of %s: %v", issue, refused)
+	}
+	work, why, err := runtime.WorkspaceWorkOf(answer)
+	if err != nil || why != "" {
+		t.Fatalf("the daemon reads the answer to a read of %d commits as refused (%q) or malformed (%v)", items, why, err)
+	}
+	return work, named
+}
+
+// listRulesHold is the part of TestEveryListNamesWhatNeedsAction that holds listRules: for each
+// kind on the list, every list field its record declares has a rule, every rule names a list field
+// of it, and a record of it built by reflection (listFill) and published as its form is publishes
+// each list as its rule says, a bounded list through the daemon's own builder of it.
+func listRulesHold(t *testing.T, r goldenRendering) {
+	t.Helper()
+	onList := map[texts.Kind]bool{}
+	for _, entry := range texts.Entries() {
+		onList[entry.Kind] = true
+	}
+	ruled := map[string]bool{}
+	for _, rule := range listRules {
+		if !onList[rule.kind] {
+			t.Errorf("listRules gives a rule of %s to kind %s, which is on no list", rule.path, rule.kind)
+		}
+		if key := string(rule.kind) + " " + rule.path; ruled[key] {
+			t.Errorf("listRules gives kind %s two rules of %s", rule.kind, rule.path)
+		} else {
+			ruled[key] = true
+		}
+		switch rule.rule {
+		case listWhole, listKeys, listBounded, listSource:
+		default:
+			t.Errorf("listRules gives kind %s the rule %q of %s, which is no rule of R3", rule.kind, rule.rule, rule.path)
+		}
+	}
+	for _, entry := range texts.Entries() {
+		t.Run(string(entry.Kind), func(t *testing.T) {
+			fields := map[string]reflect.Type{}
+			listFieldsOf(reflect.TypeOf(entry.Record), "", fields)
+			var lists []string
+			for path, typ := range fields {
+				if listIsList(typ) {
+					lists = append(lists, path)
+				}
+			}
+			slices.Sort(lists)
+			rules := map[string]listRule{}
+			for _, rule := range listRules {
+				if rule.kind != entry.Kind {
+					continue
+				}
+				rules[rule.path] = rule
+				if !slices.Contains(lists, rule.path) {
+					t.Errorf("listRules gives kind %s a rule of %s, which its record (%T) does not list", entry.Kind, rule.path, entry.Record)
+				}
+			}
+			for _, path := range lists {
+				if _, ok := rules[path]; !ok {
+					t.Errorf("kind %s lists %s with no R3 rule in listRules", entry.Kind, path)
+				}
+			}
+			if len(lists) == 0 {
+				return
+			}
+			fill := listFill{t: t, r: r, kind: entry.Kind, issue: r.key(900), set: map[string]string{}}
+			values, problems := listPublished(t, r, entry, fill.issue, fill.record(entry))
+			held := true
+			for _, path := range lists {
+				if rule, ok := rules[path]; ok && !listRuleHolds(t, r, entry, rule, fields, values, fill.set) {
+					held = false
+				}
+			}
+			if !held {
+				for _, problem := range problems {
+					t.Logf("the %s record built by reflection, as its form publishes it: %s", entry.Kind, problem)
+				}
+			}
+		})
+	}
+}
+
+// listRuleHolds fails unless the list at rule's path is published as rule says, in values, the
+// fields that the record built by reflection states, of which set holds each value it was given,
+// and, for a bounded list, unless its record declares the count and the command beside it and its
+// builder cuts it. It says whether the rule held.
+func listRuleHolds(t *testing.T, r goldenRendering, entry texts.Entry, rule listRule, fields map[string]reflect.Type, values, set map[string]string) bool {
+	t.Helper()
+	held := true
+	fail := func(format string, args ...any) {
+		t.Helper()
+		held = false
+		t.Errorf("kind %s lists %s (%s): %s", entry.Kind, rule.path, rule.rule, fmt.Sprintf(format, args...))
+	}
+	switch rule.rule {
+	case listWhole:
+		listNamesAll(rule.path, values, set, fail)
+	case listKeys:
+		if elem := listElem(fields[rule.path]); elem.Kind() != reflect.String {
+			fail("its items are %s, and a key alone is a string", elem)
+			return held
+		}
+		listNamesAll(rule.path, values, set, fail)
+	case listSource:
+		if typ, ok := fields[rule.count]; !ok || !listIsInteger(typ) {
+			fail("its record holds no integer %s that counts what the source left out", rule.count)
+		}
+		listNamesAll(rule.path, values, set, fail)
+		if rule.build != nil {
+			listCutHolds(t, r, entry, rule, fail)
+		}
+	case listBounded:
+		if typ, ok := fields[rule.count]; !ok || !listIsInteger(typ) || listParent(rule.count) != listParent(rule.path) {
+			fail("its record holds no integer %s beside it that counts the rest", rule.count)
+		}
+		if typ, ok := fields[rule.command]; !ok || typ.Kind() != reflect.String || listParent(rule.command) != listParent(rule.path) {
+			fail("its record holds no string %s beside it for the command that lists them all", rule.command)
+		}
+		if rule.build == nil {
+			fail("listRules names no builder that cuts it")
+			return held
+		}
+		listCutHolds(t, r, entry, rule, fail)
+	}
+	return held
+}
+
+// listCutHolds fails unless the record rule's builder makes from listItems items names the first
+// listNamed of them in the order it was given and counts the other ones at rule.count, and, for a
+// bounded list, gives the command at rule.command: the cut of a bounded list, which the daemon's
+// builder makes, or of a source list, which its source makes before the daemon reads it.
+func listCutHolds(t *testing.T, r goldenRendering, entry texts.Entry, rule listRule, fail func(string, ...any)) {
+	t.Helper()
+	failed := false
+	failure := func(format string, args ...any) {
+		t.Helper()
+		failed = true
+		fail(format, args...)
+	}
+	built := rule.build(t, r, r.key(901), listItems)
+	values, problems := listPublished(t, r, entry, r.key(901), built.rec)
+	if got := values[rule.path+"#"]; got != strconv.Itoa(listNamed) {
+		failure("its builder, given %d items, names %q of them, want the first %d", listItems, got, listNamed)
+	} else {
+	items:
+		for i, item := range built.items[:listNamed] {
+			for _, field := range slices.Sorted(goldenKeys(item)) {
+				at := fmt.Sprintf("%s[%d]", rule.path, i)
+				if field != "" {
+					at += "." + field
+				}
+				if got := values[at]; got != item[field] {
+					failure("its builder names %s = %q, want %q, item %d in the order it was given", at, got, item[field], i+1)
+					break items
+				}
+			}
+		}
+	}
+	if got := values[rule.count]; got != strconv.Itoa(listItems-listNamed) {
+		failure("its builder, given %d items, counts %q more at %s, want the other %d", listItems, got, rule.count, listItems-listNamed)
+	}
+	if rule.rule == listBounded && values[rule.command] == "" {
+		failure("its builder, given %d items, gives no command at %s that lists them all", listItems, rule.command)
+	}
+	if failed {
+		for _, problem := range problems {
+			t.Logf("the %s record its builder made, as its form publishes it: %s", entry.Kind, problem)
+		}
+	}
+}
+
+// listNamesAll fails (fail) unless values names, at each place of path (each item of each list
+// above it), all listItems items, each at the value set gave it and with each field set gave it at
+// that value. A list deeper in an item is held by its own rule.
+func listNamesAll(path string, values, set map[string]string, fail func(string, ...any)) {
+	given := slices.Sorted(goldenKeys(set))
+	for _, at := range listPlaces(path) {
+		if got := values[at+"#"]; got != strconv.Itoa(listItems) {
+			fail("%s names %q items of the %d it was given", at, got, listItems)
+			return
+		}
+		for i := range listItems {
+			item := fmt.Sprintf("%s[%d]", at, i)
+			checked := false
+			for _, key := range given {
+				if key != item && (!strings.HasPrefix(key, item+".") || strings.Contains(key[len(item)+1:], "[")) {
+					continue
+				}
+				checked = true
+				if got, ok := values[key]; !ok || got != set[key] {
+					fail("%s = %q, want %q", key, got, set[key])
+					return
+				}
+			}
+			if !checked {
+				fail("the record built for it set no value of %s that its JSON carries", item)
+				return
+			}
+		}
+	}
+}
+
+// listPlaces is each place of the list path in a record whose every list holds listItems items:
+// path itself, or, for a list in each item of another (a[].b), that list in each item (a[0].b to
+// a[24].b).
+func listPlaces(path string) []string {
+	parts := strings.Split(path, "[]")
+	places := []string{parts[0]}
+	for _, part := range parts[1:] {
+		var next []string
+		for _, place := range places {
+			for i := range listItems {
+				next = append(next, fmt.Sprintf("%s[%d]%s", place, i, part))
+			}
+		}
+		places = next
+	}
+	return places
+}
+
+// listParent is the path of the object that holds the field at path: "" for the record itself.
+func listParent(path string) string {
+	if at := strings.LastIndex(path, "."); at >= 0 {
+		return path[:at]
+	}
+	return ""
+}
+
+// listPublished is rec, a record of entry's kind to issue, published as its form is published, as
+// the golden samples publish theirs: a task rendered (goldenBuild.task), a notice queued and
+// published (goldenBuild.notice), a role message queued and read back as its record
+// (goldenBuild.roleMessage), the hook prompt as its text (texts.HookPromptRecord.Text). It is read
+// back through the fields it states (goldenFieldsOf), with the problems of its shape.
+func listPublished(t *testing.T, r goldenRendering, entry texts.Entry, issue string, rec any) (map[string]string, []string) {
+	t.Helper()
+	b := &goldenBuild{t: t}
+	reader := entry.Readers[0]
+	switch {
+	case entry.Form == texts.Task:
+		b.task(r, "lists", reader, issue, rec, nil)
+	case entry.Form == texts.Notice || entry.Form == texts.ControllerNotice:
+		b.notice(r, "lists", reader, rec, nil)
+	case entry.Kind == texts.HookPrompt:
+		hook := reflect.Indirect(reflect.ValueOf(rec)).Interface().(texts.HookPromptRecord)
+		text, err := hook.Text()
+		if err != nil {
+			t.Fatalf("the hook prompt's text: %v", err)
+		}
+		b.published(r, entry.Kind, "lists", reader, issue, text, texts.UrgencyOf(entry.Kind, reader, texts.Variant{}),
+			goldenWant("issue", hook.Issue, "hook", hook.Hook, "from", hook.From, "to", hook.To, "prompt", hook.Prompt))
+	default:
+		b.roleMessage(r, "lists", reader, issue, rec, texts.UrgencyOf(entry.Kind, reader, texts.Variant{}), nil)
+	}
+	fields, problems := goldenFieldsOf(&b.samples[0], entry)
+	return fields.values, problems
+}
+
+// listFieldsOf adds to fields each field the struct type t declares, at any depth, by its path
+// under prefix, as encoding/json reads it: the json name of each field, an embedded struct with no
+// json name giving its fields in its place, a field tagged "-" left out, through pointers, nested
+// structs (a.b) and the items of lists of structs (a[].b). Each field's type has its pointers taken
+// off. A time, a map and the words of a block (texts.Words) hold no field of their own.
+func listFieldsOf(t reflect.Type, prefix string, fields map[string]reflect.Type) {
+	t = listDeref(t)
+	if t.Kind() != reflect.Struct || t == listTimeType || t == listWordsType {
+		return
+	}
+	for i := range t.NumField() {
+		field := t.Field(i)
+		tag := field.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if field.Anonymous && name == "" && listDeref(field.Type).Kind() == reflect.Struct {
+			listFieldsOf(field.Type, prefix, fields)
+			continue
+		}
+		if !field.IsExported() {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		path, typ := prefix+name, listDeref(field.Type)
+		fields[path] = typ
+		if listIsList(typ) {
+			listFieldsOf(typ.Elem(), path+"[].", fields)
+		} else {
+			listFieldsOf(typ, path+".", fields)
+		}
+	}
+}
+
+var (
+	listTimeType  = reflect.TypeFor[time.Time]()
+	listWordsType = reflect.TypeFor[texts.Words]()
+	// listValueOf makes a field's path a string value of its own: catch_up.resting[3].steps[7] is
+	// v-catch_up-resting-3-steps-7.
+	listValueOf = strings.NewReplacer(".", "-", "[", "-", "]", "")
+)
+
+// listDeref is t with its pointers taken off.
+func listDeref(t reflect.Type) reflect.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t
+}
+
+// listIsList says whether t is a list as encoding/json writes one: a slice or an array of anything
+// but bytes.
+func listIsList(t reflect.Type) bool {
+	t = listDeref(t)
+	return (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) && t.Elem().Kind() != reflect.Uint8
+}
+
+// listElem is the type of the items of the list t, with their pointers taken off.
+func listElem(t reflect.Type) reflect.Type {
+	return listDeref(listDeref(t).Elem())
+}
+
+// listIsInteger says whether t is an integer.
+func listIsInteger(t reflect.Type) bool {
+	switch listDeref(t).Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	}
+	return false
+}
+
+// listValid is the value of a field, by its kind and path, that the publish path refuses any other
+// for: a parked-decision relays a decision of a known kind that a person made.
+var listValid = map[string]string{
+	string(texts.KeptDecisionNotice) + " decision": string(record.DecisionDesignApproved),
+	string(texts.KeptDecisionNotice) + " actor":    "user:lists",
+}
+
+// listFill builds a record of one kind by reflection: each list, at every depth, holding listItems
+// items; each string a value of its own drawn from its path (listValueOf); each number, bool and
+// time set, so that omitempty keeps it; each enumerated string type a valid value, and each field
+// listValid names its value; the kind the entry's, the issue a key, a claim token a real one, and
+// the words object naming each field that carries another author's words. set is each value it
+// gave that the record's JSON carries, by the path goldenFieldsOf reads it at.
+type listFill struct {
+	t     *testing.T
+	r     goldenRendering
+	kind  texts.Kind
+	issue string
+	set   map[string]string
+	n     int
+}
+
+// record is a pointer to a record of entry's kind, built.
+func (f *listFill) record(entry texts.Entry) any {
+	rec := reflect.New(reflect.TypeOf(entry.Record))
+	f.fields(rec.Elem(), "", true)
+	if issue := rec.Elem().FieldByName("Issue"); issue.IsValid() && issue.Kind() == reflect.String {
+		issue.SetString(f.issue)
+		if _, carried := f.set["issue"]; carried {
+			f.set["issue"] = f.issue
+		}
+	}
+	if words := rec.Elem().FieldByName("Words"); words.IsValid() && words.Kind() == reflect.Map {
+		meta := map[string]texts.WordsMeta{}
+		for _, path := range texts.WordsPaths(rec.Interface()) {
+			meta[path] = texts.WordsMeta{By: "user:lists", At: f.r.base}
+		}
+		words.Set(reflect.ValueOf(meta))
+	}
+	return rec.Interface()
+}
+
+// fields sets each field of the struct v, the value at prefix, as value does; carried says whether
+// the record's JSON carries v.
+func (f *listFill) fields(v reflect.Value, prefix string, carried bool) {
+	for i := range v.NumField() {
+		field, inner := v.Type().Field(i), v.Field(i)
+		tag := field.Tag.Get("json")
+		name, _, _ := strings.Cut(tag, ",")
+		if field.Anonymous && name == "" && tag != "-" && listDeref(field.Type).Kind() == reflect.Struct {
+			if inner.Kind() == reflect.Pointer {
+				inner.Set(reflect.New(field.Type.Elem()))
+				inner = inner.Elem()
+			}
+			f.fields(inner, prefix, carried)
+			continue
+		}
+		if !field.IsExported() {
+			continue
+		}
+		if name == "" || tag == "-" {
+			name = field.Name
+		}
+		path := name
+		if prefix != "" {
+			path = prefix + "." + name
+		}
+		f.value(inner, path, carried && tag != "-")
+	}
+}
+
+// value sets v, the field at path, as listFill says, and keeps in set each value it gave that the
+// record's JSON carries.
+func (f *listFill) value(v reflect.Value, path string, carried bool) {
+	f.n++
+	give := func(s string) {
+		if carried {
+			f.set[path] = s
+		}
+	}
+	given := func(s string) {
+		v.SetString(s)
+		give(s)
+	}
+	if v.Kind() == reflect.Pointer {
+		v.Set(reflect.New(v.Type().Elem()))
+		f.value(v.Elem(), path, carried)
+		return
+	}
+	if valid, ok := listValid[string(f.kind)+" "+goldenIndex.ReplaceAllString(path, "[]")]; ok && v.Kind() == reflect.String {
+		given(valid)
+		return
+	}
+	switch v.Type() {
+	case listTimeType:
+		at := f.r.at(f.n).UTC()
+		v.Set(reflect.ValueOf(at))
+		give(at.Format(time.RFC3339Nano))
+		return
+	case listWordsType:
+		return
+	case reflect.TypeFor[texts.Kind]():
+		given(string(f.kind))
+		return
+	case reflect.TypeFor[texts.Urgency]():
+		given(string(texts.Med))
+		return
+	case reflect.TypeFor[phase.Phase]():
+		given(string(phase.Order[f.n%len(phase.Order)]))
+		return
+	case reflect.TypeFor[claim.Role]():
+		given(string(claim.Roles[f.n%len(claim.Roles)]))
+		return
+	case reflect.TypeFor[claim.Agent]():
+		given(string(claim.Roles[f.n%len(claim.Roles)]))
+		return
+	case reflect.TypeFor[claim.Token]():
+		given(string(f.r.token(f.t, f.issue, claim.Roles[f.n%len(claim.Roles)])))
+		return
+	}
+	switch v.Kind() {
+	case reflect.String:
+		given("v-" + listValueOf.Replace(path))
+	case reflect.Bool:
+		v.SetBool(true)
+		give("true")
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(int64(100 + f.n))
+		give(strconv.Itoa(100 + f.n))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(uint64(100 + f.n))
+		give(strconv.Itoa(100 + f.n))
+	case reflect.Float32, reflect.Float64:
+		number := float64(100+f.n) + 0.5
+		v.SetFloat(number)
+		give(strconv.FormatFloat(number, 'f', -1, 64))
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return
+		}
+		items := reflect.MakeSlice(v.Type(), listItems, listItems)
+		for i := range listItems {
+			f.value(items.Index(i), fmt.Sprintf("%s[%d]", path, i), carried)
+		}
+		v.Set(items)
+	case reflect.Array:
+		for i := range v.Len() {
+			f.value(v.Index(i), fmt.Sprintf("%s[%d]", path, i), carried)
+		}
+	case reflect.Struct:
+		f.fields(v, path, carried)
+	}
 }
