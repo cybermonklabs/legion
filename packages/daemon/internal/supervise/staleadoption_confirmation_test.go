@@ -65,7 +65,8 @@ import (
 //     the state table below, or one row for a group of cells whose outcome an axis does not
 //     change, each named by its cell, and reads the record and the let-go's telling after the
 //     join, the stored confirmation, and the commits the next prompt that runs names (negative
-//     controls: leftEdits before the rule, and each of its guards dropped in turn).
+//     controls: leftEdits before the rule, each of its guards dropped in turn, and its guard on
+//     the id dropped for a moving send alone).
 //
 // The state table of the join. Its axes: (a) the send is still the pending task's (moves) or not
 // (stays: an older send's adoption answering after the task moved on); (b) a prompt of the task
@@ -77,16 +78,17 @@ import (
 // is the record keeping its commits, untold, with the adoption's after them; replaced is the
 // adoption's commits in their place. All is a row for each write; any is one row for every write.
 //
-//	cell, as its rows are named        a      b    c       d           e    outcome
-//	moves, turn during the adoption    moves  no   doubt   pending id  all  kept (the take-back)
-//	moves, earlier prompt's turn       moves  yes  doubt   pending id  all  kept (the rule)
-//	moves, clean result                moves  no   stands  pending id  any  replaced
-//	stays, in doubt                    stays  any  doubt   pending id  all  kept (the rule)
-//	stays, clean result                stays  any  stands  pending id  any  replaced
-//	moves, untold; stays, untold       any    any  any     untold      any  kept (4)
-//	moves, past task; stays, past task any    any  any     another id  any  replaced (4)
-//	unreachable (1)                    any    any  none    pending id  -    -
-//	unreachable (2)                    moves  yes  stands  any         -    -
+//	cell, as its rows are named              a      b    c       d           e    outcome
+//	moves, turn during the adoption          moves  no   doubt   pending id  all  kept (the take-back)
+//	moves, earlier prompt's turn             moves  yes  doubt   pending id  all  kept (the rule)
+//	moves, clean result                      moves  no   stands  pending id  any  replaced
+//	stays, in doubt                          stays  any  doubt   pending id  all  kept (the rule)
+//	stays, clean result                      stays  no   stands  pending id  any  replaced
+//	moves, untold; stays, untold             any    any  any     untold      any  kept (4)
+//	moves, past task; stays, past task       any    any  any     another id  any  replaced (4)
+//	moves, earlier prompt's turn, past task  moves  yes  doubt   another id  any  replaced (4)
+//	unreachable (1)                          any    any  none    pending id  -    -
+//	unreachable (2)                          any    yes  stands  any         -    -
 //
 // The numbers in the table name these reasons:
 //
@@ -96,8 +98,13 @@ import (
 //     through untellInFlight, interrupted). With no confirmation, whether the send moves or
 //     stays, no record is told by the pending id.
 //  2. A clean result (promptResulted) forgets every prompt outstanding as it sets ranTask, and
-//     while the send adopts only its own acknowledgement, still to come, could add one: a clean
-//     result and a prompt that awaits its result do not meet while the send moves.
+//     after it only an outcome of a send could add one: its acknowledgement, or a held send's
+//     wait running out (keepHeldPrompt). While the send moves, that outcome is its own, still to
+//     come. Where the send stays, fenceOutcome drops the outcome of any send in flight at the
+//     result, which the result marked answered (sending.resulted) or which names an id other
+//     than the pending one, and sendPending sends no confirmed task, so no later send has one. A
+//     clean result and a prompt that awaits its result do not meet, whether the send moves or
+//     stays.
 //  3. While the send moves, its answer is still to come but for one that came while the adoption
 //     ran: a result that ran a turn, which sets ranTask to the pending id, or a no-turn answer of
 //     the pending id, which gives the task a new id (the send then stays) unless its write fails,
@@ -108,8 +115,13 @@ import (
 //     read them: an id the pending task leaves while its confirmation stands takes the telling
 //     along (takeBackPending, leftEdits), a let-go that gives a confirmed task a new id untells
 //     first what its doubt holds (interrupted), and a task retires as served only once no result
-//     of it is pending (settle). A row of each branch stands for each group. For a send that
-//     stays, (b) matters only through (c).
+//     of it is pending (settle). A row of each branch stands for each group, and told by another
+//     id the moving branch has two. "moves, earlier prompt's turn, past task" stands for the cell
+//     where an earlier prompt waits on its result and the confirmation is in doubt: there only
+//     the rule's guard that the record is told by the pending id (l.ToldBy == told) keeps the
+//     past task's telling. "moves, past task" stands for the cells where none waits: there the
+//     take-back clears the confirmation before the rule reads it, so that guard changes nothing.
+//     For a send that stays, (b) matters only through (c).
 //  5. Owed, memory holds what a landed write leaves and the next decision makes the write
 //     (repair, with the take-back carried: carryTakeBack), so owed rows are made only where the
 //     untelling decides. Refused, memory is built again over the row, which still reads the
@@ -844,6 +856,32 @@ func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnde
 					return cell{join: paused(h, gated), past: past}
 				},
 				joined: []string{laterEditsCommit}, ended: endedByPast, confirmed: false,
+				next: busyThenSentAgain, named: []string{laterEditsCommit},
+			},
+			{
+				name: "moves, earlier prompt's turn, past task", moves: true, write: lands,
+				reach: func(t *testing.T, h *harness, gated *gatedAdoption) cell {
+					t.Helper()
+					past := pastTask(t, h, gated)
+					adopts(h)
+					handle(t, h, deliverNext)
+					letThrough(t, h, gated, "the next task's first adoption")
+					first := h.wantPrompts(2)[1].DeliveryID
+					h.advance(testRPC)
+					if h.pending().ID == first {
+						t.Fatalf("noTurn did not rotate %s", first)
+					}
+					adopts(h, laterEditsCommit)
+					sweep(t, h)
+					waitFor(t, "the next task's second adoption", gated.entered)
+					handle(t, h, StreamTurnStart{Claim: testToken})
+					if h.pending().ConfirmedAt.IsZero() {
+						t.Fatal("the turn did not confirm the next task")
+					}
+					h.wantLeftEdits([]string{staleEditsCommit}, past, "once the earlier prompt's turn confirmed the next task")
+					return cell{join: paused(h, gated), first: first, past: past}
+				},
+				joined: []string{laterEditsCommit}, ended: endedByPast, confirmed: true,
 				next: busyThenSentAgain, named: []string{laterEditsCommit},
 			},
 			{
