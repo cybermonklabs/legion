@@ -878,9 +878,9 @@ test(
   GIT_DEADLINE
 );
 
-test(
-  "the carry restores an inline edit and its cross-page link in canonical migration pages",
-  async () => {
+test.each(["separate", "shared"])(
+  "the carry restores an inline edit and its link with %s canonical procedure pages",
+  async (layout) => {
     const firstMigration = "20990101000003_third";
     const secondMigration = "20990101000004_fourth";
     const firstTitle = "Rolling back a carried release";
@@ -903,10 +903,13 @@ test(
     git(repo.directory, "checkout", "-q", "-b", "canonical");
     repo.split("canonical split");
     const firstPage = `docs/rollbacks/${firstMigration}.md`;
-    const secondPage = `docs/rollbacks/${secondMigration}.md`;
+    const secondPage = layout === "shared" ? firstPage : `docs/rollbacks/${secondMigration}.md`;
     const firstSection = `docs/rollbacks/sections/${firstAnchor}.md`;
     const secondSection = `docs/rollbacks/sections/${secondAnchor}.md`;
-    const link = `[the other rollback](${secondMigration}.md#${secondAnchor})`;
+    const link =
+      layout === "shared"
+        ? `[the other rollback](#${secondAnchor})`
+        : `[the other rollback](${secondMigration}.md#${secondAnchor})`;
     const canonicalFirst = `# ${firstTitle}\n\nUndo this release, then see ${link}.\n`;
     await Bun.write(
       join(repo.directory, firstPage),

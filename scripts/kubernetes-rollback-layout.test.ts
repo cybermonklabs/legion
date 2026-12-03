@@ -187,6 +187,44 @@ test("legacy split input normalizes at the carry boundary without retaining a le
   expect(layout.guide).not.toContain(legacy);
 });
 
+test("the former split can combine two procedures on one canonical section page", () => {
+  const first = "Rolling back release one";
+  const second = "Rolling back release two";
+  const firstAnchor = "rolling-back-release-one";
+  const secondAnchor = "rolling-back-release-two";
+  const firstLegacy = `docs/kubernetes/rollback/${firstAnchor}.md`;
+  const secondLegacy = `docs/kubernetes/rollback/${secondAnchor}.md`;
+  const page = "docs/rollbacks/sections/shared.md";
+  const legacy = (name: string, anchor: string) =>
+    `This section is a file of its own: [\`${name}\`](kubernetes/rollback/${anchor}.md).`;
+  const source = guide(
+    first,
+    `${legacy(firstLegacy, firstAnchor)}\n\n#### ${second}\n\n${legacy(secondLegacy, secondAnchor)}`
+  );
+  const target = guide(
+    first,
+    `${pointer(page, firstAnchor)}\n\n#### ${second}\n\n${pointer(page, secondAnchor)}`
+  );
+  const pages = new Map([
+    [firstLegacy, `# ${first}\n\nRestore the original image.\n`],
+    [secondLegacy, `# ${second}\n\nCheck that the store is ready.\n`],
+  ]);
+  const destinations = resolveCanonicalDestinations([
+    { guide: source, pages, includeLegacy: true },
+    { guide: target, pages: new Map() },
+  ]);
+
+  const layout = normalizeRollbackLayout(source, pages, "source", false, false, destinations);
+
+  expect(layout.removed).toEqual(new Set([firstLegacy, secondLegacy]));
+  expect([...layout.files]).toEqual([
+    [
+      page,
+      `# ${first}\n\nRestore the original image.\n\n# ${second}\n\nCheck that the store is ready.\n`,
+    ],
+  ]);
+});
+
 test("a bold procedure title ends the refusal region", () => {
   const identifier =
     "The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`.";

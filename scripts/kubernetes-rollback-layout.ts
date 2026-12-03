@@ -588,7 +588,7 @@ function splitGuideWithDestinations(
           "Move the section to that migration page by hand, keeping its entry."
       );
     }
-    files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
+    files.set(path, appendProcedure(entry, procedure));
   }
   return { layout: { guide: relinked(out.join("\n"), GUIDE, destinations), files }, strays };
 }
@@ -635,6 +635,10 @@ function liftRollbackSections(
   return { kept, keptFence, movedSections };
 }
 
+function appendProcedure(text: string | undefined, procedure: string): string {
+  return text === undefined ? procedure : `${text.trimEnd()}\n\n${procedure}`;
+}
+
 /** Write the lifted procedure text and collect procedures that belong after a migration entry. */
 function writeMovedSections(
   sections: readonly RollbackSection[],
@@ -652,14 +656,8 @@ function writeMovedSections(
     });
     while (shifted.length > 0 && shifted[0].trim() === "") shifted.shift();
     const procedure = `${relinked([`# ${section.heading}`, "", ...shifted].join("\n"), path, destinations)}\n`;
-    if (posix.dirname(path) === MIGRATIONS_DIR) {
-      if (procedures.has(path)) throw new Error(`${GUIDE}: two rollback sections map to ${path}`);
-      procedures.set(path, procedure);
-    } else if (files.has(path)) {
-      throw new Error(`${GUIDE}: two rollback sections map to ${path}`);
-    } else {
-      files.set(path, procedure);
-    }
+    const output = posix.dirname(path) === MIGRATIONS_DIR ? procedures : files;
+    output.set(path, appendProcedure(output.get(path), procedure));
   }
   return procedures;
 }
@@ -692,8 +690,10 @@ function refusalRegion(
   return [start, end];
 }
 
-/** Move the ledger's paragraph after its marker and the list between its marker and identifier,
- * while exposing migration-shaped lines elsewhere in those prose spans. */
+/** Move the ledger and list entries from their two spans.
+ * Continuations stay with an entry until the next entry, the pointer, or the end of its span.
+ * Keep the ledger pointer immediately after its marker and the list pointer before the identifier.
+ */
 function moveLedgerAndList(
   kept: readonly string[],
   keptFence: readonly boolean[],
@@ -829,6 +829,25 @@ function separateSharedMigrationEntries(files: Map<string, string>): void {
   }
 }
 
+/** Read the top-level procedures already on a canonical page, excluding headings in code. */
+function pageProcedures(text: string): Map<string, string> {
+  const lines = text.split("\n");
+  const inFence = fenced(lines);
+  const sections = new Map<string, string>();
+  let start = -1;
+  let anchor = "";
+  for (let i = 0; i <= lines.length; i++) {
+    const heading = i === lines.length || inFence[i] ? null : /^# (.+)$/.exec(lines[i]);
+    if (i < lines.length && !heading) continue;
+    if (start >= 0) sections.set(anchor, lines.slice(start, i).join("\n").trimEnd());
+    if (heading) {
+      start = i;
+      anchor = anchorOf(heading[1]);
+    }
+  }
+  return sections;
+}
+
 /** Convert one read-only snapshot into the same layout used for all three sides of the carry. */
 export function normalizeRollbackLayout(
   guide: string,
@@ -852,7 +871,7 @@ export function normalizeRollbackLayout(
   const files = new Map<string, string>();
   const sources = new Map<string, string>();
   const removed = new Set<string>();
-  const procedures: Array<[string, string]> = [];
+  const procedures: Array<{ path: string; anchor: string; text: string; source: string }> = [];
   const put = (path: string, text: string, source: string) => {
     const before = files.get(path);
     if (before === undefined) {
@@ -876,23 +895,39 @@ export function normalizeRollbackLayout(
     }
     if (legacy !== undefined) removed.add(path);
     const normalized = relinked(text, destination, destinations, path, destinations);
-    if (legacyRollbackAnchor(path) !== undefined && posix.dirname(destination) === MIGRATIONS_DIR) {
-      procedures.push([destination, normalized]);
+    if (legacy?.anchor !== undefined) {
+      procedures.push({ path: destination, anchor: legacy.anchor, text: normalized, source: path });
     } else {
       put(destination, normalized, path);
     }
   }
   separateSharedMigrationEntries(files);
-  for (const [path, procedure] of procedures) {
-    const entry = files.get(path);
-    if (entry === undefined) {
-      throw new Error(`${rev}'s ${path} has a rollback section but no migration entry`);
+  const order = new Map([...destinations.keys()].map((anchor, i) => [anchor, i]));
+  procedures.sort((a, b) => (order.get(a.anchor) ?? 0) - (order.get(b.anchor) ?? 0));
+  for (const { path, anchor, text, source } of procedures) {
+    const installed = files.get(path);
+    const migration = posix.dirname(path) === MIGRATIONS_DIR;
+    if (installed === undefined) {
+      if (migration)
+        throw new Error(`${rev}'s ${path} has a rollback section but no migration entry`);
+      put(path, text, source);
+      continue;
     }
-    if (entry.includes(procedure.trimEnd())) continue;
-    if (!MIGRATION_ENTRY.test(entry)) {
+    const existing = pageProcedures(installed);
+    const same = existing.get(anchor);
+    if (same === text.trimEnd()) continue;
+    if (
+      same !== undefined ||
+      (!migration && ![...existing.keys()].some((other) => destinations.get(other) === path))
+    ) {
+      throw new Error(
+        `${rev} maps ${sources.get(path)} and ${source} to ${path} with different text`
+      );
+    }
+    if (migration && !MIGRATION_ENTRY.test(installed)) {
       throw new Error(`${rev}'s ${path} has no migration entry before its rollback section`);
     }
-    files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
+    files.set(path, appendProcedure(installed, text));
   }
   for (const path of layout.files.keys()) {
     if (!isCanonicalRollbackPage(path)) {
