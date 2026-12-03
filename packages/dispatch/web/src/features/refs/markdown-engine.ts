@@ -29,6 +29,7 @@ import { keyMayNameIssue } from "./project-keys";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -563,13 +564,17 @@ export const markdownClassName =
  *  of it, a bare key or a `#id` (`TextReferenceForm`), and `mention`, what a party's mention of it
  *  reads as, undefined where the mention keeps its author's words. Only an address reads a post
  *  as its citation (`useReferenceLabel`), so a `#id` reads the ask it names by its question, and
- *  `pointer` is `name` for every target but a post. An issue's name is its title alone, which
- *  the projection writes after its key (`standingName`), so a surface that sets the key apart
- *  reads the title alone. A reference the lookup does not answer has not been read yet. */
+ *  `pointer` is `name` for every target but a post. An issue's name is its title, which the
+ *  projection never writes: once its issue is read, an issue reference reads as its key alone
+ *  (`standingName`), as a rendered body draws the key beside the issue's status mark
+ *  (`RefLink`). `status` is an issue's status where its read answered one, which the projection
+ *  never writes either and a surface that draws the status mark draws
+ *  (`issue-page/RowText.tsx`). A reference the lookup does not answer has not been read yet. */
 export interface ReferenceName {
   readonly name: string | undefined;
   readonly pointer: string | undefined;
   readonly mention: string | undefined;
+  readonly status?: string;
 }
 
 /** What each reference a projected text writes resolved to, by its `dispatch://` reference: a
@@ -580,16 +585,17 @@ export interface ReferenceNameLookup {
 }
 
 /** The words `answer` names a reference to `route` by standing on its own, as the text wrote
- *  it (`written`): an issue's key and then its title, as a link to an issue reads (`RefLink`),
- *  and any other target's name, or where the text points at it by words that are no address of
- *  it, its `pointer`. Undefined where it names none. */
+ *  it (`written`): an issue - its own address or a tab of its page (`issueOfRoute`) - by its key
+ *  alone, once its issue is read, with no status and no title, as a link to an issue reads in
+ *  plain words, and any other target by its name, or where the text points at it by words that
+ *  are no address of it, by its `pointer`. Undefined where it names none. */
 function standingName(
   route: DispatchReferenceRoute,
   answer: ReferenceName | undefined,
   written: TextReferenceForm
 ): string | undefined {
   const name = written === "address" ? answer?.name : answer?.pointer;
-  return name === undefined || route.kind !== "issue" ? name : `${route.key} ${name}`;
+  return name === undefined ? undefined : (issueOfRoute(route) ?? name);
 }
 
 /** What a caller knows of the references a projected text writes: what each one resolved to
