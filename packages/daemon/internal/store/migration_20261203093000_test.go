@@ -29,13 +29,15 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	if err := queueRowOfKind(store, "agent_message"); !refusedForItsKind(err) {
 		t.Fatalf("an agent_message row queued before the migration: %v; want outbox_kind_fkey to refuse it (23503)", err)
 	}
-	before := rowsAsText(t, store, `select kind from outbox_kinds order by kind`)
+	// The rows are read in byte order (collate "C"), the order slices.Sort gives, whatever the
+	// server's collation.
+	before := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`)
 
 	migrateThrough(t, store, agentMessageKindVersion)
 
 	want := append(slices.Clone(before), "agent_message")
 	slices.Sort(want)
-	if got := rowsAsText(t, store, `select kind from outbox_kinds order by kind`); !slices.Equal(got, want) {
+	if got := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`); !slices.Equal(got, want) {
 		t.Errorf("outbox_kinds after the migration holds %v, want %v: the table before it with agent_message added", got, want)
 	}
 	var lanes []string
@@ -47,7 +49,7 @@ func TestMigrationOutboxKindAgentMessage(t *testing.T) {
 	for _, kind := range verifyingOutboxKinds {
 		lanes = append(lanes, string(kind))
 	}
-	if got, wantLanes := rowsAsText(t, store, `select kind from outbox_kinds order by kind`), slices.Compact(slices.Sorted(slices.Values(lanes))); !slices.Equal(got, wantLanes) {
+	if got, wantLanes := rowsAsText(t, store, `select kind from outbox_kinds order by kind collate "C"`), slices.Compact(slices.Sorted(slices.Values(lanes))); !slices.Equal(got, wantLanes) {
 		t.Errorf("outbox_kinds after the migration holds %v, want the lane and close-wait kinds, %v", got, wantLanes)
 	}
 	if err := queueRowOfKind(store, "agent_message"); err != nil {
