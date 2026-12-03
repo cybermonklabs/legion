@@ -289,8 +289,9 @@ func (m *Machine) giveBackHeld() {
 //   - registration, registrationRefused, identity, enrollmentSent, helloKey: kept where the row
 //     records the process each is for, since that process's shim sends this daemon no second
 //     hello; otherwise the registration is stopped and each is zeroed (keepRowsProcess).
-//   - connSeen, helloAsked, closedAt: kept for a claim the take model tracks when the row
-//     still records the same process. A whole view needs no reconnect deadline after ready.
+//   - connSeen, helloAsked, closedAt, askTurn, askedAt, askTrigger: kept for a claim the take
+//     model tracks when the row still records the same process. restoreView sets the reconnect
+//     deadline from that view and ask.
 //   - podLoad: kept where the row records the process whose load it holds, since a load has a
 //     bound once started; otherwise ended (keepRowsProcess).
 //
@@ -326,7 +327,10 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		row.recordTake(RequestTake{Revision: seen}, TakeRefused)
 	}
 	process, enrollment := m.claim.Locator, m.claim.Enrollment
+	sameProcess := process != nil && row.Locator != nil && process.Incarnation == row.Locator.Incarnation
 	view, asked, closed := m.connSeen, m.helloAsked, m.closedAt
+	askTurn, askedAt, trigger := m.askTurn, m.askedAt, m.askTrigger
+	reconnectAt := m.timers[TimerRegistration].due
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
 		m.revoke(*enrollment)
@@ -335,16 +339,14 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
 	m.build(row)
-	if m.keepsTakeBookkeeping() && process != nil && row.Locator != nil && process.Incarnation == row.Locator.Incarnation {
-		m.connSeen, m.helloAsked, m.closedAt = view, asked, closed
-		if view == viewWhole && SaidReady(row.State) {
-			m.disarm(TimerRegistration)
-		}
+	if sameProcess && m.keepsTakeBookkeeping() {
+		m.askTurn, m.askedAt, m.askTrigger = askTurn, askedAt, trigger
+		m.restoreView(view, asked, closed, reconnectAt)
 	}
 	if keepFailedTake {
 		m.rewrite = failed
 	}
-	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
+	if process != nil && !sameProcess {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {
 			m.log.Error("supervise: after a refused claim write, the runtime did not stop the process the claim's row does not record",

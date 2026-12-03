@@ -178,12 +178,16 @@ type Delivery struct {
 	// claim's untold record of that let-go while it tells, and interruptedTask after (message). The
 	// task text stays as the workflow wrote it.
 	Interrupted bool
-	// Prompted says the daemon has attempted a prompt of this task. For a push claim it stays
-	// set for the task's life, even after a refusal (Claim.ServingRun). For a take claim's push
-	// row it is recorded before the frame goes out and cleared after a refusal if no unanswered
-	// prompt remains. A restart uses it to retry the same push prompt, not number the row.
-	// It does not prove the agent received the prompt: it precedes the send's identity mint
-	// and working-copy adoption. Delivery.Carried records acknowledged design news (unsentNews).
+	// Prompted says the daemon has put a prompt of this task to the agent, whatever came of it —
+	// a refusal, a busy answer, an acknowledgement, a turn. It is set when the send goes out
+	// (startSend) and by any outcome of such a send (markRead, clearReadMark), never cleared while
+	// the task lives, and persisted, because it is what tells a task nobody has read from one the
+	// daemon has not sent at all: a claim that has served no run is working the task it holds
+	// unless a prompt of that task has already come to nothing (Claim.ServingRun). Since it is set
+	// before the send adopts the working copy and mints the role's identity, a send that failed at
+	// either sets it with no prompt sent, so it is not what says a prompt reached the agent: for
+	// news of the approved design, the copy an acknowledged prompt carried says that
+	// (Delivery.Carried, unsentNews).
 	Prompted bool
 	// OutOfMemory says the end that cut a turn of this task off was its pod running out of memory
 	// (runtime.Observation.OutOfMemory), so the task is sent behind outOfMemoryTask as well as
@@ -877,49 +881,13 @@ func (m *Machine) queueTake(ctx context.Context, request RequestDeliver, d Deliv
 	return nil
 }
 
-// offerOrSend uses the pending row's marker. An unconfirmed push row gets a number only
-// when nothing in the push protocol can still answer for it. A restored prompt that may have
-// reached the shim first goes through sendPending, where the shim can dedupe a retry by id.
+// offerOrSend offers a numbered task for a take and sends an unnumbered task as a push prompt.
 func (m *Machine) offerOrSend(ctx context.Context) error {
-	if p := m.claim.Pending; p != nil {
-		if p.Number != 0 {
-			return m.offer(ctx, false)
-		}
-		if p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() && m.send == nil && !m.awaitsResult() && m.takeClaim() &&
-			(m.retryPushID != p.ID || !p.Prompted) {
-			return m.numberAtOffer(ctx, p)
-		}
+	if pendingNumber(m.claim.Pending) != 0 {
+		return m.offer(ctx, false)
 	}
 	m.deleteAgain(ctx)
 	return m.sendPending(ctx)
-}
-
-func (m *Machine) numberAtOffer(ctx context.Context, p *Delivery) error {
-	d := *p
-	d.Number = m.claim.TaskWritten + 1
-	if d.Origin == "" {
-		d.Origin = originOf(RequestDeliver{Phase: d.Phase, NewsOnly: d.NewsOnly})
-	}
-	stored := m.stored()
-	stored.TaskWritten = d.Number
-	written := m.putClaimAndDelivery(ctx, stored, d)
-	m.recorded(ctx, written)
-	if err := m.writeFailed("PutClaimAndDelivery", written); err != nil {
-		return err
-	}
-	revision, put := m.putValue(ctx, d, TaskValueQueued)
-	*p = d
-	m.claim.TaskWritten, m.askFirst = d.Number, false
-	m.wroteCarried()
-	m.armReconnectForTask()
-	if !put {
-		return nil // Do not retry a bucket write twice in this decision.
-	}
-	m.claim.TaskWrittenRevision = revision
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	return m.offer(ctx, false)
 }
 
 // refuseBehindPending is queue's refusal of a task that waits behind the claim's pending one: the
@@ -2287,10 +2255,10 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // repository the claim's process works first (currentWorkingCopy), then runs one prompt on its own
 // goroutine and posts its outcome back to the machine. It is the one place a prompt goes out, so
 // no send of a worker's task, the first or any resend after a busy answer, a lost answer or a
-// relaunch, goes out with the line its start was composed with. Before the goroutine starts,
-// a take claim records that this push prompt may go out (Delivery.Prompted), so a restart
-// retries it on the shim instead of numbering it. Of the claim's two untold records, the send
-// marks which sentence the prompt carries (Machine.carried) and tells neither record, as
+// relaunch, goes out with the line its start was composed with. The task is marked as put to the
+// agent before the goroutine starts (Delivery.Prompted), whatever the agent then answers: from
+// here on, a prompt of it has gone out. Of the claim's two untold records, this marks which the
+// prompt carries the sentence of, as message composed it (Machine.carried), and tells neither, as
 // confirmCarrying states. Whether the send adopts the working copy first is decided here, under
 // the machine's lock, so the goroutine acts on the claim the hold in sendPending was decided
 // against.
@@ -2310,20 +2278,11 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting := m.adopts(d)
 	prompt, carried := d.message(m.claim)
-	if p := m.claim.Pending; p != nil && p.ID == d.ID {
-		if p.Number == 0 && m.takeClaim() {
-			if !p.Prompted {
-				d.Prompted = true
-				if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
-					return err
-				}
-			}
-			m.retryPushID = ""
-		}
-		p.Prompted = true
-	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
+	if p := m.claim.Pending; p != nil && p.ID == d.ID {
+		p.Prompted = true
+	}
 	send := &sending{id: d.ID, generation: generation}
 	m.send, m.helloDuringSend, m.heldSend = send, false, ""
 	if seq := conn.Sequence(); seq > m.sentThrough {
@@ -3050,9 +3009,9 @@ const ordinaryEnd = false
 // markRead and clearReadMark are the only writers of the pending task's read mark: its
 // acknowledgement time (DeliveredAt) and the delivery id the acknowledged prompt carried
 // (MarkedBy) are set together and cleared together, so the prompt a late refusal is judged against
-// is always the one whose acknowledgement set the mark standing now. An acknowledgement also
-// records that the prompt went out (Delivery.Prompted). A refusal of a take claim's push prompt
-// clears that mark when no other prompt could still reach the agent.
+// is always the one whose acknowledgement set the mark standing now. Each also records that a
+// prompt of this task went out (Delivery.Prompted), as the send itself does: an outcome of either
+// kind is proof that the agent was put to it.
 //
 // clearReadMark is a prompt that came to nothing unread, so the copy of the news an unconfirmed
 // task holds (Delivery.Carried) goes back to that of the first prompt still outstanding, or to none
@@ -3064,9 +3023,6 @@ func (m *Machine) markRead(p *Delivery) {
 
 func (m *Machine) clearReadMark(p *Delivery) {
 	p.DeliveredAt, p.MarkedBy, p.Prompted = time.Time{}, "", true
-	if p.Number == 0 && m.takeClaim() && !m.awaitsResult() && !m.sendUnanswered() {
-		p.Prompted = false
-	}
 	m.copyTurnNews(p)
 }
 
@@ -3075,9 +3031,9 @@ func (m *Machine) clearReadMark(p *Delivery) {
 // never read the task.
 func (m *Machine) markUnread(ctx context.Context) error {
 	p := m.claim.Pending
-	marked, wasPrompted := !p.DeliveredAt.IsZero(), p.Prompted
+	marked := !p.DeliveredAt.IsZero()
 	m.clearReadMark(p)
-	if !marked && !(wasPrompted && !p.Prompted) {
+	if !marked {
 		return nil
 	}
 	return m.putPending(ctx)
@@ -3145,7 +3101,7 @@ func (m *Machine) awaitResult(id string, news []byte) {
 // reported gone (Machine.processGone, watchAgain): that report dropped the compaction with the
 // process (compactionLostProcess), so the send's wait can run out after it, and a gone process
 // starts no turn.
-func (m *Machine) keepHeldPrompt(ctx context.Context, r PromptRefused) error {
+func (m *Machine) keepHeldPrompt(r PromptRefused) {
 	p := m.claim.Pending
 	if !m.outstandingPrompt(p.ID) {
 		m.outstanding = append(m.outstanding, awaitedPrompt{id: p.ID, news: p.News, held: true})
@@ -3156,13 +3112,6 @@ func (m *Machine) keepHeldPrompt(ctx context.Context, r PromptRefused) error {
 		m.disarm(TimerTurn)
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
-	if p.Number == 0 && m.takeClaim() {
-		// The frame went out without an answer. Record the mark even when the
-		// claim did not support take when the send started.
-		p.Prompted = true
-		return m.putPending(ctx)
-	}
-	return nil
 }
 
 // heldPrompt is the delivery id of the outstanding prompt a send the compaction held left with no

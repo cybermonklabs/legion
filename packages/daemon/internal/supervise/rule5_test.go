@@ -1,77 +1,56 @@
 package supervise
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-func TestNumberIsGivenAtTheOfferToAPushRowThatMeetsATakeClaim(t *testing.T) {
-	c := queuedClaim()
-	c.TaskWritten = 4
-	h := newTakeHarnessOf(t, c)
-	h.manualTakes()
-	const text = "the task queued before the plugin registered"
-	h.must(RequestDeliver{Claim: h.token, Task: text, Origin: OriginSilence})
-	if p := h.pending(); p.Number != 0 || len(h.taskValues().written()) != 0 {
-		t.Fatalf("before registration: pending %+v, writes %v; want a push row and no value", p, h.taskValues().written())
-	}
+func TestAPushRowThatMeetsATakeClaimStaysOnThePushPath(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state ClaimState
+		offer func(*takeHarness)
+	}{
+		{"ready", StateRegistered, func(h *takeHarness) { h.ready() }},
+		{"hello", StateIdle, func(h *takeHarness) { h.connect() }},
+		{"sweep", StateIdle, func(h *takeHarness) { h.observe(runtime.Alive) }},
+		{"refuse behind pending", StateIdle, func(h *takeHarness) {
+			h.t.Helper()
+			err := h.handle(RequestDeliver{Claim: h.token, ID: "next-task", Task: "a task behind the push row"})
+			if !errors.Is(err, ErrDeliveryPending) {
+				h.t.Fatalf("queue behind pending returned %v, want ErrDeliveryPending", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareTakeHarness(t)
+			h.manualTakes()
+			c := fixture(tc.state)
+			c.PluginContract = testTakeContract - 1
+			h.restore(c)
+			h.m.mu.Lock()
+			h.m.claim.PluginContract = testTakeContract
+			h.m.mu.Unlock()
 
-	h.reach(StateReady)
+			h.conns.Register(h.token, h.conn)
+			tc.offer(h)
 
-	// Ask for the expected number even if the offer did not publish it, so the
-	// negative control observes not-owed instead of stopping at a missing value.
-	value, ok := h.taskValues().value(h.token)
-	if !ok {
-		value = TaskValue{Number: 5, Epoch: testEpoch, Revision: 1}
+			for _, got := range []Claim{h.claim(), h.store.load(h.token)} {
+				if p := got.Pending; p == nil || p.Number != 0 || p.ID != c.Pending.ID || got.TaskWritten != 0 {
+					t.Fatalf("pending = %+v, task written = %d; want unnumbered row %q and no task written", p, got.TaskWritten, c.Pending.ID)
+				}
+			}
+			if value, held := h.taskValues().value(h.token); held || len(h.taskValues().written()) != 0 {
+				t.Fatalf("bucket value = %+v, held = %t, writes = %v; want no task value or writes", value, held, h.taskValues().written())
+			}
+			if got := h.harness.wantPrompts(1)[0]; got.DeliveryID != c.Pending.ID || !strings.HasSuffix(got.Message, c.Pending.Task) {
+				t.Fatalf("prompt = %+v; want the original task sent under %q", got, c.Pending.ID)
+			}
+		})
 	}
-	if answer, err := h.takeValue(value); err != nil || answer.Outcome != TakeOutcomeAccepted || answer.Text != text {
-		t.Fatalf("take of number %d = %+v, %v; want accepted with %q", value.Number, answer, err, text)
-	}
-	stored := h.store.load(h.token)
-	if writes := h.taskValues().written(); len(writes) != 1 || writes[0].Number != 5 || stored.TaskWritten != 5 || stored.TaskWrittenRevision != value.revision() || stored.Pending == nil || stored.Pending.Number != 5 {
-		t.Fatalf("stored written = %d at %+v, pending = %+v, bucket writes = %+v; want one write and a durable task 5", stored.TaskWritten, stored.TaskWrittenRevision, stored.Pending, writes)
-	}
-	wantAttr(t, h.records.of(valueWrittenLine)[0], "origin", OriginSilence)
-	h.harness.wantPrompts(0)
-}
-
-func TestNumberIsNotGivenAtTheOfferWhileAPushSendIsInFlight(t *testing.T) {
-	h := newTakeHarnessOf(t, queuedClaim(), func(d *Deps) { d.PluginContract = testTakeContract - 1 })
-	h.reach(StateReady)
-	gated := newGatedConn()
-	h.conns.Register(h.token, gated)
-	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "a push already in flight"}); err != nil {
-		t.Fatal(err)
-	}
-	id := testwait.Receive(t, "the push in flight", gated.entered)
-	t.Cleanup(func() {
-		select {
-		case gated.release <- struct{}{}:
-		default:
-		}
-	})
-	// Model a compatible claim meeting this row while the old push protocol still owns it.
-	h.m.mu.Lock()
-	h.m.claim.PluginContract = testTakeContract
-	h.m.mu.Unlock()
-	check := func() {
-		t.Helper()
-		if err := h.m.Handle(h.ctx, IssueTurnEnded{Claim: h.token}); err != nil {
-			t.Fatal(err)
-		}
-		if p := h.pending(); p.ID != id || p.Number != 0 || len(h.taskValues().written()) != 0 {
-			t.Fatalf("pending %+v, bucket writes %v; want push %s unchanged", p, h.taskValues().written(), id)
-		}
-	}
-	t.Run("send in flight", func(t *testing.T) { check() })
-	gated.release <- struct{}{}
-	h.settle(h.m)
-	if len(h.outstanding()) != 1 {
-		t.Fatal("the push was not acknowledged and waiting for a result")
-	}
-	t.Run("result outstanding", func(t *testing.T) { check() })
 }
 
 // takeBeforePushRegistration represents a new launch about to register with

@@ -33,9 +33,12 @@ func (m *Machine) takeClaim() bool {
 }
 
 // keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
-// connection view.
+// connection view. A pending row selects its own path; without one, the claim's contract does.
 func (m *Machine) keepsTakeBookkeeping() bool {
-	return pendingNumber(m.claim.Pending) != 0 || m.takeClaim()
+	if p := m.claim.Pending; p != nil {
+		return p.Number != 0
+	}
+	return m.takeClaim()
 }
 
 // The origins of a task: the source that queued it (Delivery.Origin). A request names its own

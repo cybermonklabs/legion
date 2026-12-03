@@ -3,8 +3,7 @@ package supervise
 import (
 	"errors"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"time"
 )
 
 func TestARebuildKeepsAFailedTakeOnlyForTheSameUntakenRevision(t *testing.T) {
@@ -53,33 +52,15 @@ func TestARebuildKeepsAFailedTakeOnlyForTheSameUntakenRevision(t *testing.T) {
 }
 
 func TestARefusedWriteKeepsTheLiveTakeConnectionThroughItsNextTurn(t *testing.T) {
-	c := fixture(StateIdle)
-	c.PluginContract = testTakeContract
-	base, store := refusingHarness(t, c, func(h *harness) {
-		h.deps.PluginContract, h.deps.TaskTakeContract = testTakeContract, testTakeContract
-		h.deps.TaskValues = newMemTaskValues()
-		withWaits(&h.deps)
-	})
-	h := &takeHarness{harness: base}
-	h.manualTakes()
-	if err := h.store.PutDelivery(h.ctx, h.token, *c.Pending); err != nil {
-		t.Fatal(err)
-	}
-	// The hello establishes the live view before its offer tries to number the push row.
-	store.refuseCalls("PutClaimAndDelivery")
-	h.conns.Register(h.token, h.conn)
-	if err := h.handle(StreamHello{Claim: h.token, Generation: c.Generation, BacklogWhole: true}); !errors.Is(err, store.err) {
-		t.Fatalf("hello returned %v, want the store's refusal", err)
-	}
-	if p := h.pending(); p.ID != c.Pending.ID || p.Number != 0 {
-		t.Fatalf("after rebuild, pending = %q number=%d, want the original push row", p.ID, p.Number)
-	}
-	store.refuseWhere(nil)
-	h.advance(h.deps.Timeouts.Probe)
+	h := boundsHarness(t)
+	number := h.takeOf("the live task")
+	refuseReadyWrite(h)
 
-	// No second hello arrives on the same connection.
-	h.observe(runtime.Alive)
-	h.take()
+	h.wantUnarmed("after the rebuild over a whole view with no ask", TimerRegistration)
+	if p := h.pending(); p.Number != number || !p.taken() {
+		t.Fatalf("after rebuild, pending = %+v; want the accepted take of task %d", p, number)
+	}
+	h.advance(h.deps.Timeouts.Probe)
 	h.mustQuiet(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
 	h.advance(h.m.reconnectBound())
@@ -91,4 +72,62 @@ func TestARefusedWriteKeepsTheLiveTakeConnectionThroughItsNextTurn(t *testing.T)
 	}
 	h.wantCalls("Suspend", 0)
 	h.wantCharges()
+}
+
+func TestRebuildKeepsTheReconnectDeadlineOfAnUnansweredStalePluginAsk(t *testing.T) {
+	h := restoreStaleTake(t)
+	h.conn.FailGetState(errBoom)
+	askedAt := h.clock.Now()
+	h.connect()
+	// An end with no observed start makes the view whole without answering the ask.
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateReady)
+	h.wantArmedFromNow(TimerRegistration, deadline, "after the turn frame")
+	h.advance(time.Second)
+
+	cuts, wholes := len(h.records.of(viewCutLine)), len(h.records.of(viewWholeLine))
+	refuseReadyWrite(h)
+
+	h.wantState(StateReady)
+	if !h.m.askTurn || !h.m.askedAt.Equal(askedAt) || h.m.askTrigger != "boot" {
+		t.Errorf("after rebuild, ask open = %t, dated %s, trigger %q; want the boot ask dated %s",
+			h.m.askTurn, h.m.askedAt, h.m.askTrigger, askedAt)
+	}
+	if gotCuts, gotWholes := len(h.records.of(viewCutLine)), len(h.records.of(viewWholeLine)); gotCuts != cuts+1 || gotWholes != wholes+1 {
+		t.Errorf("rebuild logged %d view cuts and %d whole views; want one of each", gotCuts-cuts, gotWholes-wholes)
+	}
+	h.wantArmedFromNow(TimerRegistration, deadline-time.Second, "after rebuild")
+	h.advance(deadline - 2*time.Second)
+	h.wantCalls("Resume", 0)
+
+	h.advance(time.Second)
+	h.wantCalls("Resume", 1)
+	h.wantBudgets(Budgets{})
+	h.wantCharges()
+}
+
+func TestRebuildKeepsTheReconnectDeadlineOfAClosedView(t *testing.T) {
+	h := boundsHarness(t)
+	h.takeOf("the task held across the close")
+	h.reconnectLater()
+	h.wantArmedFromNow(TimerRegistration, deadline, "after the close")
+	h.advance(time.Second)
+
+	refuseReadyWrite(h)
+
+	if got := h.m.connSeen; got != viewClosed {
+		t.Fatalf("view after rebuild = %v; want closed", got)
+	}
+	h.wantArmedFromNow(TimerRegistration, deadline-time.Second, "after rebuild")
+}
+
+func refuseReadyWrite(h *takeHarness) {
+	h.t.Helper()
+	refused := checkRefusal()
+	h.store.fail("PutClaim", refused)
+	err := h.handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
+	h.store.fail("PutClaim", nil)
+	if !errors.Is(err, refused) {
+		h.t.Fatalf("ready returned %v, want the store's refusal", err)
+	}
 }

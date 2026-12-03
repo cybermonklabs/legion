@@ -2239,7 +2239,8 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
 	m.heldSend = ""
 	if held {
-		return m.keepHeldPrompt(ctx, r)
+		m.keepHeldPrompt(r)
+		return nil
 	}
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
@@ -2251,9 +2252,6 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		// (Delivery.Carried, takeBackConfirmation).
 		cleared, handshakeMoved = m.takeBackConfirmation(p)
 		untold = m.moveTelling(p.ID, "")
-		if p.Number == 0 && m.takeClaim() {
-			p.Prompted = false
-		}
 	}
 	// The split: the outcome the send's error carries, as the one rule of the refusal paths reads
 	// it, and the line that names it.
@@ -2301,7 +2299,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	// agent that answered — refused, or said it is in a turn — waits for the sweep, the hello or
 	// the turn's end that follows.
 	if resend && (outcome == runtime.OutcomeTransportLost || outcome == runtime.OutcomeIdentityUnavailable) {
-		return m.offerOrSend(ctx)
+		return m.sendPending(ctx)
 	}
 	return nil
 }

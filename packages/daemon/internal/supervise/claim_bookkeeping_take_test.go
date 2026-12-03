@@ -1,11 +1,6 @@
 package supervise
 
-import (
-	"errors"
-	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
-)
+import "testing"
 
 func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 	t.Parallel()
@@ -86,17 +81,17 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 				c.PluginContract = testTakeContract
 				h.restore(c)
 
-				if got := h.m.turns; got.generation != c.Generation || got.known {
-					t.Errorf("turn count after restore = %+v; want generation %d with an unknown count", got, c.Generation)
+				if got := h.m.turns; got != (turnCount{}) {
+					t.Errorf("take turn count after push restore = %+v; want no take count", got)
 				}
-				if got := h.m.connSeen; got != viewNoHello {
-					t.Errorf("view after restore = %v; want %v", got, viewNoHello)
+				if got := h.m.connSeen; got != viewWhole {
+					t.Errorf("view after push restore = %v; want %v", got, viewWhole)
 				}
 
 				// Ready receives a blind end, while Working receives the normal turn end.
 				h.must(StreamTurnEnd{Claim: h.token})
-				if got := h.m.turns; got.generation != c.Generation || got.known || got.ended != 1 {
-					t.Errorf("turn count after end = %+v; want one end and an unknown count in generation %d", got, c.Generation)
+				if got := h.m.turns; got != (turnCount{}) {
+					t.Errorf("take turn count after push end = %+v; want no take count", got)
 				}
 			})
 		}
@@ -114,32 +109,8 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 		h.must(StreamClosed{Claim: h.token})
 		h.wantUnarmed("after the close with a push row", TimerRegistration)
 
-		h.must(RequestDeliver{Claim: h.token, Task: "the next phase task", Phase: phase.Reviewing})
-		if p := h.pending(); p.Number == 0 || h.m.connSeen != viewClosed || !h.armed(TimerRegistration) {
-			t.Fatalf("new task number=%d view=%v armedReconnect=%t; want a numbered task over a closed view with a reconnect deadline",
-				p.Number, h.m.connSeen, h.armed(TimerRegistration))
+		if got := h.m.connSeen; got != viewWhole {
+			t.Fatalf("view after the close with a push row = %v; want no take view change", got)
 		}
-		h.wantArmedFromNow(TimerRegistration, h.m.reconnectBound(), "after queueing over the closed view")
 	})
-}
-
-func TestRestoredTakeArmsReconnectWhenNewsOffersAnUnnumberedRowBeforeHello(t *testing.T) {
-	t.Parallel()
-	h := newBareTakeHarness(t)
-	withWaits(&h.deps)
-	h.manualTakes()
-	c := fixture(StateIdle)
-	c.PluginContract = testTakeContract
-	h.restore(c)
-	h.wantUnarmed("before the row is numbered", TimerRegistration)
-
-	news := newsAloneTask(h.token, 46, c.Pending.Generation, c.Pending.Phase)
-	if err := h.handle(news); !errors.Is(err, ErrDeliveryPending) {
-		t.Fatalf("news delivery = %v, want ErrDeliveryPending", err)
-	}
-	if p := h.pending(); p.ID != c.Pending.ID || p.Number == 0 || h.m.connSeen != viewNoHello || !h.armed(TimerRegistration) {
-		t.Fatalf("after news: row %q number=%d view=%v armedReconnect=%t; want row %q numbered with no hello view and a reconnect deadline",
-			p.ID, p.Number, h.m.connSeen, h.armed(TimerRegistration), c.Pending.ID)
-	}
-	h.wantArmedFromNow(TimerRegistration, h.m.reconnectBound(), "after numbering the row before hello")
 }
