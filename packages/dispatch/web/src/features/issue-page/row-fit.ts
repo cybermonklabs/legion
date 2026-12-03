@@ -124,11 +124,13 @@ const DETAILS_DRAWER = `aside[${DETAILS_ATTRIBUTE}]`;
  * between two toggles, the row's before every other control and before More - and More's. The one
  * control draws none of them, so the widths they last measured stand, and the room alone is
  * read; Dashboard, the row's first, draws no count, so whether it fits beside More and the
- * pinned controls does not wait on a count.
+ * pinned controls does not wait on a count. A reading equal to the one the row last took
+ * (`given`) asks for no draw, so a measure that finds the row as it was queues no update.
  */
 function measure(
   row: HTMLElement,
-  setReading: (next: (before: RowReading) => RowReading) => void
+  given: { current: RowReading },
+  setReading: (next: RowReading) => void
 ): void {
   const box = row.getBoundingClientRect();
   const rowGap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
@@ -157,22 +159,23 @@ function measure(
       },
     };
   }
-  setReading((before) => {
-    const next = { ...before, ...drawn, covered, room };
-    const same =
-      next.room === before.room &&
-      next.covered === before.covered &&
-      next.more.gap === before.more.gap &&
-      next.more.width === before.more.width &&
-      next.controls.length === before.controls.length &&
-      next.controls.every(
-        (control, index) =>
-          control.name === before.controls[index]?.name &&
-          control.width === before.controls[index]?.width &&
-          control.gap === before.controls[index]?.gap
-      );
-    return same ? before : next;
-  });
+  const before = given.current;
+  const next = { ...before, ...drawn, covered, room };
+  const same =
+    next.room === before.room &&
+    next.covered === before.covered &&
+    next.more.gap === before.more.gap &&
+    next.more.width === before.more.width &&
+    next.controls.length === before.controls.length &&
+    next.controls.every(
+      (control, index) =>
+        control.name === before.controls[index]?.name &&
+        control.width === before.controls[index]?.width &&
+        control.gap === before.controls[index]?.gap
+    );
+  if (same) return;
+  given.current = next;
+  setReading(next);
 }
 
 /**
@@ -185,14 +188,17 @@ function measure(
  * drawer: as it first observes each, and again whenever the row or any control changes size - a
  * count arriving, the page's typeface loading, the window moving its edge - or Details' drawer
  * opens, shuts or is drawn wider. A draw of the row reads no box, since each read lays the whole
- * page out again, except a draw in which a control or More left the row and nothing new is
- * observed, which no callback follows. The row draws again as Details opens or shuts too, so a
- * drawer the shell mounted after the row's last draw is observed and measured. Answers, as well,
- * `covered`, the width at the row's end the drawer stands over, which the row keeps clear, so More
- * stands left of it. Where nothing is laid out (happy-dom, whose `ResizeObserver` never calls
- * back, if it has one), every width reads 0, so every control fits. A control that moves into
- * More while it holds the focus hands it to More, since a control in More takes none: the version
- * control, as its panel shuts with the focus in it.
+ * page out again, except a draw that observes a new target or lets one go. A new target - the
+ * row's first draw, the version control as the issue read answers, Details' drawer as it opens -
+ * is read in that draw, before the frame is painted, since the observer's first callback for it
+ * comes after the paint; a target that went is called back for by nothing. The row draws again
+ * as Details opens or shuts too, so a drawer the shell mounted after the row's last draw is
+ * observed and measured. Answers, as well, `covered`, the width at the row's end the drawer
+ * stands over, which the row keeps clear, so More stands left of it. Where nothing is laid out
+ * (happy-dom, whose `ResizeObserver` never calls back, if it has one), every width reads 0, so
+ * every control fits. A control that moves into More while it holds the focus hands it to More,
+ * since a control in More takes none: the version control, as its panel shuts with the focus in
+ * it.
  */
 export function useRowFit(
   row: RefObject<HTMLElement | null>,
@@ -201,6 +207,8 @@ export function useRowFit(
   // Read for its draw alone: the row draws again as Details opens or shuts.
   useMarginDrawer();
   const [reading, setReading] = useState(UNREAD);
+  // The reading the row's state was last given, which a measure compares its own against.
+  const given = useRef(UNREAD);
   const fit = rowFit({
     controls: reading.controls.map((control) => ({
       ...control,
@@ -215,7 +223,7 @@ export function useRowFit(
   useLayoutEffect(() => {
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (row.current !== null) measure(row.current, setReading);
+      if (row.current !== null) measure(row.current, given, setReading);
     });
     sizes.current = observer;
     const observed = watched.current;
@@ -259,9 +267,9 @@ export function useRowFit(
       watched.current.add(target);
       added = true;
     }
-    // A new target is measured by the observer's first callback for it; a target that went is
-    // called back for by nothing, so a draw that only let targets go measures the row here.
-    if (gone && !added) measure(element, setReading);
+    // A new target is read before this frame is painted, which the observer's first callback for
+    // it comes after; a target that went is called back for by nothing.
+    if (gone || added) measure(element, given, setReading);
   });
   return { covered: reading.covered, moved, one: fit.one };
 }

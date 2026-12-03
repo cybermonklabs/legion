@@ -61,12 +61,15 @@ function Page({ onDrawn }: { onDrawn: () => void }): ReactNode {
 /** How many of the outline's rows mount, each drawing the view row again. */
 const REDRAWS = 5;
 
-test("the view row reads its box as its observer calls back, and not on a draw that changes nothing the observer watches", async () => {
-  const sizes = installResizeObserver();
-  let rowReads = 0;
-  // The unit DOM lays nothing out: the row is 600 px across, each toggle 100 and More 60. Stubbed
-  // on Element, the prototype that owns the method.
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+/** How many times the view row's own box was read since `layTheRowOut` laid it out. */
+let rowReads = 0;
+
+/** The unit DOM lays nothing out: the row is 600 px across, each toggle 100 and More 60. Stubbed
+ *  on Element, the prototype that owns the method. Counts each read of the row's own box in
+ *  `rowReads`; answers the stub, which the row restores after it. */
+function layTheRowOut(): { readonly mockRestore: () => void } {
+  rowReads = 0;
+  return spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
     if (this.matches(`[${VIEW_ROW}]`)) {
@@ -76,6 +79,28 @@ test("the view row reads its box as its observer calls back, and not on a draw t
     if (this.matches(`[${ROW_MORE_ATTRIBUTE}]`)) return new DOMRect(0, 0, 60, 35);
     return this.matches(`[${ROW_CONTROL_ATTRIBUTE}]`) ? new DOMRect(0, 0, 100, 35) : new DOMRect();
   });
+}
+
+// A draw that observes a new target - the row's first, the version control as the issue read
+// answers, Details' drawer as it opens - reads the row before that frame is painted: the
+// observer's first callback for it comes after the paint, and a frame drawn with nothing read
+// leaves every control on the row, under the drawer or past the row's end.
+test("the view row's first draw reads its box before its observer calls back", () => {
+  const sizes = installResizeObserver();
+  const boxes = layTheRowOut();
+  const view = render(<Page onDrawn={() => undefined} />);
+  try {
+    expect(rowReads, "the first draw read the row's box").toBe(1);
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+    sizes.restore();
+  }
+});
+
+test("the view row reads its box as its observer calls back, and not on a draw that changes nothing the observer watches", async () => {
+  const sizes = installResizeObserver();
+  const boxes = layTheRowOut();
   let draws = 0;
   const view = render(
     <Page

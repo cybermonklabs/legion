@@ -859,7 +859,8 @@ test("the arrows move along the row across Documents", async () => {
     </MemoryRouter>
   );
   try {
-    toggle("decisions").focus();
+    // The focus sets the row's tab stop, an update of the row's state.
+    act(() => toggle("decisions").focus());
     for (const [key, to] of [
       ["{ArrowRight}", "threads"],
       ["{ArrowRight}", "documents"],
@@ -1372,10 +1373,16 @@ test("with Details open over the row's end, the controls under it move into More
   );
   const view = render(drawn(false));
   const row = () => view.container.querySelector<HTMLElement>(`[${FILTER_ROW_ATTRIBUTE}]`);
+  const drawer = () => {
+    const aside = view.container.querySelector(`aside[${DETAILS_ATTRIBUTE}]`);
+    if (aside === null) throw new Error("Details' drawer is not drawn");
+    return aside;
+  };
   try {
-    // A browser calls the row's observer back for each box it first observes, and for the drawer
-    // each time it opens or shuts: the unit DOM's stub is called back by hand.
-    sizes.resize();
+    // A browser calls the row's observer back for the drawer each time it opens or shuts: the
+    // unit DOM's stub calls back the observers of the drawer alone, by hand, so the row is read
+    // only where it observes the drawer.
+    sizes.resize(drawer());
     const shut: RowPlaces = {
       inMore: ["version", "filter"],
       more: "drawn",
@@ -1383,7 +1390,7 @@ test("with Details open over the row's end, the controls under it move into More
     };
     expect(rowPlaces(view.container), "with Details shut").toEqual(shut);
     view.rerender(drawn(true));
-    sizes.resize();
+    sizes.resize(drawer());
     expect(rowPlaces(view.container), "with Details open over the row's end").toEqual({
       inMore: ["threads", "documents", "version", "filter"],
       more: "drawn",
@@ -1391,7 +1398,7 @@ test("with Details open over the row's end, the controls under it move into More
     });
     expect(row()?.style.paddingRight, "the row draws its end under Details").toBe("200px");
     view.rerender(drawn(false));
-    sizes.resize();
+    sizes.resize(drawer());
     expect(rowPlaces(view.container), "with Details shut again").toEqual(shut);
     expect(row()?.style.paddingRight, "the row keeps an end clear with Details shut").toBe("");
   } finally {
