@@ -52,7 +52,10 @@ set -euo pipefail
 
 # fail WHY: the harness failed. Every log the run has written so far (this script's and the
 # stack's) goes to the run's prefix as logs.tgz first, so the failure's own words outlive the pod,
-# whose disk goes with it; a copy that fails is said and does not hide the failure itself.
+# whose disk goes with it; a copy that fails is said and does not hide the failure itself. A corpus
+# dump the run made and has not copied yet (LISTS_CORPUS_DUMP_OUT: the dump and its record, which
+# stack.sh writes once the dump is whole) goes there too, so a failure after the corpus seed, such
+# as the first boot on it, keeps the hours that seed took for a later run's LISTS_CORPUS_DUMP_IN.
 fail() {
   printf 'lists-run: FAILED: %s\n' "$*" >&2
   if [ -n "${bucket:-}" ] && [ -d "${work:-}" ]; then
@@ -64,6 +67,14 @@ fail() {
       printf 'lists-run: the logs are at %s/logs.tgz\n' "$bucket" >&2
     else
       printf 'lists-run: the logs could not be copied to %s\n' "$bucket" >&2
+    fi
+    local dump=${LOADTEST_CORPUS_DUMP_OUT:-}
+    if [ -n "$dump" ] && [ -d "$dump" ] && [ -f "$dump.json" ]; then
+      if gcloud storage cp --quiet -r "$dump" "$dump.json" "$bucket/" >/dev/null 2>&1; then
+        printf 'lists-run: the corpus is kept at %s/corpus-dump; a later run takes it as LISTS_CORPUS_DUMP_IN\n' "$bucket" >&2
+      else
+        printf 'lists-run: the corpus dump could not be copied to %s\n' "$bucket" >&2
+      fi
     fi
   fi
   exit 4

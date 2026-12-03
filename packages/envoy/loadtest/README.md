@@ -3377,7 +3377,10 @@ It copies `run.txt`, the setup and seed logs, `seed.meta.json`, the step's `TABL
 identity, and prints the report to its log. It reads each tool's success from the text the tool
 prints as well as its status, and exits 0 when every route met the limits, 3 when at least one
 did not (the base run's agents lists must: c-limits' negative control), and 4 when the harness
-failed; the manifest ends the Job on 3 and 4 rather than running it again.
+failed; the manifest ends the Job on 3 and 4 rather than running it again. A harness failure first
+copies every log so far to `$LISTS_BUCKET/<run>/logs.tgz`, and, when the run made a corpus dump it
+has not copied yet, that dump too, so a failure after the corpus seed (the first boot on it, say)
+keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.
 
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
