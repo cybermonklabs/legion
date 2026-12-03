@@ -633,10 +633,13 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
+  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  merge window reconcile), `webhook_intake` (the delivery intakes), `results` (the results read,
+  whichever route reads it), `proxy` (the GitHub proxy), `api` (every other route of the API),
+  `rate_reading` (the reading itself) and `other` (a call no part of Dispatch names, which none
+  makes). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's
+  token; today it calls with the App's own credential alone.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -667,9 +670,13 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
-call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
-does not charge. A read of a repository that is named `rate_limit` is counted.
+the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
+calls instead, every one the server made since it started, by the part of Dispatch that made
+them, and `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`). No count holds a call to GitHub's `GET /rate_limit`
+endpoint, nor an answer of `304 Not Modified`, which GitHub does not charge. A read of a
+repository that is named `rate_limit` is counted.
 
 ## Behind a proxy
 

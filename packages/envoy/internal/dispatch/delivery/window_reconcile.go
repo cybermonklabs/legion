@@ -37,6 +37,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -78,6 +79,11 @@ const windowReplayHorizon = 72 * time.Hour
 type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
+
+// windowCaller is the caller kind of every call to GitHub the merge window reconcile makes
+// (githubrate.WithCaller): each complete pass's and each refresh's, which Pass and Refresh tag
+// as they start, so the rate reading and the GitHub series on /metrics count them apart.
+const windowCaller = "merge_window"
 
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
@@ -275,11 +281,13 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // deadline at a read ends it: the direct read marks each approval of its repository it did not
 // write, and every unconfirmed approval of the repositories after it has its reviews marked
 // unread. Any other failure of one read leaves the other reads to run. Run calls it under the
-// lease; a caller that runs no Run, a test harness, may call it directly.
+// lease; a caller that runs no Run, a test harness, may call it directly. Its calls to GitHub
+// count under windowCaller.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
+	ctx = githubrate.WithCaller(ctx, windowCaller)
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
 	var errs []error
@@ -369,11 +377,12 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...stri
 
 // Pass reads every repository once, within windowPassTimeout. A repository whose read
 // fails does not stop the others, except on a rate limit, which ends the pass (githubapp's
-// ledger records it).
+// ledger records it). Its calls to GitHub count under windowCaller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
 	}
+	ctx = githubrate.WithCaller(ctx, windowCaller)
 	ctx, cancel := context.WithTimeout(ctx, windowPassTimeout)
 	defer cancel()
 	start := r.now()

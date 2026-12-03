@@ -1484,26 +1484,33 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 
 // routeContext is the request context of a row of the route table, made in one copy of the
 // request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it.
+// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
+// own calls narrower (resultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(store.WithTransactionTracking(r.Context()), GitHubCaller)))
 	}
 }
 
-// GitHubCaller is the caller kind of every call to GitHub an API request makes
-// (githubrate.WithCaller), which the rate reading counts the process's own calls by: the rows of
-// the route table, and the GitHub proxy the routes package mounts beside them.
+// GitHubCaller is the caller kind of every call to GitHub a row of the route table makes
+// (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count the
+// process's own calls by, unless a narrower kind tags the call: the results read's (resultsCaller).
 const GitHubCaller = "api"
 
-// TagGitHubCalls tags the request's calls to GitHub as the API's (GitHubCaller): the handler's
-// own, those of the keyed layer's run of it, which keeps the request's values past its cancel,
-// and those of an architecture sync a route starts, whose flight keeps its starter's values. The
-// route table's rows take it with their transaction tracking (routeContext); the routes package's
-// GitHub proxy, which is no row, takes it alone.
-func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
+// GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
+// (/api/github/rest/*), which the routes package mounts beside the route table and tags apart
+// from the API's (TagGitHubCalls).
+const GitHubProxyCaller = "proxy"
+
+// TagGitHubCalls tags the request's calls to GitHub as kind's (githubrate.WithCaller): the
+// handler's own, those of the keyed layer's run of it, which keeps the request's values past its
+// cancel, and those of an architecture sync a route starts, whose flight keeps its starter's
+// values. The route table's rows take GitHubCaller with their transaction tracking
+// (routeContext); the routes package's GitHub proxy, which is no row, takes GitHubProxyCaller
+// alone.
+func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), GitHubCaller)))
+		handler(w, r.WithContext(githubrate.WithCaller(r.Context(), kind)))
 	}
 }
 

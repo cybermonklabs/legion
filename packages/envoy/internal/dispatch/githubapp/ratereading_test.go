@@ -151,7 +151,9 @@ func (g *rateGitHub) answerGrant(granted string) {
 // A client built with a Counter counts each call made with a token it minted under the token's
 // installation, by the counter GitHub's answer names and the caller kind the call's context
 // carries, and one untagged as other. A call under the App's JWT and a call with a token the client
-// did not mint are in no count.
+// did not mint are in neither of the installation's own counts: the Counter counts the first among
+// the App's calls (Counter.AppJWT, the reading's app_jwt_own) and the second under installation
+// none, and tells its recorder of both, as of every call, for the series on /metrics.
 func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *testing.T) {
 	counter := githubrate.NewCounter()
 	_, client := startRateGitHub(t, WithRateCounter(counter))

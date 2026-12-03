@@ -1297,9 +1297,11 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // proxy, and driven both delivery intakes: a merged pull request, which the GitHub intake fetches,
 // and a job event of a deploy run Dispatch tracks, whose jobs the job intake lists. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
-// reads as webhook_intake, the API's as two calls, the reading's own among the rest, and no call as
-// other. The webhook redelivery sweep reads with the App's JWT alone, which no installation pays
-// for, so it is in neither own count: its calls count under the App (app_jwt_own).
+// reads as webhook_intake, the settings save's as api's one call and the proxy's read as proxy's
+// one, the reading's own among the rest, and no call as other. The webhook redelivery sweep reads
+// with the App's JWT alone, which no installation pays for, so it is in neither own count: its
+// calls count under the App (app_jwt_own). Each caller's own kind, one row a caller, is
+// TestEveryGitHubCallerCountsUnderItsOwnKind's.
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	database := storetest.Open(t)
 	seedCIReconcileHead(t, database)
@@ -1391,8 +1393,8 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if own[intakeKind] < float64(intakeReads) {
 		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
 	}
-	if own["api"] != 2 {
-		t.Errorf("the reading counts %v calls of the API, want the settings save's and the proxy's, 2: %v", own["api"], own)
+	if own["api"] != 1 || own["proxy"] != 1 {
+		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's one and the proxy's one: %v", own["api"], own["proxy"], own)
 	}
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
