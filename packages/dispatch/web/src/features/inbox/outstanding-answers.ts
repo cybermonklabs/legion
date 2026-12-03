@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
@@ -58,6 +58,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly label: (variables: TVariables) => string;
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
+  readonly mutationKey?: MutationKey;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   /** How the write removes its open Inbox row, if it removes one at all. */
   readonly removal?: (variables: TVariables) => "none" | "optimistic" | "on_read";
@@ -85,6 +86,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   label,
   method,
+  mutationKey,
   onError,
   onPress,
   onSettled,
@@ -106,6 +108,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     inline: true,
     label,
     method,
+    mutationKey,
     refreshesUnanswered,
     write,
     onMutate: async (press) => {

@@ -53,6 +53,7 @@ import { type KeyedWriteResult, stoppedNote, useKeyedWrite } from "../writes/use
 import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
+import { markAskSendLanded, useAskSendPress } from "./ask-send-press";
 import { emptyDraftRefusal } from "./draft-store";
 import { readInboxAfterSend } from "./inbox-read-back";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
@@ -306,9 +307,11 @@ export function useAskAnswerForm({
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
+  // An Inbox host is known before the form's ref checks its DOM location.
+  const inboxForm = inInbox || inboxHost !== null;
+  const inboxSend = useAskSendPress("answer", ask.id, inboxForm);
   const [unsettled] = useReadBound(askSendReadKey("answer", ask.id));
   const landedAnswer = useRef<AnswerPress | undefined>(undefined);
-  const [landedAnswerPress, setLandedAnswerPress] = useState<AnswerPress>();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
@@ -394,6 +397,7 @@ export function useAskAnswerForm({
     // plain-text projection: the reading list's `write-label` (`DISPATCH_READING_SURFACES`).
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     method: "POST",
+    mutationKey: inboxSend.mutationKey,
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
@@ -445,13 +449,11 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (updatedAsk, press, focus) => {
+      if (press.inboxSend) markAskSendLanded(press);
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
-        if (press.inboxSend) {
-          landedAnswer.current = press;
-          setLandedAnswerPress(press);
-        }
+        if (press.inboxSend) landedAnswer.current = press;
         replacing.current = undefined;
         setChanging(false);
         // Answered either way; with no answer to give, the card reads the ask afresh instead of
@@ -596,10 +598,10 @@ export function useAskAnswerForm({
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  const inboxAnswerHeld = inInbox && mutation.variables?.ask.id === ask.id && mutation.isPending;
-  useHeldThroughAnswer(inboxAnswerHeld, mutation.context?.focus ?? null);
-  const answerPending = inInbox ? inboxAnswerHeld : mutation.isPending;
-  const answerWriting = answerPending && (!inInbox || mutation.variables !== landedAnswerPress);
+  const ownAnswerPending = inInbox && mutation.variables?.ask.id === ask.id && mutation.isPending;
+  useHeldThroughAnswer(ownAnswerPending, mutation.context?.focus ?? null);
+  const answerPending = inboxForm ? inboxSend.pending : mutation.isPending;
+  const answerWriting = inboxForm ? inboxSend.writing : mutation.isPending;
   const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
@@ -639,7 +641,7 @@ export function useAskAnswerForm({
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
   const sendAnswer = (text: string) => {
-    if (answerRefusal !== null) return;
+    if (answerRefusal !== null || inboxSend.pendingNow()) return;
     submitGuard.guard(() => {
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
@@ -701,11 +703,11 @@ export function useAskAnswerForm({
     sendAnswer(answerText);
   };
   const sendClarification = () => {
-    if (clarificationRefusal !== null) return;
+    if (clarificationRefusal !== null || inboxSend.pendingNow()) return;
     const text = answerText.trim();
     submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
   };
-  const completed = changing || inboxAnswerHeld ? null : recordedAsk;
+  const completed = changing || inboxSend.pending ? null : recordedAsk;
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not
@@ -743,7 +745,7 @@ export function useAskAnswerForm({
   // sides, and a refusal of the draft (`answerRefusal`, `clarificationRefusal`) refuses it on both
   // sides with its reason. Outside `NoTooltips` each is `disabled` while the write is out and no
   // longer, as on `main`.
-  const holdsFocus = inInbox || !tooltips;
+  const holdsFocus = inboxForm || !tooltips;
   // The newest write of the form that has landed, by when it was sent: 0 while none has.
   const landedWrite = Math.max(
     !inInbox && mutation.isSuccess ? mutation.submittedAt : 0,

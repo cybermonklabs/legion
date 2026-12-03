@@ -423,7 +423,8 @@ function renderInboxReply(createReply: CreateReply, Recorded?: Commits<null>["Re
   const composer = (
     <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
   );
-  const view = render(
+  const content = Recorded === undefined ? composer : <Recorded host={null}>{composer}</Recorded>;
+  const inbox = (showReply: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <InboxOwnSendContext
@@ -437,12 +438,13 @@ function renderInboxReply(createReply: CreateReply, Recorded?: Commits<null>["Re
         >
           <div data-testid="inbox-pane">
             <InboxReads />
-            {Recorded === undefined ? composer : <Recorded host={null}>{composer}</Recorded>}
+            {showReply ? content : null}
           </div>
         </InboxOwnSendContext>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(inbox(true));
   return {
     askRead,
     followUp,
@@ -451,6 +453,7 @@ function renderInboxReply(createReply: CreateReply, Recorded?: Commits<null>["Re
     relatedReads: () => [dismissedReads, countReads],
     replied,
     threadRead,
+    setReplyVisible: (visible: boolean) => view.rerender(inbox(visible)),
     view,
   };
 }
@@ -541,6 +544,77 @@ test("an answered ask's Reply in an Inbox is held no longer at the write deadlin
     realClock();
   }
 });
+
+test("an Inbox Reply remounted during its POST says Replying until the write succeeds", () =>
+  onFakeClock(async () => {
+    const post = Promise.withResolvers<Comment>();
+    const user = userOnFakeClock();
+    const sent: CreateCommentInput[] = [];
+    let button: HTMLButtonElement | undefined;
+    let notifications: HeldNotifications | undefined;
+    const commits = recordCommits<null>(() =>
+      button?.isConnected ? (button.textContent ?? "") : ""
+    );
+    const { askRead, reads, setReplyVisible, threadRead, view } = renderInboxReply(
+      (_issue, input) => {
+        sent.push(input);
+        return post.promise;
+      },
+      commits.Recorded
+    );
+    try {
+      await tick(20);
+      const originalField = view.getByRole("textbox", { name: "Reply" });
+      await user.click(originalField);
+      await user.paste("Shipping it today.");
+      const originalSend = view.getByRole("button", { name: "Reply" });
+      await user.click(originalSend);
+      await tick(20);
+      expect(sent).toEqual([{ ask_id: answeredAsk.id, body: "Shipping it today." }]);
+      expect(view.getByRole("button", { name: "Replying…" })).toBe(originalSend);
+
+      setReplyVisible(false);
+      expect(originalSend).not.toBeInTheDocument();
+      setReplyVisible(true);
+      const send = view.getByRole("button", { name: "Replying…" }) as HTMLButtonElement;
+      const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+      button = send;
+      expect(send).not.toBe(originalSend);
+      expect(heldNotDisabled(send, "Replying…")).toBe(true);
+      expect(field.readOnly).toBe(true);
+
+      const afterPost = commits.markAt(send, "finish-post");
+      send.dispatchEvent(new Event("finish-post"));
+      notifications = holdNotifications();
+      await act(async () => post.resolve(reply));
+      await tick(20);
+      expect(reads()).toEqual([2, 2]);
+      expect(view.getByRole("button", { name: "Reply" })).toBe(send);
+      expect(heldNotDisabled(send, "Reply")).toBe(true);
+      expect(field.readOnly).toBe(true);
+
+      await act(async () => {
+        askRead.resolve([]);
+        threadRead.resolve(emptyReplies);
+      });
+      expect(notifications.held()).toBeGreaterThan(0);
+      notifications.tell();
+      await tick(20);
+      expect(field.readOnly).toBe(false);
+      expect(view.getByRole("button", { name: "Reply" })).toBe(send);
+      const labels = afterPost().map(({ drawn }) => drawn);
+      expect(labels.length).toBeGreaterThan(0);
+      expect(labels).toEqual(labels.map(() => "Reply"));
+    } finally {
+      notifications?.tell();
+      view.unmount();
+      await act(async () => {
+        post.resolve(reply);
+        askRead.resolve([]);
+        threadRead.resolve(emptyReplies);
+      });
+    }
+  }));
 
 test.each(["read completes", "read deadline expires"] as const)(
   "Inbox Reply keeps its normal label after success (%s)",

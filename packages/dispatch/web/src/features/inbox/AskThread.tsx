@@ -18,7 +18,6 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
-import { useSending } from "../../hooks/useSending";
 import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
@@ -46,6 +45,7 @@ import type { ThreadOrder } from "../threads/thread-order";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
+import { markAskSendLanded, useAskSendPress } from "./ask-send-press";
 import { emptyDraftRefusal } from "./draft-store";
 import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import type { AskPress } from "./outstanding-answers";
@@ -276,7 +276,6 @@ export function AskReplyComposer({
   const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
   const [unsettled] = useReadBound(askSendReadKey("reply", ask.id));
   const landedReply = useRef<ReplyPress | undefined>(undefined);
-  const [landedReplyPress, setLandedReplyPress] = useState<ReplyPress>();
   const [, trackForm] = useSendFormRef({
     landed: () => inInbox && landedReply.current?.ask.id === ask.id,
     onAttach,
@@ -298,10 +297,9 @@ export function AskReplyComposer({
   );
   const uploading = upload.pending > 0;
   const question = useQuestionLabel(ask);
-  // Keyed by the ask, so the send outlives the composer that started it and any composer for the
-  // ask sees it in flight.
-  const mutationKey = ["ask-reply", ask.id];
-  const { sending, sendingNow } = useSending(mutationKey);
+  // An Inbox host is known before the form's ref checks its DOM location.
+  const inboxForm = inInbox || inboxHost !== null;
+  const { mutationKey, pending, pendingNow, writing } = useAskSendPress("reply", ask.id, inboxForm);
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
@@ -328,14 +326,14 @@ export function AskReplyComposer({
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
     onSuccess: (_comment, press, focus) => {
+      if (press.inboxSend) {
+        markAskSendLanded(press);
+        if (press.ask.id === ask.id) landedReply.current = press;
+      }
       clearReplyDraft(press.ask.id, press.text);
       const threadKey = ["ask-thread", press.ask.id];
       void queryClient.invalidateQueries({ queryKey: threadKey });
       if (!press.inboxSend) return;
-      if (press.ask.id === ask.id) {
-        landedReply.current = press;
-        setLandedReplyPress(press);
-      }
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("reply", press.ask.id),
@@ -347,10 +345,7 @@ export function AskReplyComposer({
     },
   });
   const ownReplyPending = submit.variables?.ask.id === ask.id && submit.isPending;
-  // A composer mounted during another composer's send shares the hold, not its press.
-  const held = sending || ownReplyPending;
-  const replying =
-    sending && (!inInbox || (ownReplyPending && submit.variables !== landedReplyPress));
+  const held = pending || ownReplyPending;
   useHeldThroughAnswer(inInbox && ownReplyPending, submit.context ?? null);
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
@@ -359,7 +354,7 @@ export function AskReplyComposer({
   // (`AskAnswerArea`), and Reply says the upload is what holds it, so neither way in sends a
   // reply the picture would miss.
   const sendReply = () => {
-    if (refusal !== null || held || uploading || (inInbox && sendingNow())) return;
+    if (refusal !== null || held || uploading || (inInbox && pendingNow())) return;
     submit.mutate({
       ask,
       inboxSend: inInbox,
@@ -384,7 +379,7 @@ export function AskReplyComposer({
       <AskAnswerArea
         actions={({ reasonId, refusedPress }) => (
           <RefusableButton
-            busy={replying ? "Replying…" : uploading ? "Reply" : undefined}
+            busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
             className="self-start"
             held={held}
             look="secondary-compact"
@@ -400,8 +395,8 @@ export function AskReplyComposer({
         field={(props) => (
           <MentionField
             {...props}
-            disabled={!inInbox && sending}
-            held={inInbox && held}
+            disabled={!inboxForm && pending}
+            held={inboxForm && held}
             issueKey={ask.issue_key ?? undefined}
             label="Reply"
             labelClassName={
@@ -412,7 +407,7 @@ export function AskReplyComposer({
         )}
         keySends="reply"
         onDraftChange={setDraft}
-        readOnly={inInbox && held}
+        readOnly={inboxForm && held}
         refusals={{ reply: refusal }}
         upload={upload}
         uploadDraft={{ askId: ask.id, settled }}

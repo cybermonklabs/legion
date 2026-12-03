@@ -1482,9 +1482,9 @@ async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
   read?: () => Promise<InboxRow[]>,
-  Recorded?: Commits<null>["Recorded"]
+  Recorded?: Commits<null>["Recorded"],
+  open = answeredAsk({ answer: null, state: "open" })
 ) {
-  const open = answeredAsk({ answer: null, state: "open" });
   const card = (
     <AskCard
       answerAsk={answerAsk}
@@ -1493,22 +1493,35 @@ async function answerWithEnter(
       initialThread={thread(open)}
     />
   );
-  const rendered = renderCard(
+  const content = Recorded === undefined ? card : <Recorded host={null}>{card}</Recorded>;
+  const inbox = (showCard: boolean) => (
     <div data-testid="inbox-pane">
       {read === undefined ? null : <InboxAnswerRead read={read} />}
-      {Recorded === undefined ? card : <Recorded host={null}>{card}</Recorded>}
-    </div>,
+      {showCard ? content : null}
+    </div>
+  );
+  const rendered = renderCard(
+    inbox(true),
     new DispatchQueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     })
   );
   const { view } = rendered;
   try {
-    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    if ((open.options ?? []).length === 0) {
+      await user.click(await view.findByLabelText("Your answer"));
+      await user.paste("Ship it.");
+    } else {
+      await user.click(await view.findByRole("radio", { name: "Ship" }));
+    }
     const send = view.getByRole("button", { name: "Answer" }) as HTMLButtonElement;
     act(() => send.focus());
     await user.keyboard("{Enter}");
-    return { ...rendered, send };
+    return {
+      ...rendered,
+      send,
+      setAnswerVisible: (visible: boolean) => rendered.rerender(inbox(visible)),
+    };
   } catch (error) {
     view.unmount();
     throw error;
@@ -1623,6 +1636,87 @@ test("the answer's read hold, after the write lands, ends at the write deadline"
     realClock();
   }
 });
+
+test("an Inbox Answer remounted during its POST says Answering until the write succeeds", () =>
+  onFakeClock(async () => {
+    const post = Promise.withResolvers<Ask>();
+    const read = Promise.withResolvers<InboxRow[]>();
+    // A bodiless success leaves the form mounted to show its label during the read.
+    const written = null as unknown as Ask;
+    const user = userOnFakeClock();
+    const open = answeredAsk({ answer: null, options: [], state: "open" });
+    const sent: [string, AnswerAskInput][] = [];
+    let reads = 0;
+    let button: HTMLButtonElement | undefined;
+    let notifications: HeldNotifications | undefined;
+    const commits = recordCommits<null>(() =>
+      button?.isConnected ? (button.textContent ?? "") : ""
+    );
+    const {
+      send: originalSend,
+      setAnswerVisible,
+      view,
+    } = await answerWithEnter(
+      (id, input) => {
+        sent.push([id, input]);
+        return post.promise;
+      },
+      user,
+      () => (reads++ === 0 ? Promise.resolve([]) : read.promise),
+      commits.Recorded,
+      open
+    );
+    try {
+      await tick(20);
+      expect(sent).toEqual([
+        [open.id, { expected_edited_at: null, selected: [], text: "Ship it." }],
+      ]);
+      expect(view.getByRole("button", { name: "Answering…" })).toBe(originalSend);
+      expect(reads).toBe(1);
+
+      setAnswerVisible(false);
+      expect(originalSend).not.toBeInTheDocument();
+      setAnswerVisible(true);
+      const send = view.getByRole("button", { name: "Answering…" }) as HTMLButtonElement;
+      const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+      button = send;
+      expect(send).not.toBe(originalSend);
+      expect(heldNotDisabled(send, "Answering…")).toBe(true);
+      expect(field.readOnly).toBe(true);
+      expect(field).toHaveValue("Ship it.");
+      act(() => send.focus());
+      await user.keyboard("{Enter}");
+      await user.click(send);
+      expect(sent).toHaveLength(1);
+
+      const afterPost = commits.markAt(send, "finish-post");
+      send.dispatchEvent(new Event("finish-post"));
+      notifications = holdNotifications();
+      await act(async () => post.resolve(written));
+      await tick(20);
+      expect(reads).toBe(2);
+      expect(view.getByRole("button", { name: "Answer" })).toBe(send);
+      expect(heldNotDisabled(send, "Answer")).toBe(true);
+      expect(field.readOnly).toBe(true);
+
+      await act(async () => read.resolve([]));
+      expect(notifications.held()).toBeGreaterThan(0);
+      notifications.tell();
+      await tick(20);
+      expect(field.readOnly).toBe(false);
+      expect(view.getByRole("button", { name: "Answer" })).toBe(send);
+      const labels = afterPost().map(({ drawn }) => drawn);
+      expect(labels.length).toBeGreaterThan(0);
+      expect(labels).toEqual(labels.map(() => "Answer"));
+    } finally {
+      notifications?.tell();
+      view.unmount();
+      await act(async () => {
+        post.resolve(written);
+        read.resolve([]);
+      });
+    }
+  }));
 
 test.each(["read completes", "read deadline expires"] as const)(
   "Inbox Answer keeps its normal label after success (%s)",
