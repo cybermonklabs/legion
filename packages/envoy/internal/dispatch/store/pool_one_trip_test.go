@@ -1,0 +1,484 @@
+package store_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
+	// Not parallel: the access-log row replaces the default logger.
+	ctx := testwait.Context(t)
+	// The store package has its own TestMain, not storetest.Main.
+	dsn := os.Getenv(storetest.DatabaseURLEnv)
+	if dsn == "" {
+		t.Skip(storetest.DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+	}
+	database, err := store.Open(ctx, testdb.DatabaseOn(t, dsn, "", "dispatch_one_trip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Pool.Close)
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cut := asof.CutAt(time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC))
+	atCut := asof.WithCut(ctx, cut)
+	const (
+		first       = "select generate_series(1, $1::int)"
+		second      = "select encode($1::bytea, 'hex'), $2::jsonb->>'id', $3::jsonb is null"
+		third       = "select count(*) from pg_prepared_statements"
+		readOnly    = "select current_setting('transaction_read_only')"
+		largeSelect = "select cardinality($1::uuid[])"
+	)
+	var recorder oneTripTrace
+	sent := &storetest.SentStatements{}
+	pool := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), func(config *pgxpool.Config) {
+		config.MinConns = 0
+		config.MinIdleConns = 0
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, &recorder)
+	}).Pool
+	t.Cleanup(func() {
+		if blind := sent.Blind(); len(blind) != 0 {
+			t.Errorf("the recorder could not read %v", blind)
+		}
+	})
+	type sendBatch func(context.Context, *pgx.Batch) pgx.BatchResults
+	mustClose := func(t *testing.T, results pgx.BatchResults) {
+		t.Helper()
+		if err := results.Close(); err != nil {
+			t.Fatalf("close batch: %v", err)
+		}
+	}
+	at := func() int { return len(sent.RoundTrips()) }
+	checkTrips := func(t *testing.T, before int, want ...[]string) []storetest.RoundTrip {
+		t.Helper()
+		trips := sent.RoundTrips()[before:]
+		if len(trips) != len(want) {
+			t.Fatalf("got %d exchanges, want %d: %+v", len(trips), len(want), trips)
+		}
+		for i, trip := range trips {
+			var sql []string
+			for _, statement := range trip.Statements {
+				sql = append(sql, statement.SQL)
+			}
+			if !slices.Equal(sql, want[i]) || (i > 0 && trip.Connection != trips[0].Connection) {
+				t.Fatalf("exchange %d: got %+v, want %q on connection %d", i, trip, want[i], trips[0].Connection)
+			}
+		}
+		return trips
+	}
+	readThree := func(t *testing.T, send sendBatch, mode bool, wantPrepared *int) {
+		t.Helper()
+		var calls []int
+		var batch pgx.Batch
+		if mode {
+			batch.Queue(first, pgx.QueryExecModeDescribeExec, 3)
+		} else {
+			batch.Queue(first, 3)
+		}
+		batch.Queue(second, []byte{0, 255}, json.RawMessage(`{"id":"alice"}`), nil).QueryRow(func(row pgx.Row) error {
+			calls = append(calls, 2)
+			var raw, id string
+			var noAuthor bool
+			if err := row.Scan(&raw, &id, &noAuthor); err != nil {
+				return err
+			}
+			if raw != "00ff" || id != "alice" || !noAuthor {
+				return fmt.Errorf("got bytea %q, JSON id %q, no author %t", raw, id, noAuthor)
+			}
+			return nil
+		})
+		batch.Queue(third).Query(func(rows pgx.Rows) error {
+			calls = append(calls, 3)
+			prepared, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[int])
+			if err == nil && wantPrepared != nil && prepared != *wantPrepared {
+				return fmt.Errorf("got %d named prepared statements, want %d", prepared, *wantPrepared)
+			}
+			return err
+		})
+		results := send(ctx, &batch)
+		defer results.Close()
+		rows, err := results.Query()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := pgx.CollectRows(rows, pgx.RowTo[int]); err != nil || !slices.Equal(got, []int{1, 2, 3}) {
+			t.Fatalf("read the first statement: got %v (%v), want [1 2 3]", got, err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("before Close, ran callbacks %v", calls)
+		}
+		mustClose(t, results)
+		mustClose(t, results)
+		if !slices.Equal(calls, []int{2, 3}) {
+			t.Fatalf("callbacks = %v, want [2 3]", calls)
+		}
+	}
+	for _, name := range []string{"new connection", "after discard all and DeallocateAll", "warm"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "after discard all and DeallocateAll" {
+				conn, err := pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Release()
+				// Populate the cache first so the reset has a named statement to drop.
+				if _, err := conn.Exec(ctx, "select $1::int", 1); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := conn.Exec(ctx, "discard all"); err != nil {
+					t.Fatal(err)
+				}
+				if err := conn.Conn().DeallocateAll(ctx); err != nil {
+					t.Fatal(err)
+				}
+				conn.Release()
+			}
+			before := at()
+			zero := 0
+			readThree(t, pool.SendBatchInOneTrip, true, &zero)
+			if name == "new connection" {
+				trips := sent.RoundTrips()[before:]
+				if len(trips) != 2 || trips[0].Kind != storetest.RoundTripStartup || trips[1].Connection != trips[0].Connection {
+					t.Fatalf("first call: got %+v, want startup followed by one exchange on that connection", trips)
+				}
+				before++
+			}
+			trip := checkTrips(t, before, []string{first, second, third})[0]
+			if trip.Kind != storetest.RoundTripSync || !slices.Equal(trip.Prepared, []string{first, second, third}) || trip.Closes != 0 {
+				t.Fatalf("want one extended exchange with a Parse for each statement: %+v", trip)
+			}
+		})
+	}
+	t.Run("rows and callbacks agree with SendBatch", func(t *testing.T) {
+		readThree(t, database.Pool.SendBatch, false, nil)
+	})
+	t.Run("first failure stops the batch", func(t *testing.T) {
+		before := at()
+		recorder = oneTripTrace{}
+		const fail = "select 10 / n from generate_series($1::int, 0) n"
+		var batch pgx.Batch
+		batch.Queue(first, 1).Exec(func(tag pgconn.CommandTag) error {
+			if tag.String() != "SELECT 1" {
+				return fmt.Errorf("first tag = %s, want SELECT 1", tag)
+			}
+			return nil
+		})
+		batch.Queue(fail, 0).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+			}
+			return rows.Err()
+		})
+		batch.Queue(third).Exec(func(pgconn.CommandTag) error {
+			t.Error("ran a callback after a failed statement")
+			return nil
+		})
+		results := pool.SendBatchInOneTrip(ctx, &batch)
+		err := results.Close()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" || results.Close() != err {
+			t.Fatalf("Close = %v, want stable SQLSTATE 22012", err)
+		}
+		trip := checkTrips(t, before, []string{first, fail})[0]
+		if !trip.Statements[1].Failed || trip.Statements[1].Code != pgErr.Code {
+			t.Fatalf("recorder did not see the failure: %+v", trip.Statements[1])
+		}
+		if len(recorder.queries) != 2 || recorder.queries[1].SQL != fail || !errors.Is(recorder.queries[1].Err, err) || len(recorder.ends) != 1 || !errors.Is(recorder.ends[0], err) {
+			t.Fatalf("batch trace did not report the failure: %+v", recorder)
+		}
+	})
+	t.Run("one read only transaction at a cut", func(t *testing.T) {
+		before := at()
+		var batch pgx.Batch
+		batch.Queue(first, 3)
+		batch.Queue(readOnly).QueryRow(func(row pgx.Row) error {
+			var got string
+			if err := row.Scan(&got); err != nil {
+				return err
+			}
+			if got != "on" {
+				return fmt.Errorf("transaction_read_only = %q, want on", got)
+			}
+			return nil
+		})
+		mustClose(t, pool.SendBatchInOneTrip(atCut, &batch))
+		checkTrips(t, before, []string{"begin read only"}, []string{first}, []string{readOnly}, []string{"rollback"})
+	})
+	t.Run("large arguments through release", func(t *testing.T) {
+		const overwrite = "select cardinality(array[$1::int])"
+		ids := make([]string, 2000)
+		for i := range ids {
+			ids[i] = fmt.Sprintf("00000000-0000-0000-0000-%012d", i)
+		}
+		for _, tc := range []struct {
+			name string
+			ctx  context.Context
+			send sendBatch
+			want [][]string
+		}{
+			{"present", ctx, pool.SendBatchInOneTrip, [][]string{{largeSelect}}},
+			{"at a cut", atCut, pool.SendBatchInOneTrip, [][]string{{"begin read only"}, {largeSelect}, {"rollback"}}},
+			{"ordinary batch", ctx, pool.SendBatch, [][]string{{}, {largeSelect}, {overwrite}}},
+			{"ordinary batch at a cut", atCut, pool.SendBatch, [][]string{{"begin read only"}, {largeSelect}, {"rollback"}, {overwrite}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := at()
+				var batch pgx.Batch
+				batch.Queue(largeSelect, ids).QueryRow(func(row pgx.Row) error {
+					var got int
+					if err := row.Scan(&got); err != nil {
+						return err
+					}
+					if got != len(ids) {
+						return fmt.Errorf("got %d ids, want %d", got, len(ids))
+					}
+					return nil
+				})
+				mustClose(t, tc.send(tc.ctx, &batch))
+				checkTrips(t, before, tc.want...)
+			})
+		}
+	})
+	t.Run("named arguments", func(t *testing.T) {
+		const query, positional = "select @base::int + @increment::int + @base", "select $1::int + $2::int + $1"
+		args := pgx.NamedArgs{"base": 19, "increment": 4}
+		for _, readCtx := range []context.Context{ctx, atCut} {
+			read := func(send sendBatch) int {
+				var batch pgx.Batch
+				batch.Queue(query, args)
+				results := send(readCtx, &batch)
+				defer results.Close()
+				var got int
+				if err := results.QueryRow().Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				mustClose(t, results)
+				return got
+			}
+			want := read(database.Pool.SendBatch)
+			before := at()
+			if got := read(pool.SendBatchInOneTrip); got != want || got != 42 {
+				t.Fatalf("one-trip answer = %d, SendBatch answer = %d, want 42", got, want)
+			}
+			if readCtx == atCut {
+				checkTrips(t, before, []string{"begin read only"}, []string{positional}, []string{"rollback"})
+			} else {
+				checkTrips(t, before, []string{positional})
+			}
+		}
+	})
+	t.Run("result formats refused before sending anything", func(t *testing.T) {
+		for _, readCtx := range []context.Context{ctx, atCut} {
+			for _, format := range []any{pgx.QueryResultFormats{1}, pgx.QueryResultFormatsByOID{23: 1}} {
+				before := at()
+				var batch pgx.Batch
+				batch.Queue(first, 1)
+				batch.Queue(second, pgx.QueryExecModeExec, format)
+				if err := pool.SendBatchInOneTrip(readCtx, &batch).Close(); err == nil || !strings.Contains(err.Error(), second) {
+					t.Fatalf("refuse %T and name %q: %v", format, second, err)
+				}
+				checkTrips(t, before)
+			}
+		}
+	})
+
+	comment := seedOneTripComment(t, ctx, database.Pool)
+	const bodySQL = "select body from comments where id = $1"
+	bound, err := asof.Bind(bodySQL, cut)
+	if err != nil || bound == bodySQL {
+		t.Fatalf("bind historical comment read: changed = %t, error = %v", bound != bodySQL, err)
+	}
+	readBody := func(t *testing.T, send sendBatch, readCtx context.Context, want string) {
+		t.Helper()
+		var batch pgx.Batch
+		batch.Queue(bodySQL, comment)
+		batch.Queue(first, 1)
+		results := send(readCtx, &batch)
+		defer results.Close()
+		var got string
+		if err := results.QueryRow().Scan(&got); err != nil || got != want {
+			t.Fatalf("read comment: got %q (%v), want %q", got, err, want)
+		}
+		mustClose(t, results)
+	}
+	t.Run("transaction keeps its snapshot and ignores the call context cut", func(t *testing.T) {
+		tx, err := pool.BeginTx(store.WithTransactionTracking(ctx), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		var initial string
+		if err := tx.QueryRow(ctx, bodySQL, comment).Scan(&initial); err != nil || initial != "present body" {
+			t.Fatalf("establish the snapshot: got %q (%v)", initial, err)
+		}
+		if _, err := database.Pool.Exec(ctx, "update comments set body = 'new body' where id = $1", comment); err != nil {
+			t.Fatal(err)
+		}
+		before := at()
+		mustClose(t, store.SendTxBatchInOneTrip(ctx, tx, &pgx.Batch{}))
+		readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+			return store.SendTxBatchInOneTrip(ctx, tx, batch)
+		}, atCut, initial)
+		checkTrips(t, before, []string{bodySQL, first})
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		before = at()
+		var batch pgx.Batch
+		batch.Queue(first, 1)
+		if err := store.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("send after commit: got %v, want %v", err, pgx.ErrTxClosed)
+		}
+		checkTrips(t, before)
+	})
+	for _, held := range []bool{true, false} {
+		name := "pool binds the historical parameterized read"
+		if held {
+			name = "tracked cut transaction keeps its own cut without a context cut"
+		}
+		t.Run(name, func(t *testing.T) {
+			var trips []storetest.RoundTrip
+			if held {
+				tx, err := pool.BeginTx(store.WithTransactionTracking(atCut), pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				before := at()
+				readBody(t, func(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+					return store.SendTxBatchInOneTrip(ctx, tx, batch)
+				}, ctx, "old body")
+				trips = checkTrips(t, before, []string{bound}, []string{first})
+			} else {
+				before := at()
+				readBody(t, pool.SendBatchInOneTrip, atCut, "old body")
+				trips = checkTrips(t, before, []string{"begin read only"}, []string{bound}, []string{first}, []string{"rollback"})[1:]
+			}
+			statement := trips[0].Statements[0]
+			if id, ok := statement.Text(0); !ok || id != comment {
+				t.Fatalf("first argument = %q (%t), want %q", id, ok, comment)
+			}
+		})
+	}
+	t.Run("db calls and tracer data", func(t *testing.T) {
+		before := at()
+		recorder = oneTripTrace{}
+		logged := &logtest.Buffer{}
+		logtest.SetDefault(t, slog.NewTextHandler(logged, nil))
+		accesslog.Handler("/read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			var batch pgx.Batch
+			batch.Queue(first, 3).Query(func(rows pgx.Rows) error {
+				_, err := pgx.CollectRows(rows, pgx.RowTo[int])
+				return err
+			})
+			batch.Queue("select $1::text", "alice").QueryRow(func(row pgx.Row) error {
+				var got string
+				return row.Scan(&got)
+			})
+			batch.Queue("select $1::int", 17)
+			mustClose(t, pool.SendBatchInOneTrip(r.Context(), &batch))
+		})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodGet, "/read", nil))
+		sqls := []string{first, "select $1::text", "select $1::int"}
+		checkTrips(t, before, sqls)
+		lines := accesslogtest.Lines(logged.String())
+		if len(lines) != 1 || accesslogtest.Timings(t, lines[0])[1] != int64(len(sqls)) {
+			t.Fatalf("want one access-log line with db_calls=3, got %q", lines)
+		}
+		if len(recorder.starts) != 1 || recorder.starts[0].Len() != len(sqls) || len(recorder.queries) != len(sqls) || len(recorder.ends) != 1 || recorder.ends[0] != nil {
+			t.Fatalf("batch trace = %+v, want one start, three queries and one successful end", recorder)
+		}
+		args := [][]any{{3}, {"alice"}, {17}}
+		tags := []string{"SELECT 3", "SELECT 1", "SELECT 1"}
+		for i, query := range recorder.queries {
+			queued := recorder.starts[0].QueuedQueries[i]
+			if queued.SQL != sqls[i] || len(queued.Arguments) != 0 || query.SQL != sqls[i] || !slices.Equal(query.Args, args[i]) || query.CommandTag.String() != tags[i] || query.Err != nil {
+				t.Fatalf("statement %d: start %+v and query %+v, want SQL %q, query args %v and tag %s", i, queued, query, sqls[i], args[i], tags[i])
+			}
+		}
+	})
+	t.Run("empty batch and guard", func(t *testing.T) {
+		before := at()
+		mustClose(t, pool.SendBatchInOneTrip(ctx, &pgx.Batch{}))
+		mustClose(t, pool.SendBatchInOneTrip(atCut, &pgx.Batch{}))
+		held, done := store.HoldsConnection(ctx)
+		defer done()
+		var batch pgx.Batch
+		batch.Queue(first, 1)
+		if err := pool.SendBatchInOneTrip(held, &batch).Close(); !errors.Is(err, store.ErrNestedAcquire) {
+			t.Fatalf("nested acquire: got %v, want %v", err, store.ErrNestedAcquire)
+		}
+		checkTrips(t, before)
+	})
+}
+
+// Seed a comment edited after the cut and the history row that the edit wrote.
+func seedOneTripComment(t *testing.T, ctx context.Context, pool *store.Pool) string {
+	t.Helper()
+	const id = "00000000-0000-0000-0000-000000000001"
+	for _, sql := range []string{
+		`update schema_migrations set applied_at = '2026-11-10 11:00Z' where version = 20261110224508`,
+		`insert into projects (key, name, default_assignee) values ('TRIP', 'Trips', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+		 values ('TRIP-1', 'TRIP', 1, 'Trips', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into comments (id, issue_key, author, body, created_at, edited_at)
+		 values ('` + id + `', 'TRIP-1', '{"kind":"user","id":"alice"}', 'present body', '2026-11-10 10:00Z', '2026-11-10 14:00Z')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		 values ('TRIP-1', 1, 'comment.created', '{"kind":"user","id":"alice"}',
+		         '{"id":"` + id + `","body":"old body","created_at":"2026-11-10T10:00:00Z"}', false, '2026-11-10 10:00Z'),
+		        ('TRIP-1', 2, 'comment.edited', '{"kind":"user","id":"alice"}',
+		         '{"id":"` + id + `","body":"present body","edited_at":"2026-11-10T14:00:00Z"}', false, '2026-11-10 14:00Z')`,
+		`insert into post_body_history (comment_id, body, edited_by, edited_at)
+		 values ('` + id + `', 'old body', '{"kind":"user","id":"alice"}', '2026-11-10 14:00:01Z')`,
+	} {
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("seed comment with history: %v", err)
+		}
+	}
+	return id
+}
+
+type oneTripTrace struct {
+	starts  []*pgx.Batch
+	queries []pgx.TraceBatchQueryData
+	ends    []error
+}
+
+func (*oneTripTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+func (*oneTripTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (r *oneTripTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	r.starts = append(r.starts, data.Batch)
+	return ctx
+}
+func (r *oneTripTrace) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.queries = append(r.queries, data)
+}
+func (r *oneTripTrace) TraceBatchEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	r.ends = append(r.ends, data.Err)
+}

@@ -959,6 +959,18 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 		{name: "warm batch", want: []wantTrip{warmBatch},
 			setup: send(batchSQL, "a", ""), run: send(batchSQL, "a", "")},
 		{name: "new connection", want: []wantTrip{prepareBatch, warmBatch}, run: send(batchSQL, "a", "")},
+		{name: "three unnamed statements sent by SendBatchInOneTrip are one exchange of three",
+			want: []wantTrip{{kind: RoundTripSync, prepared: batchSQL, executed: batchSQL}},
+			run: func(t *testing.T, conn *pgxpool.Conn, pool *store.Pool, _ *SentStatements) {
+				conn.Release()
+				var queued pgx.Batch
+				queued.Queue(batchFirst, 1)
+				queued.Queue(batchSecond, "a")
+				queued.Queue(batchThird, 3)
+				if err := pool.SendBatchInOneTrip(ctx, &queued).Close(); err != nil {
+					t.Fatalf("send three unnamed statements: %v", err)
+				}
+			}},
 		{name: "unprepared QueryRow", want: []wantTrip{
 			{kind: RoundTripSync, prepared: []string{unpreparedRead}},
 			{kind: RoundTripSync, executed: []string{unpreparedRead}},
