@@ -123,20 +123,10 @@ func oneStepOfStep(line []phase.Phase, steps []record.PlanStep) error {
 	return nil
 }
 
-// PlaceOf is where the task stands while its issue stands in p: the step of the line that runs
-// as p, at its place from 1, or the retro or the merge at place 0. A phase the line does not hold
-// has no place.
+// PlaceOf is where the task stands while its issue stands in p, on the walk's line
+// (record.PlaceOn).
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
-	switch p {
-	case phase.Retro:
-		return record.TaskPlace{Kind: record.PlaceRetro}, true
-	case phase.Merging:
-		return record.TaskPlace{Kind: record.PlaceMerge}, true
-	}
-	if at := slices.Index(w.steps(), p); at >= 0 {
-		return record.TaskPlace{Kind: record.PlaceStep, Position: at + 1}, true
-	}
-	return record.TaskPlace{}, false
+	return record.PlaceOn(w.Line, p)
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge
@@ -161,16 +151,21 @@ func (w Walk) MovesBack(from, to phase.Phase) bool {
 // moveTask is the one writer of where a task stands: it moves w's task to the place of to in state
 // (record.Store.MoveTask), keeping its place on a move to done and standing it at no act on a move
 // to admitted, where a task waits for its first step (waitForFirstStep), and sets issue.Phase to the
-// phase that place derives (record.PhaseAt) and issue.StepRole to the role the plan names for the
-// step at that place (record.StepRoleAt), in the caller's transaction and before the caller's
-// write of issue (WriteIssue), so a caller that reads the issue after the move reads the role a
-// fresh read gives (record.Issue.RoleAt). w then stands where the task does, for whatever the
-// caller reads of it after the move. A run with no plan rows has no task to move, and issue.Phase
-// is to, as it always was. A move to where the task already stands writes nothing. The caller
-// clears or keeps issue.Hold itself.
+// phase that place derives (record.PhaseAt) and issue.Running to the running steps a fresh read
+// of the issue standing there gives (record.Store.RunningSteps), in the caller's transaction and
+// before the caller's write of issue (WriteIssue), so a caller that reads the issue after the move
+// reads the steps a fresh read gives: the moved task's step at its new place, with the role and
+// the phase of that place, and none for a task moved to no act, done or left. The steps are read
+// with no hold, whatever hold issue carries into the move: each caller clears that hold after the
+// move, or sets one from the phase the move reached, and a hold from that phase reads the same
+// steps, whether a step is held being the issue's hold. w then stands where the task does, for
+// whatever the caller reads of it after the move. A run with no plan rows has no task to move:
+// issue.Phase is to, as it always was, and its one running step stands at to (record.RunningOf).
+// A move to where the task already stands writes nothing.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, to phase.Phase, state record.TaskState) error {
 	if !w.Stored {
 		issue.Phase = to
+		issue.Running = record.RunningOf(unheld(*issue), false, nil)
 		return nil
 	}
 	place := w.Place
@@ -192,8 +187,18 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, issue *record.Issue, w
 		w.Place, w.State = place, state
 	}
 	issue.Phase = record.PhaseAt(w.Line, place, state)
-	issue.StepRole = record.StepRoleAt(w.Steps, place)
+	running, err := e.store.RunningSteps(ctx, tx, unheld(*issue))
+	if err != nil {
+		return err
+	}
+	issue.Running = running
 	return nil
+}
+
+// unheld is issue with no hold, standing in its own phase.
+func unheld(issue record.Issue) record.Issue {
+	issue.Hold = nil
+	return issue
 }
 
 // WriteIssue writes issue (record.Store.PutIssue), and is the one write of an issue of the workflow
