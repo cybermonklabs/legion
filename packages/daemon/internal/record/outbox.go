@@ -1672,9 +1672,9 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
 //
 // An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses
-// its key), so no claim of it is another claim of a role, and its rows name none, as every row did
-// before rows named claims. Every key Dispatch gives is an issue key; the record holds another only
-// where a test wrote it (workflow's recordsSteps).
+// its key), so no claim of it is another claim of a role, and its rows name none. Every key
+// Dispatch gives is an issue key; the record holds another only where a test wrote it (workflow's
+// recordsSteps).
 func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Token) (claim.Token, error) {
 	if !claim.IsIssueKey(issue) {
 		return "", nil

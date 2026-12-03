@@ -1858,7 +1858,8 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
 // RestartPhase.Claim, RetryOrEscalate.Claim, SessionLost.Claim): c's token where it is not its
 // role's own token, and none where it is (record.SuperviseClaimNamed), so with no plan that names
-// a key no fact names a claim. A claim whose key makes no token is named as it is.
+// a key no fact names a claim. A claim whose key claim.IsIssueKey refuses names none, as every row
+// of such an issue does; one whose project or role makes no token is named as it is.
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
 	if err != nil {
