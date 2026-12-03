@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -46,33 +45,57 @@ const (
 
 // answersFixture is a server with one issue, an Envoy listener that holds both sessions live (so
 // targeted messages, broadcasts and mentions are delivered and recorded sent), and the store and
-// document service the outbox runs on. Every S1 case writes through the API and then runs the real
-// outbox (publishOutbox), so published_destinations is what the publisher recorded.
+// document service the outbox runs on. The outbox runs beside the server, as cmd/dispatch runs
+// it: it relays the delivery intents the writes commit and publishes their events, and every S1
+// case waits for what it published (publishOutbox), so published_destinations is what the
+// publisher recorded.
 type answersFixture struct {
 	handler  http.Handler
 	database *store.Store
 	deps     Deps
-	issue    string
-	title    string
+	// served is the server Register mounted, whose Background.RelayIntent the fixture's outbox
+	// relays each delivery intent through (dispatch://INFRA-7343), as cmd/dispatch wires it.
+	served *server
+	issue  string
+	title  string
 }
 
 func newAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()
-	return newAnswersFixtureOn(t, nil)
+	return newAnswersFixtureWith(t, nil, nil)
 }
 
 // newAnswersFixtureOn is newAnswersFixture on a server whose clock (testServerOptions.clock) is c,
 // for a test that reads a moment the server takes from its clock; a nil c is the real clock.
 func newAnswersFixtureOn(t *testing.T, c clock.Clock) *answersFixture {
 	t.Helper()
+	return newAnswersFixtureWith(t, c, nil)
+}
+
+// newAnswersFixtureThrough is newAnswersFixture whose outbox hands every envelope it publishes to
+// publisher, for a test that reads what each topic was handed: that outbox is the one outbox of
+// the fixture's database, since a second would stand by while it holds the publisher hold
+// (testServerOptions.outboxPublisher). A nil publisher is a recorder of its own that nothing
+// reads.
+func newAnswersFixtureThrough(t *testing.T, publisher outbox.Publisher) *answersFixture {
+	t.Helper()
+	return newAnswersFixtureWith(t, nil, publisher)
+}
+
+// newAnswersFixtureWith is the fixture the three build: a server on clock c with the outbox
+// beside it relaying its delivery intents and publishing through publisher.
+func newAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publisher) *answersFixture {
+	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
 		{"session_id":"`+answersSession+`","title":"Answers","capabilities":["aside","btw","steer"],"last_seen":200},
 		{"session_id":"`+answersOther+`","title":"Other","capabilities":["aside","btw","steer"],"last_seen":100}
 	]`)
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: c})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: c, outboxPublisher: publisher,
+	})
 	const title = "Session answers"
 	issue := createInteractionIssue(t, handler, "ANS", title, "The issue's spec.")
-	return &answersFixture{handler: handler, database: database, deps: deps, issue: issue.Key, title: title}
+	return &answersFixture{handler: handler, database: database, deps: deps, served: served, issue: issue.Key, title: title}
 }
 
 func answersActor(session string) map[string]any {
@@ -148,10 +171,25 @@ func (f *answersFixture) comment(t *testing.T, body map[string]any, actor string
 	return id
 }
 
-// message posts a message on the fixture's issue as actor and returns its id.
+// message posts a message on the fixture's issue as actor and returns its id. A message to a
+// target is delivered by the relay after the create has answered (dispatch://INFRA-7343), so it
+// waits for that delivery to settle: what a session's list holds of a message is its delivery.
 func (f *answersFixture) message(t *testing.T, body map[string]any, actor string) string {
 	t.Helper()
-	return f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", body, actor)
+	id := f.write(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/messages", body, actor)
+	if _, targeted := body["target"]; targeted {
+		awaitIntentsSettled(t, f.database, id)
+	}
+	return id
+}
+
+// direct posts a direct message to session as actor and returns its id, once the relay has
+// settled its delivery, as message does for a message to a target.
+func (f *answersFixture) direct(t *testing.T, session string, body map[string]any, actor string) string {
+	t.Helper()
+	id := f.write(t, http.MethodPost, "/api/v1/agents/"+session+"/messages", body, actor)
+	awaitIntentsSettled(t, f.database, id)
+	return id
 }
 
 // route sets the fixture issue's route.
@@ -207,33 +245,12 @@ func (unclaimedRoles) Holder(context.Context, string) (session.SessionEntry, err
 
 func (unclaimedRoles) LastSeen(string) int64 { return 0 }
 
-// publishOutbox runs the real outbox until every event that can carry a person's words to a session
-// is published, so each one's published_destinations holds every topic the publisher reached.
+// publishOutbox waits until the outbox running beside the server has published every event that
+// can carry a person's words to a session, so each one's published_destinations holds every
+// topic the publisher reached. The wait is the shared one (testwait.Until), whose one bound is
+// the test's give-up.
 func (f *answersFixture) publishOutbox(t *testing.T) {
 	t.Helper()
-	f.publishOutboxThrough(t, acceptingPublisher{})
-}
-
-// publishOutboxThrough is publishOutbox handing every envelope to publisher, for a test that reads
-// what each topic was handed (recordingOutboxPublisher). Its wait for the outbox to publish, and
-// its wait for the outbox to stop after it, are the shared wait's (testwait.Until,
-// testwait.Receive), whose one bound is the test's give-up.
-func (f *answersFixture) publishOutboxThrough(t *testing.T, publisher outbox.Publisher) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: f.database, Publisher: publisher, Broker: events.NewBroker(),
-			Listen:     f.database.Pool.Listener,
-			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
-		}).Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
-	}()
 	testwait.Until(t, "the outbox to publish every event that can carry a person's words to a session (those still unpublished)", func() (int, bool) {
 		var unpublished int
 		if err := f.database.Pool.QueryRow(context.Background(), `
@@ -246,6 +263,31 @@ func (f *answersFixture) publishOutboxThrough(t *testing.T, publisher outbox.Pub
 		}
 		return unpublished, unpublished == 0
 	})
+}
+
+// publishOutboxItself runs an outbox of its own until publishOutbox's wait is answered, for a
+// test whose server has no relay beside it (newAsOfRigWithoutTheRelay): it relays that server's
+// delivery intents too, as cmd/dispatch wires Deps.Intents, and it stops before the test reads,
+// so an event written after it stays unpublished. Its wait for that outbox to stop is the
+// shared wait's (testwait.Receive).
+func (f *answersFixture) publishOutboxItself(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: f.database, Publisher: acceptingPublisher{}, Broker: f.deps.Events,
+			Listen:     f.database.Pool.Listener,
+			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
+			Intents: outbox.IntentRelayFunc(f.served.background().RelayIntent),
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the outbox to stop once cancelled", stopped)
+	}()
+	f.publishOutbox(t)
 }
 
 // destinations is the published_destinations of the one eventType event about id.
@@ -272,13 +314,26 @@ func (f *answersFixture) sentCommentDelivery(t *testing.T, commentID, session st
 	return sent
 }
 
-// setCommentDelivery sets the state of every delivery of comment's mention to session.
+// setCommentDelivery sets the state of every delivery of comment's mention to session, and of the
+// delivery intent each of them was sent under: an attempt and its intent are written together
+// (Decision 1), and what the outbox decides a session's copy by is the intent
+// (dispatch://INFRA-7343, D4).
 func (f *answersFixture) setCommentDelivery(t *testing.T, commentID, session, state string) {
 	t.Helper()
 	if _, err := f.database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = $3 where comment_id = $1 and session_id = $2
 	`, commentID, session, state); err != nil {
 		t.Fatalf("set comment %s deliveries to %s: %v", commentID, state, err)
+	}
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		update delivery_intents i set state = $3
+		where i.post_kind = 'comment' and i.post_id = $1
+		  and exists (
+		      select 1 from comment_deliveries d
+		      where d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		        and d.session_id = $2)
+	`, commentID, session, state); err != nil {
+		t.Fatalf("set the delivery intents of comment %s to %s: %v", commentID, state, err)
 	}
 }
 
@@ -545,12 +600,12 @@ func TestSessionAnswersListsACommentOnAnIssueRoutedToTheSession(t *testing.T) {
 // cannot distinguish that delivery from one reached before the cut and settled after it.
 func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	t.Parallel()
-	rig := newAsOfRig(t)
+	rig := newAsOfRigWithoutTheRelay(t)
 	issue := createInteractionIssue(t, rig.handler, "ANS", "Publication at a cut", "The issue's spec.")
-	f := &answersFixture{handler: rig.handler, database: rig.database, issue: issue.Key}
+	f := &answersFixture{handler: rig.handler, database: rig.database, deps: rig.deps, served: rig.served, issue: issue.Key}
 	f.route(t, "session:"+answersSession)
 	confirmed := f.comment(t, map[string]any{"body": "Delivered before the cut."}, "alice")
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 	settledCut := databaseCut(t, f.database)
 
 	const lateWords = "Written before the cut, delivered after."
@@ -708,7 +763,7 @@ func TestSessionAnswersListsAMention(t *testing.T) {
 func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	direct := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": "Status, please.", "delivery": "btw"}, "alice")
+	direct := f.direct(t, answersSession, map[string]any{"body": "Status, please.", "delivery": "btw"}, "alice")
 	onIssue := f.message(t, map[string]any{"body": "Pick this up.", "target": "session:" + answersSession, "delivery": "btw"}, "alice")
 
 	listed := f.list(t, answersSession, "")
@@ -934,7 +989,7 @@ func TestSessionAnswersListsNewestFirst(t *testing.T) {
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	f.answer(t, askID, []string{"Postgres"}, "", nil)
 	reply := f.comment(t, map[string]any{"body": "And the pool size is 4.", "ask_id": askID}, "alice")
-	message := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": "Ship it.", "delivery": "btw"}, "alice")
+	message := f.direct(t, answersSession, map[string]any{"body": "Ship it.", "delivery": "btw"}, "alice")
 	f.publishOutbox(t)
 
 	listed := f.list(t, answersSession, "")
@@ -961,7 +1016,7 @@ func TestSessionAnswersMaxCharsStopsAfterTheCrossingItem(t *testing.T) {
 	bodies := []string{"0123456789", "abcdefghij", "😀😀😀😀😀"} // 10 UTF-16 units each, oldest first
 	ids := make([]string, len(bodies))
 	for index, body := range bodies {
-		ids[index] = f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": body, "delivery": "btw"}, "alice")
+		ids[index] = f.direct(t, answersSession, map[string]any{"body": body, "delivery": "btw"}, "alice")
 	}
 	newest := []string{ids[2], ids[1], ids[0]}
 	for _, test := range []struct {
@@ -999,8 +1054,7 @@ func TestSessionAnswersMaxCharsStopsAfterTheCrossingItem(t *testing.T) {
 func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	older := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages",
-		map[string]any{"body": "0123456789", "delivery": "btw"}, "alice") // 10 UTF-16 units
+	older := f.direct(t, answersSession, map[string]any{"body": "0123456789", "delivery": "btw"}, "alice") // 10 UTF-16 units
 	askID := f.ask(t, answersSession, "Which database backs the queue?")
 	note := "No."
 	f.decline(t, askID, &note)
@@ -1032,9 +1086,9 @@ func TestSessionAnswersRefusesASinceOlderThanSevenDays(t *testing.T) {
 	// moment the server judges them by.
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	f := newAnswersFixtureOn(t, fake)
-	first := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": "First.", "delivery": "btw"}, "alice")
+	first := f.direct(t, answersSession, map[string]any{"body": "First.", "delivery": "btw"}, "alice")
 	between := databaseNow(t, f.database.Pool).UTC()
-	second := f.write(t, http.MethodPost, "/api/v1/agents/"+answersSession+"/messages", map[string]any{"body": "Second.", "delivery": "btw"}, "alice")
+	second := f.direct(t, answersSession, map[string]any{"body": "Second.", "delivery": "btw"}, "alice")
 
 	now := databaseNow(t, f.database.Pool).UTC()
 	fake.Set(now)
@@ -1533,7 +1587,11 @@ func normalizeAskReplyFixture(encoded []byte) []byte {
 // rewrites it.
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
-	f := newAnswersFixture(t)
+	// The one publisher of the fixture's outbox, refusing an event longer than refusedPast as
+	// the bus refuses one past the server's maximum payload: every reply below but the long one
+	// at the end fits, so it records them as a plain recorder would.
+	published := &refusingOutboxPublisher{recordingOutboxPublisher: &recordingOutboxPublisher{}, refusedPast: 4096}
+	f := newAnswersFixtureThrough(t, published)
 	f.credit(t, askSessionB)
 	const question = "Which database backs the queue?"
 	askID := f.ask(t, askSessionA, question)
@@ -1541,10 +1599,9 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	owners := []string{askSessionA, askSessionC}
 	topicOf := contracts.LegacyAgentSubject
 	issueTopic := contracts.LegacyDispatchIssueSubject(f.issue, "comment.created")
-	published := &recordingOutboxPublisher{}
 
 	first := f.comment(t, map[string]any{"body": "Which pool size do you need?", "ask_id": askID}, "alice")
-	f.publishOutboxThrough(t, published)
+	f.publishOutbox(t)
 	reached := f.destinations(t, "comment.created", first)
 	for _, session := range []string{askSessionA, askSessionB, askSessionC} {
 		if !slices.Contains(reached, topicOf(session)) {
@@ -1587,7 +1644,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	// gain the reply, while B and C hear it as they heard the first.
 	f.follow(t, http.MethodDelete, askID, askSessionA)
 	second := f.comment(t, map[string]any{"body": "Or is the default enough?", "ask_id": askID}, "alice")
-	f.publishOutboxThrough(t, published)
+	f.publishOutbox(t)
 	reached = f.destinations(t, "comment.created", second)
 	if slices.Contains(reached, topicOf(askSessionA)) {
 		t.Fatalf("the second reply reached %v, want nothing of %s, which left its ask", reached, askSessionA)
@@ -1619,7 +1676,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	// one on its own ask.
 	f.credit(t, askSessionA)
 	third := f.comment(t, map[string]any{"body": "Four connections will do.", "ask_id": askID}, "alice")
-	f.publishOutboxThrough(t, published)
+	f.publishOutbox(t)
 	if reached := f.destinations(t, "comment.created", third); !slices.Contains(reached, topicOf(askSessionA)) {
 		t.Fatalf("the third reply reached %v, want %s's own topic by its credit on the spec", reached, askSessionA)
 	}
@@ -1665,17 +1722,16 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	for _, follower := range standInOwners[1:] {
 		f.follow(t, http.MethodPut, standInAskID, follower)
 	}
-	// This publisher refuses an event longer than refusedPast, as the bus refuses one past the
-	// server's maximum payload, and alice's reply is longer: every destination refuses its event,
-	// and the outbox sends each the stand-in instead, which the publisher takes.
-	refusing := &refusingOutboxPublisher{recordingOutboxPublisher: &recordingOutboxPublisher{}, refusedPast: 4096}
+	// The fixture's publisher refuses an event longer than refusedPast, as the bus refuses one
+	// past the server's maximum payload, and alice's reply is longer: every destination refuses
+	// its event, and the outbox sends each the stand-in instead, which the publisher takes.
 	standInBody := strings.Repeat("Ship to the region whose queue is nearest. ", 150)
-	if len(standInBody) <= refusing.refusedPast {
-		t.Fatalf("a body of %d bytes fits the publisher's %d, so its event is not refused", len(standInBody), refusing.refusedPast)
+	if len(standInBody) <= published.refusedPast {
+		t.Fatalf("a body of %d bytes fits the publisher's %d, so its event is not refused", len(standInBody), published.refusedPast)
 	}
 	standInReply := f.comment(t, map[string]any{"body": standInBody, "ask_id": standInAskID}, "alice")
-	f.publishOutboxThrough(t, refusing)
-	standInHanded := refusing.copiesOf(t, "comment.created", standInReply)
+	f.publishOutbox(t)
+	standInHanded := published.copiesOf(t, "comment.created", standInReply)
 	var standInCopies []askReplyStandInCopy
 	for _, reader := range append(slices.Clone(standInOwners), askSessionB) {
 		want := model.SessionAnswerRelationRepliedOnYourAsk

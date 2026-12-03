@@ -161,6 +161,9 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	listener, state := newMentionListener(t)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true,
+		// This test runs the one outbox itself, through a publisher that refuses s2's subject: a
+		// second outbox would publish the earlier event and it would never back off.
+		noRelay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A route that moves", "before")
 	route := func(to string) {

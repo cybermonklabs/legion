@@ -840,8 +840,10 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		}
 	}))
 	t.Cleanup(listener.Close)
-	// The server's clock is held, so the listener client's window on the worker's held read never
-	// ends: the read answers only once the test releases it, after the takeover.
+	// The server's clock is held, so the listener client's window on the relay's held read never
+	// ends: the read answers only once the test releases it, after the takeover. The copies leave
+	// from the outbox's relay now, not from a worker behind the request (dispatch://INFRA-7343),
+	// so the relay is what parks on the recipient's record.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(),
 	})
@@ -851,7 +853,7 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}, "alice"))
 	message := created.Recipients[0].Message.ID
 
-	testwait.Receive(t, "the broadcast's worker to park on its attempt", parked)
+	testwait.Receive(t, "the relay to park on the recipient's record", parked)
 	// The worker is held. From here the listener answers everyone else at once, so the human's
 	// own send is never the one being held.
 	listenerState.Lock()

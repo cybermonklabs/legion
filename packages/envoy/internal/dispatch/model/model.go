@@ -3574,11 +3574,14 @@ func mentionAttemptPastClaimLapseSQL(row string) string {
 		` and ` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval + `)`
 }
 
-// OwedMentionAttemptSQL is true of a pending attempt the delivery sweep sends now: the mention's,
-// created at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no
-// sender, so an attempt its own process opened is left to that process for its first minute. The
-// sweep reads it, and the outbox counts it resumed beside every other pending attempt past that
-// same lease that is not abandoned, which it cannot tell from it (MentionResumedSQL).
+// OwedMentionAttemptSQL is true of a pending attempt the relay sends now: the mention's, created
+// at least DeliveryClaimLapse ago (mentionAttemptPastClaimLapseSQL), and held by no sender, so an
+// attempt its own process opened is left to that process for its first minute. An attempt a build
+// before the delivery intents left with no intent of its own is adopted by the outbox's intent
+// pass, which gives it the intent the relay sends it under (adoptOldBuildAttempts in
+// internal/dispatch/outbox); the delivery sweep's settle passes read it too, and the outbox counts
+// it resumed beside every other pending attempt past that same lease that is not abandoned, which
+// it cannot tell from it (MentionResumedSQL).
 func OwedMentionAttemptSQL(row string) string {
 	return `(` + mentionAttemptPastClaimLapseSQL(row) + ` and ` + deliveryClaimFreeSQL(row) + `)`
 }
@@ -3586,16 +3589,17 @@ func OwedMentionAttemptSQL(row string) string {
 // MentionResumedSQL is true of a pending mention attempt the outbox waits for no longer: it was
 // created more than DeliveryClaimLapse ago - the lease an attempt is left to the process that
 // opened it for - and is not abandoned (MentionAbandonedSQL). That is one of three sends the
-// outbox cannot tell apart: the mention's own, held by no sender, which the delivery sweep sends
-// next pass (OwedMentionAttemptSQL) under the mention's one idempotency key, which the listener
-// drops as a repeat when an earlier send landed; one a sender holds still, a send queued behind a
-// lane held longer than a lease, whose claim its process writes again every mentionClaimRefresh;
-// and one a later attempt overtook while its sender held it, which that sender sends when its
-// lane reaches it - a later attempt that failed may have landed, and this send repeats its key if
-// it did, so this one stands (MentionAttemptStandsSQL) - or settles superseded, once a later
-// attempt has been sent. The outbox waits for none of them, whoever holds the attempt and whether
-// or not a retry overtook it: it holds that session's copy as a comment_fallback_copies row, which
-// the fallback pass publishes should the send fail and settles with nothing sent once it lands.
+// outbox cannot tell apart: the mention's own, held by no sender, which the relay sends once the
+// intent pass has adopted it (OwedMentionAttemptSQL) under the mention's one idempotency key,
+// which the listener drops as a repeat when an earlier send landed; one a sender holds still, a
+// send queued behind a lane held longer than a lease, whose claim its process writes again every
+// mentionClaimRefresh; and one a later attempt overtook while its sender held it, which that
+// sender sends when its lane reaches it - a later attempt that failed may have landed, and this
+// send repeats its key if it did, so this one stands (MentionAttemptStandsSQL) - or settles
+// superseded, once a later attempt has been sent. The outbox waits for none of them, whoever
+// holds the attempt and whether or not a retry overtook it: it holds that session's copy as a
+// comment_fallback_copies row, which the fallback pass publishes should the send fail and settles
+// with nothing sent once it lands.
 func MentionResumedSQL(row string) string {
 	return `(` + row + `.created_at < now() - ` + DeliveryClaimLapseInterval +
 		` and not ` + MentionAbandonedSQL(row) + `)`

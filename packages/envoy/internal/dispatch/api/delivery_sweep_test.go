@@ -731,7 +731,9 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	listener, sends := newBroadcastListener(t, agentSessions)
 	// The listener client's call window runs on a held clock, which nothing moves, so a loaded
 	// machine cannot cut off a send to the stand-in, which answers each at once.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clocktest.Held(),
+	})
 	// A batch of three proves what a hundred would: one more unsendable attempt than a batch holds
 	// makes the settle read again after a full read, and the document-gone attempts it leaves
 	// still fill a read. A hundred of each kind cost the row seconds of rows and receipts.
@@ -842,101 +844,6 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	}
 }
 
-// INFRA-258. The sweep sends exactly the attempt it found owed. A delivery a card retry
-// overtook while its first sender still held it has two pending attempts once both senders die,
-// and the sweep owes only the retry's, the latest: it sends that one, in its own mode and to its
-// own session, and never the older attempt in its place. A mention's older attempt is then the
-// retry's to answer, and its sender settles it superseded once its own send has landed
-// (supersedeOvertakenAttempts); a message's is left as it stands.
-func TestTheDeliverySweepSendsTheAttemptItFoundOwed(t *testing.T) {
-	t.Parallel()
-	t.Run("a comment's mention", func(t *testing.T) {
-		t.Parallel()
-		listener, sends := newBroadcastListener(t, agentSessions)
-		// The listener client's call window runs on a held clock, which nothing moves, so a loaded
-		// machine cannot cut off a send to the stand-in, which answers each at once.
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-		rig := sweepRig{t: t, database: database}
-		issue := createTestIssue(t, handler, "BOUND", "Overtaken mentions")
-		posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-			sweepRoutes["a comment's mention"].body, "alice")
-		if posted.Code != http.StatusCreated {
-			t.Fatalf("post the comment: status=%d body=%s", posted.Code, posted.Body.String())
-		}
-		comment := decodeBody[struct {
-			ID string `json:"id"`
-		}](t, posted).ID
-		// The comment's own mention send runs after its response; it has to have settled before the
-		// test can leave its attempt pending as a dead sender's.
-		settledCommentDeliveries(t, database, comment)
-		// The first attempt in steer, and the card's retry in btw, both left by senders that died.
-		rig.exec(`
-			update comment_deliveries set state = 'pending', envelope_id = null,
-			       claimed_at = now() - interval '10 minutes', created_at = now() - interval '10 minutes'
-			where comment_id = $1 and attempt = 1
-		`, comment)
-		rig.exec(`
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-			values ($1, 'session:s1', 2, 'btw', 's1', 'pending', now() - interval '5 minutes', now() - interval '5 minutes')
-		`, comment)
-		before := keysOf(sends)
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		// Every attempt of one mention sends under its one key - the mention's target and the
-		// mode the comment recorded on it, not attempt 2's btw - so which attempt the sweep sent
-		// shows in the rows below - attempt 2 sent, attempt 1 superseded by it - rather than in
-		// the key.
-		want := slices.Concat(before, []string{comment + ":session:s1:steer"})
-		slices.Sort(want)
-		if keys := keysOf(sends); !equalStrings(keys, want) {
-			t.Fatalf("the sweep sent %v after the comment's own send, want %v: the retry's attempt alone", keys, want)
-		}
-		if states := rig.count(`
-			select count(*) from comment_deliveries
-			where comment_id = $1 and ((attempt, state) = (2, 'sent')
-			  or (attempt, state, error) = (1, 'failed', $2))
-		`, comment, mentionSupersededError); states != 2 {
-			t.Fatalf("after the sweep the attempts are not the retry's sent and the one it overtook " +
-				"settled superseded by it")
-		}
-	})
-	t.Run("a message", func(t *testing.T) {
-		t.Parallel()
-		listener, sends := newBroadcastListener(t, agentSessions)
-		// The listener client's call window runs on a held clock, as in the subtest above.
-		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
-		rig := sweepRig{t: t, database: database}
-		issue := createTestIssue(t, handler, "BOUND", "An overtaken message")
-		var message string
-		if err := database.Pool.QueryRow(context.Background(), `
-			insert into messages (issue_key, author, body, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Status?', 'role:planner')
-			returning id::text
-		`, issue).Scan(&message); err != nil {
-			t.Fatal(err)
-		}
-		// The first attempt went to the role's holder then, s1; the retry to its holder now, s2.
-		rig.exec(`
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-			values ($1, 1, 'steer', 's1', 'pending', now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}'),
-			       ($1, 2, 'steer', 's2', 'pending', now() - interval '5 minutes', now() - interval '5 minutes', '{"kind":"user","id":"alice"}')
-		`, message)
-		if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		if targets := sends.targets(); !slices.Equal(targets, []string{"s2"}) {
-			t.Fatalf("the sweep sent to %v, want the retry's attempt to s2 alone", targets)
-		}
-		if states := rig.count(`
-			select count(*) from message_deliveries
-			where message_id = $1 and (attempt, state) in ((1, 'pending'), (2, 'sent'))
-		`, message); states != 2 {
-			t.Fatalf("after the sweep the attempts are not the first pending and the retry's sent")
-		}
-	})
-}
-
 // The sweep's read of the keyed sends it owes a first attempt runs once a minute, over a table that
 // holds every keyed write of the last day, so it reads the partial index request_keys_owed_sends
 // (0137), which holds only the keyed sends still in flight, rather than every key. The sweep's own
@@ -1032,5 +939,67 @@ func TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransa
 	}
 	if failed := rig.count(`select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'failed'`, gone); failed != 1 {
 		t.Fatalf("%d attempts of the stranded mention are failed, want its one", failed)
+	}
+}
+
+// A mention attempt a later attempt overtook, and that no sender ever settled, is settled
+// superseded by the delivery sweep: the attempt that overtook it delivered the comment, so the
+// rule that decides what stands (model.MentionAttemptStandsSQL) leaves nothing to send, and
+// without the sweep's settle pass the attempt would stay pending for good. The sweep settles it
+// failed with mentionSupersededError, gives its claim back and sends nothing. That pass
+// (settleSupersededMentions) is one of the two this issue keeps running in production
+// (server.go, ResumeDeliveries).
+//
+// The overtaken attempt is left as the build before the delivery intents left it
+// (asAnOlderBuildsAttempt): pending, claim-free and with no intent of its own, which is what the
+// sweep takes. The Retry's own attempt is sent by this build's relay (relaySeededIntents), as
+// every attempt of this build is (dispatch://INFRA-7343).
+func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
+	t.Parallel()
+	listener, state := newMentionListener(t)
+	// No relay beside the server: the row needs the overtaken attempt left pending, as the sender
+	// that stood down from it left it, and relays the Retry's attempt alone.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, noRelay: true,
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "An overtaken attempt", "before")
+	comment := postMentionOfS1(t, handler, issue.Key, "the overtaken one")
+	// The Retry overtakes attempt 1 while the write's own claim still stands on it, which is what
+	// opens attempt 2; a Retry of a claim-free pending attempt takes that attempt over instead
+	// (model.DeliveryClaimFreeSQL). Attempt 1 is then left as the sender that stood down from it
+	// left it, and as the build before the delivery intents left it (asAnOlderBuildsAttempt):
+	// pending, claim-free and with no intent, which is what the sweep takes.
+	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+		map[string]any{"delivery": "steer"}, "alice")
+	if retry.Code != http.StatusCreated {
+		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
+	}
+	asAnOlderBuildsAttempt(t, database, comment, 1, 0)
+	relaySeededIntents(t, served, database, comment)
+	sent := waitForCommentDeliveries(t, database, comment, "the Retry's attempt sent",
+		func(attempts []model.CommentDelivery) bool {
+			return len(attempts) == 2 && attempts[1].State == "sent"
+		})
+	if sent[0].State != "pending" {
+		t.Fatalf("the attempt the Retry overtook = %#v, want it still pending: the Retry settled nothing of it", sent[0])
+	}
+
+	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
+		t.Fatalf("resume the owed deliveries: %v", err)
+	}
+	settled := waitForCommentDeliveries(t, database, comment, "both attempts settled",
+		func(attempts []model.CommentDelivery) bool {
+			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
+		})
+	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error != mentionSupersededError {
+		t.Fatalf("the attempt the Retry overtook = %#v, want the sweep to have settled it superseded: "+
+			"the attempt that overtook it delivered the comment", settled[0])
+	}
+	if !unclaimedSettled(t, database, comment, "session:s1", 1) {
+		t.Fatal("the attempt the sweep superseded kept a claim")
+	}
+	if sends := state.bodiesTo("s1"); len(sends) != 1 {
+		t.Fatalf("the listener took %v of the comment, want the Retry's send alone: a superseded attempt "+
+			"is settled, never sent", sends)
 	}
 }

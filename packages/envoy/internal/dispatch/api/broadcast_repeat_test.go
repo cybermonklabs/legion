@@ -200,10 +200,10 @@ func TestConcurrentBroadcastsWithOneKeyMakeOneBroadcast(t *testing.T) {
 }
 
 // A deploy, or a crash, can stop the process that answered a send while recipients of it are
-// still being delivered: their attempts stay pending under a claim nobody holds. Nothing else
-// resumes them - the broadcast's page only ever repeats the send - so the repeat puts every
-// recipient the broadcast still owes on its way before it answers, as a repeat of a single-session
-// send does. It hands no recipient a second frame: not the one already
+// still being delivered: their attempts stay pending under a claim nobody holds. The outbox's
+// relay sends each copy's intent, and the broadcast's page repeats the send, so the repeat puts
+// every recipient the broadcast still owes on its way before it answers, as a repeat of a
+// single-session send does. It hands no recipient a second frame: not the one already
 // delivered, and not the one a live sender is delivering right now.
 //
 // The database judges a claim on a lease of the row's own that outlasts the row (lapsedStore), so
@@ -214,8 +214,14 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	const body = "Status before the deploy?"
 	requested := []string{"planner", "tester", "reviewer", "archivist"}
 	listener, sends := newBroadcastListener(t, broadcastSessionsJSON(t, requested))
+	// No relay beside the server: this test leaves each recipient's attempt in the state a
+	// stopped process left it in and sends the one that landed itself (deliverMessageResuming),
+	// which a relay settling them first would undo (dispatch://INFRA-7343); the copies it says
+	// landed are relayed where it says so (relaySeededIntents).
 	lapsed, lapse := lapsedStore(t)
-	handler, database, deps := newTestServer(t, testServerOptions{store: lapsed, envoyURL: listener.URL})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		store: lapsed, envoyURL: listener.URL, noRelay: true,
+	})
 	direct := directServer(deps)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	ctx := store.WithTransactionTracking(context.Background())
@@ -258,10 +264,8 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 			t.Fatalf("claim %s's attempt %s ago: %v", sessionID, ago, err)
 		}
 	}
-	// The planner's frame landed before the process stopped.
-	if _, err := direct.deliverMessageResuming(ctx, recipient("planner"), "btw", actor, nil, 1); err != nil {
-		t.Fatalf("deliver the one recipient the process reached: %v", err)
-	}
+	// The planner's frame landed before the process stopped: its copy's intent was relayed.
+	relaySeededIntents(t, served, database, recipient("planner").ID)
 	// The tester's sender claimed its attempt and died inside the send: the claim has lapsed.
 	claimed("tester", lapse+time.Second)
 	// The archivist's sender is alive and inside its claim's lease, so that attempt is its own.
@@ -278,8 +282,9 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	}
 
 	// The repeat answers as the send did, as soon as it has read the broadcast, with every
-	// recipient's attempt as it stands; the owed ones are sent behind the answer. The archivist is
-	// left to the sender that holds it.
+	// recipient's attempt as it stands; the copies the broadcast still owes are the relay's to
+	// send (dispatch://INFRA-7343), which the test runs for them below. The archivist is left to
+	// the sender that holds it.
 	answeredAs := map[string]string{}
 	for _, sent := range again.Recipients {
 		for _, attempt := range sent.Message.Deliveries {
@@ -289,6 +294,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	if answeredAs["planner"] != "1 sent" || answeredAs["archivist"] != "1 pending" {
 		t.Fatalf("the repeat answered %v, want the planner's attempt sent and the archivist's pending", answeredAs)
 	}
+	relaySeededIntents(t, served, database, recipient("tester").ID, recipient("reviewer").ID)
 	settledStates := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(context.Background(), `

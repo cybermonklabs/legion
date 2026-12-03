@@ -49,13 +49,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 		issue := createInteractionIssue(t, handler, "TEST", "Mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "Both reviewers need to answer.",
 			"mentions": []map[string]any{{"target": "session:s1"}, {"target": "session:s2"}},
 		}))
-		requirePinnedAtCreation(t, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
+		requirePinnedAtCreation(t, database, comment, map[string]string{"session:s1": "s1", "session:s2": "s2"})
 		for _, target := range []string{"session:s1", "session:s2"} {
 			sessionID := target[len("session:"):]
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
@@ -85,13 +85,13 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 			}
 		}))
 		defer listener.Close()
-		handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+		handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 		issue := createInteractionIssue(t, handler, "TEST", "Same-session mention reply targets", "before")
 		comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 			"body":     "One session received two mention targets.",
 			"mentions": []map[string]any{{"target": "role:reviewer"}, {"target": "session:s1"}},
 		}))
-		requirePinnedAtCreation(t, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
+		requirePinnedAtCreation(t, database, comment, map[string]string{"role:reviewer": "s1", "session:s1": "s1"})
 		for _, target := range []string{"role:reviewer", "session:s1"} {
 			response := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "target": target, "attempt": 1,
@@ -105,17 +105,23 @@ func TestMentionRepliesAddressEachDeliveredTarget(t *testing.T) {
 }
 
 // requirePinnedAtCreation fails unless the comment answered with one attempt for each of its
-// mentions, each pinned to the session its target resolves to (sessions, by target): the pin is
-// what lets that session's reply to its own delivery through before the mention's sender runs.
-func requirePinnedAtCreation(t *testing.T, comment mentionedCommentRead, sessions map[string]string) {
+// mentions, each naming the session its send reached (sessions, by target). The create answers
+// those attempts pending and names no session: this build's write commits each mention's
+// delivery intent and resolves nothing, and the relay names the session when it sends it
+// (dispatch://INFRA-7343), so the pins are read off the settled rows.
+func requirePinnedAtCreation(t *testing.T, database *store.Store, comment mentionedCommentRead, sessions map[string]string) {
 	t.Helper()
-	pinned := make(map[string]string, len(comment.Deliveries))
-	for _, delivery := range comment.Deliveries {
+	if len(comment.Deliveries) != len(sessions) {
+		t.Fatalf("the comment answered %d attempts, want one per mention (%v)", len(comment.Deliveries), sessions)
+	}
+	settled := settledCommentDeliveries(t, database, comment.ID)
+	pinned := make(map[string]string, len(settled))
+	for _, delivery := range settled {
 		pinned[delivery.Target] = deref(delivery.SessionID)
 	}
-	if len(comment.Deliveries) != len(sessions) || !maps.Equal(pinned, sessions) {
-		t.Fatalf("the comment answered attempts pinned to %v (%d attempts), want one per mention pinned to %v",
-			pinned, len(comment.Deliveries), sessions)
+	if len(settled) != len(sessions) || !maps.Equal(pinned, sessions) {
+		t.Fatalf("the comment's attempts settled pinned to %v (%d attempts), want one per mention pinned to %v",
+			pinned, len(settled), sessions)
 	}
 }
 

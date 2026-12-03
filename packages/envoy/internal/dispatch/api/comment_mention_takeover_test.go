@@ -133,14 +133,15 @@ func (w *takeOverTries) answer(t *testing.T, answered <-chan *httptest.ResponseR
 }
 
 // A person's comment on an issue routed to session s1 that also mentions s1 reaches s1 once:
-// either the mention steers it there and the route fan-out stands aside (suppress_route), or the
-// mention does not reach s1 and the route fan-out does. The listener being replaced when the
-// comment is written - its registry read answered 503 once - must not make it both: the
-// creating transaction decides suppress_route from the mention's pre-commit resolution, so a
-// mention that only resolves on the post-commit take-over retry steers s1 a comment the route
-// fan-out also delivers, under a different key the listener cannot recognise as a repeat. The
-// server runs on a fake clock at the production take-over window, moved through the backoff
-// between the comment's two lookups and never through a lookup's bound (takeOverTries).
+// the mention's delivery intent is the first destination of the comment's event on s1's key, and
+// the route's copy is decided behind it once the mention has settled (D4, decidePostIntentCopy
+// in internal/dispatch/outbox) - skipped where the mention reached s1, and sent under the failed
+// mention's own key where it did not. The listener being replaced when the comment is written -
+// its registry read answered 503 once - changes nothing here: the comment's request resolves no
+// mention at all, and the relay resolves it when it sends it, taking the listener take-over's
+// retries there (dispatch://INFRA-7343). The server runs on a fake clock at the production
+// take-over window, moved through the backoff between two of the relay's lookups and never
+// through a lookup's bound (takeOverTries, settledCommentDeliveriesOn).
 func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -156,9 +157,9 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 		"body": "@s1, please look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	})))
 
-	// The mention's send runs on the recipient's lane after the response, which answers its
-	// attempts pending, so what s1 received is only settled once they are. A lane that waits a
-	// take-over out does so on the server's clock, which the wait moves through its backoffs.
+	// The relay sends the mention after the response, which answers its attempts pending, so what
+	// s1 received is only settled once they are. A send that waits a take-over out does so on the
+	// server's clock, which the wait moves through its backoffs.
 	settled := settledCommentDeliveriesOn(t, database, created.ID, tries.clock, &listener.calls)
 
 	var suppressRoute bool
@@ -195,9 +196,9 @@ func TestACommentDuringAListenerTakeOverReachesTheRouteHolderOnce(t *testing.T) 
 	}
 	if heard := mentionSends + routeSends; heard != 1 {
 		t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d route fan-out(s); "+
-			"comment.created suppress_route=%t while the mention's delivery is [%s] - the mention retried through the "+
-			"listener take-over after commit and reached s1, but the route suppression was decided from its failed "+
-			"pre-commit resolution, so the route holder also gets it",
+			"comment.created suppress_route=%t while the mention's delivery is [%s] - the route's copy is decided "+
+			"behind the mention's intent on s1's key (D4), so it is skipped where the mention reached s1 and keyed "+
+			"by the failed mention where it did not",
 			heard, mentionSends, routeSends, suppressRoute, strings.Join(attempts, "; "))
 	}
 	// On the fake clock the take-over ends before the commit whatever the machine's speed, so the
@@ -306,184 +307,6 @@ func TestACommentMentioningSeveralEndedSessionsAnswersWithinOneTakeOverWindow(t 
 	}
 }
 
-// mentionBackoffClock names the sleeps separately from lookup deadlines: the first backoff and
-// a lookup's bound are both 250 ms, so the pending deadlines alone cannot tell them apart.
-type mentionBackoffClock struct {
-	*clocktest.Fake
-	t        *testing.T
-	sleeping chan time.Time
-}
-
-func (c *mentionBackoffClock) Sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case c.sleeping <- c.Now().Add(d):
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	return c.Fake.Sleep(ctx, d)
-}
-
-// A refused lookup must end with its listener's refusal, never a deadline fired by the driver.
-// Check before the caller's cancel, so a premature clock move fails even if later delivery repairs
-// the missing creation-time resolution and the route assertions still pass.
-func (c *mentionBackoffClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	lookup, cancel := c.Fake.WithTimeout(ctx, d)
-	if d != mentionLookupTimeout {
-		return lookup, cancel
-	}
-	return lookup, func() {
-		if err := lookup.Err(); err != nil {
-			c.t.Errorf("mention lookup released with an expired context: %v", err)
-		}
-		cancel()
-	}
-}
-
-// A comment on an issue routed to s1 that mentions s1, written while the listener is replaced
-// for longer than the take-over window, decides its route on the mention's failed resolution: the
-// mention reached nobody, so suppress_route stays off and the route fan-out carries the comment to
-// s1. A sender that dies before it settles that mention leaves attempt 1 pending, holding the
-// resolve error the decision was made on. Whoever finishes the attempt later - the delivery
-// sweep, or a person's Retry of the pending attempt - must settle it with that resolution: s1
-// answers by then, and a mention resolved afresh steers s1 the comment under the mention's own
-// key, beside the route's frame the listener cannot recognise it as a repeat of.
-func TestAResumedMentionOfARoutedCommentReachesTheRouteHolderOnce(t *testing.T) {
-	t.Parallel()
-	listener := startTakeOverListener(t)
-	start := time.Now()
-	clock := &mentionBackoffClock{Fake: clocktest.New(start), t: t, sleeping: make(chan time.Time, 2)}
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, clock: clock})
-	direct := directServer(deps)
-	issue := createInteractionIssue(t, handler, "TEST", "Routed resume", "before")
-	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key,
-		map[string]any{"route": "session:s1"}, "alice"); patched.Code != http.StatusOK {
-		t.Fatalf("route the issue to s1: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-
-	// Both comments are written during one take-over that outlasts the window, so each mention's
-	// resolution runs the window out before its comment commits.
-	listener.refuse(true)
-	responses := make([]*httptest.ResponseRecorder, 2)
-	var writes sync.WaitGroup
-	for index := range responses {
-		writes.Go(func() {
-			responses[index] = postMentionedComment(t, handler, issue.Key, map[string]any{
-				"body":     fmt.Sprintf("@s1, look at this (%d).", index),
-				"mentions": []map[string]any{{"target": "session:s1"}},
-			})
-		})
-	}
-	finished := make(chan struct{})
-	go func() {
-		writes.Wait()
-		close(finished)
-	}()
-	var sleeping []time.Time
-	testwait.Until(t, "both comments to run out the take-over window (the armed deadlines)", func() ([]time.Time, bool) {
-		select {
-		case <-finished:
-			return clock.Armed(), true
-		default:
-		}
-		for len(sleeping) < len(responses) {
-			select {
-			case at := <-clock.sleeping:
-				sleeping = append(sleeping, at)
-			default:
-				return clock.Armed(), false
-			}
-		}
-		// Every lookup has returned before its Sleep observation. Wait for both actual sleep
-		// timers too, under the lock that starts the move, rather than cutting a lookup whose
-		// request has not yet reached the listener.
-		armed, moved := clock.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-			if !slices.Equal(armed, sleeping) {
-				return time.Time{}, false
-			}
-			return armed[0], true
-		})
-		if moved {
-			sleeping = sleeping[:0]
-		}
-		return armed, false
-	})
-	if took := clock.Now().Sub(start); took != deps.ListenerTakeoverWindow {
-		t.Fatalf("pre-commit take-over used %s, want the whole %s window", took, deps.ListenerTakeoverWindow)
-	}
-	listener.refuse(false)
-	comments := make([]mentionedCommentRead, len(responses))
-	for index, response := range responses {
-		comments[index] = decodeMentionedComment(t, response)
-	}
-
-	// heard is how many times s1 has received comment: the mention sends the listener published
-	// under the comment's key since the last play, and the route fan-out of its comment.created.
-	heard := func(comment mentionedCommentRead) (mentionSends, routeSends int) {
-		t.Helper()
-		for _, send := range listener.published() {
-			if send.target == "s1" && strings.HasPrefix(send.key, comment.ID+":") {
-				mentionSends++
-			}
-		}
-		deliveries := eventDeliveries(t, database, "comment.created", comment.ID)
-		if len(deliveries) != 1 {
-			t.Fatalf("comment.created events for %s = %#v, want one", comment.ID, deliveries)
-		}
-		for _, topic := range deliveries[0].Destinations {
-			if topic == contracts.LegacyAgentSubject("s1") {
-				routeSends++
-			}
-		}
-		return mentionSends, routeSends
-	}
-	for _, comment := range comments {
-		if mentionSends, routeSends := heard(comment); mentionSends != 0 || routeSends != 1 {
-			t.Fatalf("comment %s reached s1 by %d mention send(s) and %d route fan-out(s), want the route alone: "+
-				"its mention's resolution ran the take-over window out before the commit", comment.ID, mentionSends, routeSends)
-		}
-	}
-
-	finish := []struct {
-		name    string
-		comment mentionedCommentRead
-		run     func(t *testing.T)
-	}{
-		{"the delivery sweep", comments[0], func(t *testing.T) {
-			// strandStoredAttempt leaves the attempt as main's sweep requires an owed one: created
-			// over a minute ago, under a claim long lapsed.
-			if err := direct.resumeOwedDeliveries(context.Background()); err != nil {
-				t.Fatalf("delivery sweep pass: %v", err)
-			}
-		}},
-		{"a person's Retry", comments[1], func(t *testing.T) {
-			retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comments[1].ID+"/deliveries",
-				map[string]any{"delivery": "steer"}, "alice")
-			if retry.Code != http.StatusCreated {
-				t.Fatalf("retry the pending attempt: status=%d body=%s", retry.Code, retry.Body.String())
-			}
-		}},
-	}
-	for _, tc := range finish {
-		t.Run(tc.name, func(t *testing.T) {
-			// The comment's sender died before it settled attempt 1, its claim long lapsed.
-			strandStoredAttempt(t, database, "comment_deliveries", "comment_id", tc.comment.ID, "'5 minutes'", "'5 minutes'")
-			listener.play()
-			tc.run(t)
-
-			mentionSends, routeSends := heard(tc.comment)
-			states := attemptStates(t, database, "comment_deliveries", "comment_id", tc.comment.ID)
-			if heardTimes := mentionSends + routeSends; heardTimes != 1 {
-				t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d route "+
-					"fan-out(s), attempts %v - the finished attempt resolved the mention afresh after the route was "+
-					"decided on its failed resolution", heardTimes, mentionSends, routeSends, states)
-			}
-			if !slices.Equal(states, []string{"1:failed"}) {
-				t.Fatalf("attempts = %v, want attempt 1 alone, settled failed with the resolution the route was decided on", states)
-			}
-		})
-	}
-}
-
 // receivedDuringTakeOver posts alice's comment on issueKey mentioning s1, with input's fields beside
 // the body and the mention, while the listener is starting - its registry read answers 503 once,
 // and it answers from then on - and returns how many times s1 received the comment: the mention
@@ -554,9 +377,10 @@ func receivedDuringTakeOver(
 
 // A person's comment on an issue that session s1 claims and that has no route reaches s1 from the
 // claimant route (the outbox's addClaimantRoute) unless the comment's mention of s1 delivered
-// it. A mention that only resolves on its post-commit take-over retry names no session in the
-// comment.created payload, so the claimant route cannot leave s1's copy to it: the comment must
-// resolve its mentions through the take-over before it commits, as a routed issue's comment does.
+// it. The mention's delivery intent is the first destination of the comment's event on s1's key,
+// and the claimant's copy is decided behind it once the mention has settled (D4), so a mention
+// that only lands after the listener take-over's retries still leaves s1 one copy
+// (dispatch://INFRA-7343).
 func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -570,8 +394,8 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 	mentionSends, fanOuts, attempts := receivedDuringTakeOver(t, listener, tries, handler, database, issue.Key, "claimant", nil)
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the comment %d times, want once: %d mention steer(s) and %d claimant fan-out(s) "+
-			"while the mention's delivery is [%s] - the mention committed unresolved and retried through the listener "+
-			"take-over after commit, so the claimant route found no mentioned session to leave s1's copy to",
+			"while the mention's delivery is [%s] - the claimant's copy is decided behind the mention's intent on "+
+			"s1's key (D4), so it is skipped where the mention reached s1 and keyed by the failed mention where it did not",
 			heard, mentionSends, fanOuts, attempts)
 	}
 }
@@ -579,8 +403,8 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 // A person's reply on an ask's thread reaches every session that follows the ask - its asker s1
 // here - from the follower route (the outbox's addFollowerRoutes) unless the reply's mention
 // of s1 delivered it. The reply names the ask, not a comment to reply to, so it is in a thread with
-// an agent even with no route, no reply_to, no anchor and no document: it must resolve its mentions
-// through the take-over before it commits too.
+// an agent even with no route, no reply_to, no anchor and no document; the follower's copy is
+// decided behind the mention's intent on s1's key, as the claimant's is above (D4).
 func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 	t.Parallel()
 	listener, tries, handler, database := takeOverServer(t)
@@ -597,8 +421,8 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 		map[string]any{"ask_id": ask.ID})
 	if heard := mentionSends + fanOuts; heard != 1 {
 		t.Fatalf("session s1 received the reply %d times, want once: %d mention steer(s) and %d follower fan-out(s) "+
-			"while the mention's delivery is [%s] - the mention committed unresolved and retried through the listener "+
-			"take-over after commit, so the follower route found no mentioned session to leave s1's copy to",
+			"while the mention's delivery is [%s] - the follower's copy is decided behind the mention's intent on "+
+			"s1's key (D4), so it is skipped where the mention reached s1 and keyed by the failed mention where it did not",
 			heard, mentionSends, fanOuts, attempts)
 	}
 }
@@ -715,117 +539,5 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		t.Fatalf("the attempt settled %v after the comment, want after the take-over window less its longest backoff "+
 			"(%v) and inside the window (%v): its sender gave up before the window's last try, or tried on past the window",
 			settledAfter, listenerTakeoverWindow-takeoverMaxBackoff, listenerTakeoverWindow)
-	}
-}
-
-// A send taken from a held lane starts its take-over window when its whole delivery starts, not
-// before its wait: the wait for an earlier event has no bound, and a window that started before it
-// would close before the try it paces, so the listener's first take-over answer ("no live
-// session") would settle the attempt failed with no try again, and the session would get the
-// outbox's plain copy instead of the mention. Two comments to s1 wait behind the issue's earlier
-// events on one held lane - the first's send parked, the second's queued behind it - and the
-// events are then published. In one row the first's send meets one take-over answer, in the other
-// the second's does, each after a wait longer than the window: each send must try again and be
-// sent, and s1 takes the two in order. The control in the same run waits no time. The code before
-// started the first's window when its send parked and the second's when its comment was written,
-// so both rows past the window settle that attempt failed. The server runs the window every
-// deployment runs on a fake clock, which the test moves past the window for the wait and then
-// through the take-over's backoff (settledCommentDeliveriesOn). The sender's parks end when the
-// test calls the timer it took from the sender (after), so they run on no clock; the moments the
-// sender stamps a held send with stay on its own clock, the real one, as no row reads them.
-func TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		wait time.Duration
-		// refused is the body of the comment whose send the listener answers once as a listener
-		// being replaced.
-		refused string
-	}{
-		{name: "control: the first's send, after no wait", wait: 0, refused: "the first"},
-		{name: "the first's send, parked past the window", wait: listenerTakeoverWindow + 500*time.Millisecond, refused: "the first"},
-		{name: "the second's send, queued past the window", wait: listenerTakeoverWindow + 500*time.Millisecond, refused: "the second"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			var mu sync.Mutex
-			var took []string
-			answered := false
-			clock := clocktest.New(time.Now())
-			var calls listenerCalls
-			calls.on(clock)
-			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				defer calls.took()()
-				switch {
-				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-					writeSessionRecordAt(t, w, `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`, "s1", clock.Now())
-				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-					var request struct {
-						Message string `json:"message"`
-					}
-					if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-						t.Errorf("decode mention send: %v", err)
-					}
-					mu.Lock()
-					defer mu.Unlock()
-					if request.Message == row.refused && !answered {
-						answered = true
-						w.WriteHeader(http.StatusNotFound)
-						_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
-						return
-					}
-					took = append(took, request.Message)
-					_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-				default:
-					w.WriteHeader(http.StatusNotFound)
-				}
-			}))
-			defer listener.Close()
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, outboxPublishes: true, clock: clock, takeoverWindow: listenerTakeoverWindow,
-			})
-			// The claim refreshes run every production period on a fake no one moves, so none
-			// comes; each try renews its own claim.
-			withMentionClaimRefreshOn(t, served, clocktest.Held())
-			sender := served.mentions
-			timers := make(chan func(), 4)
-			sender.mu.Lock()
-			sender.after = func(_ time.Duration, f func()) { timers <- f }
-			sender.mu.Unlock()
-
-			// No outbox runs, so the issue's earlier events stay unsent: the first comment's send
-			// parks behind them, its timer left to the test, and the second queues behind it on
-			// the held lane.
-			issue := createInteractionIssue(t, handler, "TEST", "A held lane's take-over windows", "before")
-			first := postMentionOfS1(t, handler, issue.Key, "the first")
-			unpark := testwait.Receive(t, "the first send's park to start its timer", timers)
-			second := postMentionOfS1(t, handler, issue.Key, "the second")
-			held := heldLane(laneKey{recipient: "session:s1"}, issue.Key)
-			waitUntil(t, "both sends on the issue's held lane", func() bool {
-				sender.mu.Lock()
-				defer sender.mu.Unlock()
-				return len(sender.lanes[held]) == 2
-			})
-			clock.Advance(row.wait)
-			publishIssueEvents(t, database, issue.Key)
-			unpark()
-			settledCommentDeliveriesOn(t, database, first, clock, &calls)
-			settledCommentDeliveriesOn(t, database, second, clock, &calls)
-
-			states := append(attemptStates(t, database, "comment_deliveries", "comment_id", first),
-				attemptStates(t, database, "comment_deliveries", "comment_id", second)...)
-			mu.Lock()
-			bodies, refused := slices.Clone(took), answered
-			mu.Unlock()
-			t.Logf("after a wait of %v, %q met one take-over answer (%t); the attempts %v; s1 took %q",
-				row.wait, row.refused, refused, states, bodies)
-			if !refused {
-				t.Fatalf("no send of %q met the take-over answer, want one", row.refused)
-			}
-			if !slices.Equal(states, []string{"1:sent", "1:sent"}) || !slices.Equal(bodies, []string{"the first", "the second"}) {
-				t.Fatalf("after a wait of %v and one take-over answer to %q, the attempts are %v and s1 took %q, "+
-					"want both sent, the first first: the send's take-over window closed before its try",
-					row.wait, row.refused, states, bodies)
-			}
-		})
 	}
 }

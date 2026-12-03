@@ -30,10 +30,11 @@ import (
 // nothing: no request of theirs is the one request of one attempt's outcome. postSystemMessage,
 // which the outbox itself calls, writes an untargeted message and so never waits.
 //
-// A server with no hub (Deps.Notices nil: every test of this package but the answers test, and
-// any process built without one) answers the attempt its write committed, with no wait and no
-// read of its own. Nothing could signal such a request, so a wait could only end at its bound,
-// and a second of latency would buy an answer no notice can improve.
+// A server with no hub (Deps.Notices nil: a process built without one, and the test servers that
+// set testServerOptions.noRelay or measure what their own connections send) answers the attempt
+// its write committed, with no wait and no read of its own. Nothing could signal such a request,
+// so a wait could only end at its bound, and a second of latency would buy an answer no notice
+// can improve.
 
 // relayOutcomeBound is how long a request waits for the relay to settle the intent its write
 // committed, on the server's clock (server.clock): one second from the commit, as spec R5 asks.

@@ -4862,8 +4862,9 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
 
-  no copy for either session, and `delivery_intents` holds the rows it held before it:
-  a kill between a write's delivery intents and its commit leaves nothing to deliver (R1)
+  no copy for either session, `delivery_intents` holds the rows it held before it, and the killed write left no comment of its own and no delivery attempt:
+  a kill between a write's delivery intents and its commit leaves nothing at all (R1).
+  The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none listens 25 s with the server up and its outbox holding the publisher hold throughout.

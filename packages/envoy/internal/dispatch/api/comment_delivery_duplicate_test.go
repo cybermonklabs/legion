@@ -85,6 +85,10 @@ func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "The mention landed; the answer did not.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// A receipt timeout is a transport failure, which the relay tries again for a day before it
+	// records the attempt failed, so the test runs that day out (dispatch://INFRA-7343's outcome
+	// table); its wait moves the clock through the window of each call the stand-in holds.
+	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	deliveries := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(deliveries) != 1 || deliveries[0].State != "failed" {
 		t.Fatalf("first attempt = %#v, want it recorded failed once every try missed its receipt", deliveries)

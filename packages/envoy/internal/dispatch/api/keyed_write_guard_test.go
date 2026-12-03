@@ -204,9 +204,12 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 
 // TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
 // seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, the work a handler hands a Go method or starts with a go statement,
-// and a select of a SQL function that writes.
+// routes - the post, its attempt row and the delivery intent each commits
+// (dispatch://INFRA-7343), the Retries' intent among them - the bare reads those handlers do
+// make, the statement a caller names for a function that takes its SQL as a parameter, the work a
+// handler hands a Go method or starts with a go statement, and a select of a SQL function that
+// writes. No keyed route reaches the mention sender or the delivery sweep any more: the outbox's
+// relay is what sends, so neither is on this list.
 func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	t.Parallel()
 	guard := newKeyedWriteGuard(t)
@@ -226,16 +229,17 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 		t.Errorf("the guard reads %d keyed routes, want the table's %d", len(guard.routes), len(want))
 	}
 	for _, function := range []string{
-		"api.server.writeComment", "api.server.deliverResolvedCommentMention",
-		"api.server.recordCommentDeliveryResolution", "api.server.createStoredMessage",
-		"api.server.recordPendingMessageDelivery", "architecture.Importer.touch",
+		"api.server.writeComment", "api.queueLatestEventDeliveryIntent",
+		"api.server.commitRetryIntent", "api.insertDeliveryIntentTx",
+		"api.server.createStoredMessage", "api.server.recordPendingMessageDelivery",
+		"architecture.Importer.touch",
 	} {
 		if !guard.reaches(function) {
 			t.Errorf("the guard does not follow a keyed handler to %s", function)
 		}
 	}
-	if guard.poolStatements["api.server.messageDeliveryRoute"] == 0 {
-		t.Errorf("the guard sees no bare pool statement in api.server.messageDeliveryRoute, which reads through one: %v",
+	if guard.poolStatements["api.server.retryCommentMention"] == 0 {
+		t.Errorf("the guard sees no bare pool statement in api.server.retryCommentMention, which reads through one: %v",
 			guard.poolStatements)
 	}
 	if guard.graph.named["docs.Service.documentRooms"] != nil && guard.reaches("docs.Service.documentRooms") {

@@ -41,17 +41,6 @@ type ResolvedMention struct {
 	unanswered       bool
 }
 
-// mentionedSession is the session this mention delivers the comment to, as far as the comment's
-// creation knows: the session it counts under (model.MentionSession) when its lookup pinned one or
-// went unanswered. A lookup that ended without a pin for any other reason - no live session holds
-// the target, the listener failed, the target does not parse - fails the send, so it names none.
-func (m ResolvedMention) mentionedSession() (string, bool) {
-	if m.SessionID == nil && !m.unanswered {
-		return "", false
-	}
-	return model.MentionSession(deref(m.SessionID), m.Target)
-}
-
 // mentionLookupTimeout bounds each listener read of a role's holder that a mention's sender makes
 // for the copy rule (roleHolderMayBe). A comment's creation makes no listener lookup: the outbox's
 // relay resolves each mention when it sends it (dispatch://INFRA-7343).

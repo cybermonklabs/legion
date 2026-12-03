@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The Dispatch server writes a delivery intent beside every delivery it commits — a comment's
+  mentions, a mention an edit adds, a message to a session or a role, each copy of a broadcast, and
+  both Retries — and the outbox relays each one through the Envoy listener's send. The request
+  itself sends nothing.
+
+  A comment's create and its edit ask the listener nothing: they write the comment, its mention
+  attempts and their intents in one transaction and answer. The relay resolves each mention when it
+  sends it.
+
+  A message's create and a Retry wait up to a second for the relay's outcome and answer the attempt
+  as it settled, or `pending` where the relay has not settled it by then. Those routes no longer
+  answer `409 MESSAGE_TARGET_CHANGED`: no send runs inside the request for a target to change
+  under.
+
+  A server started with `DISPATCH_NATS_DISABLED=1` holds the publisher hold and runs the relay
+  alone, so it delivers mentions, messages and broadcasts with no NATS.
+
+  Migration `20261202093108_delivery_intents` adds the `delivery_intents` table, its indexes, its
+  insert trigger on `dispatch_delivery_intents`, and `comment_mentions.added_at`. A pending attempt
+  that a build before this one left behind is adopted by the outbox's intent pass, which gives it
+  the intent the relay sends it under; the delivery sweep sends nothing and settles only the
+  attempts nothing can send.
+time: 2026-12-03T00:16:48Z
+custom:
+    Issue: INFRA-7343

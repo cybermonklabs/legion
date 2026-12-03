@@ -14,12 +14,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,12 +46,7 @@ func newIntentRig(t *testing.T, project string, listener *readAsBeforeListener, 
 	t.Helper()
 	listened := newListenerLog(t, listener.url)
 	options.envoyURL = listened.url
-	options.mentionLookupBound = func(target string) time.Duration {
-		if listener.holds(listenerLookupPath(target)) {
-			return mentionLookupTimeout
-		}
-		return pastAnyRun
-	}
+	// No lookup runs in a request any more: the relay resolves each mention when it sends it.
 	if fake == nil {
 		options.envoyTimeout = pastAnyRun
 	} else {
@@ -201,15 +194,82 @@ func (l *listenerLog) hold(t *testing.T) func() {
 	return release
 }
 
+// relayOf is the relay an outbox a test starts itself hands each delivery intent to: the API
+// server's own, built on deps as cmd/dispatch wires Background.RelayIntent into Deps.Intents. An
+// outbox given none answers every intent of an event it publishes "delivery intent relay is not
+// configured", backs that event off and tries it again, so the attempt behind the intent never
+// settles (dispatch://INFRA-7343).
+func relayOf(deps Deps) outbox.IntentRelay {
+	return outbox.IntentRelayFunc(directServer(deps).background().RelayIntent)
+}
+
+// strandIntentsOf puts every delivery intent of the posts whose attempt reads pending back as
+// the sender that died between its send and its settle left it: pending, due now, with no
+// back-off and no error, and wakes the outbox, which has no notice of a row a test wrote. An
+// attempt and its intent are written together (Decision 1), so a test that moves an attempt row
+// back to pending moves its intent with it; a pending attempt whose intent reads settled is a
+// state no writer of this build leaves, and nothing would send it (dispatch://INFRA-7343).
+func strandIntentsOf(t *testing.T, database *store.Store, posts ...string) {
+	t.Helper()
+	strandPendingIntents(t, database, "null", posts)
+	wakeTheRelay(t, database)
+}
+
+// strandIntentsForARetry is strandIntentsOf for a test whose next request is a Retry of that very
+// attempt: the intents go back to pending with their next try an hour out and nothing is woken,
+// so no pass of the relay takes one of them meanwhile. The Retry clears that next try as it moves
+// the intent's claim (insertDeliveryIntentTx), and wakeTheRelay after the request is what sets
+// the pass going. A test that stranded them due would race its own Retry: the relay could settle
+// the attempt first, and the Retry would then open a second one.
+func strandIntentsForARetry(t *testing.T, database *store.Store, posts ...string) {
+	t.Helper()
+	strandPendingIntents(t, database, "now() + interval '1 hour'", posts)
+}
+
+// strandPendingIntents is the write both make: nextAttemptAt is the SQL for the intent's next try.
+func strandPendingIntents(t *testing.T, database *store.Store, nextAttemptAt string, posts []string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update delivery_intents i
+		set state = 'pending', settled_at = null, last_error = null,
+		    next_attempt_at = `+nextAttemptAt+`, attempt_count = 0
+		where i.post_id = any($1::uuid[])
+		  and (exists (
+		          select 1 from comment_deliveries c
+		          where i.post_kind = 'comment' and c.comment_id = i.post_id and c.target = i.target
+		            and c.attempt = i.attempt and c.state = 'pending')
+		       or exists (
+		          select 1 from message_deliveries d
+		          where i.post_kind <> 'comment' and d.message_id = i.post_id
+		            and d.attempt = i.attempt and d.state = 'pending'))
+	`, posts); err != nil {
+		t.Fatalf("strand the delivery intents of %v: %v", posts, err)
+	}
+}
+
 // runRelayBeside runs the outbox beside the test as cmd/dispatch runs it beside its API, its
 // delivery intents relayed through served's own relay (Background.RelayIntent, the outbox's
-// Deps.Intents) and its events published to the recorder it answers, until the test ends. A server
-// whose Background has no relay gives the outbox none.
+// Deps.Intents) and its events published to the recorder it answers, until the test ends.
 func runRelayBeside(t *testing.T, served *server) *recordingOutboxPublisher {
 	t.Helper()
 	published := &recordingOutboxPublisher{}
+	runRelayBesideThrough(t, served, published)
+	return published
+}
+
+// runRelayBesideThrough is runRelayBeside publishing through publisher: the one outbox of the
+// test's database, so a test that reads what the outbox published reads this publisher rather
+// than starting a second outbox, which would stand by while this one holds the publisher hold
+// (testServerOptions.outboxPublisher). A server whose Background has no relay gives the outbox
+// none.
+func runRelayBesideThrough(t *testing.T, served *server, publisher outbox.Publisher) {
+	t.Helper()
 	deps := outbox.Deps{
-		Store: served.deps.Store, Publisher: published, Broker: events.NewBroker(),
+		Store: served.deps.Store, Publisher: publisher,
+		// The server's own broker, as cmd/dispatch gives the outbox the broker its API writes
+		// through: every event the server commits wakes this outbox in the process, so what it
+		// relays never waits on a LISTEN notice crossing the database.
+		Broker:     served.deps.Events,
 		Listen:     served.deps.Store.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{},
 	}
@@ -226,7 +286,39 @@ func runRelayBeside(t *testing.T, served *server) *recordingOutboxPublisher {
 		cancel()
 		<-stopped
 	})
-	return published
+}
+
+// relaySeededIntents settles every pending delivery intent of the posts through served's own
+// relay, one at a time on the test's goroutine and with no outbox at all: its fence is the one
+// a process that holds the publisher hold passes, which answers nothing. A test that seeds a
+// delivery and then measures something else - the transactions one request runs, the statements
+// one connection sends - needs the attempt settled, not a relay running beside its measurement
+// (dispatch://INFRA-7343).
+//
+// It relays each pending intent until none is left, at most tries passes, so an intent the relay
+// keeps backing off fails the test by name rather than looping.
+func relaySeededIntents(t *testing.T, served *server, database *store.Store, posts ...string) {
+	t.Helper()
+	requireRelay(t, served)
+	relay := served.background().RelayIntent
+	ctx := context.Background()
+	noFence := func(context.Context, pgx.Tx) error { return nil }
+	const tries = 8
+	for range tries {
+		intents, err := readDeliveryIntents(ctx, database.Pool, `post_id = any($1::uuid[]) and state = 'pending'`, posts)
+		if err != nil {
+			t.Fatalf("read the pending delivery intents of %v: %v", posts, err)
+		}
+		if len(intents) == 0 {
+			return
+		}
+		for _, intent := range intents {
+			if _, err := relay(ctx, intent, noFence); err != nil {
+				t.Fatalf("relay the delivery intent %s of %s %s: %v", intent.ID, intent.PostKind, intent.PostID, err)
+			}
+		}
+	}
+	t.Fatalf("the delivery intents of %v are still pending after %d passes of the relay", posts, tries)
 }
 
 // deliveryIntentColumns are the columns of delivery_intents in model.DeliveryIntent's order, as
@@ -303,7 +395,31 @@ func awaitIntentOfMessage(t *testing.T, database *store.Store, body string) (str
 // message where target is empty) is no longer pending, and answers the state it settled in.
 func awaitAttemptSettled(t *testing.T, database *store.Store, post, target string, attempt int) string {
 	t.Helper()
+	return awaitAttemptSettledStepping(t, database, post, target, attempt, nil)
+}
+
+// awaitAttemptSettledOn is awaitAttemptSettled for a server on a fake clock whose stand-in
+// listener holds calls it never answers: each pass of the wait first moves that clock through
+// the waits the relay's send is in - each held call's window, and the take-over's backoff
+// between two tries - so the attempt settles without any of it costing wall clock, as
+// settledCommentDeliveriesOn does for a comment's attempts.
+func awaitAttemptSettledOn(
+	t *testing.T, database *store.Store, post, target string, attempt int, fake *clocktest.Fake, calls *listenerCalls,
+) string {
+	t.Helper()
+	return awaitAttemptSettledStepping(t, database, post, target, attempt, func() { stepListenerWaits(fake, calls) })
+}
+
+// awaitAttemptSettledStepping is the wait both of those make: step, when it is set, runs on each
+// pass before the attempt is read.
+func awaitAttemptSettledStepping(
+	t *testing.T, database *store.Store, post, target string, attempt int, step func(),
+) string {
+	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("attempt %d of %s %s to settle", attempt, post, target), func() (string, bool) {
+		if step != nil {
+			step()
+		}
 		var state string
 		var err error
 		if target != "" {
@@ -320,4 +436,107 @@ func awaitAttemptSettled(t *testing.T, database *store.Store, post, target strin
 		}
 		return state, state != "" && state != "pending"
 	})
+}
+
+// relayOutOfItsRetries ages every pending delivery intent of the posts past the bounds the relay
+// tries a failure again within - the listener take-over window counted from the intent's first
+// try, and the day counted from its creation (intentShouldRetry) - makes it and its event due
+// now, and wakes the outbox's loops, so the relay's next try of it is its last and the attempt
+// settles on what the listener answered. A test whose listener never answers a send reads the
+// settled attempt that way: the base's sender gave every failure the take-over window and then
+// recorded the attempt failed, where the relay gives a transport failure the day the plan's
+// outcome table gives it (dispatch://INFRA-7343).
+//
+// It waits first until the relay has tried each of those intents and backed off, since the
+// take-over's bound is counted from that first try, and ages nothing for a post whose intents
+// have all settled.
+func relayOutOfItsRetries(t *testing.T, database *store.Store, posts ...string) {
+	t.Helper()
+	relayOutOfItsRetriesStepping(t, database, nil, posts...)
+}
+
+// relayOutOfItsRetriesOn is relayOutOfItsRetries for a server on a fake clock whose stand-in
+// listener holds the calls the relay's sends make: each pass of its wait for the first try moves
+// that clock through the window of each held call (awaitAttemptSettledOn does the same for the
+// wait that follows). calls must be on fake (listenerCalls.on).
+func relayOutOfItsRetriesOn(
+	t *testing.T, database *store.Store, fake *clocktest.Fake, calls *listenerCalls, posts ...string,
+) {
+	t.Helper()
+	relayOutOfItsRetriesStepping(t, database, func() { stepListenerWaits(fake, calls) }, posts...)
+}
+
+// relayOutOfItsRetriesStepping is the pass both of those make: step, when it is set, runs on each
+// pass of the wait for the relay's first try.
+func relayOutOfItsRetriesStepping(t *testing.T, database *store.Store, step func(), posts ...string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the relay to try every pending delivery intent of %v and back off", posts),
+		func() ([]model.DeliveryIntent, bool) {
+			if step != nil {
+				step()
+			}
+			intents, err := readDeliveryIntents(context.Background(), database.Pool,
+				`post_id = any($1::uuid[]) and state = 'pending'`, posts)
+			if err != nil {
+				t.Fatalf("read the pending delivery intents of %v: %v", posts, err)
+			}
+			for _, intent := range intents {
+				if intent.AttemptCount == 0 || intent.NextAttemptAt == nil {
+					return intents, false
+				}
+			}
+			return intents, true
+		})
+	if _, err := database.Pool.Exec(context.Background(), `
+		with aged as (
+			update delivery_intents
+			set created_at = created_at - interval '25 hours',
+			    first_tried_at = first_tried_at - interval '25 hours',
+			    next_attempt_at = now()
+			where post_id = any($1::uuid[]) and state = 'pending'
+			returning event_id)
+		update events set next_attempt_at = now()
+		where id in (select event_id from aged) and published_at is null
+	`, posts); err != nil {
+		t.Fatalf("age the pending delivery intents of %v past the relay's retries: %v", posts, err)
+	}
+	wakeTheRelay(t, database)
+}
+
+// wakeTheRelay wakes the outbox's loops as an insert of a delivery intent and of an event wake
+// them (W2's trigger, the events trigger): a test that writes those rows itself, or that makes
+// one due by moving its back-off, sends no notice of its own, and the pass of a deployment that
+// nothing else writes to would wait on its own timer.
+func wakeTheRelay(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		select pg_notify('dispatch_delivery_intents', ''), pg_notify('dispatch_events', '')
+	`); err != nil {
+		t.Fatalf("wake the outbox's intent pass: %v", err)
+	}
+}
+
+// relayUntilStopped runs the relay-only outbox beside a test's server - outbox.Deps.Publisher
+// nil, which is the hold and the intent pass alone, no event publish (plan v9, W4) - so the
+// writes of a test whose server has no relay beside it (testServerOptions.noRelay) are sent as
+// this build sends them (dispatch://INFRA-7343). It answers the stop, which the test calls
+// before it runs an outbox of its own, since this one holds the publisher hold while it runs;
+// the test's cleanup calls it too, and a second call does nothing.
+func relayUntilStopped(t *testing.T, deps Deps) func() {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: deps.Store, Broker: deps.Events, Listen: deps.Store.Pool.Listener,
+			Intents: relayOf(deps),
+		}).Run(ctx)
+	}()
+	stop := sync.OnceFunc(func() {
+		cancel()
+		testwait.Receive(t, "the relay-only outbox beside the test to stop once cancelled", stopped)
+	})
+	t.Cleanup(stop)
+	return stop
 }

@@ -48,6 +48,12 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	const token = "a-token-proving-alices-stopped-session"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	issue := rig.seedRoutedIssue(t)
+	// The relay sends the mentions of this row: a write of this build commits its delivery intent
+	// and sends nothing itself (dispatch://INFRA-7343). It runs as the relay-only loop
+	// (outbox.Deps.Publisher nil: the hold, the intent pass alone, no event publish), and it is
+	// stopped before rig.publish runs the rig's own outbox, which holds the publisher hold and
+	// states the graph tuples this row reads.
+	stopRelay := relayUntilStopped(t, rig.deps)
 
 	held := decodeMentionedComment(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body":     "For a session whose send is still on its way.",
@@ -76,6 +82,7 @@ func TestAMentionQueuedForAStoppedSessionReachesItsPerson(t *testing.T) {
 	// not stop the test, so the page below is read whatever the check found.
 	rig.created(t, "the proved session's comment", rig.serve(caller.presenting(t, http.MethodPost,
 		"/api/v1/issues/"+issue+"/comments", token, map[string]any{"body": "Written by the session the broker proved."})))
+	stopRelay()
 	rig.publish(t, issue)
 
 	page := rig.page(t, brokerTestPerson, brokerTestPerson)

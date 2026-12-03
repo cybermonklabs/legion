@@ -265,11 +265,12 @@ type queryer interface {
 }
 
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most nine reads however many events it holds: ask followers, thread root authors, message
+// at most ten reads however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
 // copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
-// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors) and the leaves of
-// the batch's threads (loadThreadLeaves). Each read is
+// (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors), the leaves of
+// the batch's threads (loadThreadLeaves) and the delivery intents of the batch's events
+// (loadEventIntents, dispatch://INFRA-7343). Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form
 // (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the

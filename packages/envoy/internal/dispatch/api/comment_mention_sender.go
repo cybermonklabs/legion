@@ -364,7 +364,7 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 	queued, full := m.queueLocked(item)
 	m.mu.Unlock()
 	if full {
-		slog.Warn("dispatch: comment mention queue full; the delivery sweep sends the pending attempt",
+		slog.Warn("dispatch: comment mention queue full; the outbox's relay sends the pending attempt",
 			"comment", item.comment.ID, "target", item.mention.Target)
 	}
 	if queued {
@@ -384,7 +384,7 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 // here.
 func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 	if m.stoppedLocked() {
-		slog.Warn("dispatch: comment mention not sent: the mention sender has stopped; the delivery sweep sends the pending attempt",
+		slog.Warn("dispatch: comment mention not sent: the mention sender has stopped; the outbox's relay sends the pending attempt",
 			"comment", item.comment.ID, "target", item.mention.Target)
 		return false, false
 	}

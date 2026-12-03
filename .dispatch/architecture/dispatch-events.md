@@ -14,9 +14,10 @@ the appended event (id, sequence, time, project) reaches the caller through a ca
 `Broker.Append` is the same statements sent at once as a batch of their own.
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
+A delivery writer's batch carries its delivery intents beside its event: the comment create, the edit that adds a mention, the message create to a target, the broadcast create and the two Retries queue one `delivery_intents` row per attempt on the same write batch, so the post, its attempt rows, its event and its intents commit together or not at all, and the outbox relays each intent after the commit (`dispatch-api`, `dispatch-outbox`). Each writer runs `beforeDeliveryCommit` after that batch is sent and before its commit, with the transaction still open, and an error from it rolls the whole write back.
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
-it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
+it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls. The outbox reaches the listener too, but never through this client: it calls `api`'s own relay of a delivery intent, which the API server hands it as a function (`api.Background.RelayIntent`, wired to `outbox.Deps.Intents` in `cmd/dispatch`), so every call of the listener still leaves from `api` (dispatch://INFRA-7343, `dispatch-outbox`).
 
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.
 `Broker` fans this process's committed events out to the outbox through one, and the API's event stream relay publishes every committed event, with its encoded frame, through another.

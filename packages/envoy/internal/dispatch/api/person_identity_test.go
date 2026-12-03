@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -257,6 +256,9 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 	mention := decodeMentionedComment(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "For her agent.", "mentions": []map[string]any{{"target": "session:" + brokerTestSession}},
 	}, "bob"))
+	// Its delivery is the relay's, and this server runs none beside it (noRelay), so the test
+	// relays the intent the write committed (dispatch://INFRA-7343).
+	relaySeededIntents(t, directServer(rig.deps), rig.database, mention.ID)
 	attempts := settledCommentDeliveries(t, rig.database, mention.ID)
 	if !slices.ContainsFunc(attempts, func(attempt model.CommentDelivery) bool {
 		return attempt.SessionID != nil && *attempt.SessionID == brokerTestSession && attempt.State == model.DeliveryStateSent
@@ -318,6 +320,10 @@ func newIdentityRigOn(t *testing.T, envoyURL string) *identityRig {
 	broker := ciphertokentest.NewStubBroker(t)
 	handler, database, deps := newTestServer(t, testServerOptions{
 		envoyURL: envoyURL,
+		// No outbox beside the server: the rig runs the one outbox itself, with the role claims
+		// and sessions its graph tuples are built from (publish), and a second outbox would hold
+		// the publisher hold and publish in its place (dispatch://INFRA-7343).
+		noRelay: true,
 		brokerTokens: func(database *store.Store) *ciphertoken.Verifier {
 			verifier, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: broker.Server.URL,
@@ -443,8 +449,9 @@ func (r *identityRig) publish(t *testing.T, issue string) {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: r.database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
+			Store: r.database, Publisher: acceptingPublisher{}, Broker: r.deps.Events,
 			Listen:     r.database.Pool.Listener,
+			Intents:    relayOf(r.deps),
 			RoleClaims: holder, Sessions: holder,
 		}).Run(ctx)
 	}()

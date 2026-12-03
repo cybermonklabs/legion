@@ -759,15 +759,6 @@ type server struct {
 	// it, means deliverySweepBatch. Only a test sets it, so a row that fills a batch to prove what a
 	// full one leaves out seeds a batch of its own size rather than a hundred rows of each kind.
 	sweepBatch int
-	// mentionLookupBound replaces mentionLookupTimeout, the bound on each try of each listener
-	// lookup a comment's creation makes, for the target that lookup is of (commentLookupBound);
-	// nil, which every server the deployment builds leaves it, keeps mentionLookupTimeout for every
-	// target. Only a test sets it, so which of a comment's lookups that bound ends and which the
-	// listener's answer ends is the test's choice rather than a race between a loaded machine and
-	// 250 ms of wall clock. It is called as each lookup try starts, on that try's own goroutine,
-	// just before the try's bound begins, so a test may block in it to hold the start of a lookup
-	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost does).
-	mentionLookupBound func(target string) time.Duration
 	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
 	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
 	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a

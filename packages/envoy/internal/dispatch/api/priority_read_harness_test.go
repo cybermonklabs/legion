@@ -97,7 +97,10 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	// The reads are held to a wall-clock bound on a pool of one connection: an outbox beside this
+	// server would take that connection and its polling would be time the reads do not have, and
+	// its statements would be traced with theirs (storetest.Traced).
+	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database), noRelay: true})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {

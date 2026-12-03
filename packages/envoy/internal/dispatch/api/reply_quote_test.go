@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // quoteSession is the one live session a quoting test's listener holds: the session its mentions,
@@ -244,15 +245,19 @@ func eventRead(handler http.Handler, path, eventType string) quoteRead {
 }
 
 // frameRead is the quoteRead of the payload of the first delivery frame the listener was sent for
-// a reply: its message.created, the event a frame replays a message as.
+// a reply: its message.created, the event a frame replays a message as. The reply's own delivery
+// leaves the outbox's relay, behind the request that wrote it (dispatch://INFRA-7343), so the
+// read waits for the frame rather than reading it off the answer.
 func frameRead(listener *quoteListener) quoteRead {
 	return quoteRead{"its delivery frame's message.created", func(t *testing.T, id string) []byte {
 		t.Helper()
-		payloads := eventsAbout(listener.frames(t), "message.created", id)
-		if len(payloads) == 0 {
-			t.Fatalf("no delivery frame of %s", id)
-		}
-		return payloads[0]
+		return testwait.Until(t, "the relay's delivery frame of "+id, func() ([]byte, bool) {
+			payloads := eventsAbout(listener.frames(t), "message.created", id)
+			if len(payloads) == 0 {
+				return nil, false
+			}
+			return payloads[0], true
+		})
 	}}
 }
 
@@ -298,7 +303,7 @@ func callbackAs(session string, input map[string]any) map[string]any {
 // block's edited_at says the text changed.
 func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	t.Parallel()
-	handler, _, listener := newQuoteHandler(t)
+	handler, database, listener := newQuoteHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Replies that quote", "before").Key
 	document := createProjectDocument(t, handler, "TEST", "Quoted notes", "# Quoted notes\n\nalpha bravo\n").ID
 	headed := "\n\n## Ship the **bold words**\n\naaa"
@@ -313,6 +318,10 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
 	direct := createdID(t, postAgentMessage(t, handler, quoteSession, map[string]any{"body": quotedTwice, "delivery": "btw"}, "alice"))
+	// A session may reply only to a delivery whose attempt names it, and the attempt names it
+	// when the relay sends the intent the write committed (dispatch://INFRA-7343), so the
+	// replies below wait for the relay to settle the deliveries they answer.
+	awaitIntentsSettled(t, database, comment, targeted, direct)
 
 	issueFeed := "/api/v1/issues/" + issue + "/events"
 	commentReads := []quoteRead{
@@ -487,6 +496,9 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	targetedV2 := createIssueMessage(t, handler, issue, map[string]any{
 		"body": quotedTwice, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
+	// The session's replies below answer attempts that name it, which they do once the relay has
+	// sent the intent each write committed (dispatch://INFRA-7343).
+	awaitIntentsSettled(t, database, comment, targeted, direct, commentV2, targetedV2)
 	declared := map[string][]apicode.Refusal{}
 	for _, route := range servedAt(apiV2, (&server{}).routes()) {
 		declared[route.Method+" "+route.Pattern] = route.Refusals
@@ -676,6 +688,10 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 		t.Fatalf("the broadcast's recipients = %#v, want %s's copy", broadcast.Recipients, quoteSession)
 	}
 	f.broadcast, f.posts["copy"] = broadcast.ID, broadcast.Recipients[0].Message.ID
+	// The session replies to these deliveries, which it may do once their attempts name it: the
+	// relay names the session when it sends the intent the write committed
+	// (dispatch://INFRA-7343).
+	awaitIntentsSettled(t, database, f.posts["comment"], f.posts["message"], f.posts["direct"], f.posts["copy"])
 
 	person := func(path string, input map[string]any) func(*testing.T, string) *httptest.ResponseRecorder {
 		return func(t *testing.T, key string) *httptest.ResponseRecorder {

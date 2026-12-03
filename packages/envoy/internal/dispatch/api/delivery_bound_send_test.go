@@ -264,15 +264,18 @@ func TestACommentResumeSendsNothingBesideALiveSenderAndTakesTheAttemptOnceItLaps
 }
 
 // The urgency a targeted message was sent with lives on its attempt row
-// (message_deliveries.urgency, migration 0158), and the claim of a bound send reads it from there
-// (pendingMessageDelivery). The delivery sweep therefore carries no urgency of its own - its
-// resumeOwedDelivery hands deliverMessageResuming the attempt's number and nothing else - and a
-// stranded urgent message it resumes still reaches the listener as urgent, not as a plain steer.
+// (message_deliveries.urgency, migration 0158), and the send that takes the attempt reads it
+// from there. The relay therefore carries no urgency of its own - it is handed the intent and
+// the attempt's number and nothing else - and a stranded urgent message it takes still reaches
+// the listener as urgent, not as a plain steer. The delivery sweep sends nothing at all now
+// (resumeOwedDeliveries): the attempts that can be sent are the relay's (dispatch://INFRA-7343,
+// W6), so what this row drives is that relay.
 func TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded(t *testing.T) {
 	t.Parallel()
 	listener := startResumeListener(t)
-	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
-	direct := directServer(deps)
+	// No relay beside the server: this test strands the attempt and relays it itself, so the one
+	// send it reads is the relay's of that attempt (dispatch://INFRA-7343).
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.server.URL, noRelay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Stranded and urgent", "before")
 	stranded := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Stranded, and urgent", "target": "session:s1", "delivery": "steer", "urgency": "high",
@@ -280,13 +283,11 @@ func TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded(t *testing.T) 
 	strandStoredAttempt(t, database, "message_deliveries", "message_id", stranded.ID, "'2 minutes'", "'2 minutes'")
 	listener.forget()
 
-	if err := direct.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("delivery sweep pass: %v", err)
-	}
+	relaySeededIntents(t, served, database, stranded.ID)
 
 	want := resumeSend{key: stranded.ID + ":steer", target: "s1", urgency: "high"}
 	if sends := listener.answered(); len(sends) != 1 || sends[0] != want {
-		t.Fatalf("the sweep sent %#v, want exactly %#v: the urgency the attempt recorded", sends, want)
+		t.Fatalf("the relay sent %#v, want exactly %#v: the urgency the attempt recorded", sends, want)
 	}
 	if states := attemptStates(t, database, "message_deliveries", "message_id", stranded.ID); !slices.Equal(states, []string{"1:sent"}) {
 		t.Fatalf("attempts = %v, want attempt 1 alone, sent", states)
@@ -339,6 +340,11 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 		t.Run(test.name, func(t *testing.T) {
 			message := urgent(test.name)
 			strandStoredAttempt(t, database, "message_deliveries", "message_id", message.ID, test.claimed, "'2 minutes'")
+			// The attempt goes back to pending with its intent, as the sender that died between
+			// its send and its settle left both (Decision 1): a same-mode Retry re-arms that very
+			// intent, and a Retry that opens an attempt of its own leaves it behind the newer one
+			// (dispatch://INFRA-7343).
+			strandIntentsForARetry(t, database, message.ID)
 			listener.forget()
 
 			retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
@@ -346,8 +352,16 @@ func TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt(t *tes
 			if retry.Code != http.StatusCreated {
 				t.Fatalf("retry: status=%d body=%s", retry.Code, retry.Body.String())
 			}
-			if attempt := decodeBody[model.MessageDelivery](t, retry); attempt.Attempt != test.wantAttempt || attempt.State != "sent" {
-				t.Fatalf("retry = attempt %d %s, want attempt %d sent", attempt.Attempt, attempt.State, test.wantAttempt)
+			wakeTheRelay(t, database)
+			// The Retry commits the attempt's delivery intent and sends nothing itself; the relay
+			// sends it, and the request answers it pending where the relay had not settled it
+			// within the request's second (spec R5), so the state is read off the settled row
+			// (dispatch://INFRA-7343).
+			if attempt := decodeBody[model.MessageDelivery](t, retry); attempt.Attempt != test.wantAttempt {
+				t.Fatalf("retry = attempt %d, want attempt %d", attempt.Attempt, test.wantAttempt)
+			}
+			if state := awaitAttemptSettled(t, database, message.ID, "", test.wantAttempt); state != "sent" {
+				t.Fatalf("retry = attempt %d %s, want attempt %d sent", test.wantAttempt, state, test.wantAttempt)
 			}
 			want := test.wantSend(message)
 			if sends := listener.answered(); len(sends) != 1 || sends[0] != want {

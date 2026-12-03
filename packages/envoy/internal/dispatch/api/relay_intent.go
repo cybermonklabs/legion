@@ -602,17 +602,17 @@ func (s *server) inspectAndClaimCommentIntent(
 	}
 	defer tx.Rollback(ctx)
 
-	var deliveredLater, mentionGone, documentGone, commentDeleted bool
+	// The row lock is a statement over comment_deliveries alone, as the base's
+	// claimCommentDeliveryAttempt takes it: a `for update` whose from-list named comments or
+	// artifacts would lock an owner row, which the owner lock's rule refuses
+	// (TestNoForUpdateOnOwnerTables). The facts that decide a refusal are read plainly in the
+	// statement after it, inside the same transaction, so they are read under that lock.
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`,
-		       `+model.MentionAttemptDeliveredLaterSQL("d")+`,
-		       `+commentAttemptMentionGone+`,
-		       `+commentAttemptDocumentGone+`,
-		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
+		select `+commentDeliveryColumns+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
-	`, intent.PostID, intent.Target, intent.Attempt), &deliveredLater, &mentionGone, &documentGone, &commentDeleted)
+	`, intent.PostID, intent.Target, intent.Attempt))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, model.CommentDelivery{}, nil
 	}
@@ -625,6 +625,20 @@ func (s *server) inspectAndClaimCommentIntent(
 			done:      true,
 			doneState: attemptStateToIntentState(attempt.State),
 		}, attempt, nil
+	}
+
+	var deliveredLater, mentionGone, documentGone, commentDeleted bool
+	if err := tx.QueryRow(ctx, `
+		select `+model.MentionAttemptDeliveredLaterSQL("d")+`,
+		       `+commentAttemptMentionGone+`,
+		       `+commentAttemptDocumentGone+`,
+		       coalesce((select c.deleted_at is not null from comments c where c.id = d.comment_id), true)
+		from comment_deliveries d
+		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
+	`, intent.PostID, intent.Target, intent.Attempt).Scan(
+		&deliveredLater, &mentionGone, &documentGone, &commentDeleted,
+	); err != nil {
+		return relayAttemptState{}, model.CommentDelivery{}, err
 	}
 
 	// The attempt row is locked by the read above, so the claim this statement reads on the

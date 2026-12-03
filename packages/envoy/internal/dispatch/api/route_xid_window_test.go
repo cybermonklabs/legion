@@ -68,7 +68,10 @@ func measureRouteXidWindow(t *testing.T, row routeXidWindowCase) {
 	t.Helper()
 	tracer := storetest.NewXidTracer()
 	spec, _ := xidSpec(1)
-	write := row.ready(t, routeFixture{options: testServerOptions{tracer: tracer}, spec: spec})
+	// No outbox and no hub beside the server: a transaction-id window measures the statements of
+	// one request, and a relay's settle or a hub's connection inside it would be counted with
+	// them (dispatch://INFRA-7343).
+	write := row.ready(t, routeFixture{options: testServerOptions{tracer: tracer, noRelay: true}, spec: spec})
 	awaitQuietDatabase(t, write.database, !row.closedIssue)
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write.server.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))

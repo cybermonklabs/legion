@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -300,12 +301,15 @@ type testServerOptions struct {
 	// walk's answer passes pastTheRun (claimHandler); a case whose walk hangs passes a short bound
 	// its stand-in never finishes inside.
 	claimWalkBound time.Duration
-	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
-	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
-	// mentionLookupTimeout. A case that counts the lookups that read the bound passes a function
-	// that notes each target and returns production's bound
-	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
-	mentionLookupBound func(target string) time.Duration
+	// noRelay builds the server without the production delivery shape: no outbox beside it
+	// relaying its delivery intents (runRelayBeside) and no pglisten.Hub as Deps.Notices, so a
+	// message's create and a Retry answer the attempt their write committed rather than waiting
+	// for the relay's settle (awaitRelayOutcome returns at once with no hub). Every other test
+	// server runs what cmd/dispatch runs, since no write of this build sends anything itself
+	// (dispatch://INFRA-7343). Set it, with its reason, where a background relay or a LISTEN
+	// connection would disturb what the test measures - a transaction-id window, a lock step, a
+	// statement or connection count - or where the test drives the old in-process sender itself.
+	noRelay bool
 	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
 	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
 	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
@@ -343,9 +347,15 @@ type testServerOptions struct {
 	// (DISPATCH_TEST_ROSTER_UNCACHED=1, e2e/run-server.sh). False is the deployment's stored copy.
 	listenerRosterUncached bool
 	// notices is Deps.Notices, the shared LISTEN hub the server's waits for the relay's outcome
-	// hear its settle notices on; the test runs the hub (pglisten.Hub.Run) once the server is
-	// registered. Nil is a server that hears none, which every test that drives no such wait is.
+	// hear its settle notices on, and the test's word that it builds the delivery shape itself:
+	// newRegisteredTestServer then runs neither the hub nor an outbox beside the server, and the
+	// test runs both (newAnswersRig). Nil leaves the shape to newRegisteredTestServer.
 	notices *pglisten.Hub
+	// outboxPublisher is the publisher the outbox beside the server hands every event it decides
+	// on (runRelayBesideThrough); nil is a recorder of its own that nothing reads. A test that
+	// reads what the outbox published names its recorder here, since a second outbox of its own
+	// would stand by while this one holds the publisher hold.
+	outboxPublisher outbox.Publisher
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
@@ -546,15 +556,34 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	// The production delivery shape every test server runs, since no write of this build sends
+	// anything itself (dispatch://INFRA-7343): a pglisten.Hub as Deps.Notices, registered on
+	// before it runs, and an outbox beside the server relaying its delivery intents. Three kinds
+	// of server are out of it:
+	//   - options.noRelay, whose setting says why;
+	//   - options.notices, the test's own hub: the test runs it and the outbox itself;
+	//   - a benchmark, which measures the time of its own work and whose relay nothing stops.
+	test, isTest := t.(*testing.T)
+	relaying := isTest && !options.noRelay && options.notices == nil
+	var notices *noticeHub
+	if relaying {
+		notices = newNoticeHub(database)
+	}
 	deps.Notices = options.notices
 	mux := http.NewServeMux()
-	served := register(mux, lifetime, deps)
+	// The hub this call registers on and then runs stays out of the Deps the test reads: a second
+	// server registered on those is another process in the test's story, and registering it on a
+	// hub already running is what pglisten refuses (Hub.Handle).
+	registered := deps
+	if notices != nil {
+		registered.Notices = notices.hub
+	}
+	served := register(mux, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.inboxStatementBound = options.inboxStatementBound
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
-	served.mentionLookupBound = options.mentionLookupBound
 	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
 	served.withRelatedBound(options.relatedBound)
@@ -563,6 +592,16 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	// The outbox beside the server, after that cleanup so it stops after the background work it
+	// relays for: cleanups run in the reverse of the order they were registered.
+	if relaying {
+		notices.run(test)
+		if options.outboxPublisher != nil {
+			runRelayBesideThrough(test, served, options.outboxPublisher)
+		} else {
+			runRelayBeside(test, served)
+		}
+	}
 	return mux, database, deps, served
 }
 
@@ -748,10 +787,16 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // anywhere: no row inserted, updated or deleted. A test whose earlier requests left writes running
 // waits them out before its first fingerprint (awaitBackgroundWrites): one that commits between two
 // fingerprints reads as the write of the request between them.
+//
+// duty_holds is left out: the outbox beside every test server, as beside every deployment's API,
+// renews its publisher hold there on a timer of its own while the test runs
+// (dispatch://INFRA-7343), and that renewal is no request's write. No route of this server takes
+// a duty hold - every lease is a background loop's (store.LeasePoolSize) - so the table carries
+// nothing a request could have written.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public' and tablename <> 'duty_holds'`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
@@ -2646,4 +2691,22 @@ func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 		}
 		return busy, false
 	})
+}
+
+// scrape answers registry's /metrics body.
+func scrape(t *testing.T, registry *metrics.Registry) string {
+	t.Helper()
+	response := httptest.NewRecorder()
+	registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return response.Body.String()
+}
+
+// warningLine is the first line of logged holding marker, "" for none.
+func warningLine(logged, marker string) string {
+	for line := range strings.SplitSeq(logged, "\n") {
+		if strings.Contains(line, marker) {
+			return line
+		}
+	}
+	return ""
 }

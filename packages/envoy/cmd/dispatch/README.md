@@ -100,6 +100,14 @@ Each item below names a variable, then its purpose.
   A hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by that path without `/api/v1` and without its `/_test` segment (`POST /api/v2/_test/live/disconnect`, `POST /api/v2/_test/artifacts/{id}/outside-schema`), mounted only with this flag, and the `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`, above).
   Leave unset in every real deployment.
 
+- `DISPATCH_TEST_DELIVERY_COMMIT`
+
+  Only with `DISPATCH_TEST_HOOKS=1`; boot refuses it otherwise, and a deployment never sets it.
+  What the process does inside the transaction of every write that makes a delivery — a comment with a mention, the edit that adds one, a message to a target, a broadcast, either Retry — after its write batch and before its commit (`api.Deps.BeforeDeliveryCommit`).
+  `hold` logs one line, `test hold: delivery write held before commit`, naming the post, and blocks there until the request ends, so an end-to-end run can kill the process between its delivery intents and its commit; the held write then rolls back rather than committing after its client has gone.
+  `rollback` fails there, so the write rolls back and neither the post, nor its attempt rows, nor its delivery intents are stored.
+  Unset, every such write commits; any other value refuses the start, naming the variable.
+
 - `DISPATCH_DEV_SIGNIN`
 
   Set to `1` to mount `GET /auth/_dev/signin?login=<email>&next=<path>`, which signs any person in by the email it names, with no sign-in pool, so a browser or test harness can be signed in to a local instance.
@@ -3275,6 +3283,17 @@ The release before this one writes only `pending`, `sent` and `failed` and never
 Each statement is one of the census's catalog-only `alter table` forms, so the census exempts the migration from its table size limit at any size, and each takes `ACCESS EXCLUSIVE` on its table for its catalog write alone.
 Its census answers `0`: it refuses and rewrites no row.
 Rolling back past it is an image rollback alone while no row carries `queued`; once one does, the checks have to be widened again by hand before an earlier set is restored.
+
+Migration `20261202093108_delivery_intents` creates `delivery_intents`, one row per delivery of a post to an addressee, written in the write's own transaction beside the post's event and its attempt row and relayed by the outbox after the commit (dispatch://INFRA-7343): a comment's mentions, a mention an edit adds, a message to a session or a role, each copy of a broadcast, and both Retries.
+`post_kind`, `post_id`, `target` and `attempt` name the attempt row the intent settles, under the unique `delivery_intents_attempt`, so an attempt has at most one intent; `dedupe_id` holds the idempotency key the send carries and is not unique, since a Retry repeats its mention's or its message-and-mode's key.
+`event_id`, `event_owner` and `event_seq` carry the ordering key of the post's event, null only for an attempt an older build left whose event the relay does not find, and `delivery_intents_event_id` is how a batch reads the intents of the events it holds.
+`claimed_at` mirrors the attempt row's claim while the relay holds it, which keeps the senders of an older build off that attempt while the release rolls, and `first_tried_at` dates the relay's first try of the intent, which the listener take-over window is counted from.
+`delivery_intents_pending` on `next_attempt_at` where `state` is `pending` is what the intent pass reads its due intents through.
+A statement trigger after insert sends `pg_notify('dispatch_delivery_intents', '')`, which wakes the outbox's holder for an intent committed with no new event — a Retry's, and an adoption's — as `0107` wakes it for events.
+The migration also adds `comment_mentions.added_at`, nullable with no default, which dates a mention an edit added and is null for a mention written with its comment, so a read at a past time keeps the mentions that existed at the cut.
+Expand only: a new table with its indexes and trigger, and one nullable column with no default.
+The release before this one neither reads nor writes either, so the two builds run against the widened schema at once.
+Its census answers `0`: it refuses and rewrites no row.
 
 Migration `20261114081435_message_deliveries_session_taken` creates `message_deliveries_session_taken` on `message_deliveries (session_id, created_at desc) include (message_id, state)` where `state` is `sent` or `queued`, and `20261114081436_drop_message_deliveries_session_created` drops `0147`'s index behind it.
 The answers route reads a session's queued message deliveries beside its sent ones, so its read names two states and `0147`'s `sent`-only index cannot serve it at all.

@@ -67,7 +67,9 @@ func TestAKillBetweenTheIntentAndTheCommitDeliversNothing(t *testing.T) {
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-kill": {title: "kill", capabilities: []string{"steer"}},
 	}, nil)
-	rig := newIntentRig(t, "KIL", listener, nil, testServerOptions{})
+	// No relay beside the server: the test runs the one outbox itself, once the killed write has
+	// been read, so what that outbox goes over is what the kill left.
+	rig := newIntentRig(t, "KIL", listener, nil, testServerOptions{noRelay: true})
 	marker := killCopyMarker{
 		Database: rig.database.Pool.Config().ConnString(), Listener: rig.listened.url, Issue: rig.issue,
 		Body: "A comment whose write is killed between its intent and its commit (" + uuid.NewString() + ")",
@@ -145,7 +147,7 @@ func killBeforeDeliveryCommit(t *testing.T, encoded string) {
 	}
 	t.Cleanup(database.Pool.Close)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: database, envoyURL: marker.Listener, envoyTimeout: pastAnyRun, mentionLookupBound: lookupBoundPastAnyRun,
+		store: database, envoyURL: marker.Listener, envoyTimeout: pastAnyRun,
 	})
 	served.beforeDeliveryCommit = func(ctx context.Context, tx pgx.Tx, write deliveryWrite) error {
 		intents, err := readDeliveryIntents(ctx, tx, `post_id = $1`, write.PostID)

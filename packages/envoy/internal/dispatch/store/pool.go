@@ -182,9 +182,10 @@ func ReadSideBySide(ctx context.Context, reads ...func(ctx context.Context) erro
 // and ForConcurrentRead refuses a caller that holds a connection. A worker's mark is its own
 // whatever the parent carries, so the caller must start these goroutines outside any transaction
 // or connection of this pool's: a process-lifetime context, as room sync's lanes run off
-// (docs.Service.RegisterRoomSync), or a request's once its write has committed, as a broadcast's
-// detached delivery runs on (api.server.deliverBroadcast). A fresh mark cannot see a connection
-// the parent holds.
+// (docs.Service.RegisterRoomSync) and as the outbox's intent pass runs its lanes off
+// (outbox.Outbox.relayDueIntents), or a request's once its read has answered, as a read's
+// detached store of its display trees runs on (api.displayTreeReader.storeOf). A fresh mark
+// cannot see a connection the parent holds.
 func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(ctx, holdingKey{}, &holding{})
 }

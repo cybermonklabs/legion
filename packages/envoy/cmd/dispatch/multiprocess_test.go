@@ -7674,8 +7674,10 @@ const quickTakeoverWindow = time.Second
 // never knows waits the take-over window out as well, and is then queued rather than failed "no
 // live session": since R5 (dispatch://INFRA-3740), Dispatch queues it on that session's own
 // subject, so a released Legion role that comes back under the id reads it from its consumer.
+// Its create answers the relay's outcome where the relay has one within a second and `pending`
+// otherwise (dispatch://INFRA-7343, R5), so the queued state is read off the attempt row.
 // And a process killed while it waits leaves its attempts pending under the claim it renewed
-// last, which the other process's delivery sweep sends.
+// last, which the other process's relay sends once it has taken the publisher hold.
 func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -7731,18 +7733,35 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 			`{"body":"To nobody","delivery":"steer"}`, http.StatusCreated), &message); err != nil {
 			t.Fatalf("decode the message: %v", err)
 		}
-		took := time.Since(started)
-		if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 || message.Deliveries[0].State != "queued" ||
-			message.Deliveries[0].EnvelopeID == nil || message.Deliveries[0].Error != nil ||
-			message.Deliveries[0].SessionID != "never-known" {
-			t.Fatalf("deliveries = %#v, want attempt 1 queued for never-known, naming its envelope and no error",
+		if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 ||
+			(message.Deliveries[0].State != "queued" && message.Deliveries[0].State != "pending") ||
+			message.Deliveries[0].Error != nil || message.Deliveries[0].SessionID != "never-known" {
+			t.Fatalf("deliveries = %#v, want attempt 1 for never-known queued or still pending, with no error",
 				message.Deliveries)
 		}
-		if took > 15*time.Second {
-			t.Fatalf("the send to a session the listener never knows answered %v after it was made, want within 15s: "+
-				"it waits out the %v take-over window and settles queued", took, quickTakeoverWindow)
-		}
+		// The create commits the attempt and its delivery intent and waits a second for the
+		// relay's outcome (dispatch://INFRA-7343, R5), and the relay waits the take-over window
+		// out before it settles: the answer is `pending` where that window outlasts the wait, and
+		// the row reads queued, naming its envelope, once the relay has settled it.
 		gone := messageDelivery("the message to nobody", message.ID+":steer")
+		deadline := time.Now().Add(15 * time.Second)
+		var state, envelope string
+		for {
+			if err := pair.database.Pool.QueryRow(context.Background(), `
+				select state, coalesce(envelope_id, '') from message_deliveries where message_id = $1 and attempt = 1
+			`, message.ID).Scan(&state, &envelope); err != nil {
+				t.Fatalf("read attempt 1 of %s: %v", gone.what, err)
+			}
+			if state != "pending" || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if state != "queued" || envelope == "" {
+			t.Fatalf("%s reads attempt 1 %s naming the envelope %q %v after the send was made, want it queued "+
+				"naming its envelope: the relay waits the %v take-over window out and settles it queued",
+				gone.what, state, envelope, time.Since(started), quickTakeoverWindow)
+		}
 		if states := gone.attempts(t, pair.database); !slices.Equal(states, []string{"1:queued"}) {
 			t.Fatalf("%s reads %v, want attempt 1 alone, queued", gone.what, states)
 		}
@@ -7756,7 +7775,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 				held = append(held, stored.item.EventID+" under "+stored.item.DedupeKey)
 			}
 		}
-		want := *message.Deliveries[0].EnvelopeID + " under " +
+		want := envelope + " under " +
 			contracts.AgentSendDedupeKey("never-known", message.ID+":steer")
 		if !slices.Equal(held, []string{want}) {
 			t.Fatalf("the stream holds %q on %s, want the one envelope attempt 1 names, %q", held, subject, want)

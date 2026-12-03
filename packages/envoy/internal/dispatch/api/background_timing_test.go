@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lineCarriers is a pool tracer that, once its request's line has been written (lineWritten), keeps
@@ -65,12 +66,11 @@ func (l *lineCarriers) carriedStatements() []string {
 	return append([]string(nil), l.carried...)
 }
 
-// A broadcast's delivery is work the request hands to the server's background (detachedFrom),
-// and none of its statements adds to the request's line. The listener holds every send until the
-// request's line is written, so the delivery records each recipient's outcome after the line,
-// on the context the request handed it; that context carries no request's timing, so the line's
-// db_ms, db_calls and db_wait_ms never count it, whether the work runs before the line is written
-// or after.
+// A broadcast's copies are work no part of which runs behind its request: this build's create
+// commits each copy's delivery intent and sends nothing itself, and the relay beside the server
+// sends them, on its own goroutine and its own context (dispatch://INFRA-7343). The listener
+// holds every send until the request's line is written, so each send is made after the line, and
+// that line's db_ms, db_calls and db_wait_ms count none of its statements.
 func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
@@ -95,14 +95,12 @@ func TestABroadcastsDeliveryAddsNothingToItsRequestsLine(t *testing.T) {
 		t.Fatalf("create broadcast: status=%d body=%s", response.Code, response.Body.String())
 	}
 	close(release)
+	// The line must carry none of the sends' statements, so the test reads what was carried only
+	// once a copy has reached the listener and what the request did detach has ended.
+	testwait.Receive(t, "a copy of the broadcast to reach the listener", reached)
 	served.detached.wait()
 	carriers.lineWritten.Store(false)
 
-	select {
-	case <-reached:
-	default:
-		t.Fatal("the broadcast's delivery never reached the listener, so nothing was measured")
-	}
 	if carriers.after.Load() == 0 {
 		t.Fatal("no statement ran after the request's line was written, so nothing was measured")
 	}

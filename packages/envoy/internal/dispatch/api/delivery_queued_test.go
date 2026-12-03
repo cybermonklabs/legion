@@ -282,8 +282,9 @@ func TestDirectMessageToAStoppedSessionIsQueued(t *testing.T) {
 }
 
 // A mention of a stopped but known session is queued for it too, on one send: the mention's own.
-// The create answers with the attempt pending, pinned to the session, and the mention sender
-// settles it behind the answer.
+// The create answers with its attempt pending and no session pinned - a write of this build
+// resolves no mention, it commits the mention's delivery intent (dispatch://INFRA-7343) - and the
+// relay pins s1 and settles the attempt behind the answer.
 func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
 	t.Parallel()
 	listener := stoppedAndLive(t)
@@ -294,8 +295,8 @@ func TestMentionOfAStoppedSessionIsQueuedOnOneSend(t *testing.T) {
 		"body":     "@s1 pick this up when you are back",
 		"mentions": []map[string]string{{"target": "session:s1"}},
 	}))
-	if len(comment.Deliveries) != 1 || comment.Deliveries[0].SessionID == nil || *comment.Deliveries[0].SessionID != "s1" {
-		t.Fatalf("the mention's deliveries = %#v, want one attempt pinned to s1", comment.Deliveries)
+	if len(comment.Deliveries) != 1 || comment.Deliveries[0].State != "pending" {
+		t.Fatalf("the mention's deliveries = %#v, want its one pending attempt", comment.Deliveries)
 	}
 	attempts := settledCommentDeliveries(t, database, comment.ID)
 	if len(attempts) != 1 || attempts[0].State != "queued" || attempts[0].Error != nil ||
@@ -466,84 +467,6 @@ func TestTheSweepLeavesAQueuedAttemptAlone(t *testing.T) {
 	}
 	if sends := listener.sentTo("s1"); len(sends) != 0 {
 		t.Fatalf("the sweep sent %d frames for a queued attempt, want none", len(sends))
-	}
-}
-
-// An attempt whose sender died between the commit and the settle is resumed by the delivery
-// sweep, which asks for a connected session if the request that stored the message did, or if the
-// resumed send is a model or thinking switch the session runs as its own turn (isSessionSwitch: a
-// person's own Send or Aside, not one an agent wrote for them, on no issue, no broadcast's copy,
-// whose body is one switch line). So the switch's own attempt, resumed against a stopped target,
-// is settled failed and nothing is stored for the session - the attempt a request that asked
-// connected_only opened, which carries the flag on its row (message_deliveries.connected_only),
-// because the sweep never saw the request, and the attempt an earlier release opened, whose row
-// carries none. An ordinary send's attempt without the flag is queued.
-func TestTheSweepResumesAStrandedSwitchAsConnectedOnly(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name          string
-		body          string
-		connectedOnly bool
-		wantState     string
-		wantSends     int
-	}{
-		{name: "a stranded switch", body: "/model claude-opus", connectedOnly: true, wantState: "failed", wantSends: 0},
-		{
-			name: "a stranded switch an earlier release wrote", body: "/model claude-opus", connectedOnly: false,
-			wantState: "failed", wantSends: 0,
-		},
-		{name: "a stranded ordinary send", body: "Carry on.", connectedOnly: false, wantState: "queued", wantSends: 1},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			listener := stoppedAndLive(t)
-			_, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.url})
-			ctx := context.Background()
-			var messageID string
-			if err := database.Pool.QueryRow(ctx, `
-				insert into messages (author, body, target)
-				values ('{"kind":"user","id":"alice"}', $1, 'session:s1')
-				returning id::text
-			`, test.body).Scan(&messageID); err != nil {
-				t.Fatalf("seed the message: %v", err)
-			}
-			// The attempt its own request committed and never settled: pending, claimed ten
-			// minutes ago, which is what the sweep takes.
-			if _, err := database.Pool.Exec(ctx, `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state,
-				                                claimed_at, created_at, requested_by, connected_only)
-				values ($1::uuid, 1, 'steer', 's1', 'pending',
-				        now() - interval '10 minutes', now() - interval '10 minutes',
-				        '{"kind":"user","id":"alice"}', $2)
-			`, messageID, model.ConnectedOnlyColumn(test.connectedOnly)); err != nil {
-				t.Fatalf("strand the attempt: %v", err)
-			}
-
-			if err := served.resumeOwedDeliveries(ctx); err != nil {
-				t.Fatalf("sweep: %v", err)
-			}
-			attempts := messageAttempts(t, database, messageID)
-			flags := connectedOnlyFlags(t, database, messageID)
-			if len(attempts) != 1 || attempts[0].State != test.wantState ||
-				!slices.Equal(flags, []bool{test.connectedOnly}) {
-				t.Fatalf("the resumed attempt = %#v carrying connected_only %v, want one %s attempt carrying connected_only=%v",
-					attempts, flags, test.wantState, test.connectedOnly)
-			}
-			if test.wantState == "failed" {
-				if attempts[0].Error == nil || *attempts[0].Error != "the session is stopped" {
-					t.Fatalf("the refused switch's error = %v, want \"the session is stopped\"", attempts[0].Error)
-				}
-				if refused := listener.refusedFor("s1"); len(refused) != 1 || refused[0]["connected_only"] != true {
-					t.Fatalf("the listener refused %#v, want the one resumed send, carrying connected_only", refused)
-				}
-			}
-			sends := listener.sentTo("s1")
-			if len(sends) != test.wantSends {
-				t.Fatalf("the listener stored %d sends, want %d", len(sends), test.wantSends)
-			}
-			if test.wantSends == 1 && sends[0]["connected_only"] == true {
-				t.Fatalf("an ordinary resumed send asked for a connected session: %#v", sends[0])
-			}
-		})
 	}
 }
 
@@ -896,6 +819,9 @@ func (rig switchRuleRig) press(t *testing.T, what, messageID, delivery string, n
 // connected_only.
 func (rig switchRuleRig) attempt(t *testing.T, what, messageID string, n int, asked bool) judgedAttempt {
 	t.Helper()
+	// The write commits the attempt and sends nothing itself: the relay sends it and settles it,
+	// so the state this judges is the settled one (dispatch://INFRA-7343).
+	awaitAttemptSettled(t, rig.database, messageID, "", n)
 	attempts := messageAttempts(t, rig.database, messageID)
 	flags := connectedOnlyFlags(t, rig.database, messageID)
 	if len(attempts) != n || len(flags) != n {

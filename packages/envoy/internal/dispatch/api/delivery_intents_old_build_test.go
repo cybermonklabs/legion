@@ -23,8 +23,8 @@ import (
 // leaves as they were, so reading them here reads what the older build reads:
 //   - the sweep's selection (model.OwedMentionAttemptSQL, owedMessageAttempt) selects nothing;
 //   - the claim of a Retry and of a keyed repeat (model.DeliveryClaimFreeSQL, which
-//     claimCommentDeliveryAttempt and owedCommentMentions read, and messageClaimFreeSQL, which
-//     recordPendingMessageDelivery reads) takes nothing;
+//     claimCommentDeliveryAttempt, owedCommentMentions and recordPendingMessageDelivery read)
+//     takes nothing;
 //   - the outbox's reading of the mention (mentionDeliveryQuery's columns, model.MentionAbandonedSQL
 //     among them, named as mentionStateOf names them) is never abandoned and reads sent once the
 //     relay settled it, which is a reading its fallback pass publishes no copy beside;
@@ -39,7 +39,9 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 		"s-old-message":   {title: "old message", capabilities: steer},
 		"s-old-broadcast": {title: "old broadcast", capabilities: steer},
 	}, nil)
-	rig := newIntentRig(t, "OLD", listener, nil, testServerOptions{})
+	// No relay beside the server: this test reads what an older build takes before any relay has
+	// run, and starts the one outbox itself below.
+	rig := newIntentRig(t, "OLD", listener, nil, testServerOptions{noRelay: true})
 	run := uuid.NewString()
 	mention := oldBuildDelivery{name: "the mention", body: "A mention an older build must not send again (" + run + ")", target: "session:s-old-mention"}
 	message := oldBuildDelivery{name: "the direct message", body: "A direct message an older build must not send again (" + run + ")"}
@@ -80,12 +82,23 @@ func TestAnOldBuildSendsNoIntentOfANewBuildAgain(t *testing.T) {
 	message.intent = intents[0]
 	deliveries := []oldBuildDelivery{mention, message, copied}
 
+	// Each attempt is aged past the claim lease here, before any relay has run, and read at
+	// once: the window between a write's commit and the first touch of a relay is the one a
+	// write that committed its attempt unclaimed would open, and nothing but the claim the
+	// write itself wrote holds the older build off the attempt in it.
+	for _, delivery := range deliveries {
+		delivery.age(t, rig)
+	}
+	for _, delivery := range deliveries {
+		delivery.requireOldBuildTakesNothing(t, rig, "before any relay has run", false)
+	}
+	requireSweepSendsNothing(t, rig, "before any relay has run", deliveries)
+
 	// This build's relay takes each intent and holds it at the stand-in.
 	requireRelay(t, rig.served)
 	runRelayBeside(t, rig.served)
 	for _, delivery := range deliveries {
 		rig.listened.awaitSendOf(t, delivery.body)
-		delivery.age(t, rig)
 	}
 	for _, delivery := range deliveries {
 		delivery.requireOldBuildTakesNothing(t, rig, "while this build's relay holds it", false)
@@ -175,10 +188,10 @@ func (d oldBuildDelivery) requireOldBuildTakesNothing(t *testing.T, rig *intentR
 	}
 	count("the older build's sweep (owedMessageAttempt)", `
 		select count(*) from message_deliveries d
-		where `+rig.served.owedMessageAttempt()+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
-	count("the claim of an older build's Retry and keyed repeat (recordPendingMessageDelivery's messageClaimFreeSQL)", `
+		where `+owedMessageAttempt+` and d.message_id = $2`, contracts.DeliveryDuplicateWindow.Seconds(), d.post)
+	count("the claim of an older build's Retry and keyed repeat (recordPendingMessageDelivery's model.DeliveryClaimFreeSQL)", `
 		select count(*) from message_deliveries
-		where message_id = $1 and state = 'pending' and `+rig.served.messageClaimFreeSQL(), d.post)
+		where message_id = $1 and state = 'pending' and `+model.DeliveryClaimFreeSQL, d.post)
 }
 
 // attemptStateOf is the state the delivery's attempt row is in now.

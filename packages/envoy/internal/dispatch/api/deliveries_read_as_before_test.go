@@ -752,15 +752,14 @@ type readAsBeforeRig struct {
 // production's, which the wait for the attempts moves the clock to.
 func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeListener, fake *clocktest.Fake) *readAsBeforeRig {
 	t.Helper()
-	options := testServerOptions{}
+	// No outbox beside the server: this rig runs the relay itself once a row's writes are done
+	// (awaitNoPendingAttempt), so the relay finds every intent of that row pending together, as
+	// W1 recorded each outcome. A relay beside the server would send a row's first attempt at
+	// its create, which is another scenario (dispatch://INFRA-7343).
+	options := testServerOptions{noRelay: true}
 	if listener != nil {
 		options.envoyURL = listener.url
-		options.mentionLookupBound = func(target string) time.Duration {
-			if listener.holds(listenerLookupPath(target)) {
-				return mentionLookupTimeout
-			}
-			return pastAnyRun
-		}
+		// No lookup runs in a request any more: the relay resolves each mention when it sends it.
 		if fake == nil {
 			options.envoyTimeout = pastAnyRun
 		} else {

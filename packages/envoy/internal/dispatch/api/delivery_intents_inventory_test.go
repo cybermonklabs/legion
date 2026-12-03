@@ -189,7 +189,10 @@ func newInventoryRig(t *testing.T) *inventoryRig {
 		"s-alpha": {title: "alpha", capabilities: steer},
 		"s-beta":  {title: "beta", capabilities: steer},
 	}, map[string]string{"r-alpha": "s-alpha"})
-	rig := &inventoryRig{intentRig: newIntentRig(t, "INV", listener, nil, testServerOptions{})}
+	// No relay beside the server: this rig reads what each request asked of the listener while
+	// it ran, and a relay would call the listener for the intents that request committed, inside
+	// that window (dispatch://INFRA-7343).
+	rig := &inventoryRig{intentRig: newIntentRig(t, "INV", listener, nil, testServerOptions{noRelay: true})}
 	rig.document = createProjectDocument(t, rig.handler, "INV", "Inventory notes", "# Inventory notes\n").ID
 	rig.commits = &deliveryCommits{database: rig.database}
 	rig.served.beforeDeliveryCommit = rig.commits.beforeCommit

@@ -67,12 +67,18 @@ func aMentionThePreviousBuildDelivered(
 	stopping, stop := context.WithCancel(t.Context())
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, lifetime: stopping,
+		// The build before this one: a stopping process that sends nothing, so every frame the
+		// listener takes is the test's own. The one outbox is the deployed build's, below.
+		noRelay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A mention across a deploy", "before")
 	stop()
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// The attempt as the build before the delivery intents left it: no intent, and the claim its
+	// write committed under given back (dispatch://INFRA-7343).
+	asAnOlderBuildsAttempts(t, database, comment.ID, 0)
 	if !unclaimedPending(t, database, comment.ID, "session:s1") {
 		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}
@@ -83,6 +89,9 @@ func aMentionThePreviousBuildDelivered(
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := register(mux, next, deps)
+	// The outbox beside this build's server, as cmd/dispatch runs it: its relay is what sends the
+	// attempt the previous build left, by the intent its pass adopts, and what sends the Retry's.
+	runRelayBeside(t, deployed)
 	t.Cleanup(func() {
 		stopNext()
 		waitBackgroundOf(t, deployed)
@@ -105,13 +114,15 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 	}{
 		{
 			// A process killed between the send and the settle leaves the attempt pending and
-			// claimed by nobody, which is what the stopping process above left.
-			name: "the delivery sweep resends the stranded attempt",
+			// claimed by nobody, which is what the stopping process above left. The outbox's
+			// intent pass adopts such an attempt, gives it the intent it has none of, and the
+			// relay sends it (adoptOldBuildAttempts in internal/dispatch/outbox), once the
+			// attempt has waited a claim lease.
+			name: "the relay's adoption resends the stranded attempt",
 			resend: func(t *testing.T, deployed deployedMention) {
 				ageAttempts(t, deployed.database, deployed.comment)
-				if err := deployed.served.resumeOwedDeliveries(context.Background()); err != nil {
-					t.Fatalf("resume the owed deliveries: %v", err)
-				}
+				// Ageing a row in SQL sends no notice, so the pass would wait on its own timer.
+				wakeTheRelay(t, deployed.database)
 			},
 		},
 		{
@@ -140,6 +151,8 @@ func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *te
 			deployed := aMentionThePreviousBuildDelivered(t, body, tc.leave)
 
 			tc.resend(t, deployed)
+			// The relay settles the attempt it sent; the Retry's answer may still read it pending.
+			waitForCommentDeliveries(t, deployed.database, deployed.comment, "no attempt pending", attemptsSettled)
 
 			sends, keys, handedOver := framesOf(deployed.listener, "s1", body)
 			if handedOver != 1 {

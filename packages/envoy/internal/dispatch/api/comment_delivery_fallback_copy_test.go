@@ -13,10 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
@@ -100,6 +97,10 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 		t.Fatalf("comment.created of %s is unpublished after the outbox published it", created.ID)
 	}
 
+	// A send the stand-in never answers is a transport failure, which the relay tries again for a
+	// day before it records the attempt failed, so the test runs that day out (the plan's outcome
+	// table, dispatch://INFRA-7343).
+	relayOutOfItsRetries(t, database, created.ID)
 	settled := settledCommentDeliveries(t, database, created.ID)
 	if len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
@@ -128,63 +129,6 @@ func commentCreatedRow(t *testing.T, database *store.Store, commentID string) co
 		t.Fatalf("read comment.created of %s: %v", commentID, err)
 	}
 	return row
-}
-
-// The claimant route holds its copy back for a mention of the claimant as the issue route does,
-// here on a reply in a thread no session wrote in. A process killed after it claimed that
-// mention's attempt, before its send reached the listener, leaves the attempt to the delivery
-// sweep; when that resend fails too, the claimant still hears the comment, from the claimant copy
-// the outbox held for it.
-func TestAClaimantWhoseResentMentionFailsStillHearsTheComment(t *testing.T) {
-	t.Parallel()
-	listener, state := newMentionListener(t)
-	stopping, stop := context.WithCancel(t.Context())
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: time.Second, lifetime: stopping,
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "A claimed issue", "before")
-	if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{
-		"actor": claimActorBody("s1", "Implementer"),
-	}); response.Code != http.StatusOK {
-		t.Fatalf("claim the issue as s1: status=%d body=%s", response.Code, response.Body.String())
-	}
-	// A reply in a thread a person started: no session wrote in it, so only the claimant route
-	// holds s1's copy back for the mention.
-	root := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{"body": "Where should this go?"}))
-	stop()
-	claimed := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "For the claimant.", "reply_to": root.ID, "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	if _, err := database.Pool.Exec(context.Background(), `
-		update comment_deliveries set claimed_at = now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second'
-		where comment_id = $1
-	`, claimed.ID); err != nil {
-		t.Fatalf("lapse the killed process's claim: %v", err)
-	}
-	ageAttempts(t, database, claimed.ID)
-	_ = state.holdLookups("/v1/registry/s1")
-
-	published := eventDeliveries(t, database, "comment.created", claimed.ID)
-	if len(published) != 1 || slices.Contains(published[0].Destinations, contracts.LegacyAgentSubject("s1")) {
-		t.Fatalf("comment.created deliveries = %#v, want the one event's, its claimant copy left to the resend", published)
-	}
-
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("resume the owed deliveries: %v", err)
-	}
-	settled := waitForCommentDeliveries(t, database, claimed.ID, "the resend settled", func(attempts []model.CommentDelivery) bool {
-		return len(attempts) == 1 && attempts[0].State != "pending"
-	})
-	if settled[0].State != "failed" {
-		t.Fatalf("the resend to a listener that answers nothing = %#v, want it failed", settled)
-	}
-
-	if copies := publishedFallbackCopies(t, deps, issue.Key, claimed.ID); !slices.Contains(copies, contracts.LegacyAgentSubject("s1")) {
-		t.Fatalf("fallback copies published after the resend failed = %#v, want s1's topic among them", copies)
-	}
-	if sends := state.sent(); len(sends) != 0 {
-		t.Fatalf("the listener took sends %#v, want none", sends)
-	}
 }
 
 // publishedFallbackCopies runs the outbox until every event of issueKey is published and every
@@ -246,8 +190,9 @@ func runOutboxUntilSettled(t *testing.T, deps Deps, publisher outbox.Publisher, 
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
+			Store: deps.Store, Publisher: publisher, Broker: deps.Events,
 			Listen:     deps.Store.Pool.Listener,
+			Intents:    relayOf(deps),
 			RoleClaims: claimedRole{}, Sessions: claimedRole{},
 		}).Run(ctx)
 	}()
@@ -360,6 +305,9 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Are you there?", "reply_to": root.ID, "mentions": []map[string]any{{"target": "session:s2"}},
 	}))
+	// The relay tries a send the stand-in never answers again for a day; the test runs that day
+	// out (dispatch://INFRA-7343's outcome table).
+	relayOutOfItsRetries(t, database, created.ID)
 	if settled := settledCommentDeliveries(t, database, created.ID); len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
@@ -461,267 +409,50 @@ func awaitPublishedCommentCreated(t *testing.T, database *store.Store, commentID
 	})
 }
 
-// heldLaneComment is a comment whose mention of s1 waits on a lane held longer than a claim
-// lease, the outbox running beside it: the issue it is on, what that outbox published, the
-// comment, and the release that lets the queued send run.
-type heldLaneComment struct {
-	database  *store.Store
-	issue     string
-	published *recordingOutboxPublisher
-	comment   string
-	release   func()
-	listener  *mentionListener
-}
-
-// queuedMention is a mention of s1 waiting on a lane a stalled first send holds: the server the
-// comments were posted to and the server behind it, the issue they are on, the comment whose
-// send is stalled at the listener, the comment queued behind it, the listener and the release
-// that lets the queued send run. Its attempts are as young as the comments; a caller that wants
-// the lane held past a claim lease ages them (ageAttempts).
-type queuedMention struct {
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	served   *server
-	issue    string
-	sending  string
-	queued   string
-	release  func()
-	listener *mentionListener
-}
-
-// aMentionQueuedBehindAStalledSend posts two comments mentioning s1 on an issue, the first send
-// stalled at the listener so the second waits on s1's lane. route is the issue's route, "" for
-// none: "session:s1" makes the route the destination that would reach s1, so it is the copy the
-// outbox decides, and with no route the mention's own send is the only thing that can hand s1
-// the comment. The sender holds the queued attempt's claim throughout, writing it again every
-// mentionClaimRefresh: it is the live claim the outbox bounds its wait by however long the lane
-// is held. The listener client's send window is pastTheRun, longer than any run of the test
-// binary, so no send of this lane's misses it however long a loaded machine takes between the
-// stall and its release; a test whose send must miss it runs the server on a clock it moves past
-// that window (aMentionQueuedOnClock).
-func aMentionQueuedBehindAStalledSend(t *testing.T, route string) queuedMention {
-	t.Helper()
-	return aMentionQueuedOn(t, route, testServerOptions{envoyTimeout: pastTheRun})
-}
-
-// aMentionQueuedOnClock is aMentionQueuedBehindAStalledSend on a server whose clock is clock: the
-// listener client's window (envoy.CallWindow) runs on it, so a send whose answer the listener
-// holds misses its window, and its attempt fails as a receipt timeout while its frame may well
-// have landed, only once the test moves clock past that window.
-func aMentionQueuedOnClock(t *testing.T, route string, clock *clocktest.Fake) queuedMention {
-	t.Helper()
-	return aMentionQueuedOn(t, route, testServerOptions{clock: clock})
-}
-
-// aMentionQueuedOn builds the lane aMentionQueuedBehindAStalledSend describes on a server built
-// from options, with the stand-in listener's URL set on them.
-func aMentionQueuedOn(t *testing.T, route string, options testServerOptions) queuedMention {
-	t.Helper()
-	listener, state := newMentionListener(t)
-	options.envoyURL = listener.URL
-	handler, database, deps, served := newRegisteredTestServer(t, options)
-	issue := createInteractionIssue(t, handler, "TEST", "A lane held past a lease", "before")
-	if route != "" {
-		if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
-			"route": route,
-		}, "alice"); patched.Code != http.StatusOK {
-			t.Fatalf("set the route: status=%d body=%s", patched.Code, patched.Body.String())
-		}
-	}
-	reached, release := state.stall("s1")
-	t.Cleanup(release)
-	sending := postMentionOfS1(t, handler, issue.Key, "first")
-	<-reached
-	queued := postMentionOfS1(t, handler, issue.Key, "second")
-	if !claimedPending(t, database, queued, "session:s1") {
-		t.Fatal("the attempt waiting on the held lane is not held by the sender")
-	}
-	return queuedMention{
-		handler: handler, database: database, deps: deps, served: served, issue: issue.Key,
-		sending: sending, queued: queued, release: release, listener: state,
-	}
-}
-
-// aMentionQueuedPastALease is a mention queued behind a stalled send
-// (aMentionQueuedBehindAStalledSend) with both attempts moved a claim lease into the past - the
-// lane held that long - and the outbox run over them.
-func aMentionQueuedPastALease(t *testing.T) heldLaneComment {
-	t.Helper()
-	lane := aMentionQueuedBehindAStalledSend(t, "session:s1")
-	ageAttempts(t, lane.database, lane.sending, lane.queued)
-	published := &recordingOutboxPublisher{}
-	runOutboxBeside(t, lane.deps, published)
-	return heldLaneComment{
-		database: lane.database, issue: lane.issue, published: published, comment: lane.queued,
-		release: lane.release, listener: lane.listener,
-	}
-}
-
-// A mention waiting on a lane held longer than a claim lease does not hold its comment's event
-// with it: the outbox publishes that event to every other destination and keeps the mentioned
-// session's copy as a comment_fallback_copies row instead. When the queued send then lands, the
-// row settles with nothing published, so the session hears the comment once, from the mention.
-func TestAMentionQueuedPastALeaseHoldsItsCopyAndSettlesItWhenTheSendLands(t *testing.T) {
-	t.Parallel()
-	held := aMentionQueuedPastALease(t)
-	destinations := awaitPublishedCommentCreated(t, held.database, held.comment)
-	if slices.Contains(destinations, contracts.LegacyAgentSubject("s1")) {
-		t.Fatalf("comment.created reached %v, want s1's own topic left to the mention", destinations)
-	}
-	if !slices.Contains(destinations, "notifications.dispatch.issue."+held.issue+".comment.created") {
-		t.Fatalf("comment.created reached %v, want the issue's own topic among them: only s1's copy waits",
-			destinations)
-	}
-	awaitFallbackCopies(t, held.database, held.comment, []string{contracts.LegacyAgentSubject("s1")}, false)
-
-	held.release()
-	if settled := settledCommentDeliveries(t, held.database, held.comment); !allSent(settled) {
-		t.Fatalf("the queued mention = %#v, want it sent once its lane came to it", settled)
-	}
-	copies := awaitFallbackCopies(t, held.database, held.comment, []string{contracts.LegacyAgentSubject("s1")}, true)
-	if copies[0].published {
-		t.Fatalf("the fallback copy = %#v, want it settled with nothing published: the mention delivered the comment", copies[0])
-	}
-	if topics := held.published.topicsAbout(t, held.comment); slices.Contains(topics, contracts.LegacyAgentSubject("s1")) {
-		t.Fatalf("the outbox published %v about the comment, want nothing to s1's own topic", topics)
-	}
-}
-
-// The copy held for a mention waiting on a held lane is the session's only one when that send
-// fails: the fallback pass publishes it to that destination alone, once.
-func TestAMentionQueuedPastALeasePublishesItsCopyWhenTheSendFails(t *testing.T) {
-	t.Parallel()
-	held := aMentionQueuedPastALease(t)
-	awaitPublishedCommentCreated(t, held.database, held.comment)
-	awaitFallbackCopies(t, held.database, held.comment, []string{contracts.LegacyAgentSubject("s1")}, false)
-
-	held.listener.refuseSends("s1")
-	held.release()
-	settled := waitForCommentDeliveries(t, held.database, held.comment, "the queued send failed",
-		func(attempts []model.CommentDelivery) bool {
-			return len(attempts) == 1 && attempts[0].State == "failed"
-		})
-	if settled[0].Error == nil {
-		t.Fatalf("the refused send = %#v, want its cause recorded", settled[0])
-	}
-	copies := awaitFallbackCopies(t, held.database, held.comment, []string{contracts.LegacyAgentSubject("s1")}, true)
-	if !copies[0].published {
-		t.Fatalf("the fallback copy = %#v, want it published: the mention's send failed", copies[0])
-	}
-	topics := held.published.topicsAbout(t, held.comment)
-	var copiesToS1 int
-	for _, topic := range topics {
-		if topic == contracts.LegacyAgentSubject("s1") {
-			copiesToS1++
-		}
-	}
-	if copiesToS1 != 1 {
-		t.Fatalf("the outbox published %d copies to s1's own topic (%v), want the held copy alone", copiesToS1, topics)
-	}
-}
-
-// A Retry of a mention that is waiting on a held lane opens an attempt of its own, which
-// overtakes the queued one (claimCommentDeliveryAttempt); when that Retry fails, the comment's
-// event is not held with the attempt it overtook. Once the overtaken attempt is past a claim
-// lease the outbox counts it resumed whoever holds it (model.MentionResumedSQL), so it publishes
-// the comment to every other destination at once and keeps s1's copy as a fallback row, which
-// waits while that attempt is pending. A Retry recorded failed may have delivered nothing, and
-// may have landed, so the attempt it overtook stands (model.MentionAttemptStandsSQL) and the
-// lane sends it when it reaches it, under the mention's one key;
-// here s1's host refuses that send too, so the pass publishes the copy and s1 hears the comment
-// exactly once, from the outbox.
-func TestARetryThatFailsDoesNotHoldTheCommentOfTheAttemptItOvertook(t *testing.T) {
-	t.Parallel()
-	lane := aMentionQueuedBehindAStalledSend(t, "session:s1")
-	lane.listener.refuseSends("s1")
-	retry := dispatchRequest(t, lane.handler, http.MethodPost, "/api/v1/comments/"+lane.queued+"/deliveries",
-		map[string]any{"delivery": "steer"}, "alice")
-	if retry.Code != http.StatusCreated {
-		t.Fatalf("retry the queued mention: status=%d body=%s", retry.Code, retry.Body.String())
-	}
-	if attempt := decodeBody[commentDeliveryRead](t, retry); attempt.Attempt != 2 || attempt.State != "failed" {
-		t.Fatalf("the Retry = %#v, want an attempt 2 of its own, failed: attempt 1 waits on the held lane "+
-			"and s1's host refused this send", attempt)
-	}
-	ageAttempts(t, lane.database, lane.sending, lane.queued)
-	published := &recordingOutboxPublisher{}
-	runOutboxBeside(t, lane.deps, published)
-
-	destinations := awaitPublishedCommentCreated(t, lane.database, lane.queued)
-	if slices.Contains(destinations, contracts.LegacyAgentSubject("s1")) {
-		t.Fatalf("comment.created reached %v, want s1's own topic held as a fallback row", destinations)
-	}
-	if !slices.Contains(destinations, "notifications.dispatch.issue."+lane.issue+".comment.created") {
-		t.Fatalf("comment.created reached %v, want the issue's own topic among them: the overtaken attempt "+
-			"holds the event no longer", destinations)
-	}
-	awaitFallbackCopies(t, lane.database, lane.queued, []string{contracts.LegacyAgentSubject("s1")}, false)
-
-	// The lane reaches the attempt the Retry overtook and sends it; the host refuses it too.
-	lane.release()
-	settled := waitForCommentDeliveries(t, lane.database, lane.queued, "both attempts settled",
-		func(attempts []model.CommentDelivery) bool {
-			return len(attempts) == 2 && attempts[0].State != "pending" && attempts[1].State != "pending"
-		})
-	if settled[0].State != "failed" || settled[0].Error == nil || *settled[0].Error == mentionSupersededError {
-		t.Fatalf("the overtaken attempt = %#v, want the lane to have sent it and recorded the host's refusal: "+
-			"the Retry that overtook it delivered nothing", settled[0])
-	}
-	copies := awaitFallbackCopies(t, lane.database, lane.queued, []string{contracts.LegacyAgentSubject("s1")}, true)
-	if !copies[0].published {
-		t.Fatalf("the fallback copy = %#v, want it published: no attempt of the mention was sent", copies[0])
-	}
-	topics := published.topicsAbout(t, lane.queued)
-	var copiesToS1 int
-	for _, topic := range topics {
-		if topic == contracts.LegacyAgentSubject("s1") {
-			copiesToS1++
-		}
-	}
-	if copiesToS1 != 1 {
-		t.Fatalf("the outbox published %d copies to s1's own topic (%v), want the held copy alone", copiesToS1, topics)
-	}
-	var sendsOfTheComment int
-	for _, send := range lane.listener.sent() {
-		if send.body == "second" {
-			sendsOfTheComment++
-		}
-	}
-	if sendsOfTheComment != 2 {
-		t.Fatalf("the listener took %d sends of the queued comment, want the refused Retry and the lane's "+
-			"own refused send: the attempt a failed Retry overtook is sent all the same", sendsOfTheComment)
-	}
-}
-
-// A copy the outbox holds back for a mention waiting on a held lane is the comment as written,
-// kept to publish should that mention fail. The author's delete of the comment before the fallback
-// pass decides the copy settles it with nothing published: the text it carries is withdrawn, and
-// the session is told of the comment.deleted event instead. The delete also fails the mention it
-// waited on (queueDeletedPostSettlement), which is the very state in which a pass publishes a
-// held copy (TestAMentionQueuedPastALeasePublishesItsCopyWhenTheSendFails), so a pass that runs
-// after the delete with the copy due publishes nothing of the comment to s1's own topic.
+// A copy the outbox holds back for a mention whose intent has not settled is the comment as
+// written, kept to publish should that mention fail. The author's delete of the comment before
+// the fallback pass decides the copy settles it with nothing published: the text it carries is
+// withdrawn, and the session is told of the comment.deleted event instead. The delete also fails
+// the mention it waited on (queueDeletedPostSettlement), which is the very state in which a pass
+// publishes a held copy, so a pass that runs after the delete with the copy due publishes nothing
+// of the comment to s1's own topic.
+//
+// The send the copy waits behind is the relay's, stalled at the listener: the issue is routed to
+// s1, so s1's copy is the one the outbox decides behind the mention's intent, and the relay's
+// pass runs beside the publish that holds it (dispatch://INFRA-7343, D4). The listener client's
+// send window is pastTheRun, so the stalled send misses no window however long the row takes.
 func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
 	t.Parallel()
-	lane := aMentionQueuedBehindAStalledSend(t, "session:s1")
-	ageAttempts(t, lane.database, lane.sending, lane.queued)
+	listener, state := newMentionListener(t)
 	published := &recordingOutboxPublisher{}
-	runOutboxBeside(t, lane.deps, published)
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, outboxPublisher: published,
+	})
+	issue := createInteractionIssue(t, handler, "TEST", "A held copy", "before")
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+		"route": "session:s1",
+	}, "alice"); patched.Code != http.StatusOK {
+		t.Fatalf("set the route: status=%d body=%s", patched.Code, patched.Body.String())
+	}
+	reached, release := state.stall("s1")
+	defer release()
+	comment := postMentionOfS1(t, handler, issue.Key, "the held one")
+	testwait.Receive(t, "the mention's send to reach the listener, which stalls it", reached)
 	ownTopic := contracts.LegacyAgentSubject("s1")
-	awaitPublishedCommentCreated(t, lane.database, lane.queued)
-	awaitFallbackCopies(t, lane.database, lane.queued, []string{ownTopic}, false)
+	awaitPublishedCommentCreated(t, database, comment)
+	awaitFallbackCopies(t, database, comment, []string{ownTopic}, false)
 
-	deleteThreadComment(t, lane.handler, lane.queued, "alice")
-	if copies := fallbackCopiesOf(t, lane.database, lane.queued); len(copies) != 1 || !copies[0].settled || copies[0].published {
+	deleteThreadComment(t, handler, comment, "alice")
+	if copies := fallbackCopiesOf(t, database, comment); len(copies) != 1 || !copies[0].settled || copies[0].published {
 		t.Errorf("the held copy after the delete = %#v, want it settled with nothing published", copies)
 	}
-	if _, err := lane.database.Pool.Exec(context.Background(), `
+	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1
-	`, lane.queued); err != nil {
+	`, comment); err != nil {
 		t.Fatalf("make the held copy due: %v", err)
 	}
-	awaitOutboxSettled(t, lane.database, lane.issue, lane.queued)
-	if copies := fallbackCopiesOf(t, lane.database, lane.queued); len(copies) != 1 || copies[0].published {
+	awaitOutboxSettled(t, database, issue.Key, comment)
+	if copies := fallbackCopiesOf(t, database, comment); len(copies) != 1 || copies[0].published {
 		t.Errorf("the held copy once the outbox has run = %#v, want it never published", copies)
 	}
 	published.mu.Lock()
@@ -737,7 +468,7 @@ func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
 		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
 			t.Fatalf("decode the envelope published to %s: %v", item.Topic, err)
 		}
-		if item.Topic == ownTopic && event.Payload.ID == lane.queued {
+		if item.Topic == ownTopic && event.Payload.ID == comment {
 			toS1 = append(toS1, event.Type)
 		}
 	}

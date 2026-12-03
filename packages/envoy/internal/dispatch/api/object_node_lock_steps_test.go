@@ -228,6 +228,11 @@ func (r *storeWriterRig) sessionReply() storeWriter {
 			parent = createIssueMessage(t, r.handler, r.issue, map[string]any{
 				"body": "Does the reply take the lock order?", "target": "session:s1", "delivery": "steer",
 			}, "alice").ID
+			// The write commits the attempt's delivery intent and sends nothing, so the attempt
+			// names no session until the relay sends it, and a reply to one that names nobody is
+			// refused. This rig runs no relay beside it, so the step relays that intent itself
+			// (dispatch://INFRA-7343).
+			relaySeededIntents(t, r.served, r.database, parent)
 			answered := parent
 			return storeWriterRun{write: func() error {
 				return statusOrError(bearerRequest(t, r.call, http.MethodPost, "/api/v1/messages/"+answered+"/reply", map[string]any{

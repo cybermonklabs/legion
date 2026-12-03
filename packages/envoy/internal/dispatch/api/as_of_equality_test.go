@@ -603,24 +603,38 @@ func newAsOfListener(t *testing.T) string {
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
+	return newTracedAsOfRig(t, testServerOptions{})
+}
+
+// newAsOfRigWithoutTheRelay is newAsOfRig whose server has no outbox relaying its delivery
+// intents beside it: the row that reads at a cut needs an event written between two cuts and
+// left unpublished, and publishes the events before it through an outbox of its own, which the
+// relay's would have taken the publisher hold from (dispatch://INFRA-7343).
+func newAsOfRigWithoutTheRelay(t *testing.T) *asOfRig {
+	t.Helper()
+	return newTracedAsOfRig(t, testServerOptions{noRelay: true})
+}
+
+// newTracedAsOfRig is the rig on a traced store, with serving's settings beside the rig's own.
+func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
+	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
 	rig.statements = statements
 	return rig
 }
 
 // newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above. It sets database's
-// TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
-func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
+// settles every document before it reads) and the listener above, beside serving's own settings.
+// It sets database's TextVersionsReachMargin to asOfReachMargin before it builds the server,
+// which reads it.
+func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions) *asOfRig {
 	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
-	listener := newAsOfListener(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{
-		store:     database,
-		envoyURL:  listener,
-		testHooks: true,
-	})
+	serving.store = database
+	serving.envoyURL = newAsOfListener(t)
+	serving.testHooks = true
+	rig := newBrokerTokenRigOn(t, serving)
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
 

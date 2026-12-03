@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 
@@ -10,6 +11,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// framesOf is what the listener took of the comment whose body is body: how many sends of it
+// reached session, the distinct idempotency keys those sends went under, and how many of them
+// session was actually handed - a send answered as a repeat of a key the recipient's host
+// already holds hands it nothing (dropRepeats).
+func framesOf(listener *mentionListener, session, body string) (sends int, keys []string, handedOver int) {
+	for _, send := range listener.sent() {
+		if !send.is(session, body) {
+			continue
+		}
+		sends++
+		if !slices.Contains(keys, send.key) {
+			keys = append(keys, send.key)
+		}
+		if !send.duplicate {
+			handedOver++
+		}
+	}
+	return sends, keys, handedOver
+}
 
 // endedByThePostsDelete is the words a delete settles a pending send of its post with
 // (deletedPostDeliveryError), spelled out here so a change to them is a change this file sees.

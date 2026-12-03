@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A person's Retry reads the post before it takes the owner's lock, and an edit of the post takes
@@ -35,13 +36,20 @@ func TestARetryQueuedBehindAnEditSendsTheEditedText(t *testing.T) {
 const editedText = "The corrected text the Retry must send."
 
 // sentTheEditedText fails t unless the listener took two sends, the post's first and the Retry's,
-// and the Retry's carries the edited text in its frame and beside it.
-func sentTheEditedText(t *testing.T, frames []listenedFrame) {
+// and the Retry's carries the edited text in its frame and beside it. The Retry commits the
+// attempt's delivery intent and sends nothing itself: the relay sends it after the request has
+// answered (dispatch://INFRA-7343), so this waits for that frame rather than reading the frames
+// the moment the answer arrives.
+func sentTheEditedText(t *testing.T, frames func() []listenedFrame) {
 	t.Helper()
-	if len(frames) != 2 {
-		t.Fatalf("the listener took %d sends, want the post's first and the Retry's", len(frames))
+	taken := testwait.Until(t, "the Retry's frame at the listener (the frames taken)", func() ([]listenedFrame, bool) {
+		taken := frames()
+		return taken, len(taken) >= 2
+	})
+	if len(taken) != 2 {
+		t.Fatalf("the listener took %d sends, want the post's first and the Retry's", len(taken))
 	}
-	if retried := frames[1]; retried.message != editedText || retried.eventBody != editedText {
+	if retried := taken[1]; retried.message != editedText || retried.eventBody != editedText {
 		t.Fatalf("the Retry sent %q beside a frame carrying %q, want the edited text %q in both",
 			retried.message, retried.eventBody, editedText)
 	}
@@ -56,7 +64,7 @@ func readyRetryOfAnEditedMention(t *testing.T, base routeFixture) lockedItemWrit
 			if answer.Code != http.StatusCreated || decodeBody[commentDeliveryRead](t, answer).Attempt != 2 {
 				t.Fatalf("retry the edited mention: status=%d body=%s, want 201 and attempt 2", answer.Code, answer.Body.String())
 			}
-			sentTheEditedText(t, frames())
+			sentTheEditedText(t, frames)
 		},
 		func(t *testing.T, holder pgx.Tx, _ itemRowFixture, commentID string) {
 			t.Helper()
@@ -76,7 +84,7 @@ func readyRetryOfAnEditedMessage(t *testing.T, base routeFixture) lockedItemWrit
 			if answer.Code != http.StatusCreated || decodeBody[model.MessageDelivery](t, answer).Attempt != 2 {
 				t.Fatalf("retry the edited message: status=%d body=%s, want 201 and attempt 2", answer.Code, answer.Body.String())
 			}
-			sentTheEditedText(t, frames())
+			sentTheEditedText(t, frames)
 		},
 		func(t *testing.T, holder pgx.Tx, _ itemRowFixture, messageID string) {
 			t.Helper()

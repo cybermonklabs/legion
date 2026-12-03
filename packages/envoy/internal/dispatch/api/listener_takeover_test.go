@@ -415,7 +415,11 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 			if len(message.Deliveries) != 1 {
 				t.Fatalf("deliveries = %#v, want attempt 1 alone", message.Deliveries)
 			}
-			attempt := message.Deliveries[0]
+			// The create answers the attempt the relay settled, or that attempt pending where the
+			// relay had not settled it within the request's second (spec R5): what the send came
+			// to is read off the settled row (dispatch://INFRA-7343). The server runs on a fake
+			// clock, so the wait steps it through each window the relay's send waits out.
+			attempt := settledMessageDeliveryOn(t, database, message.ID, 1, clock, &listener.calls)
 			states := attemptStates(t, database, "message_deliveries", "message_id", message.ID)
 			if tc.failure != "" {
 				if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != tc.failure {
@@ -449,20 +453,17 @@ func TestAListenerTakeOverIsWaitedOutAndARefusalSettlesAtOnce(t *testing.T) {
 }
 
 // With no listener configured there is no take-over to wait out: the send settles on its first
-// try, failed with the failure no take-over ends (retryableDeliveryFailure), and the sender never
-// waits out a backoff of the production window the server runs. A sender tries again only after
-// such a backoff, and only once it has renewed its claim of the attempt (takeoverRetry.retry,
-// renewMessageDeliveryClaim), so the claims written on the attempt are its tries: one, the claim
-// it took before its first try, with no renewal. It says nothing of how soon that try runs: the
-// product records the attempt's times but states no bound on how soon an attempt with no listener
-// settles, so a delay before the first try is not this test's to see. The server runs the
-// production window on a fake clock the test never moves, so a send that waited out any part of a
-// take-over would never answer at all: testwait.Returns runs the send off the test goroutine and
-// awaits its return through the shared wait.
+// try, failed with the failure no take-over ends (retryableDeliveryFailure), and the relay never
+// waits out a backoff of the production window the server runs. The relay tries again only after
+// such a backoff, and counts each try on the intent it relays (delivery_intents.attempt_count),
+// so the tries are one: the first, with no retry behind it (dispatch://INFRA-7343). It says
+// nothing of how soon that try runs: the product records the attempt's times but states no bound
+// on how soon an attempt with no listener settles, so a delay before the first try is not this
+// test's to see. The server runs the production window on a fake clock the test never moves, so
+// a try that waited out any part of a take-over would never end at all.
 func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{clock: clocktest.New(time.Now()), takeoverWindow: listenerTakeoverWindow})
-	claims := countAttemptClaims(t, database)
 	var response *httptest.ResponseRecorder
 	testwait.Returns(t, "the send to answer with no listener configured", func() {
 		response = dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages",
@@ -472,18 +473,25 @@ func TestASendWithNoListenerConfiguredSettlesOnItsFirstTry(t *testing.T) {
 		t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 	}
 	message := decodeBody[model.Message](t, response)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "failed" {
-		t.Fatalf("deliveries = %#v, want attempt 1 failed", message.Deliveries)
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("deliveries = %#v, want attempt 1 alone", message.Deliveries)
 	}
-	failure := message.Deliveries[0].Error
+	// The create answers the attempt pending where the relay had not settled it within the
+	// request's second (spec R5), so the failure is read off the settled row.
+	settled := settledMessageDelivery(t, database, message.ID, 1)
+	if settled.State != "failed" {
+		t.Fatalf("deliveries = %#v, want attempt 1 failed", settled)
+	}
+	failure := settled.Error
 	if failure == nil {
 		t.Fatalf("attempt 1 failed with no error recorded, want %q", listenerNotConfiguredText)
 	}
 	if *failure != listenerNotConfiguredText || retryableDeliveryFailure(*failure) {
 		t.Fatalf("attempt 1 failed with %q, want %q, which no take-over ends: no listener is no take-over", *failure, listenerNotConfiguredText)
 	}
-	if tries := claims(); tries != 1 {
-		t.Fatalf("the sender claimed its attempt %d times, want once: each claim after the first is a try after a take-over's backoff, and no listener is no take-over", tries)
+	intents := awaitIntentsSettled(t, database, message.ID)
+	if len(intents) != 1 || intents[0].AttemptCount > 1 {
+		t.Fatalf("the relay's intents of the send = %+v, want its one, tried no more than once: every try past the first is a try after a take-over's backoff, and no listener is no take-over", intents)
 	}
 }
 
@@ -534,11 +542,10 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 		name, table, column, receipt, path string
 		body                               map[string]any
 		key                                func(id string) string
-		// answersPending is the mention, whose send runs on its recipient's lane after the
-		// response: the request answers its attempt pending, and the claims its tries renewed
-		// and the state they settled are read once that send has finished. A direct message is
-		// sent inside the request, which answers the attempt it settled.
-		answersPending bool
+		// Every write of this build answers its attempt pending: it commits the attempt's
+		// delivery intent and sends nothing itself, and the relay's tries come after the
+		// response (dispatch://INFRA-7343). The claims those tries renewed and the state they
+		// settled are read once the relay has finished.
 	}{
 		{
 			name: "a direct message", table: "message_deliveries", column: "message_id", receipt: "message.delivery",
@@ -549,9 +556,8 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 		{
 			// The comment route is the issue's, created below.
 			name: "a mention", table: "comment_deliveries", column: "comment_id", receipt: "comment.delivery",
-			body:           map[string]any{"body": "Mentioned during a take-over", "mentions": []map[string]any{{"target": "session:s1"}}},
-			key:            func(id string) string { return id + ":session:s1:steer" },
-			answersPending: true,
+			body: map[string]any{"body": "Mentioned during a take-over", "mentions": []map[string]any{{"target": "session:s1"}}},
+			key:  func(id string) string { return id + ":session:s1:steer" },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -621,9 +627,6 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 				claimsMu.Lock()
 				seen := len(claims)
 				claimsMu.Unlock()
-				if seen < 2 && !tc.answersPending && len(answered) > 0 {
-					t.Fatalf("the request answered after %d tries holding its attempt, want 2 during the take-over", seen)
-				}
 				return seen, seen >= 2
 			})
 
@@ -651,9 +654,13 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			if response.Code != http.StatusCreated {
 				t.Fatalf("send: status=%d body=%s", response.Code, response.Body.String())
 			}
-			if tc.answersPending {
-				settledCommentDeliveriesOn(t, database, id, clock, &listener.calls)
-			}
+			// The relay settles the attempt after the response, each try of it stepped by the
+			// fake clock this wait moves (stepListenerWaits).
+			testwait.Until(t, "attempt 1 of "+tc.name+" to settle (the states read)", func() (string, bool) {
+				stepListenerWaits(clock, &listener.calls)
+				states := attemptStates(t, database, tc.table, tc.column, id)
+				return strings.Join(states, ","), slices.Equal(states, []string{"1:sent"})
+			})
 			claimsMu.Lock()
 			observed := slices.Clone(claims)
 			claimsMu.Unlock()
@@ -674,10 +681,7 @@ func TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry(t *testin
 			if receipts := deliveryReceiptsOf(t, database, tc.receipt, tc.column, id); receipts != 1 {
 				t.Fatalf("attempt 1 has %d receipts, want one", receipts)
 			}
-			answeredState := `"state":"sent"`
-			if tc.answersPending {
-				answeredState = `"state":"pending"`
-			}
+			answeredState := `"state":"pending"`
 			if !strings.Contains(response.Body.String(), answeredState) {
 				t.Fatalf("the request answered %s, want its attempt %s", response.Body.String(), answeredState)
 			}

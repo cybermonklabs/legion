@@ -354,6 +354,10 @@ func mentionRetryWrite(
 		"body":     body,
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// The write commits the attempt and its delivery intent and sends nothing itself: the relay
+	// settles the first attempt here, on this goroutine and with no outbox, so nothing of its own
+	// runs while the row's write is measured (dispatch://INFRA-7343).
+	relaySeededIntents(t, fixture.served, fixture.database, comment.ID)
 	settledCommentDeliveries(t, fixture.database, comment.ID)
 	write := fixture.routeWrite(t, "the delivery attempt it claims",
 		func(handler http.Handler) *httptest.ResponseRecorder {

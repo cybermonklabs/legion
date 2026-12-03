@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -330,23 +329,4 @@ func (s *server) releaseMentionClaims(ctx context.Context, held []mentionClaim) 
 		  and d.state = 'pending' and d.claimed_at = held.claimed_at
 	`, comments, targets, attempts, claimed)
 	return err
-}
-
-// claimQueuedMention takes the claim on an owed attempt a keyed repeat is about to put back on a
-// lane (replayComment), so the delivery sweep leaves it to this process exactly as it leaves the
-// attempt a comment of this process's own queued. ok is false when another sender holds it: that
-// sender owns the send, and nothing is queued for it here.
-func (s *server) claimQueuedMention(ctx context.Context, key mentionKey) (claimed time.Time, ok bool, err error) {
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-		update comment_deliveries set claimed_at = now()
-		where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+model.DeliveryClaimFreeSQL+`
-		returning claimed_at
-	`, key.comment, key.target, key.attempt).Scan(&claimed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return claimed, true, nil
 }

@@ -84,6 +84,10 @@ func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan 
 	trace := &speedTrace{}
 	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{
 		store: planCacheStore(t, database, mode, 1), tracer: trace, identity: headerIdentity(database),
+		// The reads are held to a wall-clock bound on a pool of one connection: an outbox beside
+		// this server would take that connection and its polling would be time the reads do not
+		// have, and its statements would be traced with theirs (storetest.Traced).
+		noRelay: true,
 	})
 	return forcedPlan{mode: mode, handler: handler, store: served, trace: trace}
 }

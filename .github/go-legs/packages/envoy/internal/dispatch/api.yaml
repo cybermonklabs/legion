@@ -78,16 +78,12 @@
   - TestADryRunWritesNothing  # 1.5 s
   - TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached  # 1.1 s
   - TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone  # 1.8 s
-  - TestAFailedRetryLeavesTheQueuedAttemptToItsLane  # 1.0 s
   - TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination  # 3.0 s
   - TestAFailingListenerIsAskedOnceWithinTheSilenceWindow  # 0.6 s
   - TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage  # 0.3 s
   - TestAForeignOriginIsRefused  # 0.3 s
   - TestAFrameThatIsNotJSONIsSkipped  # 0.1 s
   - TestAGroupNameRefusesATitleOutsideIt  # 0.5 s
-  - TestAHandOffDuringASendsTryIsTriedAgainUnderItsClaim  # 1.4 s
-  - TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep  # 1.0 s
-  - TestAHeldMentionSendIsCountedAndReportedOnce  # 7.5 s
   - TestAHolderThatLostItsKeyCommitsNoWrite  # 0.4 s
   - TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal  # 1.1 s
   - TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer  # 0.6 s
@@ -100,7 +96,6 @@
   - TestAKeyedHandlerRunsUnderTheServersOwnBound  # 0.2 s
   - TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow  # 2.3 s
   - TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText  # 3.8 s
-  - TestAKeyedRepeatSendsTheAttemptAFailedRetryOvertook  # 1.6 s
   - TestAKeyedReplayAfterTheDeleteGivesNoPartOfTheBody  # 0.8 s
   - TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored  # 5.9 s
   - TestALabelAddedBesideAnEarlierBuildsLabelKeepsBoth  # 1.5 s
@@ -113,7 +108,6 @@
   - TestALinkedPullRequestDispatchCannotReadCountsAsNoLink  # 1.3 s
   - TestAListedAskCarriesThePartIDsItsOwnReadCarries  # 1.2 s
   - TestAListenerRefusingTheTokenSettlesTheSendAtOnce  # 0.3 s
-  - TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost  # 1.4 s
   - TestAListenerThatDoesNotAnswerHoldsAReadOnlyForTheFetchBound  # 0.8 s
   - TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong  # 0.8 s
   - TestALockOnlyTransactionMarksNothing  # 0.2 s
@@ -122,7 +116,6 @@
   - TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder  # 2.1 s
   - TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused  # 1.0 s
   - TestAMentionQueuedForAStoppedSessionReachesItsPerson  # 1.5 s
-  - TestAMentionQueuedPastALeaseHoldsItsCopyAndSettlesItWhenTheSendLands  # 2.9 s
   - TestAMentionSendWhoseClaimADeleteSettledDuringItsCopyRuleSendsNothing  # 1.1 s
   - TestAMessageAndACommentBodyAreStoredWithLineFeeds  # 3.2 s
   - TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled  # ~20 s
@@ -142,7 +135,6 @@
   - TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame  # 0.6 s
   - TestAParagraphEditBeforeTheAnswerDoesNotCarry  # 1.4 s
   - TestAParentsComponentChangeReachesPagesHoldingItsChildren  # 1.9 s
-  - TestAParkedSendKeepsTheRefreshsClaimWhenARefreshLandsBetweenItsTryAndItsPark  # 3.3 s
   - TestAPassDropsTheQueuedChangesThatNameNoProject  # 0.3 s
   - TestAPersonlessTokenWritesAsItsAccount  # 0.4 s
   - TestAPersonsTokenRewordsAnAskItDidNotAsk  # 0.7 s
@@ -174,8 +166,6 @@
   - TestAReconnectCatchesUpWhatTheListenerMissed  # 4.1 s
   - TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore  # 0.8 s
   - TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName  # 1.4 s
-  - TestARefreshDuringAParkedSendsTryLeavesTheSenderHoldingTheRowsClaim  # 1.8 s
-  - TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead  # 1.2 s
   - TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses  # 1.0 s
   - TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead  # 1.1 s
   - TestARemovedDocumentsNodeIsGoneAndItsAddressIsTakenAgain  # 1.1 s
@@ -219,9 +209,7 @@
   - TestASendInFlightAtShutdownStillSettles  # 0.9 s
   - TestASendParkedForAFailedClaimReadIsNoHeldCopy  # 0.0 s
   - TestASendParkedForAFailedClaimReadLogsNoHeldWarnAsItGoes  # 1.5 s
-  - TestASendTakenFromAHeldLaneStartsItsTakeOverWindowAtItsDelivery  # 8.5 s
   - TestASendThatLostItsKeyCommitsNothing  # 0.3 s
-  - TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers  # 0.6 s
   - TestASessionAcceptsAQueuedAttemptAsItsTurn  # 0.3 s
   - TestASessionGroupEditReachesEveryView  # 0.9 s
   - TestASessionIsInOneGroup  # 0.3 s
@@ -651,7 +639,6 @@
   - TestMarkdownRoundTripNamesWhatTheStoreChanges  # 0.3 s
   - TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores  # 0.3 s
   - TestMeaningScanRollsBackWhenASettingFails  # 0.1 s
-  - TestMentionLookupsOfOneCommentRunAtOnce  # 0.6 s
   - TestMentionReplyErrorRecordsAttemptWithoutComment  # 1.8 s
   - TestMentionReplyRequiresItsAttemptTargetAndIsIdempotent  # 1.5 s
   - TestMentionedCommentRejectsInvalidMentionInput  # 0.8 s
@@ -910,8 +897,6 @@
   - TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath  # 2.3 s
   - TestTheStatusChangeRouteTakesThePatchFence  # 4.4 s
   - TestTheSuggestionSweepTrailsTheSafeHorizon  # 0.9 s
-  - TestTheSweepResumesAStrandedSwitchAsConnectedOnly  # 0.8 s
-  - TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone  # 0.9 s
   - TestTheSweepStatesAnOrphanGoneAsTheRemovalStatesIt  # 1.7 s
   - TestTheSweepsKeyedSendReadUsesItsPartialIndex  # 0.2 s
   - TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds  # 0.9 s
@@ -962,7 +947,6 @@
   - TestAChangedAnswerByTheSameHumanCarriesAgain  # 1.5 s
   - TestAChangedMeasureSendsTheMeasuresWhole  # 0.0 s
   - TestACheckComparingWithNothingNamesWhichKindOfNothing  # 2.9 s
-  - TestAClaimantWhoseResentMentionFailsStillHearsTheComment  # 2.3 s
   - TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle  # 0.9 s
   - TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView  # 1.9 s
   - TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun  # 1.8 s
@@ -1036,7 +1020,6 @@
   - TestAKeyThatLeftIsNull  # 0.0 s
   - TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound  # 1.9 s
   - TestAKeyedRelatedCheckRepeatedAfterTheDeleteGivesNoSnippetOfThePost  # 1.1 s
-  - TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim  # 0.7 s
   - TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted  # 1.1 s
   - TestAKeyedWriteNeverRunsUnkeyed  # 2.2 s
   - TestALaterVersionMovesNoUnanchoredItemsVersion  # 1.4 s
@@ -1051,14 +1034,10 @@
   - TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat  # 13.0 s
   - TestALiveSubscriptionIsSentAnEventWhileTransactionsThatWriteNoEventAreOpen  # 0.8 s
   - TestALoneSuggestionSweepRunnerPassesOnEveryWake  # 0.6 s
-  - TestALostRefreshNeverRevivesALapsedClaim  # 11.7 s
   - TestAMachineLoginDecisionNamesTheActingAgentOnItsAccessLogLine  # 0.1 s
   - TestAMalformedFrameIsAnErrorFrameNotAClose  # 0.2 s
   - TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen  # 1.6 s
   - TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer  # 4.4 s
-  - TestAMentionClaimedByAKilledProcessStillReachesItsSessionWhenTheResendFails  # 3.2 s
-  - TestAMentionInFlightAtAKillReachesItsSessionOnceAfterTheClaimLapses  # 0.8 s
-  - TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains  # 0.8 s
   - TestAMentionStartsAtItsBlock  # 1.0 s
   - TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy  # 1.8 s
   - TestAMergedPullRequestReachesTheSubscriberAsOneDelta  # 0.8 s
@@ -1140,19 +1119,14 @@
   - TestARestoredPlanVersionCarriesThePlanReviewsOwnKind  # 1.4 s
   - TestAResultStandsAtItsCommitOnceAPullRequestOpensThere  # 0.9 s
   - TestAResultsDryRunAnswersTheLineAndRecordsNothing  # 0.8 s
-  - TestAResumedMentionOfARoutedCommentReachesTheRouteHolderOnce  # 3.8 s
   - TestARetractedPassDoesNotStand  # 0.8 s
   - TestARetryCarriesTheUrgencyOfTheAttemptItResumesAndNoneOnANewAttempt  # 1.8 s
-  - TestARetryInFlightThatIsSentSupersedesTheAttemptTheLaneStoodDownFrom  # 0.7 s
   - TestARetryIsAnsweredWhileTheListenerIsDown  # 0.7 s
   - TestARetryQueuedBehindAnEditSendsTheEditedText  # 2.4 s
-  - TestARetryThatFailsDoesNotHoldTheCommentOfTheAttemptItOvertook  # 2.9 s
-  - TestARetryThatIsSentSupersedesTheAttemptItOvertook  # 1.1 s
   - TestAReviewByACallerWhoMayNotReviewIsRefusedForItsCredentialBeforeItsNumber  # 0.7 s
   - TestAReviewReasonHoldingADecisionBlockIsStored  # 2.2 s
   - TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest  # 2.5 s
   - TestARewordlessHandBackKeepsTheQuestionsRevision  # 1.9 s
-  - TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraining  # 0.6 s
   - TestARootInBothCandidateBranchesIsListedOnce  # 1.2 s
   - TestARootsDirectReplyIsReferencedOnce  # 1.1 s
   - TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases  # 0.8 s
@@ -1185,7 +1159,6 @@
   - TestASubscriberGetsTheGETBodyAsItsSnapshot  # 0.5 s
   - TestASubscriptionsContextEndsWhenItsSocketEnds  # 0.5 s
   - TestASupersededResultsCommitIsAskedOfGitHubOnceAndNotAgainWithinTheSpan  # 1.1 s
-  - TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed  # 1.2 s
   - TestATargetedMessageToASessionNoStoreHoldsIsQueuedByDispatch  # 0.6 s
   - TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch  # 2.3 s
   - TestAThreadMarkWaitsForTheProjectLockHoldingNoTransactionID  # 0.6 s
@@ -1230,7 +1203,6 @@
   - TestAgentsReportsListenerUnavailable  # 0.4 s
   - TestAgentsTmuxPlaceFromAListenerThatPredatesTheFieldChangesNothing  # 0.2 s
   - TestAgentsTmuxPlaceIsAnsweredMemberForMember  # 0.3 s
-  - TestAnAbandonedMentionIsDeliveredOnceByTheOutboxOrTheSweepNotBoth  # 1.5 s
   - TestAnAcceptRewritingATypedBlockUnderItsOwnIDIsTaken  # 3.4 s
   - TestAnActsSessionIsProvenOnlyWhereTheCredentialProvedIt  # 1.7 s
   - TestAnAgentsConversationOwnsTheFilesUploadedToIt  # 0.9 s
@@ -1277,8 +1249,6 @@
   - TestAnIssuesLegionLiveViewOnTheClock  # 0.0 s
   - TestAnOffsetNearTheLargestIntIsNoFaultOfTheRepliesRoute  # 0.4 s
   - TestAnOlderVersionCommittedLastLeavesTheHigherNumber  # 1.1 s
-  - TestAnUnansweredMentionOfAnotherStringForTheRouteIsLeftToThatMention  # 0.9 s
-  - TestAnUnansweredSessionMentionOfTheRootAuthorSuppressesTheAuthorCopy  # 1.2 s
   - TestAnUnauthenticatedUpgradeIsRefused  # 0.2 s
   - TestAnUnchangedApprovalRenewalThatAddsAFollowerRecordsIt  # 0.8 s
   - TestAnUnchangedBodyDiffsToNothing  # 0.0 s
@@ -1596,7 +1566,6 @@
   - TestMentionRetrySelectsOneTargetAndReresolvesIt  # 2.3 s
   - TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted  # 0.8 s
   - TestMentionSendsRunAfterTheCommentHasAnswered  # 0.9 s
-  - TestMentionedCommentPinsRoleHolderBeforeSending  # 2.1 s
   - TestMentionedCommentUsesRequestedOrDefaultDeliveryMode  # 3.5 s
   - TestMessageMutationAppendsAndPublishesEvent  # 0.7 s
   - TestMessageReadsNameTheBroadcastThatSentThem  # 0.5 s
@@ -1829,7 +1798,6 @@
   - TestTheOwningArchitectsProvenSessionWritesAnIssueUnderIt  # 2.6 s
   - TestTheParallelFillAnswersTheTreeOfEveryRowInOrder  # 0.1 s
   - TestTheQuestionMapRouteAnswersEverySourceKind  # 1.2 s
-  - TestTheQueuedAttemptIsSentWhenNoRetryOvertakesIt  # 0.9 s
   - TestTheRateRefusalCarriesTheWaitInItsHeader  # 0.2 s
   - TestTheReadListsTasksInTheOrderOfTheirFirstStep  # 0.6 s
   - TestTheReadOfAProjectNamesEachIssuesVariant  # 1.4 s
@@ -1843,7 +1811,6 @@
   - TestTheSearchTriggerShapeReadsTheRowsItAllows  # 0.0 s
   - TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey  # 1.0 s
   - TestTheSweepLeavesAQueuedAttemptAlone  # 0.5 s
-  - TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses  # 0.8 s
   - TestTheSwitchRuleCaseByCase  # 11.4 s
   - TestTheThreadReadsAreUnchangedByTheAnswersColumn  # 0.8 s
   - TestTheTreesCostOfACommentList  # 1.3 s
@@ -1972,7 +1939,6 @@
   - TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner  # 1.9 s
   - TestAGroupMayTakeATitleItHoldsWhole  # 0.3 s
   - TestAGuardedDirectMessageCandidateCarriesNeitherItsLineNorItsTree  # 0.2 s
-  - TestAHandOffAfterTheRetryCheckIsNotDropped  # 0.0 s
   - TestAHandlerThatHijacksReachesTheConnection  # 0.0 s
   - TestAHookNotificationNamingMorePartsThanAnyCallIsDropped  # 0.3 s
   - TestAHumanAddsAndRemovesAnyFollower  # 0.9 s
@@ -2009,9 +1975,7 @@
   - TestALostWriteIsRefusedWithItsOperationsAndParticipants  # 0.0 s
   - TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock  # 0.7 s
   - TestAMentionABlockHoldsIsListedFromTheBlock  # 0.7 s
-  - TestAMentionCopyKeepsTheIssueOrder  # 14.0 s
   - TestAMentionHeldOnOneIssueHoldsNoMentionOfAnotherIssueToTheSameSession  # 0.1 s
-  - TestAMentionQueuedPastALeasePublishesItsCopyWhenTheSendFails  # 2.8 s
   - TestAMentionSendWhoseClaimADeleteSettledSendsNothing  # 0.8 s
   - TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession  # 3.0 s
   - TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete  # 0.7 s
@@ -2051,7 +2015,6 @@
   - TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling  # 1.6 s
   - TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow  # 0.5 s
   - TestAPullRequestOpenedAtASettledCommitIsSeenOnceTheSpanEnds  # 1.1 s
-  - TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight  # 0.8 s
   - TestARatingBelongsToARetroRecordAlone  # 0.7 s
   - TestARatingIsTheDaemonsAlone  # 0.7 s
   - TestARatingIsWrittenOnceInEitherOrder  # 1.1 s
@@ -2066,7 +2029,6 @@
   - TestAReferenceResolvesAPrefixWithinTheProjectDocumentItNames  # 1.0 s
   - TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred  # 1.6 s
   - TestARefillOneServerMetIsARefillOnTheOther  # 0.9 s
-  - TestARefreshThatLosesToAKeyedRepeatKeepsTheRepeatsClaim  # 1.2 s
   - TestARefusedFileUploadLeavesNoObjectInTheFileStore  # 3.2 s
   - TestARefusedRequestIsLoggedWithNoCaller  # 0.1 s
   - TestARelayDropEndsTheSubscriptionAsDropped  # 0.6 s
@@ -2102,8 +2064,6 @@
   - TestAResumeOfTheWrongShapeIsAnInvalidFrame  # 0.4 s
   - TestAResumedRoleMessageKeepsItsOriginalRecipient  # 0.8 s
   - TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion  # 1.6 s
-  - TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy  # 0.9 s
-  - TestARetryInFlightThatFailsLeavesTheQueuedAttemptToTheSweep  # 0.9 s
   - TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt  # 0.3 s
   - TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing  # 0.2 s
   - TestARetryOfAStrandedSendResumesItsAttempt  # 0.6 s
@@ -2113,7 +2073,6 @@
   - TestAReviewUnderAnOpenRequestMustNameTheVersionTheRequestNames  # 1.0 s
   - TestARevokedBearerClosesItsSocketWithPolicyViolation  # 3.3 s
   - TestARouteStatusPageIsStillCutAfterTheRosterFilter  # 1.8 s
-  - TestARouteWhoseOwnLookupGoesUnansweredIsSuppressedForTheSessionItNames  # 1.1 s
   - TestARunPastItsLimitStopsRenewingItsLease  # 3.1 s
   - TestARunRecordedBeforeTheMarkIsItsOwnCredentialsStill  # 0.0 s
   - TestAScopedStatusChangeIsRefusedAnAncestorOfAnotherProject  # 0.3 s
@@ -2123,7 +2082,6 @@
   - TestASeededSpecPointsIntoItsParentsSpec  # 1.5 s
   - TestASeededSpecRepeatingABlockIDIsRefused  # 0.3 s
   - TestASendTheListenerCouldNotConfirmStoredIsRecordedAsPossiblyDelivered  # 0.0 s
-  - TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim  # 1.4 s
   - TestASendWhoseWaitPassesTheThresholdInFlightIsReportedAsItGoes  # 0.4 s
   - TestASendWithNoListenerConfiguredSettlesOnItsFirstTry  # 0.3 s
   - TestASenderWaitingOutAListenerTakeOverRenewsItsClaimBeforeEachTry  # 1.4 s
@@ -2239,8 +2197,6 @@
   - TestAnOpenedAskPublishesWhatItsQuestionCites  # 1.3 s
   - TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled  # 1.3 s
   - TestAnOwnerGitHubServesIsTakenThoughTheSignUpFormWouldRefuseIt  # 0.0 s
-  - TestAnUnansweredMentionOfTheRouteItselfSuppressesTheRouteCopy  # 1.2 s
-  - TestAnUnansweredRoleMentionHeldByTheRootAuthorIsLeftToThatMention  # 1.1 s
   - TestAnUnauthenticatedReplaceCarryingAForeignMemberIsRefusedForItsIdentity  # 0.7 s
   - TestAnUnchangedListAnswersNotModifiedToItsOwnETag  # 0.7 s
   - TestAnUnchangedPointerIsNotRefusedWhenItsTargetIsRetyped  # 0.4 s
@@ -2881,7 +2837,6 @@
   - TestTheStoreAddsNoReachAndNoReadChangesShape  # 15.5 s
   - TestTheStoreHoldsNodesAndAppendedTuples  # 1.0 s
   - TestTheSuggestionSweepMakesNoStatementWithNoEvents  # 4.3 s
-  - TestTheSweepLeavesABusySendersUnstartedSendsToIt  # 1.2 s
   - TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled  # 1.2 s
   - TestTheSweepSettlesAnUndeliverableMentionBehindItsOwnersLockHoldingNoTransactionID  # 0.8 s
   - TestTheUnreadFlagFollowsTheReadMark  # 0.5 s

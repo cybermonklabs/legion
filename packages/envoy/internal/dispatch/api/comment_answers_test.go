@@ -342,7 +342,7 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A callback's reply", "before")
 
 	root := createThreadComment(t, handler, issue.Key, map[string]any{"body": "The root."}, "alice")
@@ -350,6 +350,9 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 		"body": "Can this ship, @s1?", "reply_to": root.ID,
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// A session may reply only to a delivery whose attempt names it, and the attempt names it
+	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
+	awaitIntentsSettled(t, database, mentioned.ID)
 	requireReplyTo(t, "the mentioned reply", mentioned.ReplyTo, root.ID)
 
 	answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{

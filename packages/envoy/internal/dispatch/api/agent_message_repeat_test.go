@@ -97,14 +97,45 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 	return id
 }
 
+// commitKeyedDelivery writes what a keyed send to s1 commits beside its message, in the same
+// transaction: its first attempt, pending and claimed, and the delivery intent the relay sends
+// it under (dispatch://INFRA-7343). A process that died between that commit and the relay's
+// send leaves exactly these rows, and the relay beside the server sends them.
+func commitKeyedDelivery(t *testing.T, database *store.Store, messageID, delivery string) {
+	t.Helper()
+	var claimed time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
+		values ($1, 1, $2, '', 'pending', now(), '{"kind":"user","id":"alice"}')
+		returning claimed_at
+	`, messageID, delivery).Scan(&claimed); err != nil {
+		t.Fatalf("commit the first attempt of %s: %v", messageID, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into delivery_intents (
+			post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at
+		)
+		values ($1, $2, 'session:s1', 1, 's1', $3, $4, $5, $6)
+	`, model.IntentPostMessage, messageID, model.IntentReasonDirect, delivery,
+		messageID+":"+delivery, claimed); err != nil {
+		t.Fatalf("commit the delivery intent of %s: %v", messageID, err)
+	}
+}
+
 // strandAttempt opens messageID's first attempt as a sender that claimed it claimedAgo before the
 // database's now() and never came back leaves it: pending, naming sessionID (empty for one
-// stranded before anything was resolved).
+// stranded before anything was resolved), with no delivery intent beside it.
+//
+// Its creation is a claim lease and a second into the past, as a build before the delivery
+// intents really leaves one: the relay adopts an attempt an older build left only once it has
+// waited that lease (owedMessageAttemptSQL in internal/dispatch/outbox), which is the same bound
+// that build's own delivery sweep took it by (dispatch://INFRA-7343, W6).
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-		values ($1, 1, $2, $3, 'pending', now() - make_interval(secs => $4), '{"kind":"user","id":"alice"}')
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+		values ($1, 1, $2, $3, 'pending', now() - make_interval(secs => $4),
+		        now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second', '{"kind":"user","id":"alice"}')
 	`, messageID, delivery, sessionID, claimedAgo.Seconds()); err != nil {
 		t.Fatalf("strand the attempt of %s: %v", messageID, err)
 	}
@@ -217,6 +248,8 @@ func TestASendInFlightAtShutdownStillSettles(t *testing.T) {
 	defer shutDown()
 	// The server's clock is held, so the listener client's window on the held send never ends: the
 	// send answers only once the test releases it, however long the steps before that take.
+	// The create commits its delivery intent and sends nothing itself: the outbox's relay beside
+	// this server is what reaches the listener (dispatch://INFRA-7343).
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, lifetime: lifetime, clock: clocktest.Held(),
 	})
@@ -411,11 +444,13 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 	}
 }
 
-// A process that died between a send's commit and its answer leaves the message with no attempt
-// at all and its key in flight, holding the message as its recovery point. A retry inside the lease
-// is told the first is in flight and sends nothing; the first past it starts the delivery, in the
-// message's own mode, rather than making the message again, and a later repeat finds it on its way
-// and sends nothing more.
+// A process that died between a send's commit and its answer leaves the message, the attempt and
+// the delivery intent its one transaction committed, and its key in flight holding the message as
+// its recovery point. A retry inside the lease is told the first is in flight and sends nothing;
+// the first past it answers the message with the attempt the write committed, rather than making
+// the message again, and a later repeat answers the same one. The relay is what sends it, here
+// driven by the test (noRelay, relaySeededIntents), so that no send of its own crosses the
+// retries this row counts (dispatch://INFRA-7343).
 //
 // The server leases a key for what is left of the run (requestKeyLease = runLeft), so the key,
 // leased at the database's now(), is inside its lease when the first retry reads it however late
@@ -423,10 +458,11 @@ func TestAClientAbortMidSendStillDeliversOnce(t *testing.T) {
 func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, noRelay: true})
 	lease := runLeft(t)
 	served.requestKeyLease = lease
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 0, nil)
+	commitKeyedDelivery(t, database, id, "aside")
 	retry := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
@@ -447,9 +483,16 @@ func TestARetryOfAMessageCommittedWithoutAnAnswerDeliversIt(t *testing.T) {
 		t.Fatalf("a retry past the lease: status=%d body=%s, want the message replayed", resumed.Code, resumed.Body.String())
 	}
 	got := decodeBody[model.Message](t, resumed)
+	// The answer carries the attempt the write committed; the relay sends it and settles it, and
+	// a request that answered before that settle answers it pending (spec R5), so what the send
+	// came to is read off the settled row (dispatch://INFRA-7343).
 	if got.ID != id || len(got.Deliveries) != 1 || got.Deliveries[0].Attempt != 1 ||
-		got.Deliveries[0].State != "sent" || got.Deliveries[0].Delivery != "aside" || got.Deliveries[0].SessionID != "s1" {
-		t.Fatalf("the retry answered %#v, want message %s with attempt 1 sent to s1 as an aside", got, id)
+		got.Deliveries[0].Delivery != "aside" {
+		t.Fatalf("the retry answered %#v, want message %s with its attempt 1 as an aside", got, id)
+	}
+	relaySeededIntents(t, served, database, id)
+	if settled := settledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
+		t.Fatalf("the retry's attempt settled %#v, want it sent to s1", settled)
 	}
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":aside"}) {
 		t.Fatalf("listener sends = %v, want the message once, in its own mode", keys)
@@ -511,10 +554,16 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			); err != nil {
 				t.Fatalf("lapse the claim: %v", err)
 			}
+			// The attempt an old build left carries no intent, so the relay's pass adopts it once
+			// its claim has lapsed; nothing notified the outbox of a claim a test moved by hand
+			// (dispatch://INFRA-7343, W6).
+			wakeTheRelay(t, database)
 			resumed := retry()
-			if len(resumed.Deliveries) != 1 || resumed.Deliveries[0].Attempt != 1 ||
-				resumed.Deliveries[0].State != "sent" || resumed.Deliveries[0].SessionID != "s1" {
-				t.Fatalf("a retry beside a lapsed claim answered %#v, want attempt 1 resumed and sent to s1", resumed.Deliveries)
+			if len(resumed.Deliveries) != 1 || resumed.Deliveries[0].Attempt != 1 {
+				t.Fatalf("a retry beside a lapsed claim answered %#v, want attempt 1 resumed", resumed.Deliveries)
+			}
+			if settled := settledMessageDelivery(t, database, id, 1); settled.State != "sent" || settled.SessionID != "s1" {
+				t.Fatalf("the resumed attempt settled %#v, want it sent to s1", settled)
 			}
 			if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 				t.Fatalf("listener sends = %v, want attempt 1 once, under its own key", keys)
@@ -568,6 +617,7 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 	}
 
 	id := commitKeyedMessage(t, database, "undelivered", "Still there?", "aside", 2*time.Minute, nil)
+	commitKeyedDelivery(t, database, id, "aside")
 	retry := answerWhileHeld(t, clock, calls, func() *httptest.ResponseRecorder {
 		return postAgentMessageKeyed(t, handler, "s1", map[string]any{"body": "Still there?", "delivery": "aside"}, "alice", "undelivered")
 	})
@@ -575,9 +625,15 @@ func TestARetryIsAnsweredWhileTheListenerIsDown(t *testing.T) {
 		t.Fatalf("a retry of an undelivered send while the listener is down: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}
 	got := decodeBody[model.Message](t, retry)
-	if got.ID != id || len(got.Deliveries) != 1 || got.Deliveries[0].State != "failed" ||
-		got.Deliveries[0].Error == nil || !strings.HasPrefix(*got.Deliveries[0].Error, "envoy listener: ") {
-		t.Fatalf("the retry answered %#v, want message %s with one attempt failed on the listener", got, id)
+	if got.ID != id || len(got.Deliveries) != 1 {
+		t.Fatalf("the retry answered %#v, want message %s with its one attempt", got, id)
+	}
+	// The outage is a transport failure, which the relay tries again for a day before it records
+	// the attempt failed, so the test runs that day out (dispatch://INFRA-7343's outcome table).
+	relayOutOfItsRetriesOn(t, database, clock, calls, id)
+	if settled := settledMessageDeliveryOn(t, database, id, 1, clock, calls); settled.State != "failed" ||
+		settled.Error == nil || !strings.HasPrefix(*settled.Error, "envoy listener: ") {
+		t.Fatalf("the retry's attempt settled %#v, want it failed on the listener", settled)
 	}
 	if got := sends.targets(); !equalStrings(got, []string{"s1"}) {
 		t.Fatalf("listener sends = %v, want the original's one", got)
@@ -629,6 +685,7 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	listener, sends := newBroadcastListener(t, agentSessions)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	id := commitKeyedMessage(t, database, "failed-after-commit", "Status?", "btw", 0, nil)
+	commitKeyedDelivery(t, database, id, "btw")
 	directServer(deps).releaseRequestKey(context.Background(), requestKeyClaim{login: "alice", key: "failed-after-commit", attempt: 1})
 	if rows := countRequestKeys(t, database); rows != 1 {
 		t.Fatalf("the release left %d key rows, want the one keeping its recovery point", rows)
@@ -637,8 +694,11 @@ func TestAFailureAfterTheSendCommittedIsAnsweredFromItsMessage(t *testing.T) {
 	if retry.Code != http.StatusCreated || !replayed(retry) {
 		t.Fatalf("the next attempt: status=%d body=%s, want the message replayed", retry.Code, retry.Body.String())
 	}
-	if got := decodeBody[model.Message](t, retry); got.ID != id || len(got.Deliveries) != 1 || got.Deliveries[0].State != "sent" {
-		t.Fatalf("the next attempt answered %#v, want message %s sent once", got, id)
+	if got := decodeBody[model.Message](t, retry); got.ID != id || len(got.Deliveries) != 1 {
+		t.Fatalf("the next attempt answered %#v, want message %s with its one attempt", got, id)
+	}
+	if settled := settledMessageDelivery(t, database, id, 1); settled.State != "sent" {
+		t.Fatalf("the next attempt settled %#v, want message %s sent once", settled, id)
 	}
 	if messages := countMessages(t, database); messages != 1 {
 		t.Fatalf("the database holds %d messages, want the one", messages)

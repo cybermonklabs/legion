@@ -44,6 +44,9 @@ func directConversationOn(t *testing.T, login string, options testServerOptions)
 	listener := sessionListener(t, &live, &sent)
 	t.Cleanup(listener.Close)
 	options.envoyURL = listener.URL
+	// The create commits its attempt and the attempt's delivery intent and sends nothing itself,
+	// so the outbox's relay runs beside the server and the fixture waits for it to settle: the
+	// session may answer an attempt only once that attempt names it (dispatch://INFRA-7343).
 	handler, database, _ := newTestServer(t, options)
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
@@ -52,6 +55,7 @@ func directConversationOn(t *testing.T, login string, options testServerOptions)
 		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 	}
 	root := decodeBody[model.Message](t, created)
+	awaitIntentsSettled(t, database, root.ID)
 	reply := func(body string) *httptest.ResponseRecorder {
 		return replyTo(t, handler, root.ID, body)
 	}

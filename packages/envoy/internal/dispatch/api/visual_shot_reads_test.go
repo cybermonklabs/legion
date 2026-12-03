@@ -488,6 +488,11 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		agentSecretsURL:        broker.server.URL,
 		listenerRosterUncached: true,
 		identity:               cookies,
+		// This test watches every statement the traced pool sends while a read runs and refuses
+		// a write among them: an outbox beside the server claims and settles the attempts its
+		// relay sends on that same pool, which would be counted with the read's
+		// (dispatch://INFRA-7343).
+		noRelay: true,
 	})
 	corpus := buildShotCorpus(t, asShotPerson(t, handler, cookie))
 	paths := shotReadPaths(corpus)

@@ -168,8 +168,12 @@ func (rig *roleRouteReplies) message(t *testing.T, role, holder, body string) mo
 	message := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
 		"body": body, "target": "role:" + role, "delivery": "steer",
 	}, "alice")
-	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != holder || got[0].State != "sent" {
-		t.Fatalf("the message to role:%s = %#v, want one attempt sent to %s", role, got, holder)
+	// The create commits the attempt and sends nothing itself; the relay resolves the role and
+	// sends it, and a request that answered before that settle answers the attempt pending
+	// (spec R5), so the holder is read off the settled row (dispatch://INFRA-7343).
+	if settled := settledMessageDelivery(t, rig.database, message.ID, 1); settled.State != "sent" ||
+		settled.SessionID != holder {
+		t.Fatalf("the message to role:%s = %#v, want one attempt sent to %s", role, settled, holder)
 	}
 	return message
 }

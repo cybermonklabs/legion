@@ -318,6 +318,35 @@ function intentsHeld(): number {
   return Number(read.stdout.toString().trim());
 }
 
+/** The rows a write marked `marker` left behind, read with psql as intentsHeld reads the
+ *  intents: the comments whose body carries it and the delivery attempts of those comments. A
+ *  write a kill ended before its commit leaves neither. The copy counts alone would not see one
+ *  that did commit: an attempt with no intent is sent by no path of this build until the relay's
+ *  adoption takes it, a claim lease after the write, which is longer than a case that expects no
+ *  copy listens. */
+function writeRowsOf(marker: string): { comments: number; attempts: number } {
+  // psql runs no variable interpolation in a -c command, so the marker goes in as a literal; it
+  // is this run's own name (markerFor), which holds nothing to quote.
+  if (!/^[a-z0-9-]+$/.test(marker)) {
+    throw new Error(`the marker ${JSON.stringify(marker)} is no plain name`);
+  }
+  const like = `'${marker}%'`;
+  const read = Bun.spawnSync([
+    "psql",
+    databaseUrl,
+    "-At",
+    "-c",
+    `select (select count(*) from comments where body like ${like}), ` +
+      `(select count(*) from comment_deliveries d join comments c on c.id = d.comment_id ` +
+      `where c.body like ${like})`,
+  ]);
+  if (!read.success) {
+    throw new Error(`psql could not count the write's rows: ${read.stderr.toString().trim()}`);
+  }
+  const [comments, attempts] = read.stdout.toString().trim().split("|").map(Number);
+  return { comments, attempts };
+}
+
 // --- the writes ---------------------------------------------------------------------------------
 
 /** A marker no other write of this run carries, written at the head of the body, so the copy of
@@ -579,9 +608,11 @@ await runCase("rolled-back", async () => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 0 });
 });
 
-// A kill between a write's delivery intents and its commit leaves no intent and sends nothing
-// (R1): the write is held inside its own transaction, the process is killed there, and its
-// successor finds nothing to relay.
+// A kill between a write's delivery intents and its commit leaves no comment, no attempt and no
+// intent, and sends nothing (R1): the write is held inside its own transaction, the process is
+// killed there, and its successor finds nothing to relay. The rows are read as well as the
+// copies, because a write whose intents were not of its own transaction would leave the comment
+// and its attempt behind with no intent, which no copy count would show within this case's wait.
 await runCase("killed-before-the-commit", async () => {
   const marker = markerFor("killed-before-the-commit");
   const before = intentsHeld();
@@ -603,8 +634,15 @@ await runCase("killed-before-the-commit", async () => {
   note("envoy-dispatch is up again with no hook");
   await settledCopies(marker, { [sessionA]: 0, [sessionB]: 0 }, noCopyWaitMs);
   const after = intentsHeld();
-  note(`${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write`);
+  const left = writeRowsOf(marker);
+  note(
+    `${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write; ` +
+      `the killed write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s)`
+  );
   if (after !== before) return `the killed write left ${after - before} delivery intent(s)`;
+  if (left.comments !== 0 || left.attempts !== 0) {
+    return `the killed write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s), want none`;
+  }
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 0 });
 });
 

@@ -47,7 +47,9 @@ func nameBoundTargets(issueKey, session string) []nameBoundTarget {
 // and takes a second version.
 func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	// No relay beside the server: this row reads what each write left in events, and an outbox
+	// beside it writes published_at on those rows whenever it likes (dispatch://INFRA-7343).
+	handler, database, _ := newTestServer(t, testServerOptions{noRelay: true})
 	issue := createInteractionIssue(t, handler, "CORE", "Long artifact names", "Context paragraph.\n")
 	const session = "session-0123456789abcdef"
 	bound := fmt.Sprintf("past the %d bytes", maxNewArtifactKeyBytes)

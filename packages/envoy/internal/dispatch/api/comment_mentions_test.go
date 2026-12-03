@@ -143,8 +143,11 @@ func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Please investigate this.", "mentions": []map[string]any{{"target": "session:gone"}},
 	}))
-	if len(created.Mentions) != 1 || created.Mentions[0].SessionID != nil {
-		t.Fatalf("offline mention = %#v, want an unresolved mention", created.Mentions)
+	// The write asks the listener nothing, so a session: target's mention names the session its
+	// target names whatever that session's state (dispatch://INFRA-7343, W3); what its send came
+	// to is on the attempt below.
+	if len(created.Mentions) != 1 || created.Mentions[0].SessionID == nil || *created.Mentions[0].SessionID != "gone" {
+		t.Fatalf("offline mention = %#v, want the mention naming the session its target names", created.Mentions)
 	}
 	if len(created.Deliveries) != 1 || created.Deliveries[0].State != "pending" {
 		t.Fatalf("offline delivery in the create response = %#v, want its pending attempt", created.Deliveries)
@@ -267,66 +270,6 @@ func TestMentionedCommentRejectsInvalidMentionInput(t *testing.T) {
 				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
 			}
 		})
-	}
-}
-
-func TestMentionedCommentPinsRoleHolderBeforeSending(t *testing.T) {
-	t.Parallel()
-	roleHolder := "s1"
-	roleLookups := 0
-	sent := []map[string]any{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-			roleLookups++
-			holder := roleHolder
-			roleHolder = "s2"
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"role": "reviewer", "holder": holder, "title": "reviewer", "capabilities": []string{"btw", "steer"},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode role mention send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sent = append(sent, input)
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	// A clock whose timers never fire: the comment's one lookup of the role is answered as the
-	// listener answers it, s1, and is never left unanswered by its bound (mentionLookupTimeout) or
-	// the listener client's window, after which the send would look the role up a second time and
-	// find s2. Nothing here meets a take-over's failure, so no timer of the server's has to fire.
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
-	issue := createInteractionIssue(t, handler, "TEST", "Pinned mention", "before")
-	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("set route: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Review this exact version.", "mentions": []map[string]any{{"target": "role:reviewer"}},
-	}))
-	settledCommentDeliveries(t, database, created.ID)
-	if roleLookups != 1 || roleHolder != "s2" || len(created.Mentions) != 1 || created.Mentions[0].SessionID == nil ||
-		*created.Mentions[0].SessionID != "s1" || len(sent) != 1 || sent[0]["target_session"] != "s1" {
-		t.Fatalf("role resolution/sends = holder:%s lookups:%d mentions:%#v sends:%#v, want one pinned s1 delivery after role moves to s2", roleHolder, roleLookups, created.Mentions, sent)
-	}
-	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":true`) ||
-		!strings.Contains(events.Body.String(), `"suppressed_route":"role:reviewer"`) ||
-		!strings.Contains(events.Body.String(), `"suppressed_route_session_id":"s1"`) {
-		t.Fatalf("pinned mention payload: status=%d body=%s", events.Code, events.Body.String())
 	}
 }
 
@@ -685,8 +628,12 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 		t.Fatalf("missing-holder mention = lookups:%d sends:%d comment:%#v attempts:%#v, want one unresolved failed attempt",
 			roleLookups, sends, created, settled)
 	}
+	// The write asks no lookup, so the mention of the issue's own role suppresses that route on
+	// the payload whoever holds the role, where the base left it unsuppressed once its lookup
+	// answered that nobody did (dispatch://INFRA-7343, W3; the golden test holds the shape).
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":false`) {
+	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":true`) ||
+		!strings.Contains(events.Body.String(), `"suppressed_route":"role:reviewer"`) {
 		t.Fatalf("missing-holder payload: status=%d body=%s", events.Code, events.Body.String())
 	}
 }
@@ -814,10 +761,9 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	// A clock whose timers never fire: each route lookup is answered as the listener answers it,
 	// however slow the machine, and is never cut short by its bound (mentionLookupTimeout), which
 	// failed a lookup the listener answered late. The comments are posted through
-	// oneConnectionHandler, a server of its own built from deps, so a bound set on this test's
-	// server (mentionLookupBound) does not reach them; the clock in deps does. It freezes the
-	// take-over's backoff and the related-item check's allowance too, so a retryable failure here
-	// would wait to the binary's deadline, where testwait ends it by name.
+	// oneConnectionHandler, a server of its own built from deps, which carries that clock too. It
+	// freezes the take-over's backoff and the related-item check's allowance as well, so a
+	// retryable failure here would wait to the binary's deadline, where testwait ends it by name.
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "TEST", "Route moves mid-resolution", "before")
 	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{

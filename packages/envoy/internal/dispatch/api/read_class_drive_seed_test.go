@@ -121,8 +121,12 @@ func newDriveRig(t *testing.T) *driveWorld {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:         raw,
-		tracer:        world.tracer,
+		store:  raw,
+		tracer: world.tracer,
+		// This rig reads every statement a read's window sent and refuses a write among them: an
+		// outbox beside the server renews its publisher hold on a timer of its own
+		// (update duty_holds), which would be counted with the read's (dispatch://INFRA-7343).
+		noRelay:       true,
 		testHooks:     true,
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
 		githubAPIBase: world.github.serve(t),
