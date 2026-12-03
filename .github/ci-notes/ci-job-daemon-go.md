@@ -4,6 +4,17 @@ The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, wh
 this file. Each `# why:` line of that workflow names the section below that holds the derivation
 or the record its job or step rests on. A value's own arithmetic stays beside the value.
 
+## Why tmux setup checks the runner first
+
+In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/runs/47004148876/job/143906756850),
+`apt-get update` spent 74 min 15 s updating from the Azure Ubuntu mirror. The job hit its
+75-minute limit before any Go test ran. A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
+reported that tmux was already installed, spent 5 s in the old installer, and passed.
+
+The daemon and Pi Envoy jobs skip apt when `tmux -V` succeeds. Otherwise they update, install,
+and run `tmux -V` again. The five-minute limit covers the whole step so a stalled mirror fails
+setup early instead of holding the job until its own timeout.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
