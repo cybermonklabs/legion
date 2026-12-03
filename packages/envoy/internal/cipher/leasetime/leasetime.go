@@ -117,11 +117,16 @@ func Production() Model {
 	}
 }
 
-// Scale answers this model with every wait and its second shortened by the same factor, unit
+// Scale answers this model with every wait and its second scaled by the same factor, unit
 // standing in for a second. Every lease and sweep given to the scaled model is in that unit
-// too, so a lease of 91 at unit a millisecond is 91 ms.
+// too, so a lease of 91 at unit a millisecond is 91 ms, and Scale(m.Unit) returns m unchanged.
 func (m Model) Scale(unit time.Duration) Model {
-	at := func(d time.Duration) time.Duration { return d * unit / m.Unit }
+	if unit == m.Unit {
+		return m
+	}
+	at := func(d time.Duration) time.Duration {
+		return (d/m.Unit)*unit + ((d%m.Unit)*unit)/m.Unit
+	}
 	return Model{
 		BackoffInitial: at(m.BackoffInitial),
 		BackoffMax:     at(m.BackoffMax),
