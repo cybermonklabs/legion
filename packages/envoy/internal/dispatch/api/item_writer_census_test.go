@@ -222,9 +222,9 @@ var itemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": repoRenamePassException,
-		"nameWrite":  repoRenamePassException,
-		"urlWrite":   repoRenamePassException,
+		"collisionsIn": repoRenamePassException,
+		"nameWrite":    repoRenamePassException,
+		"urlWrite":     repoRenamePassException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -486,9 +486,9 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": itemRowNoOwnerLock,
-		"nameWrite":  itemRowNoOwnerLock,
-		"urlWrite":   itemRowNoOwnerLock,
+		"collisionsIn": itemRowNoOwnerLock,
+		"nameWrite":    itemRowNoOwnerLock,
+		"urlWrite":     itemRowNoOwnerLock,
 	},
 }
 
