@@ -217,13 +217,9 @@ func TestADatabaseOnRunsWithoutJIT(t *testing.T) {
 	}
 }
 
-func TestOnlyExplicitAdminPoolCallsReuseConnections(t *testing.T) {
-	raw := withPairs(testServer(t), "connect_timeout=1")
-	pool, err := OpenAdminPool(raw)
-	if err != nil {
-		t.Fatalf("open the test's admin pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
+func TestDatabaseOnReusesOnlyTheHarnessAdminConnections(t *testing.T) {
+	raw := testServer(t)
+	ShareAdminConnections(raw)
 	dsn := DatabaseOn(t, raw, "", "testdb_admin_observer")
 	ctx := testwait.Context(t)
 	observer, err := pgx.Connect(ctx, dsn)
@@ -232,12 +228,13 @@ func TestOnlyExplicitAdminPoolCallsReuseConnections(t *testing.T) {
 	}
 	t.Cleanup(func() { observer.Close(context.Background()) })
 
-	// Each drop leaves its unique statement on the same idle backend.
+	// These subtests run serially. Each drop leaves its unique statement on the same idle
+	// backend, even if its caller gives the harness URL a different connect_timeout.
 	var previous int
-	for _, row := range []string{"first", "second"} {
+	for _, timeout := range []string{"1", "2"} {
 		var name string
-		if !t.Run(row+" pooled database", func(t *testing.T) {
-			db := pool.DatabaseOn(t, "", "testdb_admin_shared")
+		if !t.Run("harness URL with connect_timeout "+timeout, func(t *testing.T) {
+			db := DatabaseOn(t, withPairs(raw, "connect_timeout="+timeout), "", "testdb_admin_shared")
 			parsed, err := url.Parse(db)
 			if err != nil {
 				t.Fatal("the shared clone's URL does not parse")
@@ -252,21 +249,9 @@ func TestOnlyExplicitAdminPoolCallsReuseConnections(t *testing.T) {
 			t.Fatalf("find the shared admin connection that dropped %s: %v", name, err)
 		}
 		if previous != 0 && pid != previous {
-			t.Fatalf("shared admin backend changed from %d to %d", previous, pid)
+			t.Fatalf("shared admin backend changed from %d to %d after changing connect_timeout", previous, pid)
 		}
 		previous = pid
-	}
-	if got := pool.pool.Stat().AcquireCount(); got != 4 {
-		t.Fatalf("two pooled databases acquired %d connections; want one acquire for create and alter and one for drop per database", got)
-	}
-
-	if !t.Run("direct database on the same URL", func(t *testing.T) {
-		DatabaseOn(t, raw, "", "testdb_admin_direct")
-	}) {
-		return
-	}
-	if got := pool.pool.Stat().AcquireCount(); got != 4 {
-		t.Fatalf("plain DatabaseOn changed the admin pool's acquire count from 4 to %d", got)
 	}
 
 	role, err := NewDatabaseName("testdb_admin_role")

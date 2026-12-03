@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,9 +35,10 @@ import (
 // in hex (NewDatabaseName): it is random because every test of every package sharing one server
 // takes a name there.
 //
-// The create and alter use one direct connection; the drop in cleanup opens another.
-// Both close after use, so neither can keep a temporary admin database or login open.
-// A harness whose admin database and login outlive the tests can use AdminPool.DatabaseOn.
+// The create and alter run on one connection to adminURL; the drop in cleanup acquires another
+// connection to the same URL. A harness whose login and database outlive the test binary can
+// opt in to a shared admin pool (ShareAdminConnections). Other URLs use direct connections that
+// close after use, so a pool cannot keep a database or login that a test makes and later drops.
 //
 // A failure names the server's host and the database, never adminURL: a DSN carries a credential,
 // and a test here prints none (docs/solutions/testing/a-proof-script-never-prints-a-dsn-a-userinfo-scrubber-leaks-the-query-and-keyword-password-forms-INFRA-229.md).
@@ -45,11 +47,6 @@ import (
 // Every connect to adminURL here, and to the URL it returns, waits until the test binary's deadline
 // less testwait.Margin (WithConnectDeadline), whatever connect_timeout adminURL names.
 func DatabaseOn(t testing.TB, adminURL, template, prefix string, set ...string) string {
-	t.Helper()
-	return databaseOn(t, nil, adminURL, template, prefix, set...)
-}
-
-func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix string, set ...string) string {
 	t.Helper()
 	adminURL = WithConnectDeadline(t, adminURL)
 	server, err := url.Parse(adminURL)
@@ -68,6 +65,13 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 	from := ""
 	if template != "" {
 		from = " template " + pgx.Identifier{template}.Sanitize()
+	}
+	var pool *pgxpool.Pool
+	if open, ok := sharedAdminPools.Load(ServerKey(adminURL)); ok {
+		pool, err = open.(func() (*pgxpool.Pool, error))()
+		if err != nil {
+			t.Fatalf("open the admin pool for the Postgres server at %s for database %s: %v", server.Host, name, err)
+		}
 	}
 	conn := acquireAdmin(t, pool, adminURL, server.Host, name)
 	defer conn.release()
@@ -244,32 +248,31 @@ func TimeoutUntil(end time.Time) time.Duration {
 	return time.Duration(max(1, int64(time.Until(end)/time.Second))) * time.Second
 }
 
-// AdminPool holds connections for a harness's create, alter and drop statements.
-// The caller owns the pool and must keep the admin database and login alive while it is in use,
-// including during test cleanup.
-type AdminPool struct {
-	url  string
-	pool *pgxpool.Pool
+// sharedAdminPools maps each registered ServerKey to the one call that opens its pool.
+var sharedAdminPools sync.Map
+
+// ShareAdminConnections lets DatabaseOn use one admin pool of up to four connections per test
+// binary for URLs with the same ServerKey as adminURL. The caller promises that the URL's login
+// and database outlive the test binary. Calling it again with the same key has no effect.
+func ShareAdminConnections(adminURL string) {
+	key := ServerKey(adminURL)
+	if _, ok := sharedAdminPools.Load(key); ok {
+		return
+	}
+	sharedAdminPools.LoadOrStore(key, sync.OnceValues(func() (*pgxpool.Pool, error) { return openAdmin(key) }))
 }
 
-// DatabaseOn works like DatabaseOn, but acquires connections from p instead of opening its own.
-func (p *AdminPool) DatabaseOn(t testing.TB, template, prefix string, set ...string) string {
-	t.Helper()
-	return databaseOn(t, p.pool, p.url, template, prefix, set...)
-}
-
-// Close closes the admin pool after every database it made has been dropped.
-func (p *AdminPool) Close() { p.pool.Close() }
-
-// OpenAdminPool opens a pool of up to four connections to adminURL.
-func OpenAdminPool(adminURL string) (*AdminPool, error) {
-	server, err := url.Parse(adminURL)
+func openAdmin(key string) (*pgxpool.Pool, error) {
+	server, err := url.Parse(key)
 	if err != nil {
 		return nil, fmt.Errorf("the admin URL does not parse")
 	}
 	// Leave the dialer unbounded until BeforeConnect sets the timeout for the whole
 	// connection attempt. Otherwise ParseConfig can shorten the dial via PGCONNECT_TIMEOUT.
-	server.RawQuery = strings.Join(append(otherPairs(server.RawQuery, "connect_timeout"), "connect_timeout=0"), "&")
+	if server.RawQuery != "" {
+		server.RawQuery += "&"
+	}
+	server.RawQuery += "connect_timeout=0"
 	config, err := pgxpool.ParseConfig(server.String())
 	if err != nil {
 		return nil, fmt.Errorf("the admin connection settings are invalid")
@@ -285,11 +288,7 @@ func OpenAdminPool(adminURL string) (*AdminPool, error) {
 		}
 		return nil
 	}
-	pool, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		return nil, err
-	}
-	return &AdminPool{url: adminURL, pool: pool}, nil
+	return pgxpool.NewWithConfig(context.Background(), config)
 }
 
 type adminConnectEndKey struct{}
