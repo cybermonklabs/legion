@@ -15,6 +15,43 @@ const SETTINGS = `INSERT INTO delivery_settings (
      '.github/workflows/pr-checks.yml', ARRAY['octocat'], ARRAY[]::text[], ${SEED_ACTOR}
    )`;
 
+/** Each production apply of the deploy repository's runs on main as the deploy the delivery
+ *  timeline records of it, and each merged pull request of the deploy repository attributed to the
+ *  first of them, by completion, whose run GitHub created after the merge. These fixtures' main is
+ *  linear, so that is the first deploy whose commit holds the merge: the row the reconcile's
+ *  attribution step stores in pull_request_deploys, which every reader of a pull request's deploy
+ *  reads. deliverytest.ShipAsALinearHistory writes the same for the Go tests. Both statements skip
+ *  what an earlier fixture of the same database recorded, so two fixtures can be seeded together. */
+const SHIP_AS_A_LINEAR_HISTORY = [
+  `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
+   SELECT lower(s.deploy_repo), 'delivery', r.head_sha, job.completed_at, 'delivery_run', r.run_id, '',
+     ${SEED_ACTOR}, job.completed_at, job.completed_at
+   FROM delivery_runs r
+   CROSS JOIN delivery_settings s
+   CROSS JOIN LATERAL (
+     SELECT j.completed_at FROM delivery_run_jobs j
+     WHERE j.repo = r.repo AND j.run_id = r.run_id AND j.name = ANY (s.production_job_names)
+       AND j.conclusion = 'success' AND j.completed_at IS NOT NULL
+       AND (s.production_apply_step_name IS NULL OR j.apply_step IS DISTINCT FROM s.production_apply_step_name
+         OR j.apply_step_conclusion = 'success')
+     ORDER BY j.completed_at, j.name LIMIT 1
+   ) job
+   WHERE r.repo = s.deploy_repo AND r.kind = 'deploy' AND r.head_branch = 'main'
+   ON CONFLICT DO NOTHING`,
+  `INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
+   SELECT lower(pr.repo), pr.number, coalesce(pr.merge_commit_sha, lpad(to_hex(pr.number), 40, '0')), holder.id
+   FROM delivery_pull_requests pr
+   CROSS JOIN delivery_settings s
+   CROSS JOIN LATERAL (
+     SELECT d.id FROM deploys d
+     JOIN delivery_runs r ON r.repo = s.deploy_repo AND r.run_id = d.run_id
+     WHERE d.source = 'delivery_run' AND coalesce(r.created_at, r.started_at) > pr.merged_at
+     ORDER BY d.deployed_at, d.run_id LIMIT 1
+   ) holder
+   WHERE pr.repo = s.deploy_repo AND pr.merged_at IS NOT NULL
+   ON CONFLICT DO NOTHING`,
+];
+
 /** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
  *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),
  *  the deploy run with its jobs, and a failed run (501). */
@@ -45,7 +82,8 @@ export async function seedDeliveryFixture(): Promise<void> {
        ('acme/widgets', 500, 'widgets-release / widgets-release', '2024-06-01T01:32:00Z', '2024-06-01T01:40:00Z', 'success'),
        ('acme/widgets', 501, 'build', '2024-06-01T12:00:00Z', '2024-06-01T12:05:00Z', 'success'),
        ('acme/widgets', 501, 'integration tests', '2024-06-01T12:05:00Z', '2024-06-01T12:20:00Z', 'failure'),
-       ('acme/widgets', 501, 'widgets-release / widgets-release', null, null, 'skipped')`
+       ('acme/widgets', 501, 'widgets-release / widgets-release', null, null, 'skipped')`,
+    ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
 
@@ -164,7 +202,8 @@ export async function seedMeasuresFixture(): Promise<void> {
        ('acme/widgets', 504, 'widgets-release / widgets-release', '2026-09-13T09:00:00Z', 'success'),
        ('acme/widgets', 505, 'widgets-release / widgets-release', '2026-09-17T08:00:00Z', 'success'),
        ('acme/widgets', 506, 'integration-test', '2026-09-11T09:00:00Z', 'failure'),
-       ('acme/widgets', 507, 'widgets-release / widgets-release', '2026-09-14T09:00:00Z', 'failure')`
+       ('acme/widgets', 507, 'widgets-release / widgets-release', '2026-09-14T09:00:00Z', 'failure')`,
+    ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
 
@@ -318,7 +357,8 @@ export async function seedPipelineRows(): Promise<void> {
        repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event
      ) VALUES ${runs.map((r) => r.run).join(",\n")}`,
     `INSERT INTO delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion) VALUES
-       ${runs.flatMap((r) => r.jobs).join(",\n")}`
+       ${runs.flatMap((r) => r.jobs).join(",\n")}`,
+    ...SHIP_AS_A_LINEAR_HISTORY
   );
 }
 
