@@ -541,9 +541,10 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 				return
 			}
 		}
-		if attr.state == attrHeld {
+		switch attr.state {
+		case attrHeld:
 			v.entries = append(v.entries, attrEntry{name: decl.name, value: attr.value, core: true})
-		} else if attr.state == attrNull {
+		case attrNull:
 			v.entries = append(v.entries, attrEntry{name: decl.name, core: true})
 		}
 	case tokenAttrsOnly:

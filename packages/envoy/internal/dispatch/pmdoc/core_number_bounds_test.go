@@ -80,6 +80,14 @@ func TestAnOrderedListStartTheMarkdownCannotCarryRendersAList(t *testing.T) {
 			if err != nil {
 				return // refused as outside the schema, so never rendered
 			}
+			const firstItemText = 3 // One opening token each for the list, item, and paragraph.
+			marker, ok := MarkerAt(tree, firstItemText)
+			if !ok || marker.Kind != MarkerOrdered {
+				t.Fatalf("a Yjs order of %v: first item marker = %+v, found = %t; want an ordered marker", order, marker, ok)
+			}
+			if marker.Number < 0 || marker.Number > 999_999_999 {
+				t.Fatalf("a Yjs order of %v reaches the renderer as %d; CommonMark holds 0 to 999999999", order, marker.Number)
+			}
 			markdown, err := Render(tree)
 			if err != nil {
 				t.Fatalf("render an ordered list whose Yjs order is %v: %v", order, err)
