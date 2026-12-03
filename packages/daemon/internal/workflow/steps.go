@@ -103,6 +103,23 @@ func placeOnWalk(w Walk, at phase.Phase) (place record.StepPlace, role stepRole,
 	return stands.StepPlace(w.Task), role, typ, true
 }
 
+// stepAgent is the identity of the agent of the step issue stands in on w, which a start of that
+// step's work names (record.SuperviseRequest.Agent): the agent agentIDAt gives at the place issue
+// stands at (Walk.PlaceOf, record.StandsAt, so a held issue's is the step of the phase its hold is
+// from). It is "" for an issue whose key records no steps (recordsSteps), for a walk with no plan
+// rows, for the merge and for a step of the key owner, so such a start names no agent and takes the
+// session its claim holds.
+func stepAgent(w Walk, issue record.Issue) plan.AgentID {
+	if !recordsSteps(issue) {
+		return ""
+	}
+	place, ok := w.PlaceOf(record.StandsAt(issue))
+	if !ok {
+		return ""
+	}
+	return w.agentIDAt(place)
+}
+
 // StepResult is how a run of a step ended: one of the three results Dispatch takes for a step
 // record, each the word contracts gives it (steprecord). Any other text is refused there as
 // 400 STEP_INPUT, which the outbox drops for good (internal/daemon's recordRefused), so every

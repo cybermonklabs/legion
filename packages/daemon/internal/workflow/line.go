@@ -129,6 +129,41 @@ func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.PlaceOn(w.Line, p)
 }
 
+// stepAt is the step whose agent does the work of place on w, and false where none does: the merge,
+// a place the task does not hold, and every place of a walk with no plan rows. For a step place,
+// the step record.StepAt gives there; for the retro, the task's last step of the type
+// implementation, which runs it, so the retro is that agent's work.
+func (w Walk) stepAt(place record.TaskPlace) (record.PlanStep, bool) {
+	if !w.Stored {
+		return record.PlanStep{}, false
+	}
+	switch place.Kind {
+	case record.PlaceStep:
+		return record.StepAt(w.Steps, place)
+	case record.PlaceRetro:
+		for i := len(w.Steps) - 1; i >= 0; i-- {
+			if w.Steps[i].Type == plan.TypeImplementation {
+				return w.Steps[i], true
+			}
+		}
+	}
+	return record.PlanStep{}, false
+}
+
+// agentIDAt is the identity of the agent that does the work of place on w (plan.Agent.ID), the
+// agent of the step stepAt gives (record.PlanStep.PlanAgent). It is "" where that step names no
+// agent: for the merge, for a walk with no plan rows, for a step of the key owner and for a place
+// the task does not hold. A start of the work of place names it (record.SuperviseRequest.Agent),
+// and the claim it reaches starts that agent in a new session where its session is another agent's
+// (supervise.Claim.SessionAgent).
+func (w Walk) agentIDAt(place record.TaskPlace) plan.AgentID {
+	step, ok := w.stepAt(place)
+	if agent := step.PlanAgent(); ok && !agent.Owner() {
+		return agent.ID()
+	}
+	return ""
+}
+
 // steps is the part of the line each step runs: all of it but the retro and the merge
 // (record.LineSteps).
 func (w Walk) steps() []phase.Phase {

@@ -1,0 +1,98 @@
+package workflow
+
+import (
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// agentIDAt gives the identity of the agent at each place of a walk (plan.Agent.ID), the agent a
+// start of that place's work names (record.SuperviseRequest.Agent): the step at a step place, and
+// for the retro the task's last step of the type implementation, which runs it, not the first. In
+// `implementer reviewer implementer` that is step 3's agent, step:3:a, and in
+// `implementer:a reviewer implementer:b` key b's; the merge and a walk with no plan rows name none.
+// The fault: a start that names no agent, or one that reads a rule of its own for the retro, so the
+// retro runs in an agent its claim does not record.
+func TestAgentIDAtNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		words string
+		// at is the identity agentIDAt gives at each step place from 1.
+		at []plan.AgentID
+		// retro is the identity of the retro's agent: the task's last step of the type implementation.
+		retro plan.AgentID
+	}{
+		{words: "implementer reviewer implementer", at: []plan.AgentID{"step:1:a", "step:2:a", "step:3:a"}, retro: "step:3:a"},
+		{words: "implementer:a reviewer implementer:b", at: []plan.AgentID{"key:a", "step:2:a", "key:b"}, retro: "key:b"},
+	} {
+		t.Run(tc.words, func(t *testing.T) {
+			steps, err := plan.ParseSteps(tc.words)
+			if err != nil {
+				t.Fatalf("the steps %q: %v", tc.words, err)
+			}
+			rows := record.NameAgents(nil, planSteps("LEGION-208", 1, "a", steps), nil)
+			w := Walk{Stored: true, Task: "a", Steps: rows}
+			for i, want := range tc.at {
+				if got := w.agentIDAt(stepPlace(i + 1)); got != want {
+					t.Errorf("agentIDAt at step %d = %q, want %q", i+1, got, want)
+				}
+			}
+			if got := w.agentIDAt(record.TaskPlace{Kind: record.PlaceRetro}); got != tc.retro {
+				t.Errorf("the retro's agent = %q, want %q", got, tc.retro)
+			}
+			if got := w.agentIDAt(record.TaskPlace{Kind: record.PlaceMerge}); got != "" {
+				t.Errorf("the merge's agent = %q, want none", got)
+			}
+			if got := w.agentIDAt(stepPlace(len(rows) + 1)); got != "" {
+				t.Errorf("a place the task does not hold has the agent %q, want none", got)
+			}
+			// A walk with no plan rows names no agent at any place, so an issue with no plan rows
+			// starts as before.
+			unstored := Walk{Task: "a", Steps: rows}
+			if got := unstored.agentIDAt(stepPlace(1)); got != "" {
+				t.Errorf("a walk with no plan rows names the agent %q at step 1, want none", got)
+			}
+		})
+	}
+}
+
+// Each transition's start of a step's worker names the agent of the step the issue moves into
+// (record.SuperviseRequest.Agent), the identity agentIDAt gives at that step's place: in
+// `implementer reviewer tester` the implementer's start names step:1:a, the reviewer's step:2:a
+// and the tester's step:3:a, so the claim each start reaches records that agent as its session's
+// (supervise.Claim.SessionAgent) and starts it in a session of its own where its session is another
+// agent's. The fault the new behaviour fixes: a start that names no agent, which takes whatever
+// session its claim holds.
+func TestATransitionStartNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer", "tester")
+
+	move(t, pool, engine, root.Key, TriggerGateOpened, "", record.PhaseRow{})
+	assertStartAgent(t, pool, root.Key, claim.RoleImplementer, "step:1:a")
+
+	move(t, pool, engine, root.Key, TriggerImplementationReady, "", record.PhaseRow{})
+	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, "step:2:a")
+
+	move(t, pool, engine, root.Key, TriggerReviewApproved, "", record.PhaseRow{})
+	assertStartAgent(t, pool, root.Key, claim.RoleTester, "step:3:a")
+}
+
+// assertStartAgent fails unless role's latest start of key names agent.
+func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, agent plan.AgentID) {
+	t.Helper()
+	starts := roleStartsOf(t, pool, key, role)
+	if len(starts) == 0 {
+		t.Fatalf("%s has no start of %s, want one naming the agent %q", key, role, agent)
+	}
+	if got := starts[len(starts)-1].Agent; got != agent {
+		t.Fatalf("the %s's latest start of %s names the agent %q, want %q", role, key, got, agent)
+	}
+}

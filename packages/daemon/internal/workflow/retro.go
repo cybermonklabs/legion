@@ -179,8 +179,11 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 // bound, RetroAfterCloseBound after that row's start, the agent and the entry of a running retro,
 // and a retro_bound row due at the bound ends it should nobody report it (retroBoundEnded). A
 // retro owed or queued is handed its task (retroAfterCloseTask, which names pr, the issue's pull
-// request row as the close read it, nil for none) by a start of its agent that names the run and
-// no phase, at the issue's generation, as a production check's look names its check: the outbox
+// request row as the close read it, nil for none) by a start that names the run and no phase, at
+// the issue's generation, as a production check's look names its check, and names the agent of the
+// retro's place on the run's walk (record.SuperviseRequest.Agent, stepAgent): the retro runs in the
+// agent of the task's last step of the type implementation, and a claim that records another
+// agent's session begins a session of its own for it. The outbox
 // fences it on the run's open retro, resumes a suspended claim, relaunches a retired one in its
 // kept session and creates one that never launched. A running retro gets no task: its turn goes
 // on, and its completion is taken on its entry. The walk of the run is read for a retro handed its
@@ -238,7 +241,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: plan.role, Generation: issue.Generation,
-		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic)})
+		RetroRun: plan.run, Task: retroAfterCloseTask(stood, at, pr, topic), Agent: stepAgent(w, stood)})
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
