@@ -17,6 +17,7 @@ With no private project every open viewer reads every row.
 The intakes, the reconcile and attribution write on the system store, as the owner.
 The results path's reads on the request store compare a repository without case (`lower(repo)`), which is not leakproof, so each finds its keys through a function that runs as its owner, given a row the caller read, and applies the table's policy (`dispatch_pull_request_head_of`, `dispatch_pull_request_heads_at_commit`, `dispatch_pull_request_heads_merged_from`, `dispatch_issue_links_at_url`).
 Each then reads every stored row by its primary key under row security, and a head a read-only caller's request learned from GitHub alone stays in its answer (`answeredHeadsRelation`).
+A session group belongs to no project, but its memberships are rows of its sessions, so a rename, an edit or a delete of a group that holds a session its writer may not see is refused, `409 SESSION_GROUP_HOLDS_UNSEEN`, and writes nothing (`ErrSessionGroupHoldsUnseen`, `refuseUnseenMembers` in `groups.go`); the members are read as the owner and compared with those the request role reads.
 
 `Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
 It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
