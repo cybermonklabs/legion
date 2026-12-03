@@ -217,7 +217,9 @@ and drops a connection that leaves two pings unanswered, so a connection that st
 without closing is left within 30 seconds and redialed, and the listener restarts the relay at
 the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
-runs nothing. What the consumer does not hold: anything older than 72 hours, anything published
+runs nothing. If the relay already received a side question but closed before it could start,
+the original session posts one refusal instead. That question does not return as a card.
+What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
 fails to show three times is replaced by one card naming it and saying how to read it. The

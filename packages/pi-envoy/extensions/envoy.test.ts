@@ -51,7 +51,7 @@ import { appendResult, readSessionTitle } from "@legion/envoy-client/dispatch-se
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings";
 import { machineID } from "@legion/envoy-client/machine";
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection";
-import { TaskHeader } from "@legion/envoy-client/relay-frame";
+import { RelayHeader, TaskHeader } from "@legion/envoy-client/relay-frame";
 import {
   renderSessionAnswers,
   sessionAnswersFailureLine,
@@ -81,6 +81,7 @@ import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
 import {
   HANDLED_ATTEMPT_ENTRY,
   MOVED_ACCEPTED_SEND_REPLY,
+  MOVED_BTW_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -1710,6 +1711,142 @@ describe("envoy OMP extension", () => {
         ).toBe(true);
       } finally {
         releaseAsks.resolve();
+      }
+    });
+  }
+
+  for (const window of ["behind a held card", "during its full-body read"] as const) {
+    test(`refuses one live BTW when its relay closes ${window}`, async () => {
+      const queued = window === "behind a held card";
+      const slug = queued ? "btw-return-queued" : "btw-return-reading";
+      const body = `Can this ship? (${slug})`;
+      const replyPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`;
+      const reading = Promise.withResolvers<void>();
+      const releaseRead = Promise.withResolvers<void>();
+      const acceptingNext = Promise.withResolvers<void>();
+      const replying = Promise.withResolvers<void>();
+      const releaseReply = Promise.withResolvers<void>();
+      const prompts: string[] = [];
+      let host = "ses_delivery";
+      let heldRead = false;
+      const { agent, context, delivered, fixture, replies, sends } = await bootDirectSession(slug, {
+        accept: () => {
+          acceptingNext.resolve();
+          return { status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" };
+        },
+        dispatch: async (url) => {
+          const openAsks = url.pathname === "/api/v1/asks/open";
+          const wholeBody = url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
+          if (!heldRead && (queued ? openAsks : wholeBody)) {
+            heldRead = true;
+            reading.resolve();
+            await releaseRead.promise;
+          }
+          if (openAsks) return noOpenAsks(host);
+          if (wholeBody) return response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] });
+          return undefined;
+        },
+        hostSessionID: () => host,
+        idle: () => true,
+        sideTurn: (prompt) => {
+          prompts.push(prompt);
+          return "This session's answer.";
+        },
+      });
+      const dispatchFetch = rowFetch();
+      globalThis.fetch = standInFetch(async (input, init) => {
+        if (new URL(input.toString()).pathname === replyPath) {
+          replying.resolve();
+          await releaseReply.promise;
+        }
+        return dispatchFetch(input, init);
+      });
+      const inbox = `_INBOX.${slug}`;
+      const resumedInbox = `${inbox}.returned`;
+      const repeatedInbox = `${inbox}.repeated`;
+      const answers = (subject: string) =>
+        natsState.published
+          .filter((published) => published.subject === subject)
+          .map(({ data }) => new TextDecoder().decode(data));
+      const btw = directDispatchEnvelope("btw", slug, { body, bodyTruncated: !queued });
+      const frame = { [RelayHeader.streamSeq]: "2" };
+      try {
+        if (queued) {
+          agent.push(personStatusEvent("card-before-btw"));
+          await settled("the preceding card's Open Asks request", reading.promise);
+        }
+        agent.push(btw, inbox, frame);
+        if (queued) {
+          agent.push(
+            directDispatchEnvelope("steer", "accept-after-btw", { messageID: NEXT_MESSAGE_ID })
+          );
+          // A later accept proves the live BTW reached the ordered handoff behind the held card.
+          await settled("the accept behind the queued BTW", acceptingNext.promise);
+        } else {
+          await settled("the live BTW's full-body read", reading.promise);
+        }
+        expect(answers(inbox)).toEqual(["received"]);
+        expect(sends).toEqual([]);
+
+        host = "ses_elsewhere";
+        await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+        expect(agent.active()).toBe(false);
+        expect(answers(inbox)).toEqual(["received", "nak"]);
+        expect(
+          await settled(
+            "the moved refusal request before the held handoff can finish",
+            Promise.race([replying.promise.then(() => "refusal"), delivered(1).then(() => "card")])
+          )
+        ).toBe("refusal");
+
+        host = "ses_delivery";
+        await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        const resumed = natsState.controls.get("notifications.agent.ses_delivery");
+        if (resumed?.active() !== true) throw new Error("no resumed relay");
+        resumed.push(btw, resumedInbox, { ...frame, [RelayHeader.delivered]: "2" });
+        resumed.push(personStatusEvent("card-after-btw-return"));
+        await until("the resumed relay's next card", () =>
+          fixture.deliveries.some(({ content }) =>
+            content.includes("dispatch-card-after-btw-return")
+          )
+        );
+        expect(answers(resumedInbox)).toEqual(["received"]);
+        expect(replies).toEqual([]);
+
+        releaseReply.resolve();
+        await until("the returned BTW's terminal acknowledgment", () =>
+          answers(resumedInbox).includes("done")
+        );
+        expect(answers(resumedInbox)).toEqual(["received", "done"]);
+        releaseRead.resolve();
+        if (queued) {
+          await until("the preceding card after its read is released", () =>
+            fixture.deliveries.some(({ content }) => content.includes("dispatch-card-before-btw"))
+          );
+        }
+        await settle();
+
+        resumed.push(btw, repeatedInbox, { ...frame, [RelayHeader.delivered]: "3" });
+        await until("the duplicate BTW's terminal acknowledgment", () =>
+          answers(repeatedInbox).includes("done")
+        );
+        expect(answers(repeatedInbox)).toEqual(["received", "done"]);
+        expect(replies).toEqual([
+          {
+            path: replyPath,
+            body: {
+              actor: { id: "ses_delivery", kind: "session" },
+              attempt: 1,
+              error: MOVED_BTW_REFUSAL,
+            },
+          },
+        ]);
+        expect(prompts).toEqual([]);
+        expect(sends.filter(({ content }) => String(content).includes(slug))).toEqual([]);
+      } finally {
+        releaseRead.resolve();
+        releaseReply.resolve();
+        await fixture.handlers.get("session_shutdown")?.({}, context);
       }
     });
   }

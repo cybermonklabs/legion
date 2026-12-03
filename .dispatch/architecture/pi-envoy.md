@@ -23,6 +23,9 @@ If the relay closes or the host leaves before handoff, the relay returns an acce
 Pi posts one first reply as the original session for an accepted plain Send or Aside.
 Pi does not wait for handoff or redelivery to post it. At shutdown, this work shares the existing shutdown deadline.
 If the session resumes, the message returns as a card without another accept.
+If the relay closes before a live BTW starts its side turn, Pi records the event in the original session's private state and posts the moved refusal as that session, without waiting for an earlier card or a full-body read.
+Closing the consumer returns unfinished frames. A returned copy waits for that refusal or retries a failed post, and Pi acknowledges it only after Dispatch confirms the refusal.
+The same event never starts a side turn or becomes a card, even after a resume. A person's Retry has a new event ID. A BTW that first arrives late still shows the inert notice.
 For a supported `!` or `/` command, the relay records a private receipt before it releases the accept queue.
 The pending receipt names the session, message and attempt. It stores Dispatch's confirmed body and mode, and the host time when Dispatch answered.
 Only the addressed session restores the receipt, even if a fork copied its history.

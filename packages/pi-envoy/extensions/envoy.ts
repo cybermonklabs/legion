@@ -1,4 +1,5 @@
-import { existsSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -81,6 +82,7 @@ import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures";
 import {
   sessionDirectory as dispatchSessionDirectory,
   sessionStateRoot,
+  writeAtomically,
 } from "@legion/envoy-client/dispatch-session-directory";
 import {
   readResultsSince,
@@ -95,7 +97,12 @@ import {
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
 } from "@legion/envoy-client/envoy-settings";
-import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-client/errors";
+import {
+  hasErrnoCode,
+  LoggableError,
+  messageFor,
+  natsFailureReason,
+} from "@legion/envoy-client/errors";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
 import {
   inboundRestoredNoticeText,
@@ -2279,6 +2286,73 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     movedSendReplies.add(reply);
   };
 
+  // Closing a consumer naks all its unfinished frames. Remember a moved BTW outside the
+  // transcript, which the original session may no longer be able to write. Use its event,
+  // not its attempt or dedupe key: a person's Retry can ask the same attempt in a new event.
+  type MovedBtwReceipt = "pending" | "answered";
+  const movedBtwFile = (session: string, event: string): string =>
+    join(
+      dispatchSessionDirectory(process.env, session),
+      "moved-btw",
+      createHash("sha256").update(event).digest("hex")
+    );
+  const movedBtwReplies = new Map<string, Promise<boolean>>();
+  // Keep the disposition in this process if its private state directory cannot be written.
+  const unwrittenBtwReceipts = new Map<string, MovedBtwReceipt>();
+  const readMovedBtw = (file: string): MovedBtwReceipt | undefined => {
+    const unwritten = unwrittenBtwReceipts.get(file);
+    if (unwritten !== undefined) return unwritten;
+    try {
+      return readFileSync(file, "utf8") === "answered" ? "answered" : "pending";
+    } catch (error) {
+      if (!hasErrnoCode(error, "ENOENT")) throw error;
+      return undefined;
+    }
+  };
+  const rememberMovedBtw = (file: string, state: MovedBtwReceipt): void => {
+    try {
+      if (state === "pending") mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeAtomically(file, state);
+      unwrittenBtwReceipts.delete(file);
+    } catch (error) {
+      unwrittenBtwReceipts.set(file, state);
+      logger.warn("envoy: could not record a moved BTW", { error: messageFor(error) });
+    }
+  };
+  const replyToMovedBtw = (session: string, delivery: DispatchDelivery, file: string) => {
+    const inFlight = movedBtwReplies.get(file);
+    if (inFlight !== undefined) return inFlight;
+    const reply = underWay(session, async () => {
+      await postDispatchReply(delivery, { error: MOVED_BTW_REFUSAL }, session);
+      rememberMovedBtw(file, "answered");
+      return true;
+    })
+      .catch((error: unknown) => {
+        logger.warn("envoy: could not refuse a BTW returned by a closed relay", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+        return false;
+      })
+      .finally(() => movedBtwReplies.delete(file));
+    movedBtwReplies.set(file, reply);
+    return reply;
+  };
+  const settleMovedBtw = async (
+    owner: Relay,
+    frame: ConsumerFrame,
+    answered: Promise<boolean>
+  ): Promise<void> => {
+    frame.release();
+    if (!(await answered)) {
+      frame.nak();
+      return;
+    }
+    frame.done();
+    if (relayOpen(owner)) owner.delivery.persist();
+  };
+
   const acceptForHandoff = async (
     owner: Relay,
     rendered: RenderInboundResult & { readonly delivery: DispatchDelivery },
@@ -2297,7 +2371,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     const kind = commandKind(turn.body);
     if (kind === undefined) {
-      if (relayOpen(owner)) owner.waitingHandoffs.set(held, delivery);
+      if (relayOpen(owner))
+        owner.waitingHandoffs.set(held, () => replyToMovedSend(owner, delivery));
       else replyToMovedSend(owner, delivery);
       return accepted;
     }
@@ -2347,11 +2422,57 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const rendered = renderInbound(relayed.data, session, relayed.subject);
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
+    const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
+    const eventID = identity?.event_id;
+    const btwFile =
+      btw === undefined
+        ? undefined
+        : movedBtwFile(
+            session,
+            eventID === undefined
+              ? `frame:${relayed.streamID}:${relayed.streamSeq}`
+              : `event:${eventID}`
+          );
+    // A returned copy can reach a new relay while the POST is still out. Join it before
+    // claiming the event or enqueuing any host work, even when this copy is now late.
+    if (btw !== undefined && btwFile !== undefined) {
+      let receipt: MovedBtwReceipt | undefined;
+      try {
+        receipt = readMovedBtw(btwFile);
+      } catch (error) {
+        logger.warn("envoy: could not read a moved BTW receipt", { error: messageFor(error) });
+        relayed.nak();
+        return;
+      }
+      if (receipt === "answered") {
+        relayed.done();
+        owner.delivery.persist();
+        return;
+      }
+      if (receipt === "pending") {
+        return settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
+      }
+    }
     const held = rendered.skip ? undefined : delivered.claim(identity);
     // An in-memory claim cannot see a frame written before this process restored the transcript.
     const repeat =
       held !== undefined && identity !== undefined && ledger?.delivered(identity) === true;
-    if (held !== undefined) owner.waitingHandoffs.set(held, undefined);
+    // Keep a live BTW on the closing relay's list until it can start its side turn.
+    const returnBtw =
+      held !== undefined && !repeat && btw !== undefined && btwFile !== undefined && !relayed.late
+        ? () => {
+            if (relayOpen(owner)) return false;
+            // The same callback fences the queued handoff and the full body read. Once closure
+            // takes it, neither continuation can reply, even if the host returns to this id.
+            if (owner.waitingHandoffs.delete(held)) {
+              rememberMovedBtw(btwFile, "pending");
+              held.release();
+              void settleMovedBtw(owner, relayed, replyToMovedBtw(session, btw, btwFile));
+            }
+            return true;
+          }
+        : undefined;
+    if (held !== undefined) owner.waitingHandoffs.set(held, returnBtw);
     try {
       let accepted: AcceptedUserTurnDelivery | undefined;
       let resumedCommand: CommandReceipt | undefined;
@@ -2387,6 +2508,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
       }
       const handoff = owner.handoff.then(async () => {
+        if (returnBtw?.() === true) return;
         // A removal can change the local follows even if it renders no card. Do not apply
         // removal from a closed relay to the conversation the host has since opened.
         if (
@@ -2413,7 +2535,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           return;
         }
         // A card already being prepared can finish across a move. An accepted turn cannot.
-        if (accepted === undefined && resumedCommand === undefined)
+        if (accepted === undefined && resumedCommand === undefined && returnBtw === undefined)
           owner.waitingHandoffs.delete(held);
         if (repeat) {
           held.settle();
@@ -2421,7 +2543,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           owner.delivery.persist();
           return;
         }
-        return handDelivery(owner, relayed, rendered, identity, held, accepted, resumedCommand);
+        return handDelivery(
+          owner,
+          relayed,
+          rendered,
+          identity,
+          held,
+          accepted,
+          resumedCommand,
+          returnBtw
+        );
       });
       owner.handoff = handoff.catch(() => undefined);
       // release() can invoke deliver() again synchronously. Install the tail first. This only
@@ -2449,7 +2580,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     identity: DedupeIdentity | undefined,
     held: DeliveryClaim,
     accepted: AcceptedUserTurnDelivery | undefined,
-    resumedCommand: CommandReceipt | undefined
+    resumedCommand: CommandReceipt | undefined,
+    returnBtw: (() => boolean) | undefined
   ): Promise<void> => {
     const session = owner.sessionID;
     let rendered = initial;
@@ -2660,6 +2792,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           rendered = renderInbound(relayed.data, session, relayed.subject, body);
         }
       }
+      if (returnBtw?.() === true) return;
       if (envelope !== undefined && accepted === undefined) {
         noteInbox(envelope);
       }
@@ -2705,19 +2838,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (identity?.event_id !== undefined) {
           await recordTaken({ event_id: identity.event_id });
         }
+        if (returnBtw?.() === true) return;
+        owner.waitingHandoffs.delete(held);
         const delivery = rendered.delivery;
         const answer = sideTurn(activeSessionContext);
-        if (!sessionOpen(session)) {
-          // The session this BTW was asked of is not the one open here any more: the side turn
-          // reads the context the host has now, so the conversation it moved to would answer a
-          // question nobody asked it, under the name of the session the person wrote to.
-          // Nothing is asked: the person is answered with the refusal, the claim is released, and
-          // the BTW is asked again only if they send it again.
-          offWorker(() => refuse(delivery, MOVED_BTW_REFUSAL));
-        } else if (shuttingDown) {
-          // A session that is shutting down starts no model call, but a frame can still drain in.
-          offWorker(() => refuse(delivery, "This OMP session is shutting down"));
-        } else if (answer === undefined) {
+        if (answer === undefined) {
           offWorker(() => refuse(delivery, "This OMP host does not support BTW delivery"));
         } else {
           offWorker(async () => {
@@ -2802,13 +2927,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 shownPictures(session)
               )
             : undefined;
-          const pendingSend = owner.waitingHandoffs.get(held);
+          const returnSend = owner.waitingHandoffs.get(held);
           owner.waitingHandoffs.delete(held);
           const open = relayOpen(owner);
           if (open && envelope !== undefined) noteInbox(envelope);
           const sendUserInput = pi.sendUserInput;
           if (delivery === undefined || !open) {
-            if (pendingSend !== undefined) replyToMovedSend(owner, pendingSend);
+            returnSend?.();
             goBack();
             return;
           }
@@ -3172,9 +3297,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     readonly delivery: ConsumerDelivery;
     // Ordered calls into the host, independent of the consumer's serial accept stage.
     handoff: Promise<void>;
-    // Claims awaiting handoff or a command reply. Only a confirmed plain turn has a delivery
-    // to answer when the relay closes. Closure releases every claim so the next relay can take it.
-    readonly waitingHandoffs: Map<DeliveryClaim, DispatchDelivery | undefined>;
+    // Claims awaiting handoff or a command reply. Live BTWs and confirmed plain turns have
+    // callbacks to reply when returned. Closure releases claims so the next relay can take them.
+    readonly waitingHandoffs: Map<DeliveryClaim, (() => void) | undefined>;
     readonly waitingShells: Map<string, Promise<boolean>>;
     subscription: InboundSubscription | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
@@ -3221,7 +3346,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     let persistedFollows = "";
     const delivery: ConsumerDelivery = createConsumerDelivery({
       sessionID: id,
-      ledger,
+      ledger: {
+        liveFailed: ledger.liveFailed,
+        delivered: (identity) => {
+          if (!ledger.delivered(identity)) return false;
+          if (identity.source !== "dispatch" || identity.event_id === undefined) return true;
+          // A live BTW records its event just before the side turn. If closure won while that
+          // write was finishing, the returned frame must still wait for Dispatch's refusal.
+          try {
+            return readMovedBtw(movedBtwFile(id, `event:${identity.event_id}`)) !== "pending";
+          } catch {
+            return false; // Let deliver read the receipt before answering the frame.
+          }
+        },
+      },
       host: {
         deliver: (frame) => deliverRelayed(delivery, frame),
         gap: tellGapNotice,
@@ -3338,8 +3476,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (owner === undefined) return;
     relay = undefined;
     if (shuttingDown) stoppedRelay = owner;
-    for (const [claim, delivery] of owner.waitingHandoffs) {
-      if (delivery !== undefined) replyToMovedSend(owner, delivery);
+    for (const [claim, onReturn] of owner.waitingHandoffs) {
+      onReturn?.();
       claim.release();
     }
     owner.waitingHandoffs.clear();
@@ -5790,7 +5928,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       // An accept still in flight can discover another accepted message to answer. Give the
       // replies the same deadline as deregistration without waiting for any host handoff.
       const replies = Promise.allSettled(acceptingDispatchAttempts.values()).then(() =>
-        Promise.allSettled(movedSendReplies)
+        Promise.allSettled([...movedSendReplies, ...movedBtwReplies.values()])
       );
       await Promise.all([deregistered, Promise.race([replies, deadline.promise])]);
     } finally {

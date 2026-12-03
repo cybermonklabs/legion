@@ -3,6 +3,7 @@ body: |-
   Dispatch can accept a Send or Aside to Oh My Pi while an earlier card waits for Open Asks or other Dispatch reads. Oh My Pi still receives cards and typed input in order.
   A closed relay no longer starts queued cards or a first accept POST. It releases queued claims so the resumed session can receive those frames.
   If Oh My Pi closes the relay before handing an accepted plain Send or Aside to the host, it posts one reply from the original session. On resume, that session shows the message as a card without another accept.
+  If the relay closes while a live BTW waits for its side turn, the original session posts one moved refusal without waiting for earlier cards. Pi settles the returned frame after Dispatch confirms the refusal and shows no card, even on resume. A BTW that first arrives late still shows the inert notice.
   If Dispatch confirms a shell command and Pi queues it before the relay closes, Pi runs it once on redelivery within 60 seconds of confirmation. If it returns later, it gets a not-run reply. Waiting for an earlier shell does not block later cards or turns.
   An unstarted slash command gets one not-run reply on return. So does a command whose first accept POST the recipient check stopped. A host without typed input sends shell lines as plain text.
   If Dispatch confirms a shell command after the relay closes, Pi posts one not-run reply and settles the frame on redelivery without running the command.
