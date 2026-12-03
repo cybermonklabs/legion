@@ -38,7 +38,7 @@
 #     triggers are traced through that caller. local_call, builds_only's reader of a call,
 #     reads the `uses:` text itself, so builds_only does not follow this one. Dispatch takes a
 #     push run only where its referenced workflows name that file at `refs/heads/main`, so the
-#     call names main and not the local path, and rule 27 (p) of check-ci-filters.sh holds it
+#     call names main and not the local path, and rule 19 (p) of check-workflow-files.sh holds it
 #     exactly; this tree's copy of the file stands in for main's, which this check reads on
 #     main. The same text in another file, and another file or another ref in that one, is
 #     refused as any call outside this repository is.
@@ -196,8 +196,7 @@
 #      test — and the
 #      job's gates admit a pull request event. There the event's paths AND the filters must
 #      match only files the builds read, the workflows involved (the building one and the
-#      caller), or a file of .github/ci-gates, which a filter is computed from, which decides
-#      whether the job runs and reaches no build input. Under the changes job's Bazel answer the
+#      caller). Under the changes job's Bazel answer the
 #      same holds of the image target's data: each source file of it is a file the build reads,
 #      a BUILD file, or a file under a directory a COPY reads, which the data may declare whole by
 #      its tree although the .dockerignore drops some of its files (a declaration by directory
@@ -255,19 +254,6 @@ GENERATED_INPUT = "${{ runner.temp }}/ci-filters.yaml"
 # The script the changes job selects its jobs with (the plan's D4): a step that runs it is the
 # job's answer for the jobs it gates.
 SELECTOR_SCRIPT = "bazel/bazel-select.sh"
-# The directory whose files the changes job's filters are computed from.
-GATES_DIR = ".github/ci-gates/"
-# A gate file's declaration of the filter it is for: `excluded("<name>", ...)` or `gate("<name>", ...)`.
-DECLARES = re.compile(r"""\b(?:excluded|gate)\(\s*["']([\w-]+)["']""")
-
-
-def declaring_gate_file(name: str):
-    """The one file of .github/ci-gates that declares filter `name`, or None where none or more
-    than one does."""
-    found = [str(path) for path in sorted(Path(GATES_DIR).glob("*.py")) if name in DECLARES.findall(path.read_text())]
-    return found[0] if len(found) == 1 else None
-
-
 BAZEL = os.environ.get("BAZEL", "bazel")
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
@@ -2228,13 +2214,8 @@ for label, (filters, origin, selectors, read, declared, copy_dirs) in started.it
         continue
     if not selectors and not only_builds(origin):
         continue
-    # Two kinds of file a gating filter names that no build reads are passed over: the workflow
-    # whose trigger it is, and the one file of .github/ci-gates that declares that filter (its
-    # `excluded("<name>", ...)` or `gate("<name>", ...)`), which the filter is computed from and
-    # which decides whether the job runs, as a workflow's own `if:` does, reaching no build input.
-    # Any other file no build reads, another gate file among them, is still refused.
-    # A selector names its filter as a label, `jobs.<job> filter <name>`: the name is its last word.
-    own = {declaring_gate_file(name.rsplit(" ", 1)[-1]) for _where, name in selectors} - {None}
+    # The workflow whose trigger it is, a file a gating filter names that no build reads, is
+    # passed over; any other file no build reads is still refused.
     # Under the changes job's Bazel answer the files a trigger matches are its builds' image
     # targets' data, which may declare a directory a COPY reads by its tree, files the
     # .dockerignore drops among them, and which hold their packages' BUILD files.
@@ -2246,7 +2227,6 @@ for label, (filters, origin, selectors, read, declared, copy_dirs) in started.it
         if all(f.covers(path) for f in filters)
         and path not in read
         and path != str(origin)
-        and path not in own
         and not (
             selected
             and (

@@ -20,7 +20,7 @@ _PACKAGE = glob(
     ],
 )
 
-# What the tests read outside the package (.github/ci-gates/envoy-client.py): the workspace
+# What the tests read outside the package: the workspace
 # packages they import, the shared fixtures of contracts and the Go side's tables they hold the
 # client to, the skills a notice cites and the guide for agents.
 _TEST_DATA = _PACKAGE + [

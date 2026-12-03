@@ -90,8 +90,8 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone. The race packages are ci_job_reads.py's DAEMON_RACE_PACKAGES, which
-      # check-ci-filters.sh holds this line to; the test binaries are compiled, never run.
+      # The x86_64 leg alone. The race packages are the ones daemon-go's race step ran before its
+      # race unit became a Bazel run (--config=race); the test binaries are compiled, never run.
       - name: Build what daemon-go builds of the daemon module
         if: runner.arch == 'X64'
         run: |
@@ -409,7 +409,7 @@ jobs:
           KEY: ${{ steps.go-envoy-smoke.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-smoke-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy-race: the race build of envoy's race lane (ci_job_reads.py's ENVOY_RACE_LANE) and the
+  # go-envoy-race: the race build of the packages envoy's race lane ran before it became Bazel's, and the
   # program pg-connection-ceiling.sh runs, on ubuntu-24.04-arm, the lane's runner.
   # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
   envoy-race:
@@ -445,8 +445,8 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-race-working-set"
 
-      # The lane's packages in ENVOY_RACE_LANE's order (check-ci-filters.sh holds this line to
-      # it), each test binary built and started as the lane's go test does, running no test.
+      # The lane's packages in the order its step ran them, each test binary built and started as
+      # the lane's go test did, running no test.
       - name: Build what the envoy race lane builds
         run: |
           go test -count=1 -race -run '^$' ./internal/dispatch/delivery/... ./internal/dispatch/store/... ./internal/bus/ ./cmd/listener/ ./internal/store/ ./internal/session/ ./internal/kvwatch/... ./natscred/ ./internal/cipher/natscallout/ ./internal/oidc/ ./internal/testnats/ ./internal/dispatch/api/ ./internal/dispatch/docs/
@@ -520,7 +520,7 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
 
       # envoy-go-build's vet, env and script as that step has them, so the entry holds each tag set
-      # it vets; check-ci-filters.sh holds that step to ci_job_reads.py's darwin_vet_script.
+      # it vets.
       - name: Vet the envoy module for darwin, as envoy-go-build does
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
@@ -565,7 +565,7 @@ jobs:
 
       # The binaries job's Go: its restore-keys carry no Go version, and of the architecture only
       # runner.arch, not the one whose Go setup-go installs (that Go's default GOARCH changes the
-      # key of every object), so rule 25 of check-ci-filters.sh holds this step's go-version-file,
+      # key of every object), so rule 17 of check-workflow-files.sh holds this step's go-version-file,
       # go-version, go-download-base-url and architecture to that job's, before each step the two
       # jobs pair.
       - id: setup-go
@@ -589,8 +589,8 @@ jobs:
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-browser-binaries-working-set"
 
-      # The binaries job's two steps' texts, in its directory (rule 25 of check-ci-filters.sh
-      # holds both sides to the texts ci_job_reads.py's BINARIES_FILLS gives).
+      # The binaries job's two steps' texts, in its directory (rule 17 of check-workflow-files.sh
+      # holds both sides to the texts ci_workflow_rules.py's BINARIES_FILLS gives).
       - name: Build the binaries the browser suite runs, as the binaries job does
         run: |
           mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
@@ -751,8 +751,8 @@ jobs:
           echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
           echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
 
-      # The readers' builds, compiled and not run. check-ci-filters.sh holds the arm64 leg to
-      # scripts/race-unit.sh compile and to no race build of its own.
+      # The readers' builds, compiled and not run: the arm64 leg runs scripts/race-unit.sh compile
+      # and no race build of its own.
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: |

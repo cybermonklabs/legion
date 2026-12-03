@@ -114,7 +114,7 @@ MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_i
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.changes(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)
 # An `inputs.<name>` read, and a value naming the changes job: what makes a step's `if:` one --steps
-# reads, as .github/scripts/ci_filter_coverage.py resolves a called file's gates. GitHub reads
+# reads. GitHub reads
 # context and property names in any case, so these do too: an `INPUTS.x` is the same read.
 INPUT_REF = re.compile(r"\binputs\.([A-Za-z0-9_-]+)", re.I)
 NAMES_CHANGES = re.compile(r"\bneeds\.changes\b", re.I)

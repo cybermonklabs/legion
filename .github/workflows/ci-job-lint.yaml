@@ -147,8 +147,8 @@ jobs:
       # Only on a pull request and a merge group, the two events that have a base to compare
       # with: this job also runs on the bypass check's dispatched run at main's tip, where the
       # change has already merged. The condition tests `github.event_name` and no output of the
-      # `changes` job, which rules 2 and 3 of .github/scripts/check-ci-filters.sh require of a
-      # step in this job. The check fetches its base from origin with git, one commit deep and
+      # `changes` job: the step runs on every run of this job, whatever the first job answered.
+      # The check fetches its base from origin with git, one commit deep and
       # without blobs; the checkout keeps no credentials, so that fetch is anonymous, and the
       # step needs no token.
       - name: "Check the daemon API contract: no numbered entry is added or renumbered, an entry and its fixture stay, and no file commits a number"

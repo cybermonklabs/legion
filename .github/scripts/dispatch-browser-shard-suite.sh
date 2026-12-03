@@ -23,8 +23,7 @@
 #
 # All four are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job out
-# of check-ci-filters.sh's reduction of what a go command compiles.
+# gives.
 #
 # The step keeps its own `timeout-minutes` and its working directory, packages/dispatch, which
 # is the root the Playwright config path and the reporter path below are read from.
@@ -159,11 +158,8 @@ case "$lane" in
     # Chromium row of them, `@pr` or not, so no grep. Each is a Playwright file
     # filter, a regular expression matched against a spec's absolute path, and each
     # matches the one file of that name under e2e/ and no other. A file added to this
-    # list joins the `dispatch_references` filter, kept by hand in
-    # .github/ci-gates/dispatch-references.py, which names these files and what they test:
-    # .github/scripts/check-ci-filters.sh (rule 24) fails naming
-    # an entry here that filter does not match, read from the directory of the
-    # dispatch-browser.yaml step that runs this script. A reading spec this list does not
+    # list is a file of the reference rows' targets' data (packages/dispatch's :e2e_data, which
+    # holds the whole package), so a change to it runs them on a pull request. A reading spec this list does not
     # name runs on no pull request, so the walk's gate reads this arm the same way and
     # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"

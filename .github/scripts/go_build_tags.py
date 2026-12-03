@@ -19,9 +19,9 @@ over the rest, and the first one under which the file compiles is added as a set
 file compiles is never decided here: `go list -find`, run with the module's own toolchain for
 the target platform and the set, says so, so Go's own constraint grammar, file-name suffixes
 and toolchain names decide every answer. This script only reads which names a constraint uses
-(constraint_names) and which of those are tags (is_tag). check-ci-filters.sh's rule 20 asks go
-list again, file by file from disk, whether the sets a vet step loops over miss any file, and
-fails naming it.
+(constraint_names) and which of those are tags (is_tag). The darwin vets (the go_vet_darwin
+targets of packages/daemon, packages/envoy and packages/envoy/infra) loop over the sets it prints,
+so a tag a file is built under is a set they vet.
 """
 
 import itertools
@@ -112,9 +112,8 @@ def is_tag(name: str, known: tuple) -> bool:
 
 def go_skips_dir(parent: Path, name: str) -> bool:
     """Whether the go command passes over a directory of a `<root>/...` pattern: testdata, a name
-    starting with `.` or `_`, node_modules, and a nested module. The one copy of that rule:
-    go_files below, ci_filter_coverage.py's closure engine and ci_job_reads.py's race-lane walk
-    all read it, so their walks cannot drift. It lives here, in a module that imports nothing
+    starting with `.` or `_`, node_modules, and a nested module, the rule go_files below reads. It
+    lives here, in a module that imports nothing
     beyond the standard library, so the vet steps can run this script on a runner with no
     PyYAML."""
     return (name == "testdata" or name.startswith((".", "_")) or name == "node_modules"
@@ -133,8 +132,8 @@ def go_files(directory: Path):
 
 
 def decode_stream(text: str) -> list:
-    """The JSON objects of a stream such as `go list -json` prints, one after another. The one
-    copy: ci_filter_coverage.py's closure engine and rule 20 read it from here too."""
+    """The JSON objects of a stream such as `go list -json` prints, one after another, as
+    compiled below reads them."""
     decoder, index, out = json.JSONDecoder(), 0, []
     while True:
         while index < len(text) and text[index].isspace():

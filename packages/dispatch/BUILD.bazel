@@ -18,7 +18,7 @@ fi
 
 # What every target of the package reads: its own files, the workspace packages it imports, the
 # block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
-# table beside it, and the notices script web/vite.config.ts imports (.github/ci-gates/dispatch-ui.py).
+# table beside it, and the notices script web/vite.config.ts imports.
 _LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -55,10 +55,9 @@ bun_test(
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
     bun_args = ["web/src"],
     data = _LANE_DATA + [
-        # surface-lists.test.ts also reads the dispatch_references filter's hand-kept patterns out
-        # of its gate file, until the filters' deletion rewrites it, and the references lane's
-        # files out of the shard suite's arm (e2e/reference-lane.ts).
-        "//:reads_dispatch_web",
+        # surface-lists.test.ts also reads this BUILD file (the reference rows' targets and their
+        # data, in _LANE_DATA's glob) and the references lane's files out of the shard suite's arm
+        # (e2e/reference-lane.ts).
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:api_documents",
         "//packages/contracts:reads_dispatch_web",
@@ -88,7 +87,7 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
-        # Workflow files and scripts the lane's tests read as text (.github/ci-gates/dispatch-ui.py).
+        # Workflow files and scripts the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",

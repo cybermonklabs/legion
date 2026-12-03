@@ -26,10 +26,10 @@ name: CI job daemon-go
 #
 # Each step runs in legs, all at the same time: daemon-go-legs runs the plain step, the race-
 # impossible step, the session client's left-setting test, the forced-order tests and Stage 1,
-# and daemon-go-race-legs the race step. Each leg runs its step over the packages
-# .github/go-legs.yaml lists for it, with the step's one text, so every leg of a kind runs in the
-# same mode, and .github/scripts/go_legs.py fails the step when that file does not run each
-# package of the module exactly once. The two steps share no package,
+# and daemon-go-race-legs the race step. Each leg runs its share of its unit's reached targets,
+# which the first job splits across the legs in contiguous runs with no target dropped
+# (.github/actions/bazel-test), so every leg of a kind runs under one Bazel configuration, and a
+# test lands in some target with no edit (each package's last group). The two units share no target,
 # so nothing orders the legs. The jobs daemon-go and daemon-go-race wait for their kind's legs and
 # pass only when every leg passed: they carry the check-run names, `daemon-go / daemon-go` and
 # `daemon-go / daemon-go-race`, that the two steps' jobs had before the legs.
@@ -92,7 +92,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The plain step's legs, each over its share of .github/go-legs.yaml's daemon-go packages; the
+  # The plain unit's legs, each over its share of the unit's reached targets; the
   # last also runs the steps no leg splits.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
   daemon-go-legs:
@@ -289,8 +289,8 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
+      # The result is written into the run: rather than set in an env:, so that no expression
+      # reaches the step's environment. The error says this job restates
       # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
       # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
       # only follows the leg's, and read as its own it would hide the leg's.
@@ -310,10 +310,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The race step's legs, each over its share of .github/go-legs.yaml's daemon-go-race packages,
-  # beside the plain legs. Three of them run a group of internal/daemon's tests each, from
-  # .github/go-legs/packages/daemon/internal/daemon.yaml, which go_legs.py prints as the leg's
-  # own -run before the package: that package alone took 616 s on this runner where the four
+  # The race unit's legs, each over its share of the unit's reached targets, beside the plain
+  # legs. Three of them run a group of internal/daemon's tests each (its test_groups.bzl, one
+  # go_test_part a group): that package alone took 616 s on this runner where the four
   # other packages took 290 s together, and its tests wait rather than compute (the step's CPU
   # was 60.4% busy of four cores), so its legs are more test slots and not more cores.
   # why: .github/ci-notes/ci-job-daemon-go.md#why-internaldaemons-tests-run-in-three-legs

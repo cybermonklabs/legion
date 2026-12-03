@@ -2855,95 +2855,50 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
   return found;
 }
 
-/** The gate that holds the `dispatch_references` filter, which starts the reference rows on a
- *  pull request: an EXCLUDED filter, kept by hand (`excluded(filter, why, patterns)`), whose
- *  patterns CI's filter engine writes as they are written there into the filters file the
- *  `changes` job's paths-filter step reads, a file made at run time that no commit holds. */
-const REFERENCE_GATE = ".github/ci-gates/dispatch-references.py";
+/** The BUILD file that declares the targets the reference rows run as: the shard legs of the
+ *  references lane (`e2e_references_shard_<n>`), which the dispatch-references job's unit names
+ *  (`.github/workflows/dispatch-browser.yaml`). A pull request runs them where the first job of
+ *  CI finds a changed file in their `data`. */
+const REFERENCE_BUILD = "packages/dispatch/BUILD.bazel";
 
-/** A quoted string of Python source at `start`, whose quote is `source[start]`, read to its
- *  closing quote with each escape taken as written: the string's characters and where the source
- *  goes on after it, or `undefined` where `start` holds no quote or the string never closes. */
-function pythonString(
-  source: string,
-  start: number
-): { readonly value: string; readonly end: number } | undefined {
-  const quote = source[start];
-  if (quote !== "'" && quote !== '"') return undefined;
-  let value = "";
-  for (let at = start + 1; at < source.length; at++) {
-    const character = source[at];
-    if (character === "\\") {
-      value += source[at + 1] ?? "";
-      at++;
-    } else if (character === quote) {
-      return { end: at + 1, value };
-    } else {
-      value += character;
-    }
-  }
-  return undefined;
+/** The text of `source` from the line `opening` matches to the next `close` after it, or "" where
+ *  either is missing. */
+function block(source: string, opening: RegExp, close: string): string {
+  const at = source.search(opening);
+  if (at === -1) return "";
+  const end = source.indexOf(close, at);
+  return end === -1 ? "" : source.slice(at, end);
 }
 
 /**
- * The patterns of `dispatch_references`, read from its gate (`REFERENCE_GATE`): the quoted
- * strings of the list that is the third argument of its `excluded('dispatch_references', why,
- * [...])` call, its comments skipped, as CI's filter engine writes them. A gate that is absent,
- * that holds no such call, or whose call the reading cannot follow reads as no filter at all, so
- * the guard row below that reads the filter fails rather than this passing over nothing. The
- * paths-filter step reads its patterns with the `some-with-excludes` quantifier, so a `!` pattern
- * is an exclusion: a file is in the filter when a pattern without `!` matches it and no `!`
- * pattern does.
+ * The directory whose every file the reference rows' targets hold in their `data`, read from
+ * `REFERENCE_BUILD`: the shard legs' list runs the `references` lane and holds `:e2e_data`, which
+ * holds `:all_files`, a `glob(["**"])` of the package. A chain the reading cannot follow reads
+ * as no directory at all, so the guard row below fails rather than this passing over nothing.
  */
-function referenceFilter(): { include: Bun.Glob[]; exclude: Bun.Glob[] } {
+function referenceData(): string | undefined {
   let source = "";
   try {
-    source = readFileSync(join(REPO_ROOT, REFERENCE_GATE), "utf8");
+    source = readFileSync(join(REPO_ROOT, REFERENCE_BUILD), "utf8");
   } catch {
-    source = "";
+    return undefined;
   }
-  const call = /\bexcluded\(\s*(['"])dispatch_references\1\s*,\s*/u.exec(source);
-  const why = call === null ? undefined : pythonString(source, call.index + call[0].length);
-  const opening = why === undefined ? null : /^\s*,\s*\[/u.exec(source.slice(why.end));
-  const patterns: string[] = [];
-  if (why !== undefined && opening !== null) {
-    let at = why.end + opening[0].length;
-    let closed = false;
-    while (at < source.length && !closed) {
-      const character = source[at] ?? "";
-      if (character === "]") {
-        closed = true;
-      } else if (character === "#") {
-        const lineEnd = source.indexOf("\n", at);
-        at = lineEnd === -1 ? source.length : lineEnd;
-        continue;
-      } else if (character === "'" || character === '"') {
-        const pattern = pythonString(source, at);
-        if (pattern === undefined) break;
-        patterns.push(pattern.value);
-        at = pattern.end;
-        continue;
-      }
-      at++;
-    }
-    if (!closed) patterns.length = 0;
-  }
-  return {
-    include: patterns.filter((pattern) => !pattern.startsWith("!")).map((p) => new Bun.Glob(p)),
-    exclude: patterns
-      .filter((pattern) => pattern.startsWith("!"))
-      .map((pattern) => new Bun.Glob(pattern.slice(1))),
-  };
+  const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
+  const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
+  const all = block(source, /^ {4}name = "all_files",$/mu, "\n)");
+  const holds =
+    legs.includes('"references",') &&
+    legs.includes('":e2e_data",') &&
+    data.includes('":all_files",') &&
+    all.includes('srcs = glob(["**"]),');
+  return holds ? "packages/dispatch/" : undefined;
 }
 
-const REFERENCE_FILTER = referenceFilter();
+const REFERENCE_DATA = referenceData();
 
 /** Whether a pull request that changes `file` starts the reference rows. */
-function inReferenceFilter(file: string): boolean {
-  return (
-    REFERENCE_FILTER.include.some((glob) => glob.match(file)) &&
-    !REFERENCE_FILTER.exclude.some((glob) => glob.match(file))
-  );
+function inReferenceData(file: string): boolean {
+  return REFERENCE_DATA !== undefined && file.startsWith(REFERENCE_DATA);
 }
 
 /** The file, or the file and the list it is missing from: a failure a person can act on
@@ -3040,14 +2995,14 @@ describe("the walk reads the dashboard's source", () => {
     expect(READER_MODULES.filter((file) => !SCANNED_FILES.includes(file))).toEqual([]);
   });
 
-  test("reads the reference rows' filter in its gate", () => {
-    // A guard on the reading of the gate: were it to find no filter, no covered row's file would
-    // be in it, and every covered row below would fail for a reason none of them has. The filter
-    // the reading found names every spec file the reference rows' lane runs.
-    expect(REFERENCE_FILTER.include.length).toBeGreaterThan(20);
+  test("reads the reference rows' data in their targets", () => {
+    // A guard on the reading of the BUILD file: were it to find no data, no covered row's file
+    // would be in it, and every covered row below would fail for a reason none of them has. The
+    // data the reading found holds every spec file the reference rows' lane runs.
+    expect(REFERENCE_DATA).toBe("packages/dispatch/");
     const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
     expect(lane.length).toBeGreaterThan(10);
-    expect(lane.filter((file) => !inReferenceFilter(file))).toEqual([]);
+    expect(lane.filter((file) => !inReferenceData(file))).toEqual([]);
   });
 });
 
@@ -4387,14 +4342,14 @@ describe("every row of the writing list is a box the dashboard still draws", () 
         expect(
           picked ? label : `no mount in a file of ${label} picks its row: ${row.files.join(", ")}`
         ).toBe(label);
-        // A pull request runs the reference rows only where it changes a path the
-        // `dispatch_references` filter names (`REFERENCE_GATE`), so a covered box's file the filter
-        // misses is one a pull request can take the picker out of with none of those rows run.
+        // A pull request runs the reference rows only where it changes a file in the data of their
+        // targets (`REFERENCE_BUILD`), so a covered box's file outside it is one a pull request can
+        // take the picker out of with none of those rows run.
         for (const file of row.files) {
           expect(
-            inReferenceFilter(file)
+            inReferenceData(file)
               ? file
-              : `${file} (named by ${label}) is not in the dispatch_references filter of ${REFERENCE_GATE}`
+              : `${file} (named by ${label}) is in the data of no reference row's target in ${REFERENCE_BUILD}`
           ).toBe(file);
         }
       }

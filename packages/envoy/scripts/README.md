@@ -643,7 +643,7 @@ and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNO
 `GO_TEST_TIMEOUT` replaces the 5-minute `-timeout`, which `ci.yaml`'s `envoy-go` job counts
 in its time budget; the job runs it as "Count the store-form rows on each backend", over
 `./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
-step skips them by name (`BACKEND_COUNT_TESTS` in `.github/scripts/ci_job_reads.py`).
+step skips them by name (the package's targets' `-test.skip`).
 On CI the counter also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`,
 one file per run for the job's artifact. Locally it deletes the temporary report on exit.
 
@@ -666,8 +666,7 @@ A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With n
 its default table, `./internal/cipher/...` and `./cmd/cipherd/`, less the packages its
 `DEFAULT_EXCEPT` takes out of them: the race lane's packages under the broker's tree, of which the
 auth service's `natscallout`, which opens no database, is the one today (`DATABASE_SKIPS_PATTERN`
-in `.github/scripts/ci_job_reads.py`, which refuses the script when `DEFAULT_EXCEPT` says
-anything else). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
+in the step that runs it). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
 reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.
@@ -679,10 +678,10 @@ run nor counted as a skip. `--count-table` runs every `PACKAGE` and counts the s
 default table's packages among them alone; the others' skips are not counted and they are not
 held to showing a run, but a failure of theirs fails go test and so the count. A run whose
 packages hold none of the table's prints `database_skips=NONE`, not a zero, and passes or fails
-on go test's result. `-run=PATTERN` adds go test's `-run`, in the one shape `.github/scripts/go_legs.py`
-prints for a leg that runs a group of a package's tests, `^(Name|Name|…)$`, each alternative a
+on go test's result. `-run=PATTERN` adds go test's `-run`, in the one shape a leg that runs a group of a package's tests passes,
+`^(Name|Name|…)$`, each alternative a
 whole test name: `Test`, `Fuzz` or `Example`, then no whitespace and no regex metacharacter, the
-rule `go_legs.py`'s `TEST_NAME` lists tests by. An `EXPECTED_SKIPS` line whose test the package
+rule the test groups list tests by. An `EXPECTED_SKIPS` line whose test the package
 still has (`go test -list .` under the run's flags) and the pattern leaves out is another leg's
 and is not held; a line whose test the package no longer has is held, and reads UNKNOWN, in every
 leg. Any other `-run` shape (`^(.*)$`, `^(A)|(B)$`, a bare name) is refused as a usage error
@@ -713,11 +712,11 @@ dump and a data race report among them), the build output and, for a run of its 
 stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
 
 `ci.yaml`'s `envoy-go` job runs its unit legs through it as "Unit test envoy Go package", each
-over the packages `.github/go-legs.yaml` lists for that leg, with `--timeout 20m`, `--skip` of
+over its share of the unit's reached targets, with `--timeout 20m`, `--skip` of
 the web display fixture's two tests, which `envoy-go-build` runs, of the five that
 `envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
 and of the 38 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
-loads (`UNIT_ALONE_TESTS` in `.github/scripts/ci_job_reads.py`), `--count-table`, and a step
+loads (the envoy-go alone part), `--count-table`, and a step
 limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
 broker's packages share its `-p` slots with the rest of the leg.
 `envoy-go-race-api` runs the Dispatch API through it in three legs, each piping its group's

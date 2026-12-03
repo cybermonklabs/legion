@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/hash-gate/** hashGateFixture
-
 import (
 	"context"
 	"encoding/json"

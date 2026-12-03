@@ -144,16 +144,6 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_dispatch_web",
-    srcs = [
-        # web/src/features/refs/surface-lists.test.ts reads the dispatch_references filter's
-        # hand-kept patterns out of its gate file.
-        ".github/ci-gates/dispatch-references.py",
-    ],
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
-filegroup(
     name = "reads_pi_legion",
     srcs = [
         # A row of scripts/skill-scenarios/rig.test.ts copies the Oh My Pi pin.
@@ -402,7 +392,6 @@ exports_files(
         ".github/agent-secrets-client-targets.json",
         ".github/ci-notes/ci-job-daemon-go.md",
         ".github/envoy-infra-targets.json",
-        ".github/go-legs.yaml",
         ".github/workflows/ci-job-envoy-smoke.yaml",
         ".github/workflows/ci-job-tool-fallback.yaml",
         ".github/workflows/private-names.yaml",

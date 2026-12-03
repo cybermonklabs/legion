@@ -14,19 +14,19 @@
 #                      holds it to success on every run;
 #   unclassified       each job, but the exempt ones, whose `if:` tests more than one output, or
 #                      tests one for NOT 'true', with the outputs it tests: ci-ok cannot say which
-#                      class judges it, so ci-ok.sh fails its result and check-ci-filters.sh
-#                      refuses the file (rule 7).
+#                      class judges it, so ci-ok.sh fails its result and check-workflow-files.sh
+#                      refuses the file (rule 16).
 # Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
 # on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
 # or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's, as
 # dispatch-references is). The list of matched filters, which gates steps, selects no job and does
 # not count.
-# No reader works the classes out a second way: check-ci-filters.sh refuses each job this program
+# No reader works the classes out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
 # Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
 # .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,
-# check-ci-filters.sh): one reading, so no reader of the classes disagrees with another.
+# check-workflow-files.sh's rule 16): one reading, so no reader of the classes disagrees with another.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 

@@ -64,10 +64,10 @@ file outside it, read as plain text: no comment, string, heredoc or Markdown str
 citing file is parsed, so a citation counts wherever it stands in what is read. A tracked symlink
 is skipped, being another file's text, which is read at its own path; a file that is not UTF-8 is
 no text. Outside .github/ a //ci: line alone is read: a line whose text, after any whitespace,
-starts with //ci:, the test the parser of ci_filter_sources.py puts to each line of a Go file
-before it reads the rest as what a test reads (CI_LINE below cites it). So every line that parser
-reads is read here, and in any other text file too, so that a guide's example is held as well.
-Each such line is read alone, as that parser reads it: no rule reads across its end into the next
+starts with //ci:, the shape of the lines Go test files carried to declare what a test read before
+Bazel's `data` took that over (dispatch://INFRA-6699's plan, D7), and in any other text file too,
+so that a guide's example is held as well. Each such line is read alone: no rule reads across its
+end into the next
 line, and a problem names the line it is on. Any other line outside .github/, among them a //ci:
 that does not start its line, as in a string or after code, is not read, held or refused.
 
@@ -112,9 +112,8 @@ SCANNERS = os.path.dirname(os.path.realpath(__file__))
 TS_SCANNER = ".github/scripts/ci_citations_code.ts"
 GO_SCANNER = ".github/scripts/ci_citations_code.go"
 SCOPE = ".github/"
-# The test a line of a file outside SCOPE passes to be read, matched at the line's start: the start
-# of `.github/scripts/ci_filter_sources.py#DIRECTIVE`, which reads the rest of such a line of a Go
-# file as what a test reads, so that this check reads every line that one reads.
+# The test a line of a file outside SCOPE passes to be read, matched at the line's start: a //ci:
+# line, whatever file holds it.
 CI_LINE = re.compile(r"\s*//ci:")
 BACKTICK = "\x60"
 

@@ -28,9 +28,8 @@ name: Docs site
 # declares `contents: read` alone; that call passes no `ci-ok-changes`, so the report step skips
 # and the checkout is the whole of what it asks the token for.
 #
-# .github/scripts/ci_job_reads.py's docs gate cites the steps below by name, and
-# .github/scripts/check-ci-filters.sh fails when a cited step is gone. The docs filter of ci.yaml
-# names this file, and so does docs-pages.yaml's on.push.paths, so a change here selects the job.
+# The docs unit's targets (//docs/site:build and the docs job's steps) name this file in their
+# data, so a change here reaches the job.
 on:
   workflow_call:
     inputs:

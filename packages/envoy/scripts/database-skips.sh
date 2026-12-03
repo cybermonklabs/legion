@@ -29,7 +29,7 @@
 # on time, which envoy-go-alone runs, and the web display fixture's two, which envoy-go-build runs.
 # go test reports nothing for a test -skip leaves out, so it is neither run twice nor counted as a
 # skip here.
-# `-run=PATTERN` is go test's -run, in the one shape .github/scripts/go_legs.py prints for a leg
+# `-run=PATTERN` is go test's -run, in the one shape a leg passes
 # that runs a group of a package's tests, `^(Name|Name|...)$`, each alternative a whole test
 # name: the leg pipes it in with its package, so this script hands it to its go test. An
 # EXPECTED_SKIPS line whose test the package still has and the pattern leaves out is another
@@ -41,7 +41,7 @@
 # pattern's own text and go test runs the real pattern through Go's regexp.
 # `--count-table` runs every PACKAGE and counts the skips of DEFAULT_PACKAGES' packages (less
 # DEFAULT_EXCEPT) among them alone: envoy-go's unit legs run their packages so
-# (.github/go-legs.yaml), each leg a share of the module, and the broker's packages share a leg's
+# (each leg a share of the unit's reached targets), and the broker's packages share a leg's
 # -p slots with the rest of it. The other packages' skips are not counted, since a package outside
 # the table skips for reasons this table does not hold, and they are not held to showing a run; a
 # failure of theirs fails go test and so this script. A run whose PACKAGEs hold no package of the
@@ -81,9 +81,8 @@ cd "$(dirname "$0")/.."
 # DEFAULT_EXCEPT is a `grep -Ev` pattern over the import paths `go list` prints for
 # DEFAULT_PACKAGES, and a run with no PACKAGE runs the packages it keeps; empty, it takes none out.
 # It is for a race lane package under the broker's tree that opens no database (each a package of
-# ENVOY_RACE_LANE in .github/scripts/ci_job_reads.py that DATABASE_SKIPS_RACE_ONLY there names,
-# from which that file builds DATABASE_SKIPS_PATTERN and refuses this script when DEFAULT_EXCEPT
-# says otherwise): envoy-go-race runs such a package under the detector, so a run here would be
+# the race unit that DATABASE_SKIPS_RACE_ONLY names): envoy-go-race runs such a package under the
+# detector, so a run here would be
 # its second in the same CI run, and would count nothing. Today it names none. The auth service's
 # natscallout is in the race lane, and its hold rows open the broker's Postgres and skip without
 # it, so this counter runs it too: that run is its second in CI, the price of counting its skips.
@@ -233,17 +232,17 @@ while [ $# -gt 0 ]; do
       pattern="${1#-run=}"
       case "$pattern" in
         '^('*')$') ;;
-        *) usage "-run takes the anchored alternation go_legs.py prints, ^(Name|Name|...)\$, not \"$pattern\"" ;;
+        *) usage "-run takes an anchored alternation of test names, ^(Name|Name|...)\$, not \"$pattern\"" ;;
       esac
       inner="${pattern#^(}"
       inner="${inner%)$}"
       [ -n "$inner" ] || usage "-run names no test"
       printf '%s\n' "${inner//|/$'\n'}" | sort -u >"$work/selected"
-      # Each alternative a whole test name, by the rule .github/scripts/go_legs.py's TEST_NAME
-      # writes them under: Test, Fuzz or Example, then no whitespace and no regex metacharacter.
+      # Each alternative a whole test name, by the rule the test groups write them under:
+      # Test, Fuzz or Example, then no whitespace and no regex metacharacter.
       # `^(.*)$` or `^(A)|(B)$` is no list of names, and a list this script read off it would not
       # be what go test runs; a name holding a non-ASCII letter is one (its bytes are none of those
-      # under LC_ALL=C), as go_legs.py lists and places it.
+      # under LC_ALL=C), as a test group lists it.
       test_name='^(Test|Fuzz|Example)[^][:space:].*+?(){}|^$\\[]*$'
       while IFS= read -r name; do
         [[ "$name" =~ $test_name ]] ||

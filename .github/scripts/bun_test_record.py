@@ -23,7 +23,7 @@ runs() finds a directory's runs, and report_of() names one. The job's step named
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to the wrapper, with a report name NAME matches, every such job to that step, and
 the action's own upload to PREFIX and REPORTS_DIR. These names have this one spelling: the wrapper,
-the rule, the reader (bun_test_reports.py) and ci_job_reads.py import them from here, and rule 10
+the rule and the reader (bun_test_reports.py) import them from here, and rule 10
 holds the action's copy of the two to them.
 
 The rule. A run, found by its `.run` marker or by its report, is whole, and its report's tests are

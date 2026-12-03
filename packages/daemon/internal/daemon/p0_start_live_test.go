@@ -21,7 +21,7 @@
 //
 // Like admission_issues_live_test.go it carries no build tag and runs in the ordinary
 // `go test ./internal/daemon/`, over the broker that package's other tests take (workflowNATS):
-// `.github/go-legs.yaml` runs this package in daemon-go / daemon-go-race, the job c-bound-boot names.
+// the daemon's Go targets run this package in daemon-go / daemon-go-race, the job c-bound-boot names.
 package daemon
 
 import (

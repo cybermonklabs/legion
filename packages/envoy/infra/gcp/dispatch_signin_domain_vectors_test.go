@@ -3,7 +3,6 @@ package gcp_test
 // infra/gcp/imports_test.go moved to infra/internal/textcheck/gcp_imports_test.go in this
 // change, and main's entry for the old path came with the forward merge; the guard's own
 // entry is under its new path below.
-//ci:reads packages/envoy/cmd/dispatch/testdata/signin-domain-vectors.json readDispatchDomainVectors reads it with os.ReadFile ../../cmd/dispatch/testdata/signin-domain-vectors.json
 
 import (
 	"encoding/json"
@@ -26,7 +25,7 @@ import (
 // signInDomain and each signInWorkspaceDomains entry to copies of Dispatch's rules, the trim
 // included, and Dispatch's own test (packages/envoy/cmd/dispatch/signin_domain_vectors_test.go)
 // reads the same file, so neither copy of a rule changes without a test failing.
-// .github/scripts/ci_job_reads.py declares this read, so a change to the file alone runs this
+// The module's test targets hold this file in their data, so a change to the file alone runs this
 // module's job too.
 type dispatchDomainVectors struct {
 	SignInDomain     dispatchDomainVectorSet `json:"signInDomain"`

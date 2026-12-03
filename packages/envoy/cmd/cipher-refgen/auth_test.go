@@ -1,7 +1,5 @@
 package main
 
-//ci:reads-set refgen_api TestOnlyTheRenewCredentialListsEnrollmentNotLive and TestOnlyTheHoldStepsClassesListTheHoldsRefusals readAPI(repo root) parses it
-
 import (
 	"path/filepath"
 	"testing"

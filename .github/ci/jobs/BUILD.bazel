@@ -11,8 +11,8 @@ load("//bazel/sh:defs.bzl", "job_steps_test")
 #
 # The lists are the jobs' steps at the head the targets were written at, read by the walk of
 # .github/scripts/ci-bazel-jobs.test.sh's every-step-file-declared case, which holds each list to
-# the steps it reads; and each job's gate file of .github/ci-gates where it names a step file the
-# walk does not reach. A test file a step runs today (a harness, a bun test) is its test target's,
+# the steps it reads, beside a few files the walk does not reach, each named with the step that
+# reads it. A test file a step runs today (a harness, a bun test) is its test target's,
 # not a step file. When the cut-over turns a step into `bazel test` of a target, the files only
 # that step read leave its job's walk; the case does not fail on a file a list holds that the walk
 # no longer asks for, so the cut-over takes each such file out of the list (its report names
@@ -237,8 +237,7 @@ filegroup(
 # A script the steps of more than one job run, with the files it reads in turn. check-ci-images.sh's
 # lines name every file of the tree that holds an image reference (its tree mode, lint's), and
 # browser-image.yaml's record step names the script in a message, so the walk asks both ci-images
-# and browser-image for them. go_legs is the path filters' machinery: D16 deletes go_legs.py,
-# go_legs_groups.py and .github/go-legs.yaml once each job's legs come from Bazel.
+# and browser-image for them.
 # .github/scripts/check-ci-images.sh
 filegroup(
     name = "check_ci_images",
@@ -363,17 +362,6 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-wait-for-store.sh",
         "//packages/envoy/internal/tests3:one-collection.sh",
-    ],
-)
-
-# .github/scripts/go_legs.py
-filegroup(
-    name = "go_legs",
-    srcs = [
-        "//:.github/ci-notes/ci-job-daemon-go.md",
-        "//:.github/go-legs.yaml",
-        "//.github/scripts:go_legs.py",
-        "//.github/scripts:go_legs_groups.py",
     ],
 )
 
@@ -1135,7 +1123,7 @@ job_steps_test(
 # lint's two steps go_notices gates: "Check every Go release archive's third-party notices can be
 # written and the cross-built commands compile" (go-release-notices.sh) and "Check the legion
 # release's version paths cover every package the binary links" (check-legion-release-paths.sh),
-# with the gates' reads (.github/ci-gates/lint.go_notices.py, lint.go_notices.release-paths.py):
+# with the files those two steps read:
 # the release commands each loop builds, whose go_binary targets declare their Go closures, the
 # scripts the two steps run and the target lists they read. lint itself runs in every run and
 # runs no bazel test: these targets exist so that the first job can answer go_notices.
@@ -1173,7 +1161,7 @@ job_steps_test(
 # dispatch-two-builds' Go step, "Two-build tests of the Dispatch server", and the same suite of
 # dispatch-two-builds-same, which dispatch_two_builds_go gates: their test target is
 # //packages/envoy/cmd/dispatch:dispatch_test (under --config=twobuild), and this target holds the
-# files the two steps read beside it (.github/ci-gates/dispatch-two-builds.dispatch_two_builds_go.py):
+# files the two steps read beside it:
 # the tagged-test lister, the two builds' script, the service checks, gotestsum and the events'
 # upload, and the install the twobuild CLI rows run bun from.
 job_steps_test(

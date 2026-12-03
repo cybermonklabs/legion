@@ -2,8 +2,7 @@ load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 # What the census scripts import beside their directory: envoy-client's Dispatch client and its
 # test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
-# document route-answers.ts reads, scripts/e2e/lib's jq runner (by path) and @legion/test-fixtures
-# (.github/ci-gates/test.py).
+# document route-answers.ts reads, scripts/e2e/lib's jq runner (by path) and @legion/test-fixtures.
 _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],

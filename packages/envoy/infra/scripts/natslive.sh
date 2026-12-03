@@ -18,9 +18,7 @@
 # gotestsum keeps one test2json file per package run in $RUNNER_TEMP/go-test-events/ for the
 # job's artifact. Locally the events go in the same temporary directory as the text logs.
 #
-# .github/scripts/audited_scripts.py's AUDITED_SCRIPTS holds a person's reading of this file,
-# pinned by its SHA-256, and .github/scripts/ci_job_reads.py pins the step to this script and the
-# packages it passes. Why the packages run at once, with the measurements:
+# Why the packages run at once, with the measurements:
 # .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
 set -euo pipefail
 

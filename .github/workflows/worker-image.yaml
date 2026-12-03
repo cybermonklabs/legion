@@ -353,7 +353,7 @@ jobs:
             --test_env=PI_LEGION_VERSION --test_env=PI_ENVOY_VERSION
 
       # ci.yaml's pull_request call only, and inert there. The router asks the job of every
-      # workflow it calls to end with the report step, and check-ci-filters.sh holds it there:
+      # workflow it calls to end with the report step, and check-workflow-files.sh (rule 16) holds it there:
       # the step exists so that a merge-group run this job's result decides gets its failing
       # ci-ok at once rather than at the end of the run. ci.yaml's worker-image job runs on a
       # pull request alone, though, and ci-ok-report.sh posts on a merge_group run and nowhere

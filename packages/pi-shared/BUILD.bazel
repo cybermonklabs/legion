@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # Job pi-shared: "Test pi-shared", the package's test script (`bun run test`). What it reads
-# outside the package is .github/ci-gates/pi-shared.py's: daemon-client.test.ts walks the
+# outside the package: daemon-client.test.ts walks the
 # sources of the packages that read the daemon's answers, skills-partition.test.ts stages the
 # skills with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill
 # lists, and src/jj-attribution.test.ts runs the host's jj (on PATH), refusing on GitHub Actions

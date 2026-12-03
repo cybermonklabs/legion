@@ -247,7 +247,6 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
 fi
 events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
-  # Keep the command on one line for ci_job_reads.py's FORCED_ORDER_GO_TEST pin.
   "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 

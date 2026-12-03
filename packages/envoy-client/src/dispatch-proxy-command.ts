@@ -8,7 +8,7 @@ import { resolve } from "node:path";
  *
  * This module imports nothing that imports `@legion/cipher-client`: the docs generator's program
  * is `dispatch-command.ts`'s, which imports this module and holds no cipher-client source
- * (`.github/ci-gates/docs.py`, the docs gate's read of envoy-client's sources).
+ * (the docs generator compiles it with envoy-client's sources).
  */
 
 /** The proxy's command word. */

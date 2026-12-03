@@ -1,9 +1,5 @@
 package textcheck
 
-//ci:reads docs/kubernetes.md TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it under ../../../.. (shippedText)
-//ci:reads packages/daemon/internal/runtime/sandbox/eviction_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../runtime/sandbox/eviction_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
-//ci:reads packages/daemon/internal/launcher/testpg_disk_doc_extract.txt TestTheKubernetesDocExtractsAreTheGuidesOwnLines reads it as ../launcher/testpg_disk_doc_extract.txt, the committed copy it holds the guide's region to (readExtract)
-
 import (
 	"errors"
 	"fmt"

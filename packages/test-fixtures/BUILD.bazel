@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # Job test-fixtures: "Test the shared test fixtures", the package's test script (`bun run test`).
-# Its modules import only one another, node: and bun: (.github/ci-gates/test-fixtures.py).
+# Its modules import only one another, node: and bun:.
 bun_test(
     name = "bun_test",
     srcs = glob(["src/**/*.test.ts"]),

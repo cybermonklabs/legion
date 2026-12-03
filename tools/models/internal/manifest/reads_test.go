@@ -1,8 +1,5 @@
 package manifest
 
-//ci:reads tests/models/** TestRepositoryReadsAreCurrent compares the generated reads with the checked-in list.
-//ci:reads-set model_validation TestRepositoryReadsAreCurrent checks the manifest paths to compute the generated list.
-
 import (
 	"errors"
 	"fmt"

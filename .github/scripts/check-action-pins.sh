@@ -14,7 +14,7 @@
 # One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
 # job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. Dispatch
 # takes a push run only where its referenced workflows name that file at `refs/heads/main`, so a
-# call pinned to a SHA gives no result; rule 27 (p) of check-ci-filters.sh holds that
+# call pinned to a SHA gives no result; rule 19 (p) of check-workflow-files.sh holds that
 # call exactly, and a person approved this one exemption. The same text in another file, as a
 # step's `uses:`, or at another ref, and every other `uses:` of that file, is held to the pin as
 # any other. When the tree holds the admitted call, a pass names it, so the line claims no more

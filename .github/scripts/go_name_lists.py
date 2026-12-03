@@ -15,7 +15,10 @@ lists, read from Bazel, to the same rules:
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
    set of the module (go_build_tags.tag_sets), so a tagged part's names (the e2e rows) count. An
-   alternative written as a pattern (`TestTable.*`) must match one.
+   alternative written as a pattern (`TestTable.*`) must match one. So is each name a package's
+   test_groups.bzl lists (TEST_GROUPS): its last group, which the package's own `<dir>_test` runs
+   by skipping the others, is in no target's `-test.run` or `-test.skip`, so the args alone never
+   showed a name of it that no test declares (24 such names stood there before this held them).
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part: that whole file
    moved into the plugin-pack job.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
@@ -175,6 +178,12 @@ def built_files(module: Path) -> set:
             files |= compiled(module, GOOS, GOARCH, tags, dirs, CGO_ENABLED="1")
         _built[module] = files
     return _built[module]
+
+
+# The files that split a package's tests into groups by name (bazel/go/defs.bzl's go_test_part), and a
+# test's name as one of their lists writes it, a quoted string alone on its line.
+TEST_GROUPS = "**/test_groups.bzl"
+GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
 
 @functools.cache
@@ -340,6 +349,15 @@ def main():
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             names_of.setdefault(label, set()).update(hit)
+    # Rule 1, over each test_groups.bzl: every name of its lists, the last group's among them.
+    for groups in sorted(Path("packages").glob(TEST_GROUPS)):
+        package = groups.parent.as_posix()
+        for number, line in enumerate(groups.read_text().splitlines(), 1):
+            for name in GROUP_NAME.findall(line):
+                if name not in declared(package):
+                    problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
+                                    "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
+                                    "the name out of the group")
     # Rule 2.
     if PLUGIN_PACK_FILE.is_file():
         whole = {name for _, name in tests_of(go_code_only(PLUGIN_PACK_FILE.read_text()))}

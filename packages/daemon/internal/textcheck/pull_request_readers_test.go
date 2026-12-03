@@ -5,7 +5,6 @@ package textcheck
 // packages/daemon, test files included, for the test names the list points at, and a test of
 // internal/record or internal/workflow that read them would put every test file of the module on
 // the filter of the daemon's Go job.
-//ci:reads packages/daemon/**/*.go walks every .go file under packages/daemon (../..) and TestEveryReaderOfAnIssuesPullRequestNamesWhichTasksItReads parses each one
 
 import (
 	"go/ast"

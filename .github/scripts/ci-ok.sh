@@ -77,8 +77,8 @@
 #   ALWAYS_RUN         a JSON array of the jobs no `changes` output gates, `changes` among them:
 #                      each runs on every change, so ci-ok passes only when it succeeded, and a
 #                      skip, a cancellation or an absence fails. ci-ok-classes.sh reads it off
-#                      ci.yaml's jobs too, and check-ci-filters.sh holds every job of that file but
-#                      those CI_OK_EXEMPT names to exactly one of the three classes.
+#                      ci.yaml's jobs too, and check-workflow-files.sh (rule 16) refuses a job of that
+#                      file, but those CI_OK_EXEMPT names, that falls in none of the three classes.
 #   GH_TOKEN           the job's github.token, with `checks: write` (or `checks: read`): a job
 #                      that ends `failure` is asked about on the commit's check runs, where the
 #                      runner's shutdown annotation tells a platform kill from a fault of the

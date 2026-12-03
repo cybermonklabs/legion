@@ -30,11 +30,10 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The document service's tests run in three legs, all at the same time, each over the group of
-  # the package's tests .github/go-legs/packages/envoy/internal/dispatch/docs.yaml gives it;
-  # .github/scripts/go_legs.py prints that group as an anchored -run before the package. A test
-  # in two groups fails every leg; a test in none runs in the group go_legs.py places it in, the
-  # same in every leg, with a warning (.github/ci-notes/ci-job-daemon-go.md says which is which).
+  # The document service's tests run in three legs, all at the same time, each over the targets of
+  # the package's test groups (packages/envoy/internal/dispatch/docs/test_groups.bzl, one
+  # go_test_part a group, the package's own docs_test the rest), so a test added later lands in
+  # docs_test with no edit (.github/ci-notes/ci-job-daemon-go.md says how the groups were cut).
   # The job
   # envoy-go-race-docs below waits for the legs and keeps the check-run name. Each leg carries the
   # memory sampler and the cleanup detector, as the one job did.
@@ -154,8 +153,8 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
+      # The result is written into the run: rather than set in an env:, so that no expression
+      # reaches the step's environment. The error says this job restates
       # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
       # holds, so a leg the platform killed still reads as a runner shutdown: this job's failure
       # only follows the leg's, and read as its own it would hide the leg's.

@@ -1,7 +1,7 @@
 """ci-ok's three classes of a router's jobs, as ci-ok-classes.jq reads them off each job's `if:`
 (its header says how), for the Python readers: lane-verdicts.py, which names each gated output's
 job, ci_router_outputs.py, whose held-back outputs leave out a job selected on a pull request only,
-and check-ci-filters.sh, which refuses each job the program leaves unclassified.
+and check-workflow-files.sh (rule 16), which refuses each job the program leaves unclassified.
 
 One program, run by jq for every reader, so the ci-ok job, ci-ok-report.sh and these never read a
 job's class two ways. It needs jq on PATH, as the shell readers do.

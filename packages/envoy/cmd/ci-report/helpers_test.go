@@ -1,9 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/specreport/testdata/spec/* probeSpec joins ../../internal/dispatch/specreport/testdata/spec, which checkout and copyOf copy for the runs of the reporter over the probe
-//ci:reads packages/envoy/internal/dispatch/specreport/testdata/report.jsonl newProbe and readReport read it through probeData, the report of the runs of the reporter over the probe
-//ci:reads packages/envoy/internal/dispatch/specreport/testdata/cached.jsonl readReport reads it through probeData, and TestEachTestThatRanWritesOneResult gives it to the reporter as its report
-
 import (
 	"encoding/json"
 	"errors"

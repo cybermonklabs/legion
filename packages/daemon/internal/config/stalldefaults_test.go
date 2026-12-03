@@ -5,7 +5,6 @@ package config
 // read every filter gating a job that compiles them already matches. They are here so that a
 // later narrowing of one of those filters is refused by rule 1 rather than dropping the read
 // with nobody noticing (dispatch://INFRA-1413).
-//ci:reads packages/contracts/fixtures/daemon-api/* golden (the write is under -update, which CI never passes)
 
 import (
 	"flag"

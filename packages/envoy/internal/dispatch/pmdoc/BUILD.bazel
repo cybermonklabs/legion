@@ -352,7 +352,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The package's sources, which pi-legion's suite reads (.github/ci-gates/pi-legion.py).
+# The package's sources, which pi-legion's suite reads.
 # keep
 filegroup(
     name = "reads_pi_legion",

@@ -1,7 +1,7 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
-# outputs and the Go side's tables, each read by relative path (.github/ci-gates/contracts.py).
+# outputs and the Go side's tables, each read by relative path.
 _GO_READS = [
     "//packages/daemon/internal/intake:reads_contracts",
     "//packages/envoy/internal/contracts:reads_contracts",

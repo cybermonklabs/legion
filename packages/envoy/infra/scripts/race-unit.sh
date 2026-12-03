@@ -12,10 +12,7 @@
 # the flags of a run against those of a compile differ, so the objects the fill compiles are the
 # objects the step links. A fill built from another list or other flags holds objects no step
 # reads, and nothing fails: the step compiles them from nothing on every run.
-# .github/scripts/ci_job_reads.py pins the step to `scripts/race-unit.sh run` and refuses an
-# EXCLUDE other than its INFRA_PLAIN_PATTERN, which its coverage model of the step is built from;
-# .github/scripts/ci_workflow_rules.py's check_race_fill_scripts holds the fill to
-# `scripts/race-unit.sh compile` and to no race build of its own.
+# ci-caches.yaml's envoy-infra fill runs `scripts/race-unit.sh compile` and no race build of its own.
 #
 # It runs from the module whatever the caller's directory, takes exactly one argument, and exits
 # 2 on any other; it exits 1 when go list fails or keeps no package. Compile exits with go test's

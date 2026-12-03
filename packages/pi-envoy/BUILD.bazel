@@ -19,7 +19,7 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
-# What the tests read outside the package (.github/ci-gates/pi-envoy.py): the pack's inputs, the
+# What the tests read outside the package: the pack's inputs, the
 # test helpers of pi-shared and envoy-client, contracts' fixtures, the script the prepack test
 # packs with, and the daemon's prompts.
 _TEST_DATA = _PACK_DATA + [

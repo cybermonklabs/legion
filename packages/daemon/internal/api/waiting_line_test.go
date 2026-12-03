@@ -8,10 +8,6 @@ package api
 // awaiting_summary_extract.txt and waiting_line_block_extract.txt stand in its own directory
 // - and what is left of the two rows below is what each reads of packages/daemon outside its
 // own package, which daemon_go_tests covers with the module itself.
-//ci:reads packages/daemon/cmd/legion/main.go readContractTexts reads every name of its list under the root it joins
-//ci:reads packages/daemon/cmd/legion/main_test.go readContractTexts reads every name of its list under the root it joins
-//ci:reads packages/daemon/internal/projection/project.go readContractTexts reads every name of its list under the root it joins
-//ci:reads packages/daemon/internal/projection/project_test.go readContractTexts reads every name of its list under the root it joins
 
 import (
 	"encoding/json"

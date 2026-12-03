@@ -1,7 +1,5 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/github-envelopes/* TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer globs it and reads each file; TestAWorkflowRunEnvelopeIsNoFact reads workflow-run-completed.json
-
 import (
 	"bytes"
 	"context"

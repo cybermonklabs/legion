@@ -35,7 +35,7 @@ Each provider is two things, and nothing else in the module names it:
 3. Run the contract: a `contract_test.go` in the provider's package that calls
    `identitytest.Contract`. A provider whose tokens authenticate the broker's own callers has a
    `CallerVerifier` and names the account its fixture verifies to; one that has none names none.
-4. Add the kind to the vets of the build that leaves it out (`.github/ci-gates/envoy-go.py`,
+4. Add the kind to the vets of the build that leaves it out (packages/envoy's go vet targets,
    which lists the kinds), which run `go vet -tags cipher_no_<kind>` over `./cmd/cipherd/`,
    `./cmd/cipher/`, `./cmd/cipher-helper/`, `./internal/cipher/...` and
    `./internal/cipherclient/...`. Such a build reads none of that provider's variables, so a value

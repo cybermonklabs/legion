@@ -1,8 +1,5 @@
 package admit
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch-resolved/* TestTheDispatchShapeReachesTheRecordFromBytes and TestAnOlderDispatchsPayloadPromotesNothing read the event logs through ../intake/testdata
-//ci:reads packages/daemon/internal/dispatch/testdata/resolved/* TestTheDispatchShapeReachesTheRecordFromBytes reads the listing, detail and PATCH bodies through ../dispatch/testdata
-
 import (
 	"context"
 	"encoding/json"

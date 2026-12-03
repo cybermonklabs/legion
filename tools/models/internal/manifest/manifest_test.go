@@ -1,8 +1,5 @@
 package manifest
 
-//ci:reads tests/models/** TestRepositoryManifest reads and validates the repository manifest and fixture.
-//ci:reads-set model_validation TestRepositoryManifest validates the paths the repository manifest names.
-
 import (
 	"bytes"
 	"encoding/json"

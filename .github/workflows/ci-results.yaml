@@ -25,7 +25,7 @@ name: CI results
 # other run gives, so no run cancels it.
 #
 # No job of this file or of its caller holds a private input: no stored secret, no ID token and no
-# join of the tailnet. Rule 27 of .github/scripts/check-ci-filters.sh holds this file and its
+# join of the tailnet. Rule 19 of .github/scripts/check-workflow-files.sh holds this file and its
 # caller to that and to the rest, letter by letter: their triggers, the call, the order and the
 # `if:` of each reporting step, the artifact's name, path and retention, and the go test lines.
 # why: .github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input
@@ -114,7 +114,7 @@ jobs:
       # Each package a go check's selector names (`<import path> <TopLevelTestName>`), with the tests
       # of it the checks name. go list gives its directory in the workspace, whichever module holds
       # it, and its go test runs there on `.`, so the package and the test names reach go test as
-      # words rule 27 (j) of check-ci-filters.sh reads against rule 26's list of go test lines: a
+      # words rule 19 (j) of check-workflow-files.sh reads against rule 18's list of go test lines: a
       # -json report with no -v. The report holds every package's stream, and the log its test
       # output; each package runs after another's failure too, so the report holds every result.
       - id: tests

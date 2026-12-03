@@ -31,8 +31,8 @@ _GUARD_DATA = [
     "//packages/pi-shared:test_support",
 ]
 
-# What the typecheck and the suite compile beside the package (.github/ci-gates/pi-legion-build.py
-# and pi-legion.py): pi-envoy's extensions (extensions/legion.test.ts imports them), the test
+# What the typecheck and the suite compile beside the package: pi-envoy's extensions
+# (extensions/legion.test.ts imports them), the test
 # helpers of pi-shared and envoy-client, the Dispatch e2e harness the skill scenarios import, and
 # scripts/e2e/lib, whose script functions rig.test.ts imports.
 _COMPILED = [
@@ -44,7 +44,7 @@ _COMPILED = [
     "//scripts/e2e/lib:all_files",
 ]
 
-# The Go the suite runs with the host go (.github/ci-gates/pi-legion.py, runs=), declared by the
+# The Go the suite runs with the host go, declared by the
 # go_srcs of the packages that own it: scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);

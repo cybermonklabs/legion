@@ -5,7 +5,6 @@ package startup
 // of another module, and the one the envoy_go filter had to grow a pattern for, since it
 // matched no file under packages/daemon and a change to that fixture alone therefore ran the
 // daemon's jobs and not this one (dispatch://INFRA-1413).
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/server-started.json TestTheBuiltEnvelopeIsTheSharedFixture
 
 import (
 	"context"

@@ -13,8 +13,6 @@
 // DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi*.json TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero globs and reads each committed document (the path built runtime-relative ../../../../..)
-
 import (
 	"context"
 	"encoding/json"

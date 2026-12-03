@@ -1,8 +1,5 @@
 package tools
 
-//ci:reads bun.lock TestNpmTypeScriptIsTheRootLockfiles reads the root lockfile's typescript entry under ../../../..
-//ci:reads tools/quality/npm/package.json TestNpmTypeScriptIsTheRootLockfiles reads the npm tools' typescript pin under ../../npm
-
 import (
 	"context"
 	"encoding/json"

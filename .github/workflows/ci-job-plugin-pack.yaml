@@ -14,7 +14,7 @@ name: CI job plugin-pack
 # these steps selects these two jobs alone, where a change to ci.yaml selects every job.
 #
 # What the plugin-pack job runs is the three tests of internal/daemon that
-# .github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS names. A fourth test of that package
+# packages/daemon/internal/daemon/test_groups.bzl's PLUGIN_PACK names. A fourth test of that package
 # loading a plugin on the real Oh My Pi stays in daemon-go
 # (TestThePromptReferenceProbeOnTheRealOhMyPi). TestTheRealPluginsOnTheRealOhMyPi packs
 # packages/pi-envoy and packages/pi-legion with `bun pm pack`. Each pack runs that package's
@@ -30,9 +30,9 @@ name: CI job plugin-pack
 # see it (dispatch://INFRA-1413). With the tests here, a change to bun.lock or to one skill runs
 # them and no other daemon Go test.
 #
-# The tests' names are written in .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which
-# builds this step's `-run` and the race step's `-skip` from the one list and holds each step's
-# whole script to the text it builds, so the two cannot come to name different tests.
+# The tests' names are written once, in packages/daemon/internal/daemon/test_groups.bzl
+# (PLUGIN_PACK): the plugin-pack part runs them by its -test.run and the package's other targets
+# skip them, so the two cannot come to name different tests (.github/scripts/go_name_lists.py).
 #
 # Everything the plugin-pack job holds is what those tests need:
 #   * Bun and a frozen install. `bun pm pack` is the pack test's first act. Each prepack builds
@@ -180,7 +180,7 @@ jobs:
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
   # detector", the step of the daemon-go-race-legs matrix that daemon-go-race passes only when
-  # every leg passed (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
+  # every leg passed
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'

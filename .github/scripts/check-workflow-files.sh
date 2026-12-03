@@ -129,11 +129,38 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
+# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
+# whose harness is .github/scripts/ci-workflow-rules.test.sh. They held ci.yaml's router beside the
+# path filters that once chose its jobs, and none reads which files a change touched, so they
+# stayed when Bazel took that choice over (dispatch://INFRA-6699's plan, D16). Rules 12, 13, 14, 16
+# and 17 hold the router: ci.yaml where it holds its `changes` job, and every workflow its jobs
+# call. A ci.yaml without that job (a fixture of another rule) is held to none of them.
+#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
+#      github.ref being a branch ref: ci.yaml runs on no push, and its runs carry no branch ref;
+#  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
+#      merge-group run, and a job named for a required check that carries one;
+#  14. a cache family the fill workflows (ci-caches.yaml, ci-caches-changes.yaml) save under
+#      another key or other paths than its restores name, one nothing in ci.yaml's run restores
+#      (a composite action's restore counts), a restore of a family no save writes, and a fill's
+#      own restore of the wrong shape;
+#  15. a workflow other than ci.yaml that runs on merge_group;
+#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
+#      old class list in the env, the report step last in every job but `changes` and the
+#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
+#      `ref_is_main` and its ref step, and ci-ok's `needs:`;
+#  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
+#      the texts of the table BINARIES_FILLS, in its directory, on the same Go;
+#  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
+#      REPORT_FORMS;
+#  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
+#      shape Dispatch takes a run of, letter by letter.
+#
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults.
+# faults; rules 12 to 19 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
-# and, for rule 11 alone, every action file under .github/actions. Any other file of those
+# and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
+# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
 # directories is passed over. Files are discovered by listing the directories, not by asking git,
 # so an unsnapshotted change cannot read green locally.
 #
@@ -142,11 +169,12 @@
 # in ci.yaml's test job.
 set -euo pipefail
 
-# The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this script's own file: a
+# The repeated-key test is workflow_paths.repeated_keys, the same one every workflow check reads
+# the workflows with, imported from beside this script's own file: a
 # test fixture links only this script in, and the link leads back to the module CI runs. Rule 7's
 # command line is read the same way, from the postgres-service-settings.sh beside this file, and
-# rule 10 is bun_test_steps.py, imported from there the same way. Resolved before the cd, which
+# rules 10 and 12 to 19 are bun_test_steps.py and ci_workflow_rules.py, imported from there the same
+# way. Resolved before the cd, which
 # would leave a relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a
 # __pycache__ in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
@@ -162,6 +190,7 @@ import sys
 from pathlib import Path
 
 import yaml
+import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
                             one_line, repeated_keys, scalar)
@@ -193,21 +222,19 @@ documents: dict[Path, object] = {}
 
 
 def escape_message(value: str) -> str:
-    """A workflow command's message, escaped as ci_filter_coverage.py's escape_annotation_message
-    does: `%`, CR and LF, and the legacy `##[` command, which the runner recognises anywhere in a
-    line. A message can hold YAML text (a repeated key, a `uses:` value), and the runner reads
-    each line of a step's output as a command of its own, so a key holding a newline would start
-    one. This is a copy rather than an import because this check runs when ci.yaml cannot, and
-    importing the filter engine would tie it to the files the filter checks read."""
+    """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
+    the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
+    `uses:` value), and the runner reads each line of a step's output as a command of its own, so
+    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
+    too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
     )
 
 
 def escape_property(value: str) -> str:
-    """A property's value, escaped as ci_filter_coverage.py's escape_property does: the message
-    escape above, then `:` and `,`, since the runner ends the properties at `::` and splits them
-    on `,`."""
+    """A property's value, escaped: the message escape above, then `:` and `,`, since the runner
+    ends the properties at `::` and splits them on `,`."""
     return escape_message(value).replace(":", "%3A").replace(",", "%2C")
 
 
@@ -931,6 +958,13 @@ for path in actions:
 if census.jobs:
     check_upload_action(problem)
 
+# Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# names the file it is about, as every refusal above does.
+router_problems, router_report = ci_workflow_rules.check()
+for annotation in router_problems:
+    location = f" file={escape_property(annotation.file)}" if annotation.file else ""
+    problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
+
 if problems:
     for annotation in problems:
         print(annotation)
@@ -960,5 +994,13 @@ print(
     f"input's `default` and an output's `value`" if actions else
     f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
     f"rule 11 read none"
+)
+router = os.path.join(WORKFLOWS, "ci.yaml")
+print(
+    f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
+    f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
+    f"paths, keep the job shapes ci-ok's accounting reads and run the browser-binaries fill's "
+    f"texts; no other workflow runs on a merge group; " + "; ".join(router_report)
+    + "; and the results workflows hold rule 19"
 )
 PY

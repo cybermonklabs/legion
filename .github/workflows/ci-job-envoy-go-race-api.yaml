@@ -30,11 +30,10 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # The Dispatch API's tests run in three legs, all at the same time, each over the group of the
-  # package's tests .github/go-legs/packages/envoy/internal/dispatch/api.yaml gives it;
-  # .github/scripts/go_legs.py prints that group as an anchored -run before the package. A test
-  # in two groups fails every leg; a test in none runs in the group go_legs.py places it in, the
-  # same in every leg, with a warning (.github/ci-notes/ci-job-daemon-go.md says which is which).
+  # The Dispatch API's tests run in three legs, all at the same time, each over the targets of the
+  # package's test groups (packages/envoy/internal/dispatch/api/test_groups.bzl, one go_test_part a
+  # group, the package's own api_test the rest), so a test added later lands in api_test with no
+  # edit (.github/ci-notes/ci-job-daemon-go.md says how the groups were cut).
   # The job
   # envoy-go-race-api below waits for the legs and keeps the check-run name.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs

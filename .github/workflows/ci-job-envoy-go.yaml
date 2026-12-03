@@ -40,7 +40,7 @@ env:
   GOFLAGS: -exec=${{ github.workspace }}/.github/scripts/go-cpu-exec.py
 
 jobs:
-  # The unit step's legs, each over its share of .github/go-legs.yaml's envoy-go packages.
+  # The unit's legs, each over its share of the unit's reached targets.
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-legs:
     name: envoy-go (leg ${{ matrix.leg }})

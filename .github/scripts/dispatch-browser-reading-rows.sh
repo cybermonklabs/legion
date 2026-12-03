@@ -21,9 +21,7 @@
 #
 # The conclusions and the job are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job
-# out of check-ci-filters.sh's reduction of what a go command compiles. GH_TOKEN is in that set,
-# so that reason does not hold for the token, which is a key of the step's `env:`.
+# gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
 # It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
 # each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which

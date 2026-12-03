@@ -1,8 +1,5 @@
 package main
 
-//ci:reads .github/workflows/release.yaml TestTheReleaseListNamesWhatLegionIsBuiltFrom reads LEGION_VERSION_ARGS under ../../../.. and holds it to go list -deps and go env GOWORK
-//ci:reads .github/go-release-targets.json TestTheReleaseListNamesWhatLegionIsBuiltFrom reads the legion targets, one go list -deps for each
-
 import (
 	"encoding/json"
 	"os"

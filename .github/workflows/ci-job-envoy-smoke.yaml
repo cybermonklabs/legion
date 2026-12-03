@@ -162,8 +162,8 @@ jobs:
       # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live
       # programs pin the plugin at. The step hands the tarball's path to the live tests as its
       # `tarball` output, set in their step's env as ENVOY_INFRA_DOCKER_PLUGIN (not written to
-      # $GITHUB_ENV, which every later step would inherit and check-ci-filters.sh treats as
-      # reaching the job's go commands). The live tests install the verified tarball into a
+      # $GITHUB_ENV, which every later step would inherit). The live tests install the verified
+      # tarball into a
       # PULUMI_HOME of their own, so the CLI downloads none.
       - name: Download the docker provider plugin the live tests install
         id: docker-plugin
@@ -178,8 +178,7 @@ jobs:
       # half of what it started with (dispatch://INFRA-1085, dispatch://INFRA-2605). The report
       # prints and never fails the job: this is the measurement, not a new gate. The two steps
       # share their state through a file under $RUNNER_TEMP rather than $GITHUB_ENV, which every
-      # later step of the job would inherit and check-ci-filters.sh treats as reaching the job's
-      # go commands.
+      # later step of the job would inherit.
       - name: Start the machine watch over the live tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: .github/scripts/disk_watch.py start --path /tmp --state "$RUNNER_TEMP/disk-watch.json"

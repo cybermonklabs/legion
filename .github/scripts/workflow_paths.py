@@ -8,8 +8,8 @@ imports those readers itself. And what a Docker build's context holds: a `.docke
 as Docker reads it, the instructions of a Dockerfile, the sources and the destination of a COPY
 or ADD, and the bind mounts of a RUN, each read one way for each check that reads them.
 
-check-image-trigger-paths.sh, check-image-build-inputs.sh and check-ci-filters.sh (through
-ci_filter_coverage.py) import it from the repository they check, running
+check-image-trigger-paths.sh and check-image-build-inputs.sh import it from the repository they
+check, running
 `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3` from that repository's root.
 check-workflow-files.sh imports it from beside its own file, which a test fixture's link to that
 script leads back to.

@@ -1,7 +1,5 @@
 package specgraph
 
-//ci:builds packages/envoy/internal/dispatch/specgraph . TestEachHistoryOfThePackageIsAnInputType runs go list -deps -export over the imports of the package's non-test source
-
 import (
 	"bytes"
 	"encoding/json/jsontext"

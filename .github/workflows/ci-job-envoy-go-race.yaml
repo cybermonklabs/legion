@@ -9,10 +9,10 @@ name: CI job envoy-go-race
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# The race step runs in legs, all at the same time: envoy-go-race-legs runs it once per leg, each
-# over the packages .github/go-legs.yaml lists for that leg under envoy-go-race, with the step's one
-# text, and .github/scripts/go_legs.py fails the step when that file does not run each package of
-# the module exactly once. The last leg also runs the forced-order steps, which run no leg's
+# The race unit runs in legs, all at the same time: envoy-go-race-legs runs once per leg, each
+# over its share of the unit's reached targets, which the first job splits across the legs in
+# contiguous runs with no target dropped (.github/actions/bazel-test), each under --config=race.
+# The forced-order steps run in a sub-job of their own, which runs no leg's
 # packages. The job envoy-go-race waits for the legs and passes only when every leg passed: it
 # carries the check-run name `envoy-go-race / envoy-go-race` that the one job had before the legs.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs

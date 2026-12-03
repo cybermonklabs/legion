@@ -30,15 +30,11 @@ bazel=${BAZEL:-bazel}
 # directories. Each entry says why: an entry is a test file that stops running, which only a
 # reason a reviewer can read justifies.
 EXCLUDED='
-.github/ci-gates/*_test.py the gate files of the path filters, which the plan deletes with them (D16): each holds a path list for a job, not a test
 docs/research/temporal-evaluation-2026-11/prototype/* a research prototype module whose tests no job runs (plan D7)
 docs/research/internet-of-cognition/evidence/*_test.go a research evidence file in no Go module, which no job runs
 scripts/nats-census/* a Go module with no test, which no job runs (plan D7)
 packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module that the specgraph tests read as testdata, whose files no job runs as tests (plan D7)
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
-.github/scripts/check-ci-filters.test.sh deleted with the path filters (plan D16): the harness of check-ci-filters.sh, which goes with them
-.github/scripts/check-ts-filters.test.sh deleted with the path filters (plan D16): the harness of check-ts-filters.sh, which goes with them
-.github/scripts/go-legs.test.sh deleted with the path filters (plan D16): the harness of go_legs.py, whose .github/go-legs.yaml goes with them
 .github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
 .github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
