@@ -22,7 +22,7 @@ const membersOwedVersion = 20261123224717
 // putIssueVersions are the migrations above this one that add a column PutIssue writes, or one it
 // reads to write it, each applied before the seed: the waiting line's issue priority
 // (issues.priority), the P0 start's resolved priority (issues.resolved_known, resolved_priority
-// and priority_from, dispatch://INFRA-5636), the observed step role (issues.observed_step_role,
+// and priority_from), the observed step role (issues.observed_step_role,
 // migration_20261130141611_test.go), the close wait's columns (the done-by-checks migration,
 // migration_20261201223437_test.go) and the step wait (plan_tasks.step_wait, which the observed
 // step role reads to leave out a step that waits for its agent, pods.StepRoleSQL).

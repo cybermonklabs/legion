@@ -581,12 +581,12 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // evidence its sign_off or its move back weighs. No step of another task is woken by it. An issue
 // of one task, a run with no plan rows, and a pull request on a branch no one task of a plan of
 // several holds wake the workers of each step of the issue and the owner of any acceptance a task
-// stands at, as before tasks held branches of their own. Without that wake an approved issue whose
-// checks settle after its architect's pod was released waits until something else wakes the
-// architect, since the outbox ends a role message to a released role undelivered (the daemon's
-// outbox.roleMessage): INFRA-5570 waited so on 2026-11-28 from its checks going green at 22:07Z
-// until another agent woke its sub-architect at 23:05Z. A head that settles again as each of its
-// checks finishes wakes the pod no second time, because the role's resume is still open.
+// stands at, as before tasks held branches of their own. Without that wake an approved issue
+// whose checks settle after its
+// architect's pod was released waits until something else wakes the architect, since the outbox
+// ends a role message to a released role undelivered (the daemon's outbox.roleMessage). A head that
+// settles again as each of its checks finishes wakes the pod no second time, because the role's
+// resume is still open.
 // It answers each claim it woke, in the steps' order, none where it woke none: each such claim's
 // task names the settlement, so the settlement's role messages leave it out (tellChecks).
 //

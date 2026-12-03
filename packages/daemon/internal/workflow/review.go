@@ -653,9 +653,9 @@ func namedStatuses(statuses []record.CommitStatus) string {
 
 // tellChecks tells the roles that work the pull request's task what the settlement now standing for
 // the pull request's head says (settledChecks), and moves nothing: the daemon passes the CI result
-// on, and the worker that holds the phase decides whether to re-run, wait or fix
-// (dispatch://INFRA-714/spec R1). The settlement reaches the task whose branch the pull request is
-// on, read on the copy of the issue for that task (settlementReach), and no step of another task:
+// on, and the worker that holds the phase decides whether to re-run, wait or fix. The settlement
+// reaches the task whose branch the pull request is on, read on the copy of the issue for that
+// task (settlementReach), and no step of another task:
 // every step of an issue of one task, of a run with no plan rows, and of an issue whose plan holds
 // no one task on that branch, as before tasks held branches of their own. One message goes to each
 // role told - the worker of each running step of that task where its copy stands (ownSteps) and, for

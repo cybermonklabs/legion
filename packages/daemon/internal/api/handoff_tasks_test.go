@@ -284,8 +284,9 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 // and b's pass, and names task b; sent again, it is refused in words that name held and task b.
 //
 // The fault it catches is a completion of a task whose agent runs no step read at the issue's
-// phase, so its key and its phase checks are those of another task's step (its control: the route
-// at e77becb0, which finds no act for such a task and keys it implementing).
+// phase, so its key and its phase checks are those of another task's step (its control:
+// handoffPosition leaving pos.issue the issue itself for a plan of several tasks, in place of
+// record.StandingOfTask, under which the completion is keyed implementing).
 func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-219"
@@ -525,14 +526,14 @@ func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
 // key the release before's route gave the tester's completion of it, written as that release's
 // intake writes it (record's MarkProcessed, by plain SQL): the issue, its tree's and its own
 // generation, the serving run, the role, the issue's phase, the task and its pass, the handoff
-// record and the verdict (`handoff.go` at 3700e292 and on main, where a plan with rows puts its
-// task before the pass). The same completion through this release's route is refused naming task
-// a, applies no fact, tells the completion hook nothing, and records no key of its own.
+// record and the verdict, where a plan with rows puts its task before the pass. The same
+// completion through this release's route is refused naming task a, applies no fact, tells the
+// completion hook nothing, and records no key of its own.
 //
 // The fault it catches is a completion key this release spells otherwise for a plan of one task, so
 // a completion the release before took is taken a second time and moves its task again (its
-// control: the route's key naming the task as `task-a` rather than `a`, under which the
-// completion is answered 200 and applied).
+// control: answerCompletion's key naming the task as `task-a` rather than `a`, its counted, under
+// which the completion is answered 200 and applied).
 func TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecorded(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-226"

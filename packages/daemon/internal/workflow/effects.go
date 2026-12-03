@@ -472,7 +472,7 @@ const testerVerdictLabel = "Tester's verdict"
 // again of a stopped task there (startAtFirstStep), the start of a retro held for children
 // (StartHeldRetro) and the hand-on of a freed agent (handOn), so a move into a phase starts the
 // same things whichever makes it: a held accepting whose pull request merged during the wait goes
-// back on today's path into accepting (dispatch://INFRA-3320 R12).
+// back on today's path into accepting.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
@@ -497,9 +497,8 @@ const testerVerdictLabel = "Tester's verdict"
 // accepting is told the whole task a worker's start is given.
 //
 // Every phase start of a child, the move into accepting among them, first starts the child's own
-// architect again when its claim has failed (reviveArchitect). The phase starts are the one place
-// in the workflow that does this, since the transitions and the return out of awaiting_children
-// (ReturnFromChildren) are the only phase starts. Outside the
+// architect again when its claim has failed (reviveArchitect). This function is the one place in
+// the workflow that does this, since its six callers above are the only phase starts. Outside the
 // workflow, a re-admission brings a mid-phase child's failed architect back with the member's
 // other roles (admit's startMidPhaseMembers), and so does an operator's retry. A restart of a held
 // phase (restart), a promoted start (StartPromotedWorker), an owed entry (SendOwedEntry) and a

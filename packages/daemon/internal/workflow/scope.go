@@ -315,7 +315,7 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 }
 
 // settlementReach is the copy of issue a CI settlement of pr, a pull request of issue, is told and
-// woken on (tellChecks, settlementWaker), and the task whose steps alone it reaches (ownSteps):
+// woken on (tellChecks, settlementWakeRoles), and the task whose steps alone it reaches (ownSteps):
 // where issue's plan holds several tasks, the task whose branch pr is on (pullRequestScopeOn) and
 // the copy read for it, which stands where that task stands, so no step of another task hears of
 // it. A plan of one task, a run with no plan rows, and a pull request on a branch no one task of a

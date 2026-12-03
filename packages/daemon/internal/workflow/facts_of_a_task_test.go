@@ -65,7 +65,7 @@ type factOfB struct {
 // fact names b's pull request #45 by its number or its branch. The rows are each kind of
 // Engine.apply that names a task so: a completion, a phase worker's and the owner's move back, a
 // sign-off, a retry and an escalation, a failed claim, the operator's restart of a claim, each fact
-// of a pull request, and a stop. A task joined (TaskJoined) is part P6's and has no row here.
+// of a pull request, and a stop.
 //
 // The fault it catches is a handler that reads the issue's own standing, the phase its tasks derive,
 // rather than the task its fact names (its control: the review's handler reads the task that stands

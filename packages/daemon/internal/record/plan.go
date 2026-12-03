@@ -245,14 +245,14 @@ type PlanTask struct {
 
 // WaitedStart is what the start of the step at a running task's place keeps on the task's row when
 // it finds that step waiting for its agent (KeepWaitedStart, store migration
-// 20261202002846_waited_starts), so that the start after the wait, once the agent is free (the
+// 20261203040213_waited_starts), so that the start after the wait, once the agent is free (the
 // workflow's hand-on), raises the entry and tells the task that start would have, had the step
 // waited for nothing. StepWaitFrom is the phase the start moved the issue from, which its entry
 // names (PhaseRow.EntryFrom), and StartMovedBack whether that move was a move back
 // (PhaseRow.EntryMovedBack). StartReport is what the start tells between where the work stands and
 // its reason: the report of the step before it and the task's pull request, as the move read them;
 // StartReason is the start's reason, a move back's or a restart's (store migration
-// 20261202002845_step_wait); and StartTask is a task the start tells as written in place of one
+// 20261203040212_step_wait); and StartTask is a task the start tells as written in place of one
 // composed, the task the return out of awaiting_children hands its start. Each is empty, or false,
 // where the start held none of it, and the zero WaitedStart is the row of every task whose step
 // waited for nothing since its last move.

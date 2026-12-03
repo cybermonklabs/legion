@@ -695,9 +695,10 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason) (phase.Pha
 //     admitted of a task at no act.
 //   - A task waiting at no act while no other task of the plan has started stands where the issue
 //     stands: plan rows written while the issue already stood in a step, before any move named a
-//     place (workflow's Walk.placeIn reads such a task so). A task that waits while another task
-//     has run, done among them, stands at admitted, so no step of it stands before its start: no
-//     run of it is opened (workflow's OpenUncountedRuns) or ended before its first step.
+//     place (the workflow reads such a task's place off that phase, Walk.PlaceOf). A task that
+//     waits while another task has run, done among them, stands at admitted, so no step of it
+//     stands before its start: no run of it is opened (workflow's OpenUncountedRuns) or ended
+//     before its first step.
 //
 // A held or stopped task stands in its own hold (TaskStanding), whatever the issue's, and a done or
 // left task in done. It is the one rule of where a task stands: the workflow's copy of an issue
