@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch results --as-of` names the repository of each check's issue in its `Left out at`
+  line where Dispatch's answer at a cut leaves out a check's `repo` (`/checks/*/repo`), in the
+  words "the repository of each check's issue".
+time: 2026-12-03T10:54:18Z
+custom:
+    Issue: INFRA-7388

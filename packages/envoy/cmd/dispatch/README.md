@@ -5745,7 +5745,7 @@ An answer names a member only when it leaves that member out.
 
 - `GET /api/v1/issues/{key}/artifacts/{slug}/blocks` and `GET /api/v1/projects/{key}/artifacts/{slug}/blocks`: `/*/token`, `/*/embedding`, `/*/id`, `/*/table/rows/*/id`, `/*/table/rows/*/cells/*/id`, `/*/references`.
 
-- `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`.
+- `GET /api/v1/issues/{key}/results`: `/checks/*/compared_with`, `/checks/*/compared_nothing`, `/checks/*/pass_stands`, `/checks/*/ci`, `/checks/*/results/*/commit_stands`, `/checks/*/results/*/currency`, `/checks/*/results/*/not_counted`, `/checks/*/version`, `/checks/*/sha256`, `/checks/*/results/*/check_words_moved`, `/checks/*/repo`.
 
 - `GET /api/v1/search` and `GET /api/v1/search/results`: `/query/broadened`, `/results/*/href`, `/results/*/snippet`, `/results/*/snippet_tree`.
 
@@ -5786,6 +5786,9 @@ The reasons, which `asof.AbsentFields` gives for each member:
 
 - A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
+
+- The repository a check's issue resolves to: a migration filled each project's default repository (`20261119000230_projects_default_repo`), and the boot's rename pass writes the new name of a renamed repository into `issues.repo` and `projects.default_repo` (`store.RewriteRenamedRepositories`), each with no event.
+  So the records at a cut do not always give the repository that a check's issue resolved to, and an answer at any cut leaves out each check's `repo`.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.
   So every answer at a cut that gives an ask, and an event log's ask events, leave them out, whether or not the ask changed after the cut.
@@ -7407,6 +7410,10 @@ Each item below names a path with its method and identity, then its purpose.
   An own basis omits it.
   A branch's `merge_commit` names the merge a result there must hold.
   Each result carries `commit_stands`, where its own commit stands against those, `check_words_moved`, and `retracted` where a retraction stands against it.
+  Each check carries `repo`, the repository of its own issue as the read resolves it: the issue's own repository, the nearest one above it, or its project's default, under the canonical name of the rename pairs (`comparisonReader.repositoryOf`), the repository an own basis omits.
+  So a client reads each check's repository from this answer, and reads no owner issue.
+  `repo` is left out where the issue resolves to no repository, where the resolve did not answer, and at a cut.
+  Each check of `GET /api/v2/issues/{key}/checks`, which pages the same read, carries it too.
 
   - A `before_merge` check compares results with every open or merged head attributed or linked to its issue.
     Each result can stand only at a head in its own repository.
