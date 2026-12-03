@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // An issue's PATCH is a write transaction of the API, so while its transaction is open it holds one
@@ -15,7 +17,11 @@ import (
 // the pool, and a read of another issue waits with them.
 //
 // The PATCH waits on the issue's owner lock, which the test holds from a second connection, so its
-// transaction is open while the slots are counted.
+// transaction is open while the slots are counted. The test waits for a backend to wait on an
+// owner lock (storetest.AwaitOwnerLockWaiter), not for any backend to wait on any lock: the work
+// the issue's create leaves running, such as a refresh of the project's search-term statistics,
+// can wait on other locks of the database first, and a wait that counted it would end before the
+// PATCH had opened its transaction.
 func TestAnIssuePatchHoldsASlotOfTheWriteLimitWhileItsTransactionIsOpen(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -24,7 +30,9 @@ func TestAnIssuePatchHoldsASlotOfTheWriteLimitWhileItsTransactionIsOpen(t *testi
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	serveInBackground(t, handler, newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]string{"title": "renamed while the owner's lock is held"}, "alice"), responses)
-	awaitLockWaiters(t, database, 1)
+	if early, answered, _ := storetest.AwaitOwnerLockWaiter(t, database, "the issue's PATCH", responses); answered {
+		t.Fatalf("the issue's PATCH was answered %d %s before it waited on the issue's owner lock", early.Code, early.Body.String())
+	}
 	if free := freeWriteSlots(&served.writes); free != apiWriteLimit-1 {
 		t.Errorf("an issue PATCH waiting on its owner's lock holds %d of the %d slots of the write limit, want exactly one",
 			apiWriteLimit-free, apiWriteLimit)
