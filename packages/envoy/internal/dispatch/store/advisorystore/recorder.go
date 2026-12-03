@@ -1,6 +1,7 @@
 package advisorystore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -184,6 +185,6 @@ func (s *connection) heldClasses() []Taken {
 		held[Taken{h.class, h.site}] = true
 	}
 	return slices.SortedFunc(maps.Keys(held), func(a, b Taken) int {
-		return strings.Compare(a.Class+"\x00"+a.Site, b.Class+"\x00"+b.Site)
+		return cmp.Or(strings.Compare(a.Class, b.Class), strings.Compare(a.Site, b.Site))
 	})
 }

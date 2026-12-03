@@ -134,17 +134,10 @@ func runDependencyVisibilityRace(t *testing.T, write string) {
 				own = rig.issueIn(t, "BETA", "An issue of the token's own project")
 				path = "/api/v1/issues/" + own
 			}
-			tx, err := rig.database.Pool.Begin(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-			if _, err := advisorystore.LockProjectIssueDependencies("ALPHA").Exec(context.Background(), tx); err != nil {
-				t.Fatalf("hold ALPHA's dependency lock: %v", err)
-			}
+			hold := holdDependencyLock(t, rig, "ALPHA")
 			answered := rig.asBeta(t, method, path, body)
 			awaitLockWaiters(t, rig.database, 1)
-			makePrivate(t, tx, "ALPHA")
+			makePrivate(t, hold.Tx, "ALPHA")
 			requireRefusedAs(t, "a "+write+" whose "+field+" target's project turned private under the dependency locks",
 				awaitAnswer(t, answered, "the "+write), http.StatusBadRequest, code)
 			if own == "" {
@@ -160,6 +153,19 @@ func runDependencyVisibilityRace(t *testing.T, write string) {
 			}
 		})
 	}
+}
+
+// holdDependencyLock holds project's dependency lock, the lock a write that names a parent or a
+// blocked_by target takes before it reads them again (lockIssueDependencyWrite), in a transaction
+// of its own.
+func holdDependencyLock(t *testing.T, rig scopedRig, project string) *lockstep.Hold {
+	t.Helper()
+	hold := &lockstep.Hold{Name: project + "'s dependency lock"}
+	lockstep.Begin(t, rig.database, hold)
+	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(context.Background(), hold.Tx); err != nil {
+		t.Fatalf("hold %s: %v", hold.Name, err)
+	}
+	return hold
 }
 
 func TestACreateIsRefusedWhenItsParentsProjectTurnsPrivateBetweenItsTwoReads(t *testing.T) {
@@ -180,14 +186,7 @@ func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 	rig := newScopedRig(t)
 	parent := rig.issueIn(t, "BETA", "Parent that turns P0")
 
-	tx, err := rig.database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	if _, err := advisorystore.LockProjectIssueDependencies("BETA").Exec(context.Background(), tx); err != nil {
-		t.Fatalf("hold BETA's dependency lock: %v", err)
-	}
+	hold := holdDependencyLock(t, rig, "BETA")
 	patchAnswered := rig.asPersonAsync(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{"priority": 0})
 	awaitLockWaiters(t, rig.database, 1)
 
@@ -195,9 +194,7 @@ func TestACreateIsRefusedWhenItsP0ScopeGoesBetweenItsTwoReads(t *testing.T) {
 		"project": "BETA", "title": "Child under parent that turns P0", "parent": parent, "spec": "# Spec", "force": true,
 	})
 	awaitLockWaiters(t, rig.database, 2)
-	if err := tx.Rollback(context.Background()); err != nil {
-		t.Fatalf("release BETA's dependency lock: %v", err)
-	}
+	hold.Release()
 
 	patched := awaitAnswer(t, patchAnswered, "the person's P0 PATCH of "+parent)
 	if patched.Code != http.StatusOK {

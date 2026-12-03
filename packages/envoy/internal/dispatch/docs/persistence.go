@@ -289,7 +289,7 @@ func isUnowedAppend(ctx context.Context) bool {
 // Level. A writer serialises against the other writers of its document's owner on the owner's
 // advisory lock (store.LockOwner, taken by lockArtifactOwner and requireOpenOwner), not on the
 // owner's row: no transaction locks a row of issues, artifacts or projects before it writes, and
-// the only row lock on them is the write's own - the events' lockEventOwner, `for no key update`,
+// the only row lock on them is the write's own - store.QueueOwnerRow, `for no key update`,
 // and an update of the row - taken under that advisory lock. No lock on issues, artifacts,
 // projects or asks is `for update`, and TestNoForUpdateOnOwnerTables enforces both over the way
 // these locks are written: a lock clause spelled in a string literal, or in a chain of literals

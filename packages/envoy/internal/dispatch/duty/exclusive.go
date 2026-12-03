@@ -26,10 +26,6 @@ type Leases interface {
 
 // See advisorystore for the namespaces and session statements of loop leases.
 const leaseNamespace = advisorystore.LeaseNamespace
-const (
-	takeLease = advisorystore.DutyLeaseSQL
-	freeLease = advisorystore.DutyLeaseUnlock
-)
 
 // LeaseReader is what LeaseHeld reads through: the shared pool, or a transaction its caller
 // already holds. It is named here, as Leases is and for the same reason, so this package depends

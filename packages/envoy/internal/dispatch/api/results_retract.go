@@ -113,7 +113,7 @@ func (s *server) retractCheckResultAs(
 	// record route, inserts it under that same owner's lock (results.go, lockIssueOwners), so
 	// the row read here holds still. The owner's lock comes before the check of the owner's
 	// project below, and it is the lock the event's append would otherwise be the first to take
-	// (store.LockOwner, events' lockEventOwner): advisory, so this route waits for it holding no
+	// (store.LockOwner, store.QueueOwnerRow): advisory, so this route waits for it holding no
 	// transaction id, where a `select ... for update` of the result taken first would have held
 	// one across the wait and across every read below it.
 	//

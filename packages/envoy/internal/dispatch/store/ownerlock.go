@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -140,9 +141,10 @@ type OwnerLocker interface {
 	SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults
 }
 
-// The owner lock statements. Each names what it calls owner_lock and spells its keys' text type,
-// so a session waiting on one is told apart in pg_stat_activity from a wait on the copy lock
-// (docs.projectCopiesLock), and no scan of this module's SQL mistakes one for the other.
+// The owner lock statements (advisorystore.OwnerLockStatement, OwnersLockShared, OwnersTryLock and
+// OwnerWriteLock). Each names what it calls owner_lock and spells its keys' text type, so a session
+// waiting on one is told apart in pg_stat_activity from a wait on the copy lock
+// (advisorystore.ProjectCopiesSQL), and no scan of this module's SQL mistakes one for the other.
 //
 // A read phase's owner lock is one call of public.owner_lock (migration
 // 20261115200014_owner_lock_legacy_gate), its arguments: $1 OwnerLockNamespace, $2
@@ -167,13 +169,6 @@ type OwnerLocker interface {
 //
 // The write phase's statement (QueueLockOwner), which takes again a lock the transaction holds,
 // carries no fleet read and takes no gate: the transaction's read phase took both.
-const ownerLock = advisorystore.OwnerWriteLock
-
-// ownerLockArgs is the arguments of the read phase's owner lock statements above for the lock
-// keys keys.
-func ownerLockArgs(keys []string) []any {
-	return []any{OwnerLockNamespace, keys, OwnerLockLegacyWindow.Seconds(), OwnerLockMarkWindow.Seconds()}
-}
 
 // The head of each kind's row lock (ownerLockLevel.rowLocks): the rows of kind's owners named by
 // $1, each answering its key as text (an artifact's id canonical), whose `order by` takes them in
@@ -549,15 +544,8 @@ func (o OwnerRows) Add(issue, artifact string) {
 // rows while a build that serialises on the owner row is in the fleet. A row that disappeared
 // or changed owner is no error: callers re-read the row under the lock before they write.
 func LockOwnerRows(ctx context.Context, tx pgx.Tx, owners OwnerRows) error {
-	locks := make([]Owner, 0, len(owners))
-	for owner := range owners {
-		locks = append(locks, owner)
-	}
-	slices.SortFunc(locks, func(a, b Owner) int {
-		if byKind := cmp.Compare(a.Kind, b.Kind); byKind != 0 {
-			return byKind
-		}
-		return cmp.Compare(a.Key, b.Key)
+	locks := slices.SortedFunc(maps.Keys(owners), func(a, b Owner) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Key, b.Key))
 	})
 	if err := LockOwners(ctx, tx, locks...); err != nil {
 		return fmt.Errorf("lock the owners of %d rows: %w", len(locks), err)
