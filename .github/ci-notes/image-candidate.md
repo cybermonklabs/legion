@@ -44,14 +44,18 @@ is admitted too: its candidate then moves `envoy:<that commit>` to an unattested
 source, which a consumer that verifies the attestation refuses. A dispatch from such a branch did
 the same before this workflow existed, through its own image_index.
 
-Another image joins as a job of its own: its workflow's name under `workflow_run.workflows`, and
-an `if:` that names that workflow and holds the same terms, the dispatch-only one among them.
+An image built in the same Release Envoy Listener run joins as another `include` entry of this
+job's matrix, named by its own artifact: the loadtest image (dispatch://INFRA-7159) does, pushed
+as `loadtest:<sha>` beside the two listener images. An image built in a workflow of its own joins
+as a job of its own instead: its workflow's name under `workflow_run.workflows`, and an `if:` that
+names that workflow and holds the same terms, the dispatch-only one among them.
 
 ## What the push checks
 
 The job validates everything it reads before a command uses it. The run's head commit must be a
 full sha, since it becomes the tag. The run must hand over as many archives as the image has legs
-(`legs`, two for both listener images: one per platform). Each archive's `index.json` must name one
+(`legs`, two for each of the three images — the two listener images and the loadtest image: one per
+platform). Each archive's `index.json` must name one
 manifest with a sha256 digest, and skopeo pushes the archive to `<image>@<that digest>` with `--all
 --preserve-digests`: by digest, with the platform manifest and the attestation manifest, and with no
 conversion, so skopeo refuses an archive whose manifest has another digest. The job reads each

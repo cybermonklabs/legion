@@ -79,9 +79,11 @@ RUN bun run gen:go
 WORKDIR /repo/packages/dispatch
 RUN bun run build:web
 
-# Go version must match go.mod.
+# gosrc: the Go module source with the freshly generated contracts, shared by the build stage (the
+# listener binaries and the image notices) and loadgen-build (the loadtest image's loadgen), so
+# neither stage compiles what only the other ships. Go version must match go.mod.
 # ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS gosrc
 
 WORKDIR /src
 
@@ -108,6 +110,16 @@ COPY packages/envoy ./
 # trust the copy checked into the tree over a fresh regeneration.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+
+# loadgen-build: the loadtest image's static load generator alone, on gosrc, so the envoy image's
+# build stage never compiles loadgen and this stage never compiles the listener binaries
+# (dispatch://INFRA-7159). loadgen imports internal/contracts and listenerwire, generated in gosrc.
+FROM gosrc AS loadgen-build
+RUN mkdir -p /out \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) go build -o /out/loadgen ./loadtest
+
+# The listener binaries and the image's notices, on the same gosrc source.
+FROM gosrc AS build
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
 # the Go modules the four binaries below compile in (with the build's CGO_ENABLED and the image's
@@ -144,6 +156,65 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher
+
+# The loadtest image (dispatch://INFRA-7159), a stage of its own on the same runtime base as the
+# listener image below: the Dispatch load test's own image, which the run's Job in dispatch-scratch
+# runs. packages/envoy/loadtest/cluster/cluster.sh's run-job prints that Job, which runs
+# /usr/local/bin/cluster.sh in in-cluster mode from this image. It carries cluster.sh and its
+# manifests, kubectl, jq and the static loadgen loadgen-build built, and nothing of the listener.
+# release-envoy-listener.yaml builds and smoke-tests it one leg per platform (loadtest_docker) and
+# publishes it beside envoy as loadtest:<sha>, exactly as the merge window image is published.
+# ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
+
+LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
+
+# kubectl and jq by a pinned version and a sha256 checked before either is installed, one pair per
+# platform the image is built for (TARGETARCH), as the worker image pins its downloaded tools
+# (packages/daemon/docker/worker.Dockerfile). kubectl is pinned to the version that image is — the
+# minor of the production cluster's API server the load test runs against — and its sha256 is the one
+# Kubernetes publishes beside the binary (https://dl.k8s.io/release/v<version>/bin/linux/<arch>/kubectl.sha256);
+# jq's are the jqlang release's own sha256sum.txt. A bump moves a version with its two digests.
+ARG TARGETARCH
+ARG KUBECTL_VERSION=1.35.9
+ARG KUBECTL_SHA256_amd64=3cfeaf80be482b435b0aa214aff6e0b2c312ee23c0ff20810c75517b6004c6eb
+ARG KUBECTL_SHA256_arm64=39c98bca82875d9a9ddfb6f3c5ab17c3f78ea0801230683e538a67d5c053308d
+ARG JQ_VERSION=1.7.1
+ARG JQ_SHA256_amd64=5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5
+ARG JQ_SHA256_arm64=4dd2d8a0661df0b22f1bb9a1f9830f06b6f3b8f7d91211a1ef5d7c4f06a8b4a5
+RUN set -eu; \
+    apt-get update && apt-get install -y --no-install-recommends bash ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*; \
+    case "$TARGETARCH" in \
+      amd64) kubectl_sha="$KUBECTL_SHA256_amd64"; jq_sha="$JQ_SHA256_amd64" ;; \
+      arm64) kubectl_sha="$KUBECTL_SHA256_arm64"; jq_sha="$JQ_SHA256_arm64" ;; \
+      *) echo "loadtest stage: unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+    esac; \
+    t="$(mktemp -d)"; \
+    curl -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${TARGETARCH}/kubectl"; \
+    curl -fsSLo "$t/jq" "https://github.com/jqlang/jq/releases/download/jq-${JQ_VERSION}/jq-linux-${TARGETARCH}"; \
+    printf '%s  %s\n' "$kubectl_sha" "$t/kubectl" "$jq_sha" "$t/jq" > "$t/SHA256SUMS"; \
+    sha256sum --check --strict "$t/SHA256SUMS"; \
+    install -m 0755 "$t/kubectl" /usr/local/bin/kubectl; \
+    install -m 0755 "$t/jq" /usr/local/bin/jq; \
+    rm -rf "$t"; \
+    groupadd -r loadtest && useradd -r -g loadtest -m -d /home/loadtest loadtest
+
+# The static loadgen loadgen-build built, the harness cluster.sh runs in-cluster (INCLUSTER_LOADGEN).
+COPY --from=loadgen-build /out/loadgen /usr/local/bin/loadgen
+# cluster.sh at the path run-job names (RUNJOB_CLUSTER_SH), the manifests beside it where cluster.sh
+# reads them (MANIFESTS=$here/manifests), and common.sh at the parent cluster.sh sources
+# (source "$here/../common.sh"): /usr/local/bin/cluster.sh finds manifests at /usr/local/bin/manifests
+# and common.sh at /usr/local/common.sh, as it finds them beside its checkout copy.
+COPY packages/envoy/loadtest/cluster/cluster.sh /usr/local/bin/cluster.sh
+COPY packages/envoy/loadtest/cluster/manifests /usr/local/bin/manifests
+COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
+
+# The legion commit the image is built from, as the listener and merge window images carry it.
+ARG LEGION_COMMIT=
+LABEL org.opencontainers.image.revision=${LEGION_COMMIT}
+
+USER loadtest
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.

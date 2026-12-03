@@ -4022,6 +4022,13 @@ off main. Once it ends green, `.github/workflows/image-candidate.yaml` pushes it
 image before it creates anything. It names the commit and the newest first-parent ancestor on main
 that has an image.
 
+The same dispatch publishes `ghcr.io/cybermonklabs/legion/loadtest:<full sha>` beside
+`envoy:<sha>` (dispatch://INFRA-7159): the Dispatch load test's own image, carrying `cluster.sh`
+and its manifests, `kubectl`, `jq` and a static `loadgen`. It is what the ten-times run's Job in
+`dispatch-scratch` runs — `cluster.sh run-job --image ghcr.io/cybermonklabs/legion/loadtest@sha256:<digest>`
+prints that Job — so the Job needs no checkout and no build. Resolve the digest of `loadtest:<sha>`
+as `up` resolves the listener image's, from the same run.
+
 ### Clean up after a killed run
 
 A run killed with no `down` leaves the copy and the lock. Its heartbeat stops (and its sampler

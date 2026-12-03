@@ -219,8 +219,8 @@
 #       Prints (never applies) the run's one batch/v1 Job manifest for INFRA's controller to submit
 #       from a comment (plan v34, "The checks"): serviceAccountName dispatch-scratch-runner (the one
 #       manifest that names a ServiceAccount) with its token mounted, backoffLimit 0, restartPolicy
-#       Never, activeDeadlineSeconds N, the --image carrying cluster.sh, kubectl, jq and a static
-#       loadgen, resources for cluster.sh alone, and the command cluster.sh <args...> in in-cluster
+#       Never, activeDeadlineSeconds N, the --image (the loadtest image, loadtest:<sha> by digest)
+#       carrying cluster.sh, kubectl, jq and a static loadgen, resources for cluster.sh alone, and the command cluster.sh <args...> in in-cluster
 #       mode (LOADTEST_CLUSTER_IN_CLUSTER=1). The output is plain YAML with no secret value.
 #
 # In-cluster mode (the run's Job in dispatch-scratch, LOADTEST_CLUSTER_IN_CLUSTER=1): cluster.sh
@@ -5552,7 +5552,7 @@ cmd_run_job() {
   [ -n "$name" ] || die "run-job: --name <run> is required: the Job's name and the run id"
   [[ $name =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] ||
     die "run-job: --name '$name' is not a Kubernetes object name (a DNS label: at most 63 characters, lowercase letters, digits and '-', beginning and ending with a letter or digit)"
-  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the image carrying cluster.sh, kubectl, jq and a static loadgen"
+  [ -n "$image" ] || die "run-job: --image <ref@sha256> is required: the loadtest image (ghcr.io/$LEGION_REPO/loadtest@sha256:<digest> for loadtest:<sha>, published beside envoy:<sha>) carrying cluster.sh, kubectl, jq and a static loadgen"
   valid image "$image" || die "run-job: --image '$image' is not registry/repository@sha256:<digest>"
   [ -n "$deadline" ] || die "run-job: --active-deadline-seconds <n> is required: the Job's activeDeadlineSeconds, the operator's bound on the run"
   [[ $deadline =~ ^[1-9][0-9]*$ ]] || die "run-job: --active-deadline-seconds '$deadline' is not a whole number of seconds"

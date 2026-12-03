@@ -32,6 +32,9 @@ jobs:
           - image: envoy-merge-window
             artifact: merge-window-image-oci
             legs: 2
+          - image: loadtest
+            artifact: loadtest-image-oci
+            legs: 2
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # actions: read downloads the run's artifacts and packages: write pushes the image; nothing here
