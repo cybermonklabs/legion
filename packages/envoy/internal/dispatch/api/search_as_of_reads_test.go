@@ -262,6 +262,10 @@ func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
 			t.Errorf("at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than the %d issues of %s: it read the issue once for each window",
 				kind, then.issueReads, then.checked, issues, project)
 		}
+		if then.issueReads == 0 {
+			t.Errorf("at the cut the %s arm read no issue as it stood then for the %.0f windows it checked, though every issue of %s changed after the cut: it took each issue's present row",
+				kind, then.checked, project)
+		}
 		if ratio > cutReadsBound {
 			t.Errorf("at the cut the %s arm read %.2f times the blocks it reads at the present, over %v", kind, ratio, cutReadsBound)
 		}

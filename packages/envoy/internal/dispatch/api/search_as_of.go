@@ -939,7 +939,8 @@ func searchAsOfRowThen(optional bool, table, present, as, key, unchanged string,
 // searchAsOfVersionThen is the lateral select that gives a meaning arm's test at the cut, a
 // timestamptz literal, the body of the version that the post aliased post of kind had at the cut
 // in the keyword table, under the alias v, whether the post changed after the cut or not. The
-// test compares that body with the present text, as R8 has it.
+// test compares that body with the present text, so a window whose post's text changed after the
+// cut with no event, which the post's asof test, a read of its events, does not see, is not taken.
 //
 // It reads that version by one probe of search_text_versions_item_start: the post's versions that
 // started at or before the cut, the one of the highest event_seq first. That is the version at the
