@@ -247,7 +247,8 @@ var nameWord = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 // ParseSteps reads the words of a `steps` attribute: each word is `role` or `role:key`, a
 // role and a key each matching [a-z][a-z0-9-]*, with white space between two words. Text of no
 // word is no step. The key `owner` is reserved for the owner of the task: the grammar takes it,
-// and Supported says which keys this release carries out.
+// and Supported says which keys this release carries out. The grammar bounds no length: Validate
+// refuses a key longer than MostKeyBytes, the most an agent's name holds.
 func ParseSteps(text string) ([]Step, error) {
 	words := strings.Fields(text)
 	steps := make([]Step, 0, len(words))
@@ -296,80 +297,95 @@ func Line(steps []Step) []phase.Phase {
 }
 
 // CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
-// before from on the Line of some task of Legion's own roles that Supported and Validate take,
-// since a task moves back from a phase of its line to any phase before it (workflow's
-// backwardRows). The set is read off those two checks, over every order of every choice of
-// Legion's five roles, so a later release whose checks take another line moves the set with them.
-// In this release it holds 28 of the 57 pairs of phase.MovePairs, each a pair of two different
-// phases of today's line. Of the other 29, 14 are a move back of no line: each step phase to retro
-// or to merging, and retro to merging, since the retro and the merge end every line; and
-// implementing to testing, reviewing or accepting, since every tester, reviewer and acceptance step
-// comes after the implementer's (stepReasons). The last 15 are the pairs of step, step-step among
-// them, the phase a role the deployment defines runs as: no task this release takes holds such a
-// step, since register_plan and a project's default_steps judge a plan against Legion's roles
-// alone, so they come with the piece that lets register_plan take a role of the deployment. The
-// configuration loader takes a hook's moves from this set alone (config's readHookMoves), so no
-// hook names a move that never fires, and refuses each other pair with the reason MoveBackRefusal
-// gives.
+// before from on the Line of some task that Supported and Validate take (Refusals), since a task
+// moves back from a phase of its line to any phase before it (workflow's backwardRows). The set is
+// read off those two checks, over every task of at most MostEnumeratedSteps steps, each step any
+// of Legion's five roles or two roles of a deployment, a role at any number of steps
+// (eachTakenTask), so a later release whose checks take another line moves the set with them. A
+// task can name one role at two steps of one key, so `implementer:a reviewer implementer:a` moves
+// back from implementing to reviewing, and from the second implementer step to the first,
+// implementing-implementing. A step of a role the deployment defines runs as step wherever it
+// stands, whatever its name, so two such roles of the type testing, which may stand before the
+// implementer or after it, stand for every role a deployment defines, and make the pairs of step,
+// step-step among them. In this release it holds 49 of the 62 pairs of phase.MovePairs, each of
+// two different phases of a line but step-step and the five self-pairs. Of the other 13, each is a
+// move back of no line: each step phase, step among them, to retro or to merging, and retro to
+// merging, since the retro and the merge end every line, in that order. The configuration loader
+// takes a hook's moves from this set alone (config's readHookMoves), so no hook names a move that
+// never fires.
 func CanMoveBack(from, to phase.Phase) bool {
 	return movesBack()[phase.Pair(from, to)]
 }
 
-// MoveBackRefusal is why from-to, a pair of phase.MovePairs, is no move back CanMoveBack takes, and
-// "" for a pair it takes. A pair of step is refused for its step while the set holds no pair of
-// step (movesBackOfStep), which is while no task this release takes holds a step that runs as
-// step; every other pair the set refuses is a move back of no line. The words stand here, beside
-// the set, so a release whose checks move the set moves them with it; the configuration loader
-// prints them when it refuses a hook that names the pair (config's readHookMoves).
-func MoveBackRefusal(from, to phase.Phase) string {
-	switch {
-	case CanMoveBack(from, to):
-		return ""
-	case (from == phase.Step || to == phase.Step) && !movesBackOfStep():
-		return "step is the phase a role the deployment defines runs as, and no task of this release holds a step of such a role"
-	}
-	return "retro and merging end every line, and every tester, reviewer and acceptance step comes after the implementer's"
-}
-
-// movesBackOfStep says whether CanMoveBack's set holds a pair of step: whether some task this
-// release takes holds a step that runs as step, since the line of such a task puts that step
-// before its retro, and the move from the retro back to it is in the set.
-func movesBackOfStep() bool {
-	for _, p := range phase.Order {
-		if CanMoveBack(phase.Step, p) || CanMoveBack(p, phase.Step) {
-			return true
-		}
-	}
-	return false
-}
-
 // movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
 // first read.
-var movesBack = sync.OnceValue(func() map[string]bool {
-	d := Deployment{Roles: BuiltinRoles()}
+var movesBack = sync.OnceValue(func() map[string]bool { return movesBackOf(MostEnumeratedSteps) })
+
+// MostEnumeratedSteps is the most steps of a task CanMoveBack reads (eachTakenTask), which with no
+// bound would read tasks of every length. Three is enough. A move back leaves one place of a line
+// for an earlier one, each place a step or Legion's retro or merge, which end every line. Take a
+// task Refusals takes and keep only its first implementer step, the steps the move leaves and
+// reaches, and, where the move is a step of a role onto an earlier step of that role, the one key
+// those steps share: at most three steps, in their order. A key changes no phase a step runs as
+// (RunsAs reads the role alone), so the shorter task's line makes the same move back, and the
+// checks take it too (stepReasons). Each cause of a step's role, place and key stands on a step the
+// longer task holds on the same side of the same first implementer step, which gave the longer
+// task no such cause; no implementer is held off by that first implementer step.
+// TestMovesBackPairsLoseNoPairPastMostEnumeratedSteps reads one step more and finds no pair more.
+// Two steps are too few: their tasks make 21 of the 49 pairs, since a move between two steps,
+// neither of them the first implementer step, needs that step too, as `implementer:a reviewer
+// implementer:a` does for implementing-reviewing.
+const MostEnumeratedSteps = 3
+
+// movesBackOf is each pair, written "<from>-<to>" (phase.Pair), whose to stands before its from on
+// the Line of some task of at most most steps that Refusals takes (eachTakenTask).
+func movesBackOf(most int) map[string]bool {
 	found := map[string]bool{}
+	eachTakenTask(most, func(steps []Step) {
+		line := Line(steps)
+		for at, from := range line {
+			for _, to := range line[:at] {
+				found[phase.Pair(from, to)] = true
+			}
+		}
+	})
+	return found
+}
+
+// stepKeys is the keys eachTakenTask gives a step: none, the owner's, and one key that every step
+// given it shares. A key changes no phase a step runs as (RunsAs reads the role alone), so it
+// changes the moves of a line only through whether the checks take its task, and these three give
+// three steps every way to be one agent or several, the owner among them: at most one agent of
+// three steps works two or three of them.
+var stepKeys = []string{"", "owner", "a"}
+
+// eachTakenTask calls take with the steps of each task of 1 to most steps that Refusals takes, each
+// step of one of Legion's five roles or of two roles of a deployment, with each key of stepKeys. A
+// role may stand at any number of those steps: the two checks alone judge which steps, which keys
+// and which repeats of a role a task takes.
+func eachTakenTask(most int, take func(steps []Step)) {
+	roles := slices.Clone(builtinRoles)
+	for _, name := range []string{"deployment-a", "deployment-b"} {
+		roles = append(roles, RoleDef{Name: name, Type: TypeTesting})
+	}
+	d := Deployment{Roles: map[string]RoleDef{}}
+	for _, role := range roles {
+		d.Roles[role.Name] = role
+	}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			line := Line(steps)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
-				}
-			}
+			take(steps)
 		}
-		for _, role := range builtinRoles {
-			if slices.ContainsFunc(steps, func(step Step) bool { return step.Role == role.Name }) {
-				continue
+		if len(steps) == most {
+			return
+		}
+		for _, role := range roles {
+			for _, key := range stepKeys {
+				choose(append(slices.Clone(steps), Step{Role: role.Name, Key: key}))
 			}
-			step := Step{Role: role.Name}
-			if role.Name == "acceptance" {
-				step.Key = "owner" // Supported takes acceptance with this key alone
-			}
-			choose(append(slices.Clone(steps), step))
 		}
 	}
 	choose(nil)
-	return found
-})
+}
