@@ -12,13 +12,13 @@
 // baseline.txt with its lines sorted. It changes no byte of .golangci-boundaries.yml outside the
 // markers.
 //
-// check writes nothing. It fails on the notes' order problems; on a Go file that does not parse or
-// that no module holds; where the committed list and write's cover different packages that the
-// lint must load; where the committed sections decide a file otherwise than write's rules and
-// exclusions; and on a refused import that no line of the baseline holds. It prints a warning, which
-// leaves its status as it is, for what a move leaves and the next write drops. check --exact also
-// fails where a byte of a generated section, of the list or of the sorted baseline differs from
-// write's.
+// check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
+// on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
+// the committed list and write's cover different packages that the lint must load; where the
+// committed sections decide a file otherwise than write's rules and exclusions; and on a refused
+// import that no line of the baseline holds. It prints a warning, which leaves its status as it
+// is, for what a move leaves and the next write drops. check --exact also fails where a byte of a
+// generated section, of the list or of the sorted baseline differs from write's.
 //
 // patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
 // ... wildcard loads, in the list's order: the lint's input.

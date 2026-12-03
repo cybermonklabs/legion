@@ -12,28 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// moduleSpec is one module note of a fixture: its depends_on and its claims.
-type moduleSpec struct {
-	deps   []string
-	claims []string
-}
-
 // checkModules are the module notes of TestCheckNamesEachRefusedNoteSet's fixture: an order of
 // eleven modules with no order problem.
 func checkModules() map[string]*moduleSpec {
 	domains := []string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-graph", "dispatch-asks", "dispatch-posts", "dispatch-deploys"}
 	return map[string]*moduleSpec{
-		"lib":      {nil, []string{dispatchDir + "/text", wireRoot, wireRoot + "/events"}},
+		"lib":      {nil, []string{dispatchDir + "/text", tables.WireRoot, tables.WireRoot + "/events"}},
 		"platform": {[]string{"dispatch-lib"}, []string{dispatchDir + "/outbox", dispatchDir + "/accesslog"}},
 		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/access"}},
 		"graph":    {[]string{"dispatch-lib"}, []string{dispatchDir + "/graphstore"}},
-		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-graph"}, []string{dispatchDir + "/asks", wireRoot + "/asks", wireRoot + "/events/asks.go"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-graph"}, []string{dispatchDir + "/asks", tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
 		"posts":    {[]string{"dispatch-asks"}, []string{dispatchDir + "/outbox/copyrule"}},
-		"deploys":  {[]string{"dispatch-lib"}, []string{envoyTree + "/internal/cistore/reader.go"}},
+		"deploys":  {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
 		"model":    {[]string{"dispatch-lib"}, []string{dispatchDir + "/model"}},
 		"api":      {append([]string{"dispatch-model"}, domains...), []string{dispatchDir + "/api"}},
-		"app":      {append([]string{"dispatch-model", "dispatch-api"}, domains...), []string{dispatchDir + "/app", envoyTree + "/cmd/dispatch"}},
-		"loadtest": {[]string{"dispatch-lib"}, []string{envoyTree + "/loadtest"}},
+		"app":      {append([]string{"dispatch-model", "dispatch-api"}, domains...), []string{dispatchDir + "/app", tables.EnvoyTree + "/cmd/dispatch"}},
+		"loadtest": {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/loadtest"}},
 	}
 }
 
@@ -42,40 +36,23 @@ func checkModules() map[string]*moduleSpec {
 // there so that ./cmd/dispatch/..., which write always lists, covers a package.
 func checkFiles() map[string]string {
 	return map[string]string{
-		dispatchDir + "/text/text.go":                "package text\n",
-		dispatchDir + "/text/origins.go":             "package text\n",
-		dispatchDir + "/outbox/outbox.go":            "package outbox\n",
-		dispatchDir + "/outbox/copyrule/copyrule.go": "package copyrule\n",
-		dispatchDir + "/accesslog/accesslog.go":      "package accesslog\n",
-		dispatchDir + "/access/access.go":            "package access\n\nimport _ \"" + fixtureMod + "/internal/dispatch/model\"\n",
-		dispatchDir + "/graphstore/graphstore.go":    "package graphstore\n",
-		dispatchDir + "/asks/asks.go":                "package asks\n",
-		dispatchDir + "/model/model.go":              "package model\n",
-		dispatchDir + "/api/api.go":                  "package api\n",
-		dispatchDir + "/app/app.go":                  "package app\n",
-		envoyTree + "/cmd/dispatch/main.go":          "package main\n",
-		envoyTree + "/loadtest/loadtest.go":          "package loadtest\n",
-		envoyTree + "/internal/cistore/reader.go":    "package cistore\n",
-		envoyTree + "/internal/cistore/cistore.go":   "package cistore\n",
+		dispatchDir + "/text/text.go":                     "package text\n",
+		dispatchDir + "/text/origins.go":                  "package text\n",
+		dispatchDir + "/outbox/outbox.go":                 "package outbox\n",
+		dispatchDir + "/outbox/copyrule/copyrule.go":      "package copyrule\n",
+		dispatchDir + "/accesslog/accesslog.go":           "package accesslog\n",
+		dispatchDir + "/access/access.go":                 "package access\n\nimport _ \"" + fixtureMod + "/internal/dispatch/model\"\n",
+		dispatchDir + "/graphstore/graphstore.go":         "package graphstore\n",
+		dispatchDir + "/asks/asks.go":                     "package asks\n",
+		dispatchDir + "/model/model.go":                   "package model\n",
+		dispatchDir + "/api/api.go":                       "package api\n",
+		dispatchDir + "/app/app.go":                       "package app\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+		tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
 		fixtureBase: "internal/dispatch/access internal/dispatch/model dispatch-module-order-projects INFRA-1\n",
 	}
-}
-
-// moduleRepo is a fixture repository with the module notes and the files.
-func moduleRepo(modules map[string]*moduleSpec, files map[string]string) map[string]string {
-	repo := fixture(files)
-	maps.Copy(repo, moduleNotes(modules))
-	return repo
-}
-
-// moduleNotes are the module notes' files alone, to write over a fixture's notes.
-func moduleNotes(modules map[string]*moduleSpec) map[string]string {
-	notes := map[string]string{}
-	for id, m := range modules {
-		name, text := moduleNote(id, m.deps, m.claims...)
-		notes[name] = text
-	}
-	return notes
 }
 
 // checkResult is what check or check --exact gave.
@@ -109,6 +86,30 @@ func warnings(stdout string) []string {
 		}
 	}
 	return lines
+}
+
+// requirePasses holds that a check result passed, with exactly the warnings want, in any order.
+func requirePasses(t *testing.T, r checkResult, want ...string) {
+	t.Helper()
+	got := warnings(r.stdout)
+	slices.Sort(got)
+	want = slices.Sorted(slices.Values(want))
+	if r.status != 0 || r.stderr != "" || !slices.Equal(got, want) {
+		t.Errorf("%s; want 0 with the warnings %q", r, want)
+	}
+}
+
+// requireFailure holds that a check result failed, naming each of want.
+func requireFailure(t *testing.T, r checkResult, want ...string) {
+	t.Helper()
+	if r.status != 1 {
+		t.Errorf("%s; want 1", r)
+	}
+	for _, w := range want {
+		if !strings.Contains(r.stderr, w) {
+			t.Errorf("%s; want the failure %q", r, w)
+		}
+	}
 }
 
 // editSections rewrites the fixture's generated sections with edit applied to the rules and the
@@ -170,7 +171,7 @@ func swapLines(text string) string {
 // as the generator makes them past write's refusal.
 func writePastRefusal(t *testing.T, root string) {
 	t.Helper()
-	repo, err := findRepository(filepath.Join(root, envoyTree))
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,12 +240,14 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		// after changes the tree or the committed outputs after write ran.
 		after func(*testing.T, string)
 		want  []string
+		// absent is text that no failure of check may hold.
+		absent string
 	}{
 		{name: "a depends_on cycle", notes: addDeps("asks", "dispatch-posts"), order: true,
 			want: []string{"the depends_on edges of the module notes make a cycle: dispatch-asks -> dispatch-posts -> dispatch-asks"}},
 		{name: "dispatch-lib names a module", notes: addDeps("lib", "dispatch-loadtest"), order: true,
 			want: []string{"dispatch-lib.md: depends_on names the module note dispatch-loadtest, and lib imports no module"}},
-		{name: "dispatch-platform names graph", notes: addDeps("platform", "dispatch-graph"), order: true,
+		{name: "dispatch-platform names graph", notes: addDeps("platform", "dispatch-graph"), order: true, absent: "cycle",
 			want: []string{"dispatch-platform.md: depends_on names the module note dispatch-graph, and platform imports no module but lib"}},
 		{name: "a note other than app and api names model", notes: addDeps("asks", "dispatch-model"), order: true,
 			want: []string{"dispatch-asks.md: the closure of asks holds model, by dispatch-asks -> dispatch-model"}},
@@ -253,14 +256,14 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			after: put(map[string]string{dispatchDir + "/outbox/copyrule/zz.go": "package copyrule\n"}),
 			want: []string{fmt.Sprintf("the claim %q (dispatch-platform.md) lies inside the claim %q (dispatch-posts.md), which lies inside the claim %q (dispatch-platform.md)",
 				dispatchDir+"/outbox/copyrule/zz.go", dispatchDir+"/outbox/copyrule", dispatchDir+"/outbox")}},
-		{name: "a claim of another module's family", notes: addClaims("asks", wireRoot+"/posts"), order: true,
-			want: []string{fmt.Sprintf("dispatch-asks.md: the claim %q is under %s", wireRoot+"/posts", wireRoot)}},
-		{name: "asks claims events/issues.go", notes: addClaims("asks", wireRoot+"/events/issues.go"), order: true,
-			want: []string{fmt.Sprintf("dispatch-asks.md: the claim %q is under %s", wireRoot+"/events/issues.go", wireRoot)}},
-		{name: "asks claims the events directory", notes: addClaims("asks", wireRoot+"/events"), order: true,
-			want: []string{fmt.Sprintf("%q is claimed by both dispatch-asks.md and dispatch-lib.md", wireRoot+"/events")}},
+		{name: "a claim of another module's family", notes: addClaims("asks", tables.WireRoot+"/posts"), order: true,
+			want: []string{fmt.Sprintf("dispatch-asks.md: the claim %q is under %s", tables.WireRoot+"/posts", tables.WireRoot)}},
+		{name: "asks claims events/issues.go", notes: addClaims("asks", tables.WireRoot+"/events/issues.go"), order: true,
+			want: []string{fmt.Sprintf("dispatch-asks.md: the claim %q is under %s", tables.WireRoot+"/events/issues.go", tables.WireRoot)}},
+		{name: "asks claims the events directory", notes: addClaims("asks", tables.WireRoot+"/events"), order: true,
+			want: []string{fmt.Sprintf("%q is claimed by both dispatch-asks.md and dispatch-lib.md", tables.WireRoot+"/events")}},
 		{name: "two notes on one path", order: true,
-			after: put(map[string]string{notesDir + "/dispatch-zztwo.md": noteText("dispatch-graph", nil, dispatchDir+"/asks")}),
+			after: put(map[string]string{tables.ArchitectureDir + "/dispatch-zztwo.md": noteText("dispatch-graph", nil, dispatchDir+"/asks")}),
 			want:  []string{fmt.Sprintf("%q is claimed by both dispatch-asks.md and dispatch-zztwo.md", dispatchDir+"/asks")}},
 		{name: "an edited deny entry", after: sections(replaceDeny(orderPrefix+"asks", own+"access$", own+"text$")),
 			want: []string{
@@ -299,7 +302,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			after: func(t *testing.T, root string) {
 				editText(t, root, fixtureList, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 			},
-			want: []string{envoyTree + "/internal/cistore: the second list covers it and the first does not"}},
+			want: []string{tables.EnvoyTree + "/internal/cistore: the second list covers it and the first does not"}},
 		{name: "a file that no module holds", after: put(map[string]string{dispatchDir + "/zzorphan/orphan.go": "package zzorphan\n"}),
 			want: []string{dispatchDir + "/zzorphan/orphan.go: no module holds the file"}},
 		{name: "a non-test file whose name starts with _", after: put(map[string]string{dispatchDir + "/asks/_part.go": "package asks\n"}),
@@ -317,6 +320,9 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		{name: "an extra exact entry for a live package outside the walk", after: sections(func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, libEnvoyRule, func(r *rule) { r.Allow = append(r.Allow, fixtureMod+"/internal/cistore$") })
 		}), want: []string{"the committed rule dispatch-lib-envoy-packages holds the allow entry " + fixtureMod + "/internal/cistore$, and write's rule does not"}},
+		{name: "the markers of the rules section swapped", after: func(t *testing.T, root string) {
+			editText(t, root, fixtureLint, strings.NewReplacer(rulesSection.begin, rulesSection.end, rulesSection.end, rulesSection.begin).Replace)
+		}, want: []string{fmt.Sprintf("%s: the marker line %q comes before %q", lintFile, rulesSection.end, rulesSection.begin)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -330,19 +336,11 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			if tc.after != nil {
 				tc.after(t, root)
 			}
-			for _, result := range func() []checkResult { a, b := checkBoth(t, root); return []checkResult{a, b} }() {
-				if result.status != 1 {
-					t.Errorf("%s; want 1", result)
-				}
-				for _, want := range tc.want {
-					if !strings.Contains(result.stderr, want) {
-						t.Errorf("%s; want the failure %q", result, want)
-					}
-				}
-			}
-			if tc.name == "dispatch-platform names graph" {
-				if status, stderr := runCommand(t, root, "check"); status != 1 || strings.Contains(stderr, "cycle") {
-					t.Errorf("check exits %d: %s; want platform's edge named as itself, with no cycle", status, stderr)
+			check, exact := checkBoth(t, root)
+			for _, result := range []checkResult{check, exact} {
+				requireFailure(t, result, tc.want...)
+				if tc.absent != "" && strings.Contains(result.stderr, tc.absent) {
+					t.Errorf("%s; want no failure that holds %q", result, tc.absent)
 				}
 			}
 			if !tc.order {
@@ -414,10 +412,10 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 		root := writeRepo(t, moduleRepo(checkModules(), checkFiles()))
 		mustWrite(t, root)
 		base, baseExact := checkBoth(t, root)
+		// No wire family exists, and the wire rule that both sides hold and that matches no file
+		// decides nothing, so neither warns.
 		for _, result := range []checkResult{base, baseExact} {
-			if result.status != 0 || result.stdout != "" || result.stderr != "" {
-				t.Errorf("%s; want 0, with no warning: no wire family exists, and the wire rule that both sides hold and that matches no file decides nothing", result)
-			}
+			requirePasses(t, result)
 		}
 
 		for _, name := range []string{"_part_test.go", ".part_test.go", "zzcgo_test.go"} {
@@ -440,11 +438,8 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 			other := writeRepo(t, moduleRepo(checkModules(), files))
 			mustWrite(t, other)
 			check, exact := checkBoth(t, other)
-			want := []string{"warning: unused baseline line: " + baselineFile + ": internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2: no import needs it"}
 			for _, result := range []checkResult{check, exact} {
-				if got := warnings(result.stdout); result.status != 0 || !slices.Equal(got, want) {
-					t.Errorf("%s; want 0 and the one warning %q", result, want[0])
-				}
+				requirePasses(t, result, "warning: unused baseline line: "+baselineFile+": internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2: no import needs it")
 			}
 		})
 
@@ -485,9 +480,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 				mustWrite(t, other)
 				tc.edit(t, other)
 				check, exact := checkBoth(t, other)
-				if got := warnings(check.stdout); check.status != 0 || check.stderr != "" || !slices.Equal(got, []string{tc.warning}) {
-					t.Errorf("%s; want 0 and the one warning %q", check, tc.warning)
-				}
+				requirePasses(t, check, tc.warning)
 				if got := warnings(exact.stdout); exact.status != tc.exact || !slices.Equal(got, []string{tc.warning}) {
 					t.Errorf("%s; want %d and the one warning %q", exact, tc.exact, tc.warning)
 				}
@@ -530,9 +523,7 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 				mustWrite(t, other)
 				tc.edit(t, other)
 				check, exact := checkBoth(t, other)
-				if check.status != 0 || check.stdout != "" {
-					t.Errorf("%s; want 0 with no warning", check)
-				}
+				requirePasses(t, check)
 				if exact.status != 1 || !strings.Contains(exact.stderr, tc.want) || !strings.Contains(exact.stderr, "the remedy: "+remedy) {
 					t.Errorf("%s; want 1, naming %q, and the remedy", exact, tc.want)
 				}
@@ -546,18 +537,18 @@ func TestCheckNamesEachRefusedNoteSet(t *testing.T) {
 // walk's roots, and issues holds no package.
 func baselineModules() map[string]*moduleSpec {
 	return map[string]*moduleSpec{
-		"lib":     {nil, []string{dispatchDir + "/text", envoyTree + "/cmd/dispatch", envoyTree + "/cmd/dispatch-example"}},
+		"lib":     {nil, []string{dispatchDir + "/text", tables.EnvoyTree + "/cmd/dispatch", tables.EnvoyTree + "/cmd/dispatch-example"}},
 		"asks":    {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
-		"deploys": {[]string{"dispatch-lib"}, []string{envoyTree + "/internal/sharedpiece/part.go"}},
-		"issues":  {[]string{"dispatch-lib"}, []string{wireRoot + "/issues"}},
+		"deploys": {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/internal/sharedpiece/part.go"}},
+		"issues":  {[]string{"dispatch-lib"}, []string{tables.WireRoot + "/issues"}},
 	}
 }
 
 func baselineFiles(extra map[string]string) map[string]string {
 	files := map[string]string{
-		dispatchDir + "/text/text.go":       "package text\n",
-		dispatchDir + "/asks/asks.go":       "package asks\n",
-		envoyTree + "/cmd/dispatch/main.go": "package main\n",
+		dispatchDir + "/text/text.go":              "package text\n",
+		dispatchDir + "/asks/asks.go":              "package asks\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go": "package main\n",
 	}
 	maps.Copy(files, extra)
 	return files
@@ -594,20 +585,20 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 			files:  map[string]string{dispatchDir + "/text/ignored.go": "//go:build ignore\n\npackage text\n\n" + asks},
 			status: 1, failure: refusedByLib(dispatchDir + "/text/ignored.go")},
 		{name: "a claimed command whose only file a build constraint leaves out",
-			files:  map[string]string{envoyTree + "/cmd/dispatch-example/main.go": "//go:build ignore\n\npackage main\n\n" + asks},
+			files:  map[string]string{tables.EnvoyTree + "/cmd/dispatch-example/main.go": "//go:build ignore\n\npackage main\n\n" + asks},
 			status: 1, failure: "no line holds cmd/dispatch-example internal/dispatch/asks dispatch-module-order-lib: the rule dispatch-module-order-lib refuses the import of " +
-				fixtureMod + "/internal/dispatch/asks in " + envoyTree + "/cmd/dispatch-example/main.go"},
+				fixtureMod + "/internal/dispatch/asks in " + tables.EnvoyTree + "/cmd/dispatch-example/main.go"},
 		{name: "a non-test file in a directory whose name starts with _",
 			late:   map[string]string{dispatchDir + "/asks/_child/p.go": "package child\n"},
 			status: 1, failure: dispatchDir + `/asks/_child: the directory path has the element "_child", which starts with _`},
 		{name: "a non-test file under an ignore line of go.mod",
-			files:  map[string]string{envoyTree + "/go.mod": "module " + fixtureMod + "\n\ngo 1.26\n\nignore ./internal/dispatch/asks/ignored\n"},
+			files:  map[string]string{tables.EnvoyTree + "/go.mod": "module " + fixtureMod + "\n\ngo 1.26\n\nignore ./internal/dispatch/asks/ignored\n"},
 			late:   map[string]string{dispatchDir + "/asks/ignored/p.go": "package ignored\n"},
 			status: 1, failure: dispatchDir + `/asks/ignored: the directory lies under the ignore line "./internal/dispatch/asks/ignored"`},
 		{name: "a claimed file of a shared directory that a build constraint leaves out",
-			files:  map[string]string{envoyTree + "/internal/sharedpiece/part.go": "//go:build ignore\n\npackage sharedpiece\n\n" + asks},
+			files:  map[string]string{tables.EnvoyTree + "/internal/sharedpiece/part.go": "//go:build ignore\n\npackage sharedpiece\n\n" + asks},
 			status: 1, failure: "no line holds internal/sharedpiece internal/dispatch/asks dispatch-module-order-deploys: the rule dispatch-module-order-deploys refuses the import of " +
-				fixtureMod + "/internal/dispatch/asks in " + envoyTree + "/internal/sharedpiece/part.go"},
+				fixtureMod + "/internal/dispatch/asks in " + tables.EnvoyTree + "/internal/sharedpiece/part.go"},
 		{name: "a line with three fields", noWrite: true, files: map[string]string{fixtureBase: "internal/dispatch/text internal/dispatch/asks INFRA-2\n"},
 			status: 1, failure: baselineFile + ":1: a line has four fields"},
 		{name: "a line with a rule of no form", noWrite: true, files: map[string]string{fixtureBase: "internal/dispatch/text internal/dispatch/asks dispatch-nothing INFRA-2\n"},
@@ -655,7 +646,7 @@ func TestCheckParsesEachNonTestFile(t *testing.T) {
 	t.Parallel()
 	modules := func() map[string]*moduleSpec {
 		return map[string]*moduleSpec{
-			"lib":  {nil, []string{dispatchDir + "/text", envoyTree + "/cmd/dispatch"}},
+			"lib":  {nil, []string{dispatchDir + "/text", tables.EnvoyTree + "/cmd/dispatch"}},
 			"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
 		}
 	}
@@ -663,15 +654,12 @@ func TestCheckParsesEachNonTestFile(t *testing.T) {
 	files := func(extra map[string]string) map[string]string {
 		return baselineFiles(extra)
 	}
-	passes := func(t *testing.T, root string) checkResult {
+	passes := func(t *testing.T, root string) {
 		t.Helper()
 		check, exact := checkBoth(t, root)
 		for _, result := range []checkResult{check, exact} {
-			if result.status != 0 || result.stdout != "" || result.stderr != "" {
-				t.Errorf("%s; want 0 with no warning", result)
-			}
+			requirePasses(t, result)
 		}
-		return check
 	}
 
 	t.Run("a directory whose only file a build constraint leaves out", func(t *testing.T) {
@@ -693,12 +681,10 @@ func TestCheckParsesEachNonTestFile(t *testing.T) {
 		t.Parallel()
 		plain := writeRepo(t, moduleRepo(modules(), files(nil)))
 		mustWrite(t, plain)
-		want := passes(t, plain)
+		passes(t, plain)
 		root := writeRepo(t, moduleRepo(modules(), files(map[string]string{dispatchDir + "/asks/zz_test.go": "package unrelated\n"})))
 		mustWrite(t, root)
-		if got := passes(t, root); got.status != want.status || got.stdout != want.stdout || got.stderr != want.stderr {
-			t.Errorf("%s; want the result without the test file, %s", got, want)
-		}
+		passes(t, root)
 	})
 
 	t.Run("a test file's refused import", func(t *testing.T) {
@@ -715,9 +701,7 @@ func TestCheckParsesEachNonTestFile(t *testing.T) {
 		putFiles(t, root, map[string]string{dispatchDir + "/asks/broken.go": "package asks\n\nimport (\n"})
 		check, exact := checkBoth(t, root)
 		for _, result := range []checkResult{check, exact} {
-			if want := dispatchDir + "/asks/broken.go: the Go file does not parse"; result.status != 1 || !strings.Contains(result.stderr, want) {
-				t.Errorf("%s; want 1, naming %q", result, want)
-			}
+			requireFailure(t, result, dispatchDir+"/asks/broken.go: the Go file does not parse")
 		}
 	})
 

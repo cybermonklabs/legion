@@ -26,22 +26,20 @@ type policy struct {
 	importable map[string]bool
 	// libNotes holds each path that a note of dispatch-lib's depends_on that is no module note
 	// claims, such as internal/clock.
-	libNotes  map[string]bool
-	closures  map[string][]string
-	contracts string
+	libNotes map[string]bool
+	closures map[string][]string
 }
 
 func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) {
 	claims := set.ModuleClaims()
 	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
-		importable: map[string]bool{}, libNotes: map[string]bool{}, closures: map[string][]string{},
-		contracts: envoyTree + "/internal/contracts"}
+		importable: map[string]bool{}, libNotes: map[string]bool{}, closures: map[string][]string{}}
 	pkgs, err := set.TreePackages()
 	if err != nil {
 		return nil, err
 	}
 	for _, pkg := range pkgs {
-		if slices.ContainsFunc(pkg.Files, isNonTestGo) {
+		if slices.ContainsFunc(pkg.Files, tables.IsNonTestGo) {
 			p.importable[pkg.Dir] = true
 		}
 	}
@@ -112,7 +110,7 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 	if p.inWireRule(file) && !p.wireAllows(imp) {
 		refused = append(refused, wireRule)
 	}
-	if rel, _ := envoyRel(target); own && (under(rel, "internal/cipher") || under(rel, "internal/ciphertoken")) {
+	if rel, _ := tables.EnvoyRel(target); own && (under(rel, "internal/cipher") || under(rel, "internal/ciphertoken")) {
 		refused = append(refused, cipherRule)
 	}
 	if own && p.importable[target] && tables.IsTestSupport(target) && !tables.IsTestSupport(dir) {
@@ -123,19 +121,33 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 }
 
 // Rules gives, sorted, the names of the rules that the notes and the walk call for: an order rule
-// for each module that holds an importable package or claims an existing non-test Go file, with
+// for each module that holds an importable package or claims an existing non-test Go file, where
+// the module is lib or a module outside its closure holds an importable package, with
 // dispatch-lib-envoy-packages beside lib's; a contract rule for each module with a package named
 // contract directly under a directory it claims; a use-case rule for each importable package below
 // a path of usecases; dispatch-wire-families where a module claims its family or its events file;
-// and the Cipher rule and the test-support rule where a claim names Go code of packages/envoy.
+// and, where a claim names Go code of packages/envoy, the Cipher rule and, where an importable
+// package of test support exists, the test-support rule. A rule that would deny nothing and allow
+// nothing is no rule: depguard refuses to load one.
 func (p *policy) Rules() []string {
+	held := map[string]bool{} // the modules that hold an importable package
+	support := false
+	for dir := range p.importable {
+		held[p.holder(dir)] = true
+		support = support || tables.IsTestSupport(dir)
+	}
 	var names []string
 	for _, m := range p.set.Modules {
-		if p.holdsPackage(m.ID) || p.claimsSourceFile(m.ID) {
+		if !held[m.ID] && !p.claimsSourceFile(m.ID) {
+			continue
+		}
+		if m.ID == "lib" || slices.ContainsFunc(p.set.Modules, func(n tables.Module) bool {
+			return n.ID != m.ID && held[n.ID] && !slices.Contains(p.closure(m.ID), n.ID)
+		}) {
 			names = append(names, orderPrefix+m.ID)
-			if m.ID == "lib" {
-				names = append(names, libEnvoyRule)
-			}
+		}
+		if m.ID == "lib" {
+			names = append(names, libEnvoyRule)
 		}
 	}
 	for dir := range p.importable {
@@ -148,10 +160,10 @@ func (p *policy) Rules() []string {
 	}
 	wire, code := false, false
 	for _, c := range p.claims {
-		if c.Kind == tables.DirectoryClaim && c.Path == wireRoot+"/"+c.Module || c.Path == wireRoot+"/events/"+c.Module+".go" {
+		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module || c.Path == tables.WireRoot+"/events/"+c.Module+".go" {
 			wire = true
 		}
-		if _, ok := envoyRel(c.Path); ok && (c.Kind == tables.DirectoryClaim || isNonTestGo(c.Path)) {
+		if _, ok := tables.EnvoyRel(c.Path); ok && (c.Kind == tables.DirectoryClaim || tables.IsNonTestGo(c.Path)) {
 			code = true
 		}
 	}
@@ -159,7 +171,10 @@ func (p *policy) Rules() []string {
 		names = append(names, wireRule)
 	}
 	if code {
-		names = append(names, cipherRule, testSupportRule)
+		names = append(names, cipherRule)
+		if support {
+			names = append(names, testSupportRule)
+		}
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -169,9 +184,9 @@ func (p *policy) Rules() []string {
 // covers it. Below packages/envoy/dispatchwire a file outside a claimed directory directly under
 // the root (the kit's, lib's, or a module's own family) is held only by a claim of the file itself.
 func (p *policy) fileModule(file string) (string, error) {
-	if rest, ok := strings.CutPrefix(path.Dir(file), wireRoot+"/"); ok {
+	if rest, ok := strings.CutPrefix(path.Dir(file), tables.WireRoot+"/"); ok {
 		top, _, _ := strings.Cut(rest, "/")
-		if _, claimed := p.dirClaims[wireRoot+"/"+top]; !claimed && !p.claimsFile(file) {
+		if _, claimed := p.dirClaims[tables.WireRoot+"/"+top]; !claimed && !p.claimsFile(file) {
 			return "", nil
 		}
 	}
@@ -198,12 +213,12 @@ func (p *policy) holder(dir string) string { return packageHolder(p.set, p.dirCl
 // the module of the deepest directory claim at or above it (tables.Set.PackageModule). Below
 // packages/envoy/dispatchwire a package is held only where a module claims its top directory under
 // the root, as lib claims the kit's and each module its own family, so lib's claim of the root holds
-// the root's own package and no other (the plan's reading 3). dirClaims gives the module of each
-// directory claim, by its path.
+// the root's own package and no other. dirClaims gives the module of each directory claim, by its
+// path.
 func packageHolder(set *tables.Set, dirClaims map[string]string, dir string) string {
-	if rest, ok := strings.CutPrefix(dir, wireRoot+"/"); ok {
+	if rest, ok := strings.CutPrefix(dir, tables.WireRoot+"/"); ok {
 		top, _, _ := strings.Cut(rest, "/")
-		if _, claimed := dirClaims[wireRoot+"/"+top]; !claimed {
+		if _, claimed := dirClaims[tables.WireRoot+"/"+top]; !claimed {
 			return ""
 		}
 	}
@@ -224,10 +239,10 @@ func directoryClaims(claims []tables.ModuleClaim) map[string]string {
 // packageDir gives the directory under packages/envoy of an import of this Go module.
 func (p *policy) packageDir(imp string) (string, bool) {
 	if imp == p.modulePath {
-		return envoyTree, true
+		return tables.EnvoyTree, true
 	}
 	rel, ok := strings.CutPrefix(imp, p.modulePath+"/")
-	return envoyTree + "/" + rel, ok
+	return tables.EnvoyTree + "/" + rel, ok
 }
 
 func (p *policy) closure(m string) []string {
@@ -254,7 +269,7 @@ func (p *policy) orderRefuses(owner, imp, target string, own bool) bool {
 // under packages/envoy: a package that a module holds, internal/contracts, or a package that a note
 // of dispatch-lib's depends_on claims.
 func (p *policy) libMayImport(target string) bool {
-	return p.importable[target] && (p.holder(target) != "" || target == p.contracts || p.libNotes[target])
+	return p.importable[target] && (p.holder(target) != "" || target == contractsDir || p.libNotes[target])
 }
 
 // contractModule gives the module whose package named contract directly under a directory it
@@ -282,7 +297,7 @@ func (p *policy) contractAllows(m, imp, target string, own bool) bool {
 	if held == "lib" {
 		return true
 	}
-	return (held == m || slices.Contains(p.closure(m), held)) && under(target, wireRoot+"/"+held)
+	return (held == m || slices.Contains(p.closure(m), held)) && under(target, tables.WireRoot+"/"+held)
 }
 
 // usecase gives the name <op> of the use case whose package is dir, its path below a directory
@@ -302,8 +317,8 @@ func (p *policy) usecase(dir string) string {
 // inWireRule says whether file is in a module's own wire family or is its own events file.
 func (p *policy) inWireRule(file string) bool {
 	return slices.ContainsFunc(p.claims, func(c tables.ModuleClaim) bool {
-		family := c.Kind == tables.DirectoryClaim && c.Path == wireRoot+"/"+c.Module && strings.HasPrefix(file, c.Path+"/")
-		return family || c.Path == wireRoot+"/events/"+c.Module+".go" && c.Path == file
+		family := c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module && strings.HasPrefix(file, c.Path+"/")
+		return family || c.Path == tables.WireRoot+"/events/"+c.Module+".go" && c.Path == file
 	})
 }
 
@@ -314,31 +329,22 @@ func (p *policy) wireAllows(imp string) bool {
 	return !netHTTP(imp) && (standard(imp) || imp == root || strings.HasPrefix(imp, root+"/"))
 }
 
-func (p *policy) holdsPackage(m string) bool {
-	for dir := range p.importable {
-		if p.holder(dir) == m {
-			return true
-		}
-	}
-	return false
-}
-
 // claimsSourceFile says whether m's file or glob claims name an existing non-test Go file under
 // packages/envoy.
 func (p *policy) claimsSourceFile(m string) bool {
 	for _, c := range p.claims {
-		if _, ok := envoyRel(c.Path); !ok || c.Module != m {
+		if _, ok := tables.EnvoyRel(c.Path); !ok || c.Module != m {
 			continue
 		}
 		switch c.Kind {
 		case tables.FileClaim:
-			if isNonTestGo(c.Path) {
+			if tables.IsNonTestGo(c.Path) {
 				return true
 			}
 		case tables.GlobClaim:
 			matches, _ := fs.Glob(p.fsys, c.Path) // A glob claim holds no [ or \, so it is well formed.
 			for _, name := range matches {
-				if info, err := fs.Stat(p.fsys, name); err == nil && !info.IsDir() && isNonTestGo(name) {
+				if info, err := fs.Stat(p.fsys, name); err == nil && !info.IsDir() && tables.IsNonTestGo(name) {
 					return true
 				}
 			}

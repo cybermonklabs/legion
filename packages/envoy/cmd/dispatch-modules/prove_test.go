@@ -18,15 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// namedProofRow is one row that the plan's W6 or Verification document's c-every-pair names: the
-// row's name, its run, its import and the rules that refuse it, none for a pass.
+// namedProofRow is one named row of the proof: the row's name, its run, its import and the rules
+// that refuse it, none for a pass.
 type namedProofRow struct {
 	run       int
 	name, imp string
 	refusedBy []string
 }
 
-// namedProofRows are the named rows, as the plan and c-every-pair state their results.
+// namedProofRows are the named rows, with their results stated here apart from prove_rows.go's.
 func namedProofRows(modulePath string) []namedProofRow {
 	own := func(rel string) string { return modulePath + "/" + rel }
 	order := func(m string) string { return orderPrefix + m }
@@ -96,7 +96,7 @@ func namedProofRows(modulePath string) []namedProofRow {
 	return rows
 }
 
-// runOfKind is the run that W6 gives each kind of row.
+// runOfKind is the run that each kind of row is in.
 var runOfKind = map[string]int{
 	kindPair: 1, kindNest: 1, kindBelow: 1, kindBelowSupport: 1, kindStarts: 1, kindLegacy: 1, kindLibPlatform: 1,
 	kindWireKit: 2, kindFamily: 2, kindEvents: 2, kindFileClaim: 2, kindSibling: 2, kindControl: 2, kindBraced: 2,
@@ -106,7 +106,7 @@ var runOfKind = map[string]int{
 // proofGap is one gap that the inventory finds in the proof's rows, with its kind.
 type proofGap struct{ kind, text string }
 
-// proofInventory is R5's inventory of the proof's rows: it reads the checkout's notes and walk on
+// proofInventory is an inventory of the proof's rows: it reads the checkout's notes and walk on
 // its own and names each row that the proof lacks or gets wrong, by kind, and each rule with no
 // refused row, by name.
 type proofInventory struct {
@@ -135,7 +135,7 @@ func newProofInventory(t *testing.T, p *proof) *proofInventory {
 	for _, pkg := range pkgs {
 		name := ""
 		for _, file := range pkg.Files {
-			if !isNonTestGo(file) {
+			if !tables.IsNonTestGo(file) {
 				continue
 			}
 			clause, err := packageClause(fsys, pkg.Dir+"/"+file)
@@ -164,7 +164,7 @@ func (in *proofInventory) gap(kind, format string, args ...any) {
 }
 
 func (in *proofInventory) own(dir string) string {
-	rel, _ := envoyRel(dir)
+	rel, _ := tables.EnvoyRel(dir)
 	return in.p.repo.modulePath + "/" + rel
 }
 
@@ -201,7 +201,7 @@ func (in *proofInventory) all(t *testing.T) {
 	in.rules(t)
 	in.ruleFiles()
 	in.runsOfRows()
-	in.importable(t)
+	in.importable()
 	in.leftOutNamed()
 	in.runOneFixtures()
 }
@@ -271,7 +271,7 @@ func (in *proofInventory) leftOutPair(kind, what string) {
 // nests: one row for each directory claim of a module under another module's claim.
 func (in *proofInventory) nests() {
 	for _, inner := range in.claims {
-		if _, ok := envoyRel(inner.Path); !ok || inner.Kind != tables.DirectoryClaim {
+		if _, ok := tables.EnvoyRel(inner.Path); !ok || inner.Kind != tables.DirectoryClaim {
 			continue
 		}
 		for _, outer := range in.claims {
@@ -324,7 +324,7 @@ func (in *proofInventory) below() {
 			}
 		}
 		if !ordinary {
-			in.gap(kindBelow, "%s, below a claim of %s, has no row from an ordinary importer with the expected set W6 gives it", dir, owner)
+			in.gap(kindBelow, "%s, below a claim of %s, has no row from an ordinary importer with its expected set", dir, owner)
 		}
 		if !refusable && tables.IsTestSupport(dir) && !support {
 			in.gap(kindBelowSupport, "%s, test support below a claim of %s, has no row from a fixture of test support that passes", dir, owner)
@@ -337,8 +337,8 @@ func (in *proofInventory) below() {
 func (in *proofInventory) starts() {
 	for _, p := range in.claims {
 		for _, q := range in.claims {
-			_, pOK := envoyRel(p.Path)
-			_, qOK := envoyRel(q.Path)
+			_, pOK := tables.EnvoyRel(p.Path)
+			_, qOK := tables.EnvoyRel(q.Path)
 			if !pOK || !qOK || p.Kind != tables.DirectoryClaim || q.Kind != tables.DirectoryClaim || p.Module == q.Module ||
 				q.Path == p.Path || !strings.HasPrefix(q.Path, p.Path) || strings.HasPrefix(q.Path, p.Path+"/") {
 				continue
@@ -356,11 +356,12 @@ func (in *proofInventory) starts() {
 
 // fileClaims: one row for each claim of a non-test file of a module in a directory that another
 // module or a shared note holds, and one for its sibling or its control, each with the expected set
-// that W6 states.
+// stated below; where every module lies inside the module's closure, which gives it no order rule,
+// the claim is left out and named.
 func (in *proofInventory) fileClaims() {
 	for _, c := range in.claims {
-		_, ok := envoyRel(c.Path)
-		if !ok || c.Kind != tables.FileClaim && c.Kind != tables.GlobClaim || !isNonTestGo(path.Base(c.Path)) || in.holder(path.Dir(c.Path)) == c.Module {
+		_, ok := tables.EnvoyRel(c.Path)
+		if !ok || c.Kind != tables.FileClaim && c.Kind != tables.GlobClaim || !tables.IsNonTestGo(path.Base(c.Path)) || in.holder(path.Dir(c.Path)) == c.Module {
 			continue
 		}
 		matches := func(file string) bool {
@@ -369,6 +370,10 @@ func (in *proofInventory) fileClaims() {
 			}
 			ok, _ := path.Match(c.Path, file)
 			return ok
+		}
+		if !slices.ContainsFunc(in.p.modules(), func(n string) bool { return n != c.Module && !in.reaches(c.Module, n) }) {
+			in.leftOutPair(kindFileClaim, "the claim "+c.Path+" of "+c.Module)
+			continue
 		}
 		var claimed *proofRow
 		for _, r := range in.rows(kindFileClaim) {
@@ -390,7 +395,7 @@ func (in *proofInventory) fileClaims() {
 			in.gap(kindSibling, "the claim %s of %s has no sibling's or control's row", c.Path, c.Module)
 			continue
 		}
-		events := c.Path == wireRoot+"/events/"+c.Module+".go"
+		events := c.Path == tables.WireRoot+"/events/"+c.Module+".go"
 		libScratch := in.own(scratchDir("lib"))
 		owner := orderPrefix + c.Module
 		for _, imp := range claimed.Imports {
@@ -399,7 +404,7 @@ func (in *proofInventory) fileClaims() {
 			switch {
 			case events && imp == libScratch:
 				want, wantOther = []string{wireRule}, nil
-			case events && strings.HasPrefix(imp, in.own(wireRoot)+"/"):
+			case events && strings.HasPrefix(imp, in.own(tables.WireRoot)+"/"):
 				want, wantOther = nil, []string{orderPrefix + "lib"}
 			case events:
 				want, wantOther = []string{owner, wireRule}, []string{orderPrefix + "lib"}
@@ -421,17 +426,17 @@ func (in *proofInventory) fileClaims() {
 // fileOnly: the row of a module whose only source is a claimed file.
 func (in *proofInventory) fileOnly() {
 	for _, r := range in.rows(kindFileOnly) {
-		if r.File == wireRoot+"/events/"+fileOnlyModule+".go" && slices.ContainsFunc(r.Imports, func(imp string) bool {
+		if r.File == tables.WireRoot+"/events/"+fileOnlyModule+".go" && slices.ContainsFunc(r.Imports, func(imp string) bool {
 			return slices.Contains(r.Expected(imp), orderPrefix+fileOnlyModule)
 		}) {
 			return
 		}
 	}
-	in.gap(kindFileOnly, "no row plants %s/events/%s.go with a refusal by %s%s", wireRoot, fileOnlyModule, orderPrefix, fileOnlyModule)
+	in.gap(kindFileOnly, "no row plants %s/events/%s.go with a refusal by %s%s", tables.WireRoot, fileOnlyModule, orderPrefix, fileOnlyModule)
 }
 
-// named: each named row, with its literal in the row table and the expected set the plan states;
-// and the baseline row.
+// named: each named row, with its literal in the row table and the expected set that
+// namedProofRows states; and the baseline row.
 func (in *proofInventory) named() {
 	byName := map[string]*proofRow{}
 	for _, r := range in.p.rows() {
@@ -510,8 +515,8 @@ func appliesTo(pol *policy, file string) []string {
 	return rules
 }
 
-// rules: each name of Rules over each run's tree is a rule that write made there, and the reverse;
-// each has a row whose expected set holds its refusal; and each kind of rule has a passing row.
+// rules: each name of Rules over each run's tree has a row whose expected set holds its refusal,
+// as coverage holds; and each kind of rule has a passing row.
 func (in *proofInventory) rules(t *testing.T) {
 	t.Helper()
 	kinds := map[string]bool{}
@@ -519,14 +524,6 @@ func (in *proofInventory) rules(t *testing.T) {
 	for _, run := range in.p.runs {
 		for _, name := range run.Rules {
 			kinds[ruleKind(name)] = true
-			if !slices.Contains(run.WriteRules, name) {
-				in.gap("rule that write and Rules do not both make", "run %d: Rules names %s, and write made no such rule", run.Number, name)
-			}
-		}
-		for _, name := range run.WriteRules {
-			if !slices.Contains(run.Rules, name) {
-				in.gap("rule that write and Rules do not both make", "run %d: write made %s, which Rules does not name", run.Number, name)
-			}
 		}
 		fsys := os.DirFS(run.Root)
 		set, err := tables.ReadModules(fsys)
@@ -541,19 +538,15 @@ func (in *proofInventory) rules(t *testing.T) {
 			over := appliesTo(pol, r.File)
 			for _, imp := range r.Imports {
 				for _, rule := range over {
-					if !slices.Contains(r.Expected(imp), rule) {
+					if slices.Contains(run.Rules, rule) && !slices.Contains(r.Expected(imp), rule) {
 						passing[ruleKind(rule)] = true
 					}
 				}
 			}
 		}
 	}
-	for _, name := range in.ruleNames() {
-		if !slices.ContainsFunc(in.p.rows(), func(r *proofRow) bool {
-			return slices.Contains(in.p.runs[r.Run-1].Rules, name) && slices.ContainsFunc(r.Imports, func(imp string) bool { return slices.Contains(r.Expected(imp), name) })
-		}) {
-			in.gap("rule with no refused row", "no row's expected set holds a refusal by %s", name)
-		}
+	for _, problem := range in.p.coverage() {
+		in.gap("rule with no refused row", "%s", problem)
 	}
 	for _, kind := range []string{orderPrefix + "<name>", libEnvoyRule, wireRule, cipherRule, testSupportRule, usecasePrefix + "<name>", contractPrefix + "<name>"} {
 		if !kinds[kind] {
@@ -597,7 +590,7 @@ func (in *proofInventory) ruleFiles() {
 	}
 }
 
-// runsOfRows: each row is in the run that W6 gives its kind.
+// runsOfRows: each row is in the run that runOfKind gives its kind.
 func (in *proofInventory) runsOfRows() {
 	for _, r := range in.p.rows() {
 		if want, ok := runOfKind[r.Kind]; ok && r.Run != want {
@@ -608,8 +601,7 @@ func (in *proofInventory) runsOfRows() {
 
 // importable: each import of this Go module that a row plants is a package that Go can import in
 // the row's tree.
-func (in *proofInventory) importable(t *testing.T) {
-	t.Helper()
+func (in *proofInventory) importable() {
 	for _, run := range in.p.runs {
 		fsys := os.DirFS(run.Root)
 		for _, r := range run.Rows {
@@ -618,7 +610,7 @@ func (in *proofInventory) importable(t *testing.T) {
 				if !own {
 					continue
 				}
-				if name, err := dirPackage(fsys, envoyTree+"/"+rel); err != nil || name == "" || name == "main" {
+				if name, err := dirPackage(fsys, tables.EnvoyTree+"/"+rel); err != nil || name == "" || name == "main" {
 					in.gap("target", "run %d: the row %q imports %s, which holds no package that Go can import in the tree", run.Number, r.Name, imp)
 				}
 			}
@@ -713,7 +705,7 @@ func proofRepo(t *testing.T, modules map[string]*moduleSpec, files map[string]st
 // mustProve plants the proof of the repository at root in a directory of the test's.
 func mustProve(t *testing.T, root string) *proof {
 	t.Helper()
-	repo, err := findRepository(filepath.Join(root, envoyTree))
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -782,7 +774,7 @@ func editTree(t *testing.T, p *proof, run int, name string, edit func(string) st
 // editTreeSections rewrites the generated sections of a run's lint file.
 func editTreeSections(t *testing.T, p *proof, run int, edit func([]rule, []exclusion) ([]rule, []exclusion)) (restore func()) {
 	t.Helper()
-	return editTree(t, p, run, envoyTree+"/"+lintFile, func(text string) string {
+	return editTree(t, p, run, tables.EnvoyTree+"/"+lintFile, func(text string) string {
 		read, err := readSections(lintFile, []byte(text))
 		if err != nil {
 			t.Fatal(err)
@@ -801,27 +793,27 @@ func editTreeSections(t *testing.T, p *proof, run int, edit func([]rule, []exclu
 // and app and loadtest.
 func proofModules() map[string]*moduleSpec {
 	return map[string]*moduleSpec{
-		"lib":      {nil, []string{claimPath("text"), wireRoot, wireRoot + "/events"}},
+		"lib":      {nil, []string{claimPath("text"), tables.WireRoot, tables.WireRoot + "/events"}},
 		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
-		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access"), wireRoot + "/projects", wireRoot + "/events/projects.go"}},
-		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("asks"), wireRoot + "/asks", wireRoot + "/events/asks.go"}},
-		"deploys":  {[]string{"dispatch-lib"}, []string{envoyTree + "/internal/cistore/reader.go"}},
-		"app":      {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("app"), envoyTree + "/cmd/dispatch"}},
-		"loadtest": {[]string{"dispatch-lib"}, []string{envoyTree + "/loadtest"}},
+		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access"), tables.WireRoot + "/projects", tables.WireRoot + "/events/projects.go"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("asks"), tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
+		"deploys":  {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
+		"app":      {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
+		"loadtest": {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/loadtest"}},
 	}
 }
 
 func proofFiles() map[string]string {
 	return map[string]string{
-		claimPath("text/text.go"):                  "package text\n",
-		claimPath("outbox/outbox.go"):              "package outbox\n",
-		claimPath("access/access.go"):              "package access\n",
-		claimPath("asks/asks.go"):                  "package asks\n",
-		claimPath("app/app.go"):                    "package app\n",
-		envoyTree + "/cmd/dispatch/main.go":        "package main\n",
-		envoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
-		envoyTree + "/internal/cistore/reader.go":  "package cistore\n",
-		envoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+		claimPath("text/text.go"):                         "package text\n",
+		claimPath("outbox/outbox.go"):                     "package outbox\n",
+		claimPath("access/access.go"):                     "package access\n",
+		claimPath("asks/asks.go"):                         "package asks\n",
+		claimPath("app/app.go"):                           "package app\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+		tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
 	}
 }
 
@@ -864,7 +856,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		}
 
 		t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
-			restore := editTree(t, p, 1, notesRoot+"/dispatch-lib.md", func(text string) string {
+			restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
 				return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
 			})
 			problems := recheck(t, p, 1)
@@ -924,10 +916,10 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		}
 		base := mustProve(t, proofRepo(t, proofModules(), proofFiles()))
 		modules, files := proofModules(), proofFiles()
-		modules["zeta"] = &moduleSpec{[]string{"dispatch-lib"}, []string{claimPath("zeta"), claimPath("asks/zetanest"), envoyTree + "/internal/cistore/zeta.go"}}
+		modules["zeta"] = &moduleSpec{[]string{"dispatch-lib"}, []string{claimPath("zeta"), claimPath("asks/zetanest"), tables.EnvoyTree + "/internal/cistore/zeta.go"}}
 		files[claimPath("zeta/zeta.go")] = "package zeta\n"
 		files[claimPath("asks/zetanest/nest.go")] = "package zetanest\n"
-		files[envoyTree+"/internal/cistore/zeta.go"] = "package cistore\n"
+		files[tables.EnvoyTree+"/internal/cistore/zeta.go"] = "package cistore\n"
 		grown := mustProve(t, proofRepo(t, modules, files))
 		n := len(base.modules())
 		for _, kind := range []struct {
@@ -943,27 +935,27 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 	t.Run("a fixture of each shape", func(t *testing.T) {
 		t.Parallel()
 		modules, files := proofModules(), proofFiles()
-		modules["app"].claims = append(modules["app"].claims, envoyTree+"/internal/sharedpiece/part.go")
-		modules["deploys"].claims = append(modules["deploys"].claims, envoyTree+"/internal/sharedwin/part_windows.go")
-		modules["asks"].claims = append(modules["asks"].claims, envoyTree+"/internal/globpiece/*.go")
+		modules["app"].claims = append(modules["app"].claims, tables.EnvoyTree+"/internal/sharedpiece/part.go")
+		modules["deploys"].claims = append(modules["deploys"].claims, tables.EnvoyTree+"/internal/sharedwin/part_windows.go")
+		modules["asks"].claims = append(modules["asks"].claims, tables.EnvoyTree+"/internal/globpiece/*.go")
 		modules["usecases"] = &moduleSpec{[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("usecases")}}
 		for name, text := range map[string]string{
-			envoyTree + "/internal/sharedpiece/part.go":       "//go:build feature && !feature\n\npackage sharedpiece\n",
-			envoyTree + "/internal/sharedpiece/shared.go":     "package sharedpiece\n",
-			envoyTree + "/internal/sharedwin/part_windows.go": "package sharedwin\n",
-			envoyTree + "/internal/sharedwin/shared.go":       "package sharedwin\n",
-			envoyTree + "/internal/globpiece/a.go":            "package globpiece\n",
-			claimPath("asks/child/only.go"):                   "//go:build ignore\n\npackage child\n",
-			claimPath("usecases/ua/ua.go"):                    "package ua\n",
-			claimPath("usecases/ub/ub.go"):                    "package ub\n",
-			claimPath("outbox/contract/contract.go"):          "package contract\n",
-			claimPath("access/contract/contract.go"):          "package contract\n",
-			fixtureBase:                                       "internal/cistore internal/dispatch/asks dispatch-module-order-deploys INFRA-1\n",
+			tables.EnvoyTree + "/internal/sharedpiece/part.go":       "//go:build feature && !feature\n\npackage sharedpiece\n",
+			tables.EnvoyTree + "/internal/sharedpiece/shared.go":     "package sharedpiece\n",
+			tables.EnvoyTree + "/internal/sharedwin/part_windows.go": "package sharedwin\n",
+			tables.EnvoyTree + "/internal/sharedwin/shared.go":       "package sharedwin\n",
+			tables.EnvoyTree + "/internal/globpiece/a.go":            "package globpiece\n",
+			claimPath("asks/child/only.go"):                          "//go:build ignore\n\npackage child\n",
+			claimPath("usecases/ua/ua.go"):                           "package ua\n",
+			claimPath("usecases/ub/ub.go"):                           "package ub\n",
+			claimPath("outbox/contract/contract.go"):                 "package contract\n",
+			claimPath("access/contract/contract.go"):                 "package contract\n",
+			fixtureBase:                                              "internal/cistore internal/dispatch/asks dispatch-module-order-deploys INFRA-1\n",
 		} {
 			files[name] = text
 		}
 		p := mustProve(t, proofRepo(t, modules, files))
-		own := func(dir string) string { rel, _ := envoyRel(dir); return fixtureMod + "/" + rel }
+		own := func(dir string) string { rel, _ := tables.EnvoyRel(dir); return fixtureMod + "/" + rel }
 		treeText := func(run int, name string) string {
 			data, err := os.ReadFile(filepath.Join(p.runs[run-1].Root, filepath.FromSlash(name)))
 			if err != nil {
@@ -976,11 +968,11 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		load := [2][]string{mustLoad(t, p, 1), mustLoad(t, p, 2)}
 
 		t.Run("a glob claim whose every name matches", func(t *testing.T) {
-			claimed, control := fileClaimRows(t, p, envoyTree+"/internal/globpiece/zzclaimed.go")
-			if ok, _ := path.Match(envoyTree+"/internal/globpiece/*.go", claimed.File); !ok {
+			claimed, control := fileClaimRows(t, p, tables.EnvoyTree+"/internal/globpiece/zzclaimed.go")
+			if ok, _ := path.Match(tables.EnvoyTree+"/internal/globpiece/*.go", claimed.File); !ok {
 				t.Errorf("the glob claim's planted file is %s, which the glob does not match", claimed.File)
 			}
-			if control.Kind != kindControl || path.Dir(path.Dir(control.File)) != envoyTree+"/internal/globpiece" {
+			if control.Kind != kindControl || path.Dir(path.Dir(control.File)) != tables.EnvoyTree+"/internal/globpiece" {
 				t.Errorf("the glob claim's other row is %q, a %s in %s; want a control in a directory below the claim's", control.Name, control.Kind, control.File)
 			}
 			imp := claimed.Imports[0]
@@ -990,7 +982,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		})
 
 		t.Run("an app-owned file claim beside a shared sibling, with a build line", func(t *testing.T) {
-			file := envoyTree + "/internal/sharedpiece/part.go"
+			file := tables.EnvoyTree + "/internal/sharedpiece/part.go"
 			claimed, sibling := fileClaimRows(t, p, file)
 			target := own(scratchDir("loadtest"))
 			if !slices.Equal(claimed.Imports, []string{target}) {
@@ -1008,7 +1000,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		})
 
 		t.Run("a claim of part_windows.go beside shared.go", func(t *testing.T) {
-			claimed, _ := fileClaimRows(t, p, envoyTree+"/internal/sharedwin/part_windows.go")
+			claimed, _ := fileClaimRows(t, p, tables.EnvoyTree+"/internal/sharedwin/part_windows.go")
 			imp := claimed.Imports[0]
 			if claimed.GOOS != "windows" || claimed.GOARCH != "" || !slices.Equal(claimed.Expected(imp), []string{orderPrefix + "deploys"}) {
 				t.Errorf("the row of part_windows.go has the context %q and expects %s; want GOOS=windows and %sdeploys", claimed.context(), verdict(claimed.Expected(imp)), orderPrefix)
@@ -1066,7 +1058,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		t.Run("a file-owned baseline line", func(t *testing.T) {
 			const line = "internal/cistore internal/dispatch/asks dispatch-module-order-deploys INFRA-1"
 			r := rowNamed(p, "the baseline line "+line)
-			if r == nil || r.File != envoyTree+"/internal/cistore/reader.go" {
+			if r == nil || r.File != tables.EnvoyTree+"/internal/cistore/reader.go" {
 				t.Fatalf("the baseline row is %+v; want one that plants %s's imports in reader.go", r, line)
 			}
 			asks := own(claimPath("asks"))
@@ -1084,7 +1076,7 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		})
 
 		t.Run("events/asks.go, which two rows write", func(t *testing.T) {
-			file := wireRoot + "/events/asks.go"
+			file := tables.WireRoot + "/events/asks.go"
 			w := p.runs[1].Writes[file]
 			if w == nil {
 				t.Fatalf("run 2 does not write %s", file)
@@ -1113,24 +1105,19 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		})
 
 		t.Run("two use cases and two contract packages", func(t *testing.T) {
-			gaps := func(p *proof) []string {
-				in := newProofInventory(t, p)
-				in.rules(t)
-				return in.gapsOf("rule with no refused row")
-			}
 			names := func(gaps []string, rule string) bool {
-				return slices.Contains(gaps, "no row's expected set holds a refusal by "+rule)
+				return slices.Contains(gaps, "no row's expected set holds a refusal by the rule "+rule+", which Rules names")
 			}
-			whole := gaps(p)
+			whole := p.coverage()
 			for _, pair := range [][2]string{{usecasePrefix + "ua", usecasePrefix + "ub"}, {contractPrefix + "platform", contractPrefix + "projects"}} {
 				if names(whole, pair[0]) || names(whole, pair[1]) {
 					t.Errorf("the whole row set leaves %s or %s with no refused row: %q", pair[0], pair[1], whole)
 				}
-				got := gaps(withRows(p, func(r *proofRow) bool {
+				got := withRows(p, func(r *proofRow) bool {
 					return !slices.ContainsFunc(r.Imports, func(imp string) bool { return slices.Contains(r.Expected(imp), pair[0]) })
-				}))
+				}).coverage()
 				if !names(got, pair[0]) || names(got, pair[1]) {
-					t.Errorf("with the refusals of %s left out, the inventory names %q; want %s and not %s, which still has its row", pair[0], got, pair[0], pair[1])
+					t.Errorf("with the refusals of %s left out, coverage names %q; want %s and not %s, which still has its row", pair[0], got, pair[0], pair[1])
 				}
 			}
 		})
@@ -1172,14 +1159,14 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 		if run.BaselineLine == "" || r == nil || !strings.Contains(r.Name, run.BaselineLine) {
 			t.Fatalf("the scratch line is %q and the baseline row %+v; want the row of a scratch line", run.BaselineLine, r)
 		}
-		data, err := os.ReadFile(filepath.Join(run.Root, envoyTree, filepath.FromSlash(baselineFile)))
+		data, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, filepath.FromSlash(baselineFile)))
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Contains(strings.Split(string(data), "\n"), run.BaselineLine) {
 			t.Errorf("run 2's baseline is %q; want it to hold the scratch line %s", data, run.BaselineLine)
 		}
-		lint, err := os.ReadFile(filepath.Join(run.Root, envoyTree, lintFile))
+		lint, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, lintFile))
 		if err != nil {
 			t.Fatal(err)
 		}

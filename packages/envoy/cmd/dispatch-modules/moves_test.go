@@ -27,7 +27,7 @@ import (
 // check reads no package clause, which the map also renames where the last element changes.
 func renameMap(t *testing.T, root, from, to string) {
 	t.Helper()
-	source, dest := envoyTree+"/"+from, envoyTree+"/"+to
+	source, dest := tables.EnvoyTree+"/"+from, tables.EnvoyTree+"/"+to
 	var names []string
 	if err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -49,7 +49,7 @@ func renameMap(t *testing.T, root, from, to string) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, notesDir+"/") || name == fixtureLint || name == fixtureList || name == fixtureBase {
+		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || name == fixtureLint || name == fixtureList || name == fixtureBase {
 			text = substitutePath(text, from, to)
 		}
 		target := name
@@ -110,30 +110,6 @@ func removeFiles(t *testing.T, root string, names ...string) {
 	}
 }
 
-// requirePasses holds that a check result passed, with exactly the warnings want, in any order.
-func requirePasses(t *testing.T, r checkResult, want ...string) {
-	t.Helper()
-	got := warnings(r.stdout)
-	slices.Sort(got)
-	want = slices.Sorted(slices.Values(want))
-	if r.status != 0 || r.stderr != "" || !slices.Equal(got, want) {
-		t.Errorf("%s; want 0 with the warnings %q", r, want)
-	}
-}
-
-// requireFailure holds that a check result failed, naming each of want.
-func requireFailure(t *testing.T, r checkResult, want ...string) {
-	t.Helper()
-	if r.status != 1 {
-		t.Errorf("%s; want 1", r)
-	}
-	for _, w := range want {
-		if !strings.Contains(r.stderr, w) {
-			t.Errorf("%s; want the failure %q", r, w)
-		}
-	}
-}
-
 // failureLine gives the line of a check's failures that holds each of parts, or "".
 func failureLine(stderr string, parts ...string) string {
 	for line := range strings.Lines(stderr) {
@@ -181,7 +157,7 @@ func renameModules() map[string]*moduleSpec {
 		"usecases": {[]string{"dispatch-lib", "dispatch-platform", "dispatch-asks"}, []string{claimPath("usecases")}},
 		"model":    {[]string{"dispatch-lib"}, []string{claimPath("model")}},
 		"api":      {append([]string{"dispatch-model"}, domains...), []string{claimPath("api")}},
-		"app":      {append([]string{"dispatch-model", "dispatch-api"}, domains...), []string{envoyTree + "/cmd/dispatch", claimPath("app"), claimPath("api/apitest")}},
+		"app":      {append([]string{"dispatch-model", "dispatch-api"}, domains...), []string{tables.EnvoyTree + "/cmd/dispatch", claimPath("app"), claimPath("api/apitest")}},
 	}
 }
 
@@ -210,7 +186,7 @@ func renameFiles() map[string]string {
 		claimPath("api/api.go"):                       "package api\n",
 		claimPath("api/old/contract/contract.go"):     "package contract\n",
 		claimPath("api/apitest/multipart.go"):         "package apitest\n",
-		envoyTree + "/cmd/dispatch/main.go":           "package main\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":    "package main\n",
 		fixtureBase: strings.Join([]string{
 			"internal/dispatch/answerswindow internal/dispatch/model dispatch-module-order-asks INFRA-7506",
 			"internal/dispatch/benchtime internal/dispatch/answerswindow dispatch-module-order-platform INFRA-7487",
@@ -364,10 +340,11 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		requirePasses(t, check)
 	})
 
-	t.Run("row 6, the same package renamed back into the Dispatch tree", func(t *testing.T) {
+	t.Run("row 6, the same package renamed back into the Dispatch tree, from row 5's head with write's outputs", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, nil)
 		renameMap(t, root, specgraph, "internal/specgraph")
+		mustWrite(t, root)
 		renameMap(t, root, "internal/specgraph", specgraph)
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check)
@@ -383,7 +360,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		renameMap(t, root, specgraph, "internal/specgraph")
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, lintPackagesFile+": "+envoyTree+"/internal/specgraph: the second list covers it and the first does not")
+			requireFailure(t, r, lintPackagesFile+": "+tables.EnvoyTree+"/internal/specgraph: the second list covers it and the first does not")
 		}
 	})
 
@@ -419,7 +396,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		for _, r := range []checkResult{check, exact} {
 			requireFailure(t, r, section+"the committed rule dispatch-module-order-lib holds the deny entry "+fixtureMod+"/internal/legionmetrics$, and write's rule does not")
 			if slices.ContainsFunc(warnings(r.stdout), func(w string) bool { return strings.Contains(w, "stale entry") }) {
-				t.Errorf("%s; want no stale entry: %s/internal/legionmetrics holds a package", r, envoyTree)
+				t.Errorf("%s; want no stale entry: %s/internal/legionmetrics holds a package", r, tables.EnvoyTree)
 			}
 		}
 	})
@@ -614,7 +591,7 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 	t.Run("row 22, a package renamed to a path that an ignore line of go.mod matches", func(t *testing.T) {
 		t.Parallel()
 		root := renameBase(t, func(_ map[string]*moduleSpec, files map[string]string) {
-			files[envoyTree+"/go.mod"] = "module " + fixtureMod + "\n\ngo 1.26\n\nignore ./internal/dispatch/zzignored\n"
+			files[tables.EnvoyTree+"/go.mod"] = "module " + fixtureMod + "\n\ngo 1.26\n\nignore ./internal/dispatch/zzignored\n"
 		})
 		renameMap(t, root, zzwidget, "internal/dispatch/zzignored/zzwidget")
 		check, exact := checkBoth(t, root)
@@ -639,14 +616,14 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 // walk's roots and one of internal/cistore, and model and api take the legacy order.
 func carryModules() map[string]*moduleSpec {
 	return map[string]*moduleSpec{
-		"lib":      {nil, []string{claimPath("text"), envoyTree + "/cmd/dispatch"}},
+		"lib":      {nil, []string{claimPath("text"), tables.EnvoyTree + "/cmd/dispatch"}},
 		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
 		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access")}},
 		"identity": {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("identity")}},
-		"graph":    {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("graphstore"), wireRoot + "/graph"}},
+		"graph":    {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("graphstore"), tables.WireRoot + "/graph"}},
 		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-graph"}, []string{claimPath("asks")}},
 		"deploys": {[]string{"dispatch-lib", "dispatch-platform"},
-			[]string{claimPath("delivery"), envoyTree + "/internal/cistore/reader.go", envoyTree + "/internal/sharedpiece/part.go"}},
+			[]string{claimPath("delivery"), tables.EnvoyTree + "/internal/cistore/reader.go", tables.EnvoyTree + "/internal/sharedpiece/part.go"}},
 		"model": {[]string{"dispatch-lib"}, []string{claimPath("model")}},
 		"api": {[]string{"dispatch-model", "dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-identity", "dispatch-graph", "dispatch-asks", "dispatch-deploys"},
 			[]string{claimPath("api")}},
@@ -657,21 +634,21 @@ func carryModules() map[string]*moduleSpec {
 // internal/sharedpiece beside their claimed files, and internal/pglisten, which no note claims.
 func carryFiles() map[string]string {
 	return map[string]string{
-		claimPath("text/text.go"):                     "package text\n",
-		envoyTree + "/cmd/dispatch/main.go":           "package main\n",
-		claimPath("outbox/outbox.go"):                 "package outbox\n",
-		claimPath("access/access.go"):                 "package access\n",
-		claimPath("identity/identity.go"):             "package identity\n",
-		claimPath("graphstore/graphstore.go"):         "package graphstore\n",
-		claimPath("asks/asks.go"):                     "package asks\n",
-		claimPath("delivery/delivery.go"):             "package delivery\n",
-		envoyTree + "/internal/cistore/reader.go":     "package cistore\n",
-		envoyTree + "/internal/cistore/cistore.go":    "package cistore\n",
-		envoyTree + "/internal/sharedpiece/part.go":   "package sharedpiece\n",
-		envoyTree + "/internal/sharedpiece/shared.go": "package sharedpiece\n",
-		envoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
-		claimPath("model/model.go"):                   "package model\n",
-		claimPath("api/api.go"):                       "package api\n",
+		claimPath("text/text.go"):                            "package text\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":           "package main\n",
+		claimPath("outbox/outbox.go"):                        "package outbox\n",
+		claimPath("access/access.go"):                        "package access\n",
+		claimPath("identity/identity.go"):                    "package identity\n",
+		claimPath("graphstore/graphstore.go"):                "package graphstore\n",
+		claimPath("asks/asks.go"):                            "package asks\n",
+		claimPath("delivery/delivery.go"):                    "package delivery\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":     "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go":    "package cistore\n",
+		tables.EnvoyTree + "/internal/sharedpiece/part.go":   "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/sharedpiece/shared.go": "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
+		claimPath("model/model.go"):                          "package model\n",
+		claimPath("api/api.go"):                              "package api\n",
 	}
 }
 
@@ -727,14 +704,14 @@ func sharedPieceCarryHead(t *testing.T) string {
 	root := carryBase(t, nil, nil)
 	prepare(t, root, claimPath("delivery/zzpart"))
 	carry(t, root, map[string]string{claimPath("delivery/zzpart/part.go"): "package zzpart\n\nfunc Part() {}\n"},
-		envoyTree+"/internal/sharedpiece/part.go")
+		tables.EnvoyTree+"/internal/sharedpiece/part.go")
 	return root
 }
 
 // writtenModel is the model that write makes at the fixture's head, writing nothing.
 func writtenModel(t *testing.T, root string) *model {
 	t.Helper()
-	repo, err := findRepository(filepath.Join(root, envoyTree))
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,9 +905,13 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 	t.Run("a carry that empties a claimed file with a braced name", func(t *testing.T) {
 		t.Parallel()
 		braced := claimPath("api/zz_{key}.go")
-		root := carryBase(t, map[string]string{braced: "package api\n\nfunc Key() {}\n"}, func(modules map[string]*moduleSpec) {
-			modules["platform"].claims = append(modules["platform"].claims, braced)
-		})
+		// zzoutside holds a package outside api's closure, which otherwise holds every module, so
+		// that api has an order rule to hold the braced claim's ! entry.
+		root := carryBase(t, map[string]string{braced: "package api\n\nfunc Key() {}\n", claimPath("zzoutside/zzoutside.go"): "package zzoutside\n"},
+			func(modules map[string]*moduleSpec) {
+				modules["platform"].claims = append(modules["platform"].claims, braced)
+				modules["zzoutside"] = &moduleSpec{[]string{"dispatch-lib"}, []string{claimPath("zzoutside")}}
+			})
 		zzkey := claimPath("outbox/zzkey")
 		prepare(t, root, zzkey)
 		check, _ := checkBoth(t, root)
@@ -957,10 +938,6 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		root := sharedPieceCarryHead(t)
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check, "warning: pattern of no package: "+lintPackagesFile+" holds ./internal/sharedpiece/..., which covers no package that the lint must load")
-		status, stdout, stderr := runCommandOutput(t, root, "patterns")
-		if status != 0 || !slices.Contains(listPatterns([]byte(stdout)), "./internal/sharedpiece/...") {
-			t.Errorf("patterns exits %d, prints %q, %q; want ./internal/sharedpiece/..., which still loads shared.go's package", status, stdout, stderr)
-		}
 	})
 
 	t.Run("that carry's head with no pattern of a package that still holds a claimed file", func(t *testing.T) {
@@ -968,13 +945,13 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		root := sharedPieceCarryHead(t)
 		editText(t, root, fixtureList, func(text string) string { return strings.Replace(text, "./internal/cistore/...\n", "", 1) })
 		check, _ := checkBoth(t, root)
-		requireFailure(t, check, lintPackagesFile+": "+envoyTree+"/internal/cistore: the second list covers it and the first does not")
+		requireFailure(t, check, lintPackagesFile+": "+tables.EnvoyTree+"/internal/cistore: the second list covers it and the first does not")
 	})
 
 	// The extraction that keeps aliases, from model into graph's family, a module outside model's
 	// closure: the carry writes a //go:fix inline alias in the source, which then imports the
 	// destination.
-	family := wireRoot + "/graph"
+	family := tables.WireRoot + "/graph"
 	familyLine := "dispatchwire/graph internal/dispatch/text dispatch-wire-families INFRA-7104"
 	aliasLine := "internal/dispatch/model dispatchwire/graph dispatch-module-order-model INFRA-7499"
 	anchorBase := map[string]string{claimPath("model/anchor.go"): "package model\n\n" + importLine("internal/dispatch/text") + "\ntype Anchor struct{ Origin text.Origin }\n"}

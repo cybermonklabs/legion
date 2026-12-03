@@ -105,14 +105,8 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 		}
 		// Only the list's patterns that cover a package, as dispatch-modules patterns prints them for
 		// the lint: a pattern whose root a move left absent gives packages.Load an error package.
-		coverage, err := tables.CoverageOf(root, strings.Fields(string(data)))
-		if err != nil {
+		if patterns, err = tables.LoadingPatterns(root, strings.Fields(string(data))); err != nil {
 			return err
-		}
-		for _, pattern := range coverage {
-			if pattern.Loads {
-				patterns = append(patterns, pattern.Pattern)
-			}
 		}
 		if len(patterns) == 0 {
 			return fmt.Errorf("%s names no pattern that covers a Go package", tables.LintPackagesFile)

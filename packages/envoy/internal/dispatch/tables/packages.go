@@ -17,12 +17,13 @@ import (
 // packageRoots are the spec's Dispatch roots, which the walk reads whatever the notes claim, so a
 // package that no note claims is still walked. cmd/dispatch* is a glob.
 var packageRoots = []string{
-	envoyTree + "/internal/dispatch", envoyTree + "/cmd/dispatch*", envoyTree + "/dispatchwire",
-	envoyTree + "/dispatchblocks", envoyTree + "/dispatchbody", envoyTree + "/steprecord", envoyTree + "/going",
-	envoyTree + "/loadtest", envoyTree + "/internal/tests3",
+	EnvoyTree + "/internal/dispatch", EnvoyTree + "/cmd/dispatch*", EnvoyTree + "/dispatchwire",
+	EnvoyTree + "/dispatchblocks", EnvoyTree + "/dispatchbody", EnvoyTree + "/steprecord", EnvoyTree + "/going",
+	EnvoyTree + "/loadtest", EnvoyTree + "/internal/tests3",
 }
 
-// lintRoots are INFRA-7342's two roots, which LintPackages adds to the notes' patterns.
+// lintRoots are the lint's fixed roots, ./cmd/dispatch/... and ./internal/dispatch/..., which
+// LintPackages adds to the notes' patterns.
 var lintRoots = []string{"./cmd/dispatch/...", "./internal/dispatch/..."}
 
 // Package is a directory of the source tree that holds a .go file outside testdata.
@@ -55,7 +56,7 @@ func (s *Set) Packages() ([]Package, error) {
 		}
 	}
 	for _, c := range s.claims {
-		if _, ok := envoyRel(c.path); ok && c.kind == directoryClaim && c.exists {
+		if _, ok := EnvoyRel(c.path); ok && c.kind == directoryClaim && c.exists {
 			nested, err := s.inNestedModule(c.path)
 			if err != nil {
 				return nil, err
@@ -93,7 +94,7 @@ func walkPackages(repo fs.FS, dir string, seen map[string]bool, pkgs *[]Package)
 			if name != "testdata" {
 				dirs = append(dirs, name)
 			}
-		case name == "go.mod" && dir != envoyTree:
+		case name == "go.mod" && dir != EnvoyTree:
 			return nil // Another Go module.
 		case strings.HasSuffix(name, ".go"):
 			files = append(files, name)
@@ -113,7 +114,7 @@ func walkPackages(repo fs.FS, dir string, seen map[string]bool, pkgs *[]Package)
 // inNestedModule says whether dir, under packages/envoy, is in or under a directory below
 // packages/envoy that holds a go.mod of its own.
 func (s *Set) inNestedModule(dir string) (bool, error) {
-	for ; dir != envoyTree && dir != "."; dir = path.Dir(dir) {
+	for ; dir != EnvoyTree && dir != "."; dir = path.Dir(dir) {
 		_, err := fs.Stat(s.repo, dir+"/go.mod")
 		if err == nil {
 			return true, nil
@@ -125,12 +126,13 @@ func (s *Set) inNestedModule(dir string) (bool, error) {
 	return false, nil
 }
 
-// envoyRel gives dir's path under packages/envoy, "" for packages/envoy itself.
-func envoyRel(dir string) (string, bool) {
-	if dir == envoyTree {
+// EnvoyRel gives dir's path under packages/envoy, "" for packages/envoy itself, and false where dir,
+// a repository-relative path, is not at or under packages/envoy.
+func EnvoyRel(dir string) (string, bool) {
+	if dir == EnvoyTree {
 		return "", true
 	}
-	rel, ok := strings.CutPrefix(dir, envoyTree+"/")
+	rel, ok := strings.CutPrefix(dir, EnvoyTree+"/")
 	return rel, ok
 }
 
@@ -180,7 +182,7 @@ func newSourceTree(repo fs.FS) (*sourceTree, error) {
 // cmd/go/internal/modload walkFromIndex and cmd/internal/pkgpattern). A package in a nested module
 // is never one of the walk's.
 func (t *sourceTree) loads(pkg Package) bool {
-	rel, ok := envoyRel(pkg.Dir)
+	rel, ok := EnvoyRel(pkg.Dir)
 	if !ok {
 		return false
 	}
@@ -196,7 +198,7 @@ func (t *sourceTree) loads(pkg Package) bool {
 		}
 	}
 	for _, name := range pkg.Files {
-		if !isNonTestGo(name) {
+		if !IsNonTestGo(name) {
 			continue
 		}
 		// go keeps a directory whose file it cannot read, and fails to build it: so does the lint.
@@ -224,14 +226,15 @@ func (s *Set) loadable(tree *sourceTree) ([]Package, error) {
 	}
 	for _, file := range files {
 		dir := path.Dir(file)
-		if _, ok := envoyRel(dir); !ok || walked[dir] || !strings.HasSuffix(file, ".go") {
+		if _, ok := EnvoyRel(dir); !ok || walked[dir] || !strings.HasSuffix(file, ".go") {
 			continue
 		}
 		walked[dir] = true
-		if nested, err := s.inNestedModule(dir); err != nil || nested {
-			if err != nil {
-				return nil, err
-			}
+		nested, err := s.inNestedModule(dir)
+		if err != nil {
+			return nil, err
+		}
+		if nested {
 			continue
 		}
 		entries, err := fs.ReadDir(s.repo, dir)
@@ -253,7 +256,8 @@ func (s *Set) loadable(tree *sourceTree) ([]Package, error) {
 
 // lintTargets returns the directories of the packages that the lint must load, sorted: each
 // package that go's ... wildcard loads and that holds a non-test file that a module claims, by a
-// directory claim or a file claim, or that lies under one of INFRA-7342's two roots.
+// directory claim or a file claim, or that lies under one of the lint's fixed roots,
+// ./cmd/dispatch/... and ./internal/dispatch/....
 func (s *Set) lintTargets(tree *sourceTree) ([]string, error) {
 	pkgs, err := s.loadable(tree)
 	if err != nil {
@@ -262,7 +266,7 @@ func (s *Set) lintTargets(tree *sourceTree) ([]string, error) {
 	roots := matchers(lintRoots)
 	var targets []string
 	for _, pkg := range pkgs {
-		if rel, _ := envoyRel(pkg.Dir); covered(roots, rel) || s.holdsClaimedFile(pkg) {
+		if rel, _ := EnvoyRel(pkg.Dir); covered(roots, rel) || s.holdsClaimedFile(pkg) {
 			targets = append(targets, pkg.Dir)
 		}
 	}
@@ -274,8 +278,11 @@ func (s *Set) holdsClaimedFile(pkg Package) bool {
 		return true
 	}
 	return slices.ContainsFunc(pkg.Files, func(name string) bool {
+		if !IsNonTestGo(name) {
+			return false
+		}
 		module, err := s.ModuleOf(path.Join(pkg.Dir, name))
-		return isNonTestGo(name) && (module != "" || err != nil) // Two notes' globs on one file claim it too.
+		return module != "" || err != nil // Two notes' globs on one file claim it too.
 	})
 }
 
@@ -285,7 +292,7 @@ func (s *Set) holdsClaimedFile(pkg Package) bool {
 func (s *Set) claimCandidates() []string {
 	var candidates []string
 	add := func(dir string) {
-		if rel, ok := envoyRel(dir); ok {
+		if rel, ok := EnvoyRel(dir); ok {
 			candidates = append(candidates, treePattern(rel))
 		}
 	}
@@ -294,13 +301,13 @@ func (s *Set) claimCandidates() []string {
 		case directoryClaim:
 			add(c.path)
 		case fileClaim:
-			if isNonTestGo(c.path) {
+			if IsNonTestGo(c.path) {
 				add(path.Dir(c.path))
 			}
 		case globClaim:
 			matches, _ := fs.Glob(s.repo, c.path) // A glob claim holds no [ or \, so it is well formed.
 			for _, name := range matches {
-				if info, err := fs.Stat(s.repo, name); err == nil && !info.IsDir() && isNonTestGo(name) {
+				if info, err := fs.Stat(s.repo, name); err == nil && !info.IsDir() && IsNonTestGo(name) {
 					add(path.Dir(name))
 				}
 			}
@@ -327,7 +334,7 @@ func (s *Set) claimPatterns(tree *sourceTree) ([]string, error) {
 			continue
 		}
 		match := matchers([]string{pattern})
-		if slices.ContainsFunc(pkgs, func(pkg Package) bool { rel, _ := envoyRel(pkg.Dir); return covered(match, rel) }) {
+		if slices.ContainsFunc(pkgs, func(pkg Package) bool { rel, _ := EnvoyRel(pkg.Dir); return covered(match, rel) }) {
 			patterns = append(patterns, pattern)
 		}
 	}
@@ -362,7 +369,7 @@ func ClaimPatterns(root string) ([]string, error) {
 }
 
 // LintPackages returns the sorted Go package patterns of the Dispatch lint, from packages/envoy:
-// ClaimPatterns and INFRA-7342's two roots, ./internal/dispatch/... and ./cmd/dispatch/....
+// ClaimPatterns and the lint's fixed roots, ./cmd/dispatch/... and ./internal/dispatch/....
 func LintPackages(root string) ([]string, error) {
 	patterns, err := ClaimPatterns(root)
 	if err != nil {
@@ -395,7 +402,7 @@ func sameCoverage(targets, a, b []string) []string {
 	inA, inB := matchers(a), matchers(b)
 	var differences []string
 	for _, dir := range targets {
-		rel, _ := envoyRel(dir)
+		rel, _ := EnvoyRel(dir)
 		switch coveredA, coveredB := covered(inA, rel), covered(inB, rel); {
 		case coveredA && !coveredB:
 			differences = append(differences, dir+": the first list covers it and the second does not")
@@ -432,7 +439,7 @@ func covered(patterns []*regexp.Regexp, rel string) bool {
 // readIgnoreLines returns the paths of the ignore lines of packages/envoy/go.mod, or none where the
 // file is absent.
 func readIgnoreLines(repo fs.FS) ([]string, error) {
-	data, err := fs.ReadFile(repo, envoyTree+"/go.mod")
+	data, err := fs.ReadFile(repo, EnvoyTree+"/go.mod")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -444,7 +451,7 @@ func readIgnoreLines(repo fs.FS) ([]string, error) {
 		if strings.HasPrefix(value, `"`) {
 			unquoted, err := strconv.Unquote(value)
 			if err != nil {
-				return fmt.Errorf("%s/go.mod: ignore line %s: %w", envoyTree, value, err)
+				return fmt.Errorf("%s/go.mod: ignore line %s: %w", EnvoyTree, value, err)
 			}
 			value = unquoted
 		}

@@ -3,9 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 // baselineFile is the baseline, under packages/envoy.
@@ -41,6 +45,25 @@ func (l baselineLine) String() string {
 
 // issueKey is the form of an issue's key: <PROJECT>-<number>.
 var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+
+// readBaseline reads the baseline of the packages/envoy at envoy and returns its lines sorted, by
+// parseBaseline over the module notes that set holds.
+func readBaseline(envoy string, set *tables.Set) ([]baselineLine, error) {
+	data, err := os.ReadFile(filepath.Join(envoy, filepath.FromSlash(baselineFile)))
+	if err != nil {
+		return nil, err
+	}
+	return parseBaseline(baselineFile, data, moduleIDs(set))
+}
+
+// moduleIDs holds the id of each module note that set holds.
+func moduleIDs(set *tables.Set) map[string]bool {
+	ids := make(map[string]bool, len(set.Modules))
+	for _, m := range set.Modules {
+		ids[m.ID] = true
+	}
+	return ids
+}
 
 // parseBaseline reads the baseline named name and returns its lines sorted. It refuses, naming each
 // line, a line of another count of fields than four, a rule of no form that write makes, an order or

@@ -2,22 +2,26 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 // The paths of a fixture repository, from its root.
 const (
-	notesDir    = ".dispatch/architecture"
-	dispatchDir = envoyTree + "/internal/dispatch"
-	fixtureLint = envoyTree + "/" + lintFile
-	fixtureBase = envoyTree + "/" + baselineFile
-	fixtureList = envoyTree + "/internal/dispatch/tables/lint-packages.txt"
+	dispatchDir = tables.EnvoyTree + "/internal/dispatch"
+	fixtureLint = tables.EnvoyTree + "/" + lintFile
+	fixtureBase = tables.EnvoyTree + "/" + baselineFile
 	fixtureMod  = "example.com/fixture"
 )
+
+// fixtureList is the fixture's lint-packages.txt, from its root.
+var fixtureList = tables.EnvoyTree + "/" + lintPackagesFile
 
 // handLintFile is a lint file with rules and exclusions written by hand before and after each pair
 // of markers.
@@ -57,11 +61,11 @@ issues:
 // example.com/fixture, the lint file, an empty baseline and lint list, and files added.
 func fixture(files map[string]string) map[string]string {
 	repo := map[string]string{
-		notesDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
-		envoyTree + "/go.mod":            "module " + fixtureMod + "\n\ngo 1.26\n",
-		fixtureLint:                      handLintFile,
-		fixtureBase:                      "",
-		fixtureList:                      "",
+		tables.ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
+		tables.EnvoyTree + "/go.mod":                   "module " + fixtureMod + "\n\ngo 1.26\n",
+		fixtureLint:                                    handLintFile,
+		fixtureBase:                                    "",
+		fixtureList:                                    "",
 	}
 	for name, data := range files {
 		repo[name] = data
@@ -69,9 +73,32 @@ func fixture(files map[string]string) map[string]string {
 	return repo
 }
 
+// moduleSpec is one module note of a fixture: its depends_on and its claims.
+type moduleSpec struct {
+	deps   []string
+	claims []string
+}
+
+// moduleRepo is a fixture repository with the module notes and the files.
+func moduleRepo(modules map[string]*moduleSpec, files map[string]string) map[string]string {
+	repo := fixture(files)
+	maps.Copy(repo, moduleNotes(modules))
+	return repo
+}
+
+// moduleNotes are the module notes' files alone, to write over a fixture's notes.
+func moduleNotes(modules map[string]*moduleSpec) map[string]string {
+	notes := map[string]string{}
+	for id, m := range modules {
+		name, text := moduleNote(id, m.deps, m.claims...)
+		notes[name] = text
+	}
+	return notes
+}
+
 // moduleNote is the note dispatch-<id>.md of a module, with its depends_on and claims.
 func moduleNote(id string, dependsOn []string, claims ...string) (string, string) {
-	return notesDir + "/dispatch-" + id + ".md", noteText("dispatch-server", dependsOn, claims...)
+	return tables.ArchitectureDir + "/dispatch-" + id + ".md", noteText("dispatch-server", dependsOn, claims...)
 }
 
 // noteText is a note's file with its parent, depends_on and claims.
@@ -98,11 +125,7 @@ func writeRepo(t *testing.T, files map[string]string) string {
 func putFiles(t *testing.T, root string, files map[string]string) {
 	t.Helper()
 	for name, data := range files {
-		file := filepath.Join(root, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
+		if err := putFile(root, name, data); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -121,7 +144,7 @@ func runCommand(t *testing.T, root string, args ...string) (int, string) {
 func runCommandOutput(t *testing.T, root string, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	status := run(filepath.Join(root, envoyTree), args, &stdout, &stderr)
+	status := run(filepath.Join(root, tables.EnvoyTree), args, &stdout, &stderr)
 	return status, stdout.String(), stderr.String()
 }
 

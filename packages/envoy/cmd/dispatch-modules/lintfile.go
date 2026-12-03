@@ -31,55 +31,65 @@ var (
 
 // fillSections returns the lint file named name with the rules and the exclusions printed between
 // their markers, and every other byte as it was. It fails, naming the file and the marker, where a
-// marker line is absent, repeated or out of order.
+// marker line is absent, repeated or out of order (sectionSpans), and where the sections overlap.
 func fillSections(name string, data []byte, rules []rule, exclusions []exclusion) ([]byte, error) {
 	lines := strings.SplitAfter(string(data), "\n")
-	type span struct {
-		begin, end int
-		text       func(indent string) string
-	}
-	var spans []span
-	var problems []error
-	for _, s := range []struct {
-		section
-		text func(indent string) string
-	}{
-		{rulesSection, func(indent string) string { return renderRules(rules, indent) }},
-		{exclusionsSection, func(indent string) string { return renderExclusions(exclusions, indent) }},
-	} {
-		begin, errBegin := markerLine(name, lines, s.begin)
-		end, errEnd := markerLine(name, lines, s.end)
-		if errBegin != nil || errEnd != nil {
-			problems = append(problems, errBegin, errEnd)
-			continue
-		}
-		if end < begin {
-			problems = append(problems, fmt.Errorf("%s: the marker line %q comes before %q", name, s.end, s.begin))
-			continue
-		}
-		spans = append(spans, span{begin, end, s.text})
-	}
-	if err := errors.Join(problems...); err != nil {
+	spans, err := sectionSpans(name, lines)
+	if err != nil {
 		return nil, err
 	}
-	slices.SortFunc(spans, func(a, b span) int { return a.begin - b.begin })
-	if spans[0].end > spans[1].begin {
+	type fill struct {
+		markerSpan
+		text func(indent string) string
+	}
+	fills := []fill{
+		{spans[rulesSection.name], func(indent string) string { return renderRules(rules, indent) }},
+		{spans[exclusionsSection.name], func(indent string) string { return renderExclusions(exclusions, indent) }},
+	}
+	slices.SortFunc(fills, func(a, b fill) int { return a.begin - b.begin })
+	if fills[0].end > fills[1].begin {
 		return nil, fmt.Errorf("%s: the two generated sections overlap", name)
 	}
 	var out strings.Builder
 	next := 0
-	for _, s := range spans {
-		for _, line := range lines[next : s.begin+1] {
+	for _, f := range fills {
+		for _, line := range lines[next : f.begin+1] {
 			out.WriteString(line)
 		}
-		marker := lines[s.begin]
-		out.WriteString(s.text(marker[:len(marker)-len(strings.TrimLeft(marker, " \t"))]))
-		next = s.end
+		marker := lines[f.begin]
+		out.WriteString(f.text(marker[:len(marker)-len(strings.TrimLeft(marker, " \t"))]))
+		next = f.end
 	}
 	for _, line := range lines[next:] {
 		out.WriteString(line)
 	}
 	return []byte(out.String()), nil
+}
+
+// markerSpan is where one section of the lint file lies: the indexes of its begin marker's line
+// and of its end marker's line, among the file's lines.
+type markerSpan struct{ begin, end int }
+
+// sectionSpans finds the marker lines of write's two sections among lines, the lint file named
+// name split after each newline, and gives each section's span by the section's name. It fails,
+// naming the file and the marker, where a marker line is absent or repeated, and where an end
+// marker comes before its begin marker.
+func sectionSpans(name string, lines []string) (map[string]markerSpan, error) {
+	spans := map[string]markerSpan{}
+	var problems []error
+	for _, s := range []section{rulesSection, exclusionsSection} {
+		begin, errBegin := markerLine(name, lines, s.begin)
+		end, errEnd := markerLine(name, lines, s.end)
+		switch {
+		case errBegin != nil || errEnd != nil:
+			problems = append(problems, errBegin, errEnd)
+		case end < begin:
+			problems = append(problems, fmt.Errorf("%s: the marker line %q comes before %q", name, s.end, s.begin))
+		default:
+			spans[s.name] = markerSpan{begin, end}
+		}
+	}
+	return spans, errors.Join(problems...)
 }
 
 // markerLine finds the one line that is marker, indented.
@@ -232,28 +242,20 @@ var (
 )
 
 // readSections reads write's two sections of the lint file named name. It fails, naming the
-// file, where a marker line is absent or repeated and where the file does not read as YAML.
+// file, where a marker line is absent, repeated or out of order (sectionSpans) and where the file
+// does not read as YAML.
 func readSections(name string, data []byte) (committedSections, error) {
-	lines := strings.SplitAfter(string(data), "\n")
-	spans := map[string][2]int{}
-	var problems []error
-	for _, s := range []section{rulesSection, exclusionsSection} {
-		begin, errBegin := markerLine(name, lines, s.begin)
-		end, errEnd := markerLine(name, lines, s.end)
-		if errBegin != nil || errEnd != nil {
-			problems = append(problems, errBegin, errEnd)
-			continue
-		}
-		spans[s.name] = [2]int{begin + 1, end + 1} // yaml.Node counts lines from 1.
-	}
-	if err := errors.Join(problems...); err != nil {
+	spans, err := sectionSpans(name, strings.SplitAfter(string(data), "\n"))
+	if err != nil {
 		return committedSections{}, err
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return committedSections{}, fmt.Errorf("%s does not read as YAML: %w", name, err)
 	}
-	inside := func(s section, n *yaml.Node) bool { return n.Line > spans[s.name][0] && n.Line < spans[s.name][1] }
+	inside := func(s section, n *yaml.Node) bool { // yaml.Node counts lines from 1.
+		return n.Line > spans[s.name].begin+1 && n.Line < spans[s.name].end+1
+	}
 
 	var read committedSections
 	if rules := nodeAt(&doc, "linters", "settings", "depguard", "rules"); rules != nil && rules.Kind == yaml.MappingNode {
@@ -384,23 +386,15 @@ func mappingKeys(node *yaml.Node) []string {
 }
 
 // sectionTexts gives the bytes between each pair of markers of the lint file named name, by the
-// section's name.
+// section's name, and sectionSpans' error.
 func sectionTexts(name string, data []byte) (map[string]string, error) {
 	lines := strings.SplitAfter(string(data), "\n")
+	spans, err := sectionSpans(name, lines)
 	texts := map[string]string{}
-	var problems []error
-	for _, s := range []section{rulesSection, exclusionsSection} {
-		begin, errBegin := markerLine(name, lines, s.begin)
-		end, errEnd := markerLine(name, lines, s.end)
-		if errBegin != nil || errEnd != nil {
-			problems = append(problems, errBegin, errEnd)
-			continue
-		}
-		if end > begin {
-			texts[s.name] = strings.Join(lines[begin+1:end], "")
-		}
+	for sectionName, s := range spans {
+		texts[sectionName] = strings.Join(lines[s.begin+1:s.end], "")
 	}
-	return texts, errors.Join(problems...)
+	return texts, err
 }
 
 // readBack holds that the lint file named name, as write prints it, gives depguard each rule and

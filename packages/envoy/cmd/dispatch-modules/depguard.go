@@ -136,7 +136,9 @@ func (c compiledRule) refuses(name, imp string) bool {
 }
 
 // inPrefixList is depguard's strInPrefixList: only the greatest entry at or below str, by sorted
-// order, decides. An entry that ends in $ matches str exactly; any other matches as a prefix.
+// order, decides. An entry that ends in $ matches str exactly; an entry with no . and no /, a top
+// directory of the standard library as $gostd expands, matches no str that holds a dot, as no
+// package of the standard library does; any other matches as a prefix.
 func inPrefixList(str string, list []string) (bool, int) {
 	idx := sort.Search(len(list), func(i int) bool { return strings.TrimRight(list[i], "$") > str }) - 1
 	if idx < 0 {
@@ -145,6 +147,9 @@ func inPrefixList(str string, list []string) (bool, int) {
 	entry := list[idx]
 	if exact, ok := strings.CutSuffix(entry, "$"); ok {
 		return str == exact, idx
+	}
+	if !strings.ContainsAny(entry, "./") && strings.ContainsRune(str, '.') {
+		return false, idx
 	}
 	return strings.HasPrefix(str, entry), idx
 }

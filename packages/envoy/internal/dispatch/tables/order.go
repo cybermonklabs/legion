@@ -30,7 +30,8 @@ type Claim struct {
 	Path string
 }
 
-const wireRoot = envoyTree + "/dispatchwire"
+// WireRoot is the wire kit's root, packages/envoy/dispatchwire, from the repository's root.
+const WireRoot = EnvoyTree + "/dispatchwire"
 
 // Closure returns the sorted ids of the modules that module reaches through the depends_on edges
 // of the module notes, at any depth. It holds module itself only where a cycle returns to it. It
@@ -81,12 +82,12 @@ func (s *Set) moduleEdges() map[string][]string {
 	for _, m := range s.Modules {
 		var to []string
 		for _, note := range m.DependsOn {
-			if id, ok := strings.CutPrefix(note, "dispatch-"); ok && modules[id] && !slices.Contains(to, id) {
+			if id, ok := strings.CutPrefix(note, "dispatch-"); ok && modules[id] {
 				to = append(to, id)
 			}
 		}
 		slices.Sort(to)
-		edges[m.ID] = to
+		edges[m.ID] = slices.Compact(to)
 	}
 	return edges
 }
@@ -131,7 +132,7 @@ func edgePath(edges map[string][]string, from, to string) []string {
 	return nil
 }
 
-func notePath(id string) string { return architectureDir + "/" + id + ".md" }
+func notePath(id string) string { return ArchitectureDir + "/" + id + ".md" }
 
 func (s *Set) edgeProblems() []Problem {
 	edges := s.moduleEdges()
@@ -202,17 +203,17 @@ func (s *Set) claimProblems() []Problem {
 			problems = append(problems, Problem{c.path, fmt.Sprintf(
 				"%s.md: the claim %q names no existing file and holds **; a glob claim may use only * and ?", c.note, c.path)})
 		}
-		if (c.path == wireRoot || strings.HasPrefix(c.path, wireRoot+"/")) && !wireClaimAllowed(c) {
+		if (c.path == WireRoot || strings.HasPrefix(c.path, WireRoot+"/")) && !wireClaimAllowed(c) {
 			problems = append(problems, Problem{c.path, fmt.Sprintf(
 				"%s.md: the claim %q is under %s, where a module note claims only the root and the kit packages blocks, doctree and events (dispatch-lib), its own family %s/%s, or its own events file %s/events/%s.go",
-				c.note, c.path, wireRoot, wireRoot, c.module, wireRoot, c.module)})
+				c.note, c.path, WireRoot, WireRoot, c.module, WireRoot, c.module)})
 		}
 	}
 	return append(problems, s.nestProblems()...)
 }
 
 func wireClaimAllowed(c claim) bool {
-	rel := strings.TrimPrefix(c.path, wireRoot)
+	rel := strings.TrimPrefix(c.path, WireRoot)
 	if c.kind == directoryClaim {
 		switch rel {
 		case "", "/blocks", "/doctree", "/events":
@@ -277,7 +278,7 @@ func (s *Set) treeProblems(tests bool) []Problem {
 	}
 	ignore, err := readIgnoreLines(s.repo)
 	if err != nil {
-		return []Problem{{envoyTree + "/go.mod", fmt.Sprintf("%s/go.mod: %v", envoyTree, err)}}
+		return []Problem{{EnvoyTree + "/go.mod", fmt.Sprintf("%s/go.mod: %v", EnvoyTree, err)}}
 	}
 	pkgs, err := s.Packages()
 	if err != nil {
@@ -335,10 +336,11 @@ func (s *Set) holdsNonTestGo(dir string) bool {
 	if err != nil {
 		return false // An absent directory holds no file.
 	}
-	return slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return !entry.IsDir() && isNonTestGo(entry.Name()) })
+	return slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return !entry.IsDir() && IsNonTestGo(entry.Name()) })
 }
 
-func isNonTestGo(name string) bool {
+// IsNonTestGo says whether name, a file's name or path, is a Go file that is not a test file.
+func IsNonTestGo(name string) bool {
 	return strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
 }
 
@@ -370,9 +372,9 @@ func dirProblems(dir, note string, ignore []string) []Problem {
 			problems = append(problems, Problem{dir, fmt.Sprintf("%s: the directory path has the element vendor, below which go's ... wildcard does not reach", name)})
 		}
 	}
-	if rel, ok := envoyRel(dir); ok {
+	if rel, ok := EnvoyRel(dir); ok {
 		if line, ok := ignoredBy(ignore, rel); ok {
-			problems = append(problems, Problem{dir, fmt.Sprintf("%s: the directory lies under the ignore line %q of %s/go.mod, and go's ... wildcard skips it", name, line, envoyTree)})
+			problems = append(problems, Problem{dir, fmt.Sprintf("%s: the directory lies under the ignore line %q of %s/go.mod, and go's ... wildcard skips it", name, line, EnvoyTree)})
 		}
 	}
 	return problems
@@ -410,23 +412,38 @@ func (s *Set) fileProblems(file string) []Problem {
 	return problems
 }
 
-// unlistedPair reads a Go file's name as go/build's goodOSArchFile does and returns its
-// _GOOS_GOARCH suffix as GOOS/GOARCH where go tool dist list does not list that pair, or "".
+// unlistedPair returns a Go file's _GOOS_GOARCH suffix, by FileContext, as GOOS/GOARCH where go
+// tool dist list does not list that pair, or "".
 func unlistedPair(name string) string {
+	goos, goarch := FileContext(name)
+	if goos == "" || goarch == "" || distPairs[goos+"/"+goarch] {
+		return ""
+	}
+	return goos + "/" + goarch
+}
+
+// FileContext reads a Go file's name as go/build's goodOSArchFile does and gives the GOOS and the
+// GOARCH that its suffix sets, each "" where it sets none.
+func FileContext(name string) (goos, goarch string) {
 	name, _, _ = strings.Cut(name, ".")
 	i := strings.Index(name, "_")
 	if i < 0 {
-		return ""
+		return "", ""
 	}
 	l := strings.Split(name[i:], "_")
 	if n := len(l); l[n-1] == "test" {
 		l = l[:n-1]
 	}
 	n := len(l)
-	if n < 2 || !knownOS[l[n-2]] || !knownArch[l[n-1]] || distPairs[l[n-2]+"/"+l[n-1]] {
-		return ""
+	switch {
+	case n >= 2 && knownOS[l[n-2]] && knownArch[l[n-1]]:
+		return l[n-2], l[n-1]
+	case n >= 1 && knownOS[l[n-1]]:
+		return l[n-1], ""
+	case n >= 1 && knownArch[l[n-1]]:
+		return "", l[n-1]
 	}
-	return l[n-2] + "/" + l[n-1]
+	return "", ""
 }
 
 // knownOS and knownArch are go/build's lists of the GOOS and GOARCH values that a file name's

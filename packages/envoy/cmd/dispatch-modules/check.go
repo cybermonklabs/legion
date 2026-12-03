@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -107,7 +108,7 @@ func (c *checker) run(exact bool) {
 	}
 	pol, err := newPolicy(set, c.fsys, c.repo.modulePath)
 	if err != nil {
-		c.fail("walk %s: %v", envoyTree, err)
+		c.fail("walk %s: %v", tables.EnvoyTree, err)
 		return
 	}
 	listData, err := os.ReadFile(filepath.Join(c.repo.envoy, filepath.FromSlash(lintPackagesFile)))
@@ -146,7 +147,7 @@ func (c *checker) run(exact bool) {
 func (c *checker) files(set *tables.Set, pol *policy, patterns []string) ([]string, map[string][]string) {
 	files, err := sourceFiles(set, c.fsys, patternRoots(patterns))
 	if err != nil {
-		c.fail("walk %s: %v", envoyTree, err)
+		c.fail("walk %s: %v", tables.EnvoyTree, err)
 		return nil, nil
 	}
 	imports := map[string][]string{}
@@ -224,10 +225,7 @@ func (c *checker) sections(set *tables.Set, m *model, written []*decided, data [
 	for _, odd := range read.odd {
 		c.fail("%s, the generated sections: %s", lintFile, odd)
 	}
-	modules := map[string]bool{}
-	for _, module := range set.Modules {
-		modules[module.ID] = true
-	}
+	modules := moduleIDs(set)
 	for _, r := range read.rules {
 		if err := ruleForm(r.Name, modules); err != nil {
 			c.fail("%s, %s: %v", lintFile, rulesSection.name, err)
@@ -253,8 +251,7 @@ func (c *checker) compareRules(written, committed []*decided) {
 	}
 	writtenBy, committedBy := byName(written), byName(committed)
 	section := lintFile + ", " + rulesSection.name
-	type lack struct{ rules []string }
-	missing := map[string]*lack{} // write's entries that committed rules lack, by entry
+	missing := map[string][]string{} // the lists of committed rules that lack each entry of write's, by entry
 	var missingOrder []string
 
 	for _, w := range written {
@@ -264,7 +261,7 @@ func (c *checker) compareRules(written, committed []*decided) {
 			if len(w.files) == 0 {
 				c.warn("unused rule", "%s: write makes the rule %s, which the committed section lacks, and it matches no file", section, name)
 			} else {
-				c.fail("%s: write makes the rule %s, which the committed section lacks, and it matches %s", section, name, sortedFiles(w.files))
+				c.fail("%s: write makes the rule %s, which the committed section lacks, and it matches %s", section, name, strings.Join(slices.Sorted(maps.Keys(w.files)), ", "))
 			}
 			continue
 		}
@@ -300,17 +297,16 @@ func (c *checker) compareRules(written, committed []*decided) {
 					continue
 				}
 				if missing[entry] == nil {
-					missing[entry] = &lack{}
 					missingOrder = append(missingOrder, entry)
 				}
-				missing[entry].rules = append(missing[entry].rules, name+"'s "+list.name+" list")
+				missing[entry] = append(missing[entry], name+"'s "+list.name+" list")
 			}
 		}
 	}
 	for _, entry := range missingOrder {
-		rules := strings.Join(missing[entry].rules, ", ")
+		rules := strings.Join(missing[entry], ", ")
 		if rel, ok := strings.CutPrefix(strings.TrimSuffix(entry, "$"), c.repo.modulePath+"/"); ok && strings.HasSuffix(entry, "$") {
-			c.fail("%s: the package %s/%s has no entry %s in the committed %s, which write's model holds: write has not run since the package was added", section, envoyTree, rel, entry, rules)
+			c.fail("%s: the package %s/%s has no entry %s in the committed %s, which write's model holds: write has not run since the package was added", section, tables.EnvoyTree, rel, entry, rules)
 		} else {
 			c.fail("%s: the committed %s lack the entry %s, which write's model holds", section, rules, entry)
 		}
@@ -322,7 +318,7 @@ func (c *checker) compareRules(written, committed []*decided) {
 		if len(k.files) == 0 {
 			c.warn("unused rule", "%s: the committed rule %s, which write does not make, matches no file", section, k.rule.Name)
 		} else {
-			c.fail("%s: the committed rule %s, which write does not make, matches %s", section, k.rule.Name, sortedFiles(k.files))
+			c.fail("%s: the committed rule %s, which write does not make, matches %s", section, k.rule.Name, strings.Join(slices.Sorted(maps.Keys(k.files)), ", "))
 		}
 	}
 }
@@ -341,14 +337,14 @@ func (c *checker) staleEntry(entry string, list []string) (string, bool) {
 	if !ok || !fs.ValidPath(rel) {
 		return "", false
 	}
-	dir := envoyTree + "/" + rel
+	dir := tables.EnvoyTree + "/" + rel
 	for at := rel; at != "."; at = path.Dir(at) {
-		if _, err := fs.Stat(c.fsys, envoyTree+"/"+at+"/go.mod"); err == nil {
+		if _, err := fs.Stat(c.fsys, tables.EnvoyTree+"/"+at+"/go.mod"); err == nil {
 			return "", false // Another Go module's path.
 		}
 	}
 	if !slices.Contains(strings.Split(rel, "/"), "testdata") {
-		if entries, err := fs.ReadDir(c.fsys, dir); err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !e.IsDir() && isNonTestGo(e.Name()) }) {
+		if entries, err := fs.ReadDir(c.fsys, dir); err == nil && slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return !e.IsDir() && tables.IsNonTestGo(e.Name()) }) {
 			return "", false
 		}
 	}
@@ -365,33 +361,21 @@ func (c *checker) staleEntry(entry string, list []string) (string, bool) {
 // depguard's message.
 func (c *checker) compareExclusions(written, committed []exclusion, rules []*decided, files []string, imports map[string][]string) {
 	section := lintFile + ", " + exclusionsSection.name
-	type compiled struct{ path, text *regexp.Regexp }
-	compile := func(side string, list []exclusion) []compiled {
-		var out []compiled
-		for _, e := range list {
-			pathRe, errPath := regexp.Compile(e.Path)
-			textRe, errText := regexp.Compile(e.Text)
-			if err := errors.Join(errPath, errText); err != nil {
-				c.fail("%s: %s exclusion of %s for %s does not compile: %v", section, side, e.Path, e.Text, err)
-				continue
-			}
-			out = append(out, compiled{pathRe, textRe})
-		}
-		return out
-	}
-	drops := func(list []compiled, file, message string) bool {
-		return slices.ContainsFunc(list, func(e compiled) bool { return e.path.MatchString(file) && e.text.MatchString(message) })
+	compile := func(side string, list []exclusion) []compiledExclusion {
+		return compileExclusions(list, func(e exclusion, err error) {
+			c.fail("%s: %s exclusion of %s for %s does not compile: %v", section, side, e.Path, e.Text, err)
+		})
 	}
 	ofWrite, ofCommitted := compile("write's", written), compile("the committed", committed)
 	for _, file := range files {
-		rel, _ := envoyRel(file)
+		rel, _ := tables.EnvoyRel(file)
 		for _, imp := range imports[file] {
 			for _, d := range rules {
 				if !d.files[file] || d.compiled.allows(imp) {
 					continue
 				}
 				message := depguardMessage(imp, d.rule.Name)
-				switch byWrite, byCommitted := drops(ofWrite, rel, message), drops(ofCommitted, rel, message); {
+				switch byWrite, byCommitted := excluded(ofWrite, rel, message), excluded(ofCommitted, rel, message); {
 				case byCommitted && !byWrite:
 					c.fail("%s: a committed exclusion drops the finding %q in %s, which write's exclusions keep", section, message, rel)
 				case byWrite && !byCommitted:
@@ -400,6 +384,31 @@ func (c *checker) compareExclusions(written, committed []exclusion, rules []*dec
 			}
 		}
 	}
+}
+
+// compiledExclusion is an exclusion's path and text, each compiled with Go's regexp.
+type compiledExclusion struct{ path, text *regexp.Regexp }
+
+// compileExclusions compiles each exclusion of list, and passes to failed each that does not
+// compile, with its error.
+func compileExclusions(list []exclusion, failed func(exclusion, error)) []compiledExclusion {
+	var out []compiledExclusion
+	for _, e := range list {
+		pathRe, errPath := regexp.Compile(e.Path)
+		textRe, errText := regexp.Compile(e.Text)
+		if err := errors.Join(errPath, errText); err != nil {
+			failed(e, err)
+			continue
+		}
+		out = append(out, compiledExclusion{pathRe, textRe})
+	}
+	return out
+}
+
+// excluded says whether an exclusion of list drops depguard's finding message in file, a path from
+// packages/envoy.
+func excluded(list []compiledExclusion, file, message string) bool {
+	return slices.ContainsFunc(list, func(e compiledExclusion) bool { return e.path.MatchString(file) && e.text.MatchString(message) })
 }
 
 // refusedPair is one refused import of a package: the importing package as its path under
@@ -413,7 +422,7 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 	refused := map[refusedPair][]string{}
 	var order []refusedPair
 	for _, file := range files {
-		importer, _ := envoyRel(path.Dir(file))
+		importer, _ := tables.EnvoyRel(path.Dir(file))
 		for _, imp := range imports[file] {
 			for _, d := range rules {
 				if !d.files[file] || d.compiled.allows(imp) {
@@ -429,7 +438,7 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 	}
 	lines := map[refusedPair]bool{}
 	for _, line := range m.Baseline {
-		lines[refusedPair{line.Importer, m.generator.baselineImportPath(line.Imported), line.Rule}] = true
+		lines[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}] = true
 	}
 	slices.SortFunc(order, func(a, b refusedPair) int {
 		return strings.Compare(a.importer+" "+a.imported+" "+a.rule, b.importer+" "+b.imported+" "+b.rule)
@@ -445,7 +454,7 @@ func (c *checker) baseline(m *model, rules []*decided, files []string, imports m
 		made[r.Name] = true
 	}
 	for _, line := range m.Baseline {
-		if _, ok := refused[refusedPair{line.Importer, m.generator.baselineImportPath(line.Imported), line.Rule}]; ok {
+		if _, ok := refused[refusedPair{line.Importer, baselineImportPath(c.fsys, c.repo.modulePath, line.Imported), line.Rule}]; ok {
 			continue
 		}
 		if made[line.Rule] {
@@ -499,8 +508,8 @@ func (c *checker) bytes(m *model, lintData, listData []byte) {
 	}
 }
 
-// sourceFiles gives the non-test Go files that check reads, sorted: each of every package of W1's
-// walk (tables.Set.Packages) and of every package at or under one of roots, and each existing
+// sourceFiles gives the non-test Go files that check reads, sorted: each of every package of
+// tables.Set.Packages' walk and of every package at or under one of roots, and each existing
 // non-test Go file under packages/envoy that a file claim names or a glob claim matches, whatever
 // its build constraint.
 func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) {
@@ -522,13 +531,13 @@ func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) 
 	var files []string
 	for _, pkg := range pkgs {
 		for _, name := range pkg.Files {
-			if isNonTestGo(name) {
+			if tables.IsNonTestGo(name) {
 				files = append(files, pkg.Dir+"/"+name)
 			}
 		}
 	}
 	for _, c := range set.ModuleClaims() {
-		if _, ok := envoyRel(c.Path); !ok || !isNonTestGo(c.Path) {
+		if _, ok := tables.EnvoyRel(c.Path); !ok || !tables.IsNonTestGo(c.Path) {
 			continue
 		}
 		switch c.Kind {
@@ -540,7 +549,7 @@ func sourceFiles(set *tables.Set, fsys fs.FS, roots []string) ([]string, error) 
 				return nil, fmt.Errorf("%s.md: expand the claim %q: %w", c.Note, c.Path, err)
 			}
 			for _, name := range matches {
-				if info, err := fs.Stat(fsys, name); err == nil && !info.IsDir() && isNonTestGo(name) {
+				if info, err := fs.Stat(fsys, name); err == nil && !info.IsDir() && tables.IsNonTestGo(name) {
 					files = append(files, name)
 				}
 			}
@@ -579,9 +588,9 @@ func patternRoots(patterns []string) []string {
 		}
 		rest, _, _ = strings.Cut(rest, "...")
 		if rest = strings.TrimSuffix(rest, "/"); rest == "" {
-			roots = append(roots, envoyTree)
+			roots = append(roots, tables.EnvoyTree)
 		} else {
-			roots = append(roots, envoyTree+"/"+rest)
+			roots = append(roots, tables.EnvoyTree+"/"+rest)
 		}
 	}
 	return roots
@@ -601,7 +610,7 @@ func listPatterns(data []byte) []string {
 // dispatchFile says whether file is under internal/dispatch, a cmd/dispatch* or dispatchwire, where
 // a module holds every file.
 func dispatchFile(file string) bool {
-	rel, _ := envoyRel(file)
+	rel, _ := tables.EnvoyRel(file)
 	first, rest, _ := strings.Cut(rel, "/")
 	second, _, nested := strings.Cut(rest, "/")
 	return strings.HasPrefix(rel, "internal/dispatch/") || first == "dispatchwire" && rest != "" ||
@@ -626,10 +635,6 @@ func difference(a, b map[string]bool) []string {
 	}
 	slices.Sort(only)
 	return only
-}
-
-func sortedFiles(files map[string]bool) string {
-	return strings.Join(difference(files, nil), ", ")
 }
 
 func compactSorted(list []string) []string {

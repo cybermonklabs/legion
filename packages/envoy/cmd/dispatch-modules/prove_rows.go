@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"go/build"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -13,9 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// namedRow is a row that W6 or c-every-pair names, with its literal result: the rules that refuse
-// its import, none for a pass, written here and not read from the notes, so an edit of the notes
-// that changes a named row's result fails prove.
+// namedRow is a named row of the proof, with its literal result: the rules that refuse its import,
+// none for a pass, written here and not read from the notes, so an edit of the notes that changes a
+// named row's result fails prove.
 type namedRow struct {
 	run  int
 	kind string
@@ -46,12 +45,12 @@ const (
 // contractPlaces are the scratch contract packages of run 2: one of api and one each under a
 // directory that a domain module claims.
 var contractPlaces = []struct{ module, dir string }{
-	{"api", envoyTree + "/internal/dispatch/api"},
-	{"asks", envoyTree + "/internal/dispatch/asks"},
-	{"documents", envoyTree + "/internal/dispatch/texttrees"},
+	{"api", tables.EnvoyTree + "/internal/dispatch/api"},
+	{"asks", tables.EnvoyTree + "/internal/dispatch/asks"},
+	{"documents", tables.EnvoyTree + "/internal/dispatch/texttrees"},
 }
 
-// namedRows are the named rows: run 1's and run 2's, in the order W6 gives them.
+// namedRows are the named rows, run 1's and then run 2's.
 func (pl *proofPlanner) namedRows() []namedRow {
 	order := func(m string) []string { return []string{orderPrefix + m} }
 	from := func(run int, kind, m, group, imp string, want []string) namedRow {
@@ -60,9 +59,9 @@ func (pl *proofPlanner) namedRows() []namedRow {
 	at := func(run int, kind, who, file, imp string, want []string, needs ...string) namedRow {
 		return namedRow{run, kind, who, file, imp, want, needs}
 	}
-	events := wireRoot + "/events"
+	events := tables.WireRoot + "/events"
 	braced := scratchDir(bracedDir) + "/zzbraced/"
-	usecases := envoyTree + "/internal/dispatch/usecases/"
+	usecases := tables.EnvoyTree + "/internal/dispatch/usecases/"
 	rows := []namedRow{
 		from(1, kindLibPlatform, "platform", "zznamed", "./internal/dispatch/retry", nil),
 		from(1, kindNest, "identity", "zznamed", "./internal/dispatch/api/apicode", nil),
@@ -91,13 +90,13 @@ func (pl *proofPlanner) namedRows() []namedRow {
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/doctree", nil),
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/events", nil),
 		from(2, kindWireKit, "lib", "zzwire", "./dispatchwire/zzother", []string{libEnvoyRule}),
-		at(2, kindFamily, "asks' family", wireRoot+"/asks/zzimports/zzimports.go", httpImport, []string{wireRule}, "asks"),
-		at(2, kindFamily, "asks' family", wireRoot+"/asks/zzimports/zzimports.go", pgxImport, []string{wireRule}, "asks"),
-		at(2, kindFamily, "asks' family", wireRoot+"/asks/zzimports/zzimports.go", natsImport, []string{wireRule}, "asks"),
-		at(2, kindFamily, "asks' family", wireRoot+"/asks/zzimports/zzimports.go", "./dispatchwire", nil, "asks", "lib"),
-		at(2, kindFamily, "asks' family", wireRoot+"/asks/zzimports/zzimports.go", "./dispatchwire/issues", nil, "asks", "issues"),
-		at(2, kindFamily, "asks' family", wireRoot+"/asks/zzimports/zzimports.go", "./dispatchwire/posts", order("asks"), "asks", "posts"),
-		at(2, kindEvents, "outbox", envoyTree+"/internal/dispatch/outbox/zzevents/zzevents.go", "./dispatchwire/events", nil, "platform", "lib"),
+		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", httpImport, []string{wireRule}, "asks"),
+		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", pgxImport, []string{wireRule}, "asks"),
+		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", natsImport, []string{wireRule}, "asks"),
+		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", "./dispatchwire", nil, "asks", "lib"),
+		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", "./dispatchwire/issues", nil, "asks", "issues"),
+		at(2, kindFamily, "asks' family", tables.WireRoot+"/asks/zzimports/zzimports.go", "./dispatchwire/posts", order("asks"), "asks", "posts"),
+		at(2, kindEvents, "outbox", tables.EnvoyTree+"/internal/dispatch/outbox/zzevents/zzevents.go", "./dispatchwire/events", nil, "platform", "lib"),
 		at(2, kindEvents, "events/asks.go", events+"/asks.go", pgxImport, []string{wireRule}, "asks"),
 		at(2, kindEvents, "events/asks.go", events+"/asks.go", "./internal/dispatch/zzprove/appp", []string{orderPrefix + "asks", wireRule}, "asks", "app"),
 		at(2, kindEvents, "events/zz_generated.go", events+"/zz_generated.go", pgxImport, order("lib"), "lib"),
@@ -150,9 +149,9 @@ func (pl *proofPlanner) planNamed() {
 		}
 		imp := n.imp
 		if own, ok := strings.CutPrefix(n.imp, "./"); ok {
-			dir := envoyTree + "/" + own
+			dir := tables.EnvoyTree + "/" + own
 			imp = pl.importPath(dir)
-			if _, real := pl.targets[dir]; !real && !written[n.run][dir] && !under(dir, scratchRoot) && !under(dir, wireRoot) {
+			if _, real := pl.targets[dir]; !real && !written[n.run][dir] && !under(dir, scratchRoot) && !under(dir, tables.WireRoot) {
 				pl.problem("the named row %q is not planted: %s is no package that Go can import at the head", name, dir)
 				continue
 			}
@@ -167,7 +166,7 @@ func (pl *proofPlanner) planNamed() {
 		pl.scratchNote(2, bracedFile, scratchDir(bracedDir)+"/zzbraced/"+bracedName)
 	}
 	if planted[kindFileOnly] {
-		pl.runs[1].Notes["dispatch-"+fileOnlyModule+".md"] = proofNote("dispatch-server", []string{"dispatch-lib"}, []string{wireRoot + "/events/" + fileOnlyModule + ".go"})
+		pl.runs[1].Notes["dispatch-"+fileOnlyModule+".md"] = proofNote("dispatch-server", []string{"dispatch-lib"}, []string{tables.WireRoot + "/events/" + fileOnlyModule + ".go"})
 	}
 }
 
@@ -177,7 +176,7 @@ func (pl *proofPlanner) isModule(m string) bool { return slices.Contains(pl.modu
 // a module that reaches exactly one of the two, an import of each real package.
 func (pl *proofPlanner) nests() {
 	for _, inner := range pl.claims {
-		if _, ok := envoyRel(inner.Path); !ok || inner.Kind != tables.DirectoryClaim {
+		if _, ok := tables.EnvoyRel(inner.Path); !ok || inner.Kind != tables.DirectoryClaim {
 			continue
 		}
 		for _, outer := range pl.claims {
@@ -195,8 +194,8 @@ func (pl *proofPlanner) nests() {
 func (pl *proofPlanner) starts() {
 	for _, p := range pl.claims {
 		for _, q := range pl.claims {
-			_, pIn := envoyRel(p.Path)
-			_, qIn := envoyRel(q.Path)
+			_, pIn := tables.EnvoyRel(p.Path)
+			_, qIn := tables.EnvoyRel(q.Path)
 			if !pIn || !qIn || p.Kind != tables.DirectoryClaim || q.Kind != tables.DirectoryClaim || p.Module == q.Module ||
 				q.Path == p.Path || !strings.HasPrefix(q.Path, p.Path) || strings.HasPrefix(q.Path, p.Path+"/") {
 				continue
@@ -238,7 +237,7 @@ func (pl *proofPlanner) below() {
 		if _, claimed := pl.dirClaims[dir]; owner == "" || claimed {
 			continue
 		}
-		rel, _ := envoyRel(dir)
+		rel, _ := tables.EnvoyRel(dir)
 		imp := []string{pl.importPath(dir)}
 		var from string
 		for _, m := range pl.modules {
@@ -273,10 +272,11 @@ func (pl *proofPlanner) below() {
 // for a glob), and a sibling in its directory named outside the claim, or, where every name there
 // matches a glob, a control in a directory outside the claim, each with the same imports: a scratch
 // package of a module outside the owner's closure and, for an events file, a family of the owner's
-// closure that is not lib and lib's scratch package.
+// closure that is not lib and lib's scratch package. It leaves out the claim of a module whose
+// closure holds every module, which has no order rule to decide the file.
 func (pl *proofPlanner) fileClaims() {
 	for _, c := range pl.claims {
-		if _, ok := envoyRel(c.Path); !ok || c.Kind != tables.FileClaim && c.Kind != tables.GlobClaim || !isNonTestGo(path.Base(c.Path)) {
+		if _, ok := tables.EnvoyRel(c.Path); !ok || c.Kind != tables.FileClaim && c.Kind != tables.GlobClaim || !tables.IsNonTestGo(path.Base(c.Path)) {
 			continue
 		}
 		dir := path.Dir(c.Path)
@@ -286,14 +286,15 @@ func (pl *proofPlanner) fileClaims() {
 		file := plantedName(c)
 		outside := pl.outside(c.Module, "")
 		if outside == "" {
-			pl.problem("the claim %s of %s: every module lies inside %s's closure", c.Path, c.Module, c.Module)
+			pl.leftOut = append(pl.leftOut, leftOut{"the claim " + c.Path + " of " + c.Module,
+				"every module lies inside " + c.Module + "'s closure, so no order rule of " + c.Module + " decides the file"})
 			continue
 		}
 		imports := []string{pl.importPath(scratchDir(outside))}
-		if file == wireRoot+"/events/"+c.Module+".go" {
+		if file == tables.WireRoot+"/events/"+c.Module+".go" {
 			for _, m := range pl.modules {
-				if m != "lib" && slices.Contains(pl.closure(c.Module), m) && pl.dirClaims[wireRoot+"/"+m] == m {
-					imports = append(imports, pl.importPath(wireRoot+"/"+m))
+				if m != "lib" && slices.Contains(pl.closure(c.Module), m) && pl.dirClaims[tables.WireRoot+"/"+m] == m {
+					imports = append(imports, pl.importPath(tables.WireRoot+"/"+m))
 					break
 				}
 			}
@@ -340,30 +341,25 @@ func (pl *proofPlanner) outside(m, except string) string {
 	return ""
 }
 
+// scratchLineKey is the issue key of the scratch line that run 2 adds to its tree's baseline: the
+// issue that made the proof.
+const scratchLineKey = "INFRA-7485"
+
 // baseline plans run 2's baseline row: for the first module-order line of the checkout's baseline
 // whose importing and imported directories each hold a package, in a file that the line's rule
 // matches, the line's import, which its exclusion drops, and an import of another module outside
 // the closure, which the rule refuses. Where no line qualifies, it adds a scratch line for a refused
 // pair of two scratch packages to run 2's baseline and plants that pair the same way.
 func (pl *proofPlanner) baseline() {
-	modules := map[string]bool{}
-	for _, m := range pl.modules {
-		modules[m] = true
-	}
-	data, err := os.ReadFile(filepath.Join(pl.repo.envoy, filepath.FromSlash(baselineFile)))
-	if err == nil {
-		var lines []baselineLine
-		if lines, err = parseBaseline(baselineFile, data, modules); err == nil {
-			for _, line := range lines {
-				if pl.baselineRow(line) {
-					return
-				}
-			}
-		}
-	}
+	lines, err := readBaseline(pl.repo.envoy, pl.set)
 	if err != nil {
 		pl.problem("the baseline row: %v", err)
 		return
+	}
+	for _, line := range lines {
+		if pl.baselineRow(line) {
+			return
+		}
 	}
 	for _, a := range pl.modules {
 		var out []string
@@ -375,9 +371,9 @@ func (pl *proofPlanner) baseline() {
 		if len(out) < 2 {
 			continue
 		}
-		relA, _ := envoyRel(scratchDir(a))
-		relB, _ := envoyRel(scratchDir(out[0]))
-		line := baselineLine{Importer: relA, Imported: relB, Rule: orderPrefix + a, Key: "INFRA-7485"}
+		relA, _ := tables.EnvoyRel(scratchDir(a))
+		relB, _ := tables.EnvoyRel(scratchDir(out[0]))
+		line := baselineLine{Importer: relA, Imported: relB, Rule: orderPrefix + a, Key: scratchLineKey}
 		pl.runs[1].BaselineLine = line.String()
 		pl.row(2, kindBaseline, "the baseline's scratch line "+line.String(), scratchDir(a)+"/zz_baseline.go",
 			[]string{pl.importPath(scratchDir(out[0])), pl.importPath(scratchDir(out[1]))},
@@ -390,7 +386,7 @@ func (pl *proofPlanner) baseline() {
 // baselineRow plans the baseline row of one line where it qualifies.
 func (pl *proofPlanner) baselineRow(line baselineLine) bool {
 	m, ok := strings.CutPrefix(line.Rule, orderPrefix)
-	importer, imported := envoyTree+"/"+line.Importer, envoyTree+"/"+line.Imported
+	importer, imported := tables.EnvoyTree+"/"+line.Importer, tables.EnvoyTree+"/"+line.Imported
 	if !ok || !pl.holdsNonTestGo(importer) || !pl.holdsNonTestGo(imported) {
 		return false
 	}
@@ -399,7 +395,7 @@ func (pl *proofPlanner) baselineRow(line baselineLine) bool {
 		file = importer + "/zz_baseline.go"
 	} else {
 		for _, c := range pl.claims {
-			if c.Module == m && path.Dir(c.Path) == importer && isNonTestGo(path.Base(c.Path)) && (c.Kind == tables.FileClaim || c.Kind == tables.GlobClaim) {
+			if c.Module == m && path.Dir(c.Path) == importer && tables.IsNonTestGo(path.Base(c.Path)) && (c.Kind == tables.FileClaim || c.Kind == tables.GlobClaim) {
 				file = plantedName(c)
 				break
 			}
@@ -415,14 +411,10 @@ func (pl *proofPlanner) baselineRow(line baselineLine) bool {
 	return true
 }
 
-// holdsNonTestGo says whether a directory of the checkout holds a non-test .go file outside
-// testdata: W5's test of a baseline entry's own directory.
+// holdsNonTestGo says whether a directory of the checkout's walk holds a non-test .go file.
 func (pl *proofPlanner) holdsNonTestGo(dir string) bool {
-	if slices.Contains(strings.Split(dir, "/"), "testdata") {
-		return false
-	}
 	pkg, ok := pl.pkgs[dir]
-	return ok && slices.ContainsFunc(pkg.Files, isNonTestGo)
+	return ok && slices.ContainsFunc(pkg.Files, tables.IsNonTestGo)
 }
 
 // fixtureTargets makes, in each run, a fixture package with no import for each import of a row
@@ -431,18 +423,18 @@ func (pl *proofPlanner) holdsNonTestGo(dir string) bool {
 // excludes, so that the import loads.
 func (pl *proofPlanner) fixtureTargets() {
 	for _, run := range pl.runs {
-		for _, r := range slices.Clone(run.Rows) {
+		for _, r := range run.Rows {
 			for _, imp := range r.Imports {
 				rel, own := strings.CutPrefix(imp, pl.repo.modulePath+"/")
 				if !own {
 					continue
 				}
-				dir := envoyTree + "/" + rel
+				dir := tables.EnvoyTree + "/" + rel
 				if name, real := pl.targets[dir]; real {
 					if !pl.included(dir, r.GOOS, r.GOARCH) {
 						pl.write(run.Number, dir+"/zz_prove.go").Package = name
 					}
-				} else if under(dir, scratchRoot) || under(dir, wireRoot) {
+				} else if under(dir, scratchRoot) || under(dir, tables.WireRoot) {
 					pl.target(run.Number, dir)
 				}
 			}
@@ -465,8 +457,11 @@ func (pl *proofPlanner) included(dir, goos, goarch string) bool {
 		ctx.GOARCH = goarch
 	}
 	ok := slices.ContainsFunc(pl.pkgs[dir].Files, func(name string) bool {
+		if !tables.IsNonTestGo(name) {
+			return false
+		}
 		match, err := ctx.MatchFile(filepath.Join(pl.repo.root, filepath.FromSlash(dir)), name)
-		return isNonTestGo(name) && err == nil && match
+		return err == nil && match
 	})
 	pl.includes[key] = ok
 	return ok

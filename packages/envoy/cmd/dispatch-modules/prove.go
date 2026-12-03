@@ -8,12 +8,12 @@ import (
 	"strings"
 )
 
-// prove plants an import for each row of the proof (the plan's W6) in two scratch trees, each a
-// copy of the module notes and of every tracked file of packages/envoy, makes each tree's rules with
-// write's own code, and gives each row its expected set from Refusals over its tree. Then it checks
-// that each planted file loads, runs golangci-lint's depguard over each tree's fixture packages,
-// and holds the report to each row's expected set (prove_golangci.go). prove --rows stops before
-// the load check and prints the rows.
+// prove plants an import for each row of the proof in two scratch trees, each a copy of the module
+// notes and of every tracked file of packages/envoy, makes each tree's rules with write's own code,
+// and gives each row its expected set from Refusals over its tree. Then it checks that each planted
+// file loads, runs golangci-lint's depguard over each tree's fixture packages, and holds the report
+// to each row's expected set (prove_golangci.go). prove --rows stops before the load check and
+// prints the rows.
 
 // The kinds of row.
 const (
@@ -80,15 +80,19 @@ func (r *proofRow) Expected(imp string) []string {
 func (r *proofRow) context() string { return contextName(r.GOOS, r.GOARCH) }
 
 // contextName names the build context of a GOOS and a GOARCH, each "" for the default's, or "".
-func contextName(goos, goarch string) string {
-	var parts []string
+func contextName(goos, goarch string) string { return strings.Join(contextVars(goos, goarch), " ") }
+
+// contextVars are the variables GOOS=<goos> and GOARCH=<goarch> of a build context, each left out
+// where it is "", for the default's.
+func contextVars(goos, goarch string) []string {
+	var vars []string
 	if goos != "" {
-		parts = append(parts, "GOOS="+goos)
+		vars = append(vars, "GOOS="+goos)
 	}
 	if goarch != "" {
-		parts = append(parts, "GOARCH="+goarch)
+		vars = append(vars, "GOARCH="+goarch)
 	}
-	return strings.Join(parts, " ")
+	return vars
 }
 
 // proofWrite is one file that a run writes: rows that plant one file in one build context are
@@ -171,10 +175,10 @@ func (p *proof) rows() []*proofRow {
 func (p *proof) modules() []string { return p.moduleIDs }
 
 // runProve is prove. With no flag, or with --golangci-lint <path>, it finds golangci-lint at the
-// pinned release (step 1), plants the proof in a temporary directory, runs the load check and the
-// lint over each run's tree, prints each row with its expected set, the targets it left out and the
-// counts, and fails, after the table, on each problem it found. prove --rows runs neither the load
-// check nor golangci-lint.
+// pinned release, plants the proof in a temporary directory, runs the load check and the lint over
+// each run's tree, prints each row with its expected set, the targets it left out and the counts,
+// and fails, after the table, on each problem it found. prove --rows runs neither the load check
+// nor golangci-lint.
 func runProve(dir string, args []string, stdout io.Writer) error {
 	rowsOnly, exeFlag, err := proveArgs(args)
 	if err != nil {

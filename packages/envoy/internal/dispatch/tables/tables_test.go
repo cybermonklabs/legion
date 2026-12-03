@@ -68,7 +68,7 @@ func TestEveryRecordLoads(t *testing.T) {
 
 func moduleFixture() fstest.MapFS {
 	return fstest.MapFS{
-		architectureDir + "/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nDispatch.\n")},
+		ArchitectureDir + "/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nDispatch.\n")},
 	}
 }
 
@@ -77,7 +77,7 @@ func putNote(repo fstest.MapFS, name, parent string, claims ...string) {
 	for _, name := range claims {
 		body += "  - '" + name + "'\n"
 	}
-	repo[architectureDir+"/"+name+".md"] = &fstest.MapFile{Data: []byte(body + "---\nA note.\n")}
+	repo[ArchitectureDir+"/"+name+".md"] = &fstest.MapFile{Data: []byte(body + "---\nA note.\n")}
 }
 
 func TestTheMostSpecificClaimWins(t *testing.T) {

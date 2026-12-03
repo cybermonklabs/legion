@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -21,8 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-// dispatchRoot is the repository whose notes and source tree the tests read. The base measurement
-// points it at an unchanged checkout of the base.
+// dispatchRoot is the repository whose notes and source tree the tests read. go test -args
+// -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
 
 // outsidePaths are the 19 paths outside internal/dispatch of F-dispatch-server-233, under
@@ -76,7 +77,7 @@ var sharedFiles = []string{
 func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	t.Run("repository", func(t *testing.T) {
 		root := *dispatchRoot
-		data, err := os.ReadFile(filepath.Join(root, envoyTree, "internal/dispatch/tables/lint-packages.txt"))
+		data, err := os.ReadFile(filepath.Join(root, path.Dir(BaselineDir), LintPackagesFile))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,11 +99,11 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 				t.Errorf("LintPackages() = %v, want %s among them", generated, pattern)
 			}
 		}
-		requireEachPatternLoads(t, filepath.Join(root, envoyTree), generated)
+		requireEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
 
 		for _, dropped := range []struct{ pattern, dir string }{
-			{"./internal/cistore/...", envoyTree + "/internal/cistore"},
-			{"./internal/contracts/...", envoyTree + "/internal/contracts"},
+			{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
+			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
 		} {
 			if problems := lintListProblems(t, root, without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
 				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
@@ -112,16 +113,13 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.ContainsFunc(differences, startsWith(envoyTree+"/going:")) {
-			t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, envoyTree)
+		if !slices.ContainsFunc(differences, startsWith(EnvoyTree+"/going:")) {
+			t.Errorf("SameCoverage(lint-packages.txt without ./going/..., LintPackages()) = %v, want %s/going named", differences, EnvoyTree)
 		}
 		swapped := slices.Clone(committed)
 		swapped[0], swapped[1] = swapped[1], swapped[0]
 		if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
 			t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
-		}
-		if got, want := lintListProblems(t, root, swapped), lintListProblems(t, root, committed); !slices.Equal(got, want) {
-			t.Errorf("lint-packages.txt with two lines swapped gives %v, want %v as unswapped", got, want)
 		}
 	})
 
@@ -145,13 +143,13 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 			t.Fatalf("LintPackages() for the mixed note = %v, want %v", patterns, want)
 		}
 		t.Setenv("GOWORK", "off") // This temporary module is not a member of the repository workspace.
-		requireEachPatternLoads(t, filepath.Join(root, envoyTree), patterns)
+		requireEachPatternLoads(t, filepath.Join(root, EnvoyTree), patterns)
 	})
 
 	t.Run("a claim-to-pattern step that drops a claimed package", func(t *testing.T) {
 		root := writeTree(t, lintFixture(map[string]string{
-			architectureDir + "/dispatch-going.md": noteText("dispatch-server", nil, envoyTree+"/going"),
-			envoyTree + "/going/going.go":          "package going\n",
+			ArchitectureDir + "/dispatch-going.md": noteText("dispatch-server", nil, EnvoyTree+"/going"),
+			EnvoyTree + "/going/going.go":          "package going\n",
 		}))
 		patterns, err := LintPackages(root)
 		if err != nil {
@@ -160,17 +158,17 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if problems := lintListProblems(t, root, patterns); len(problems) > 0 {
 			t.Errorf("LintPackages() = %v gives %v, want nothing", patterns, problems)
 		}
-		if problems := lintListProblems(t, root, without(patterns, "./going/...")); !slices.ContainsFunc(problems, startsWith(envoyTree+"/going:")) {
-			t.Errorf("the list without ./going/... gives %v, want %s/going named", problems, envoyTree)
+		if problems := lintListProblems(t, root, without(patterns, "./going/...")); !slices.ContainsFunc(problems, startsWith(EnvoyTree+"/going:")) {
+			t.Errorf("the list without ./going/... gives %v, want %s/going named", problems, EnvoyTree)
 		}
 	})
 
 	t.Run("a shared subpackage that no module claims", func(t *testing.T) {
 		root := writeTree(t, lintFixture(map[string]string{
-			architectureDir + "/dispatch-deploys.md":   noteText("dispatch-server", nil, envoyTree+"/internal/cistore/reader.go"),
-			envoyTree + "/internal/cistore/reader.go":  "package cistore\n",
-			envoyTree + "/internal/cistore/cistore.go": "package cistore\n",
-			envoyTree + "/internal/cistore/zzsub/z.go": "package zzsub\n",
+			ArchitectureDir + "/dispatch-deploys.md":   noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go"),
+			EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+			EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+			EnvoyTree + "/internal/cistore/zzsub/z.go": "package zzsub\n",
 		}))
 		patterns, err := LintPackages(root)
 		if err != nil {
@@ -185,7 +183,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	})
 
 	t.Run("a pattern of no claim and no fixed root", func(t *testing.T) {
-		root := writeTree(t, lintFixture(map[string]string{envoyTree + "/internal/pglisten/pglisten.go": "package pglisten\n"}))
+		root := writeTree(t, lintFixture(map[string]string{EnvoyTree + "/internal/pglisten/pglisten.go": "package pglisten\n"}))
 		patterns, err := LintPackages(root)
 		if err != nil {
 			t.Fatal(err)
@@ -196,7 +194,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	})
 
 	claimed := func(dir string, files map[string]string) map[string]string {
-		files[architectureDir+"/dispatch-zzmodule.md"] = noteText("dispatch-server", nil, envoyTree+"/"+dir)
+		files[ArchitectureDir+"/dispatch-zzmodule.md"] = noteText("dispatch-server", nil, EnvoyTree+"/"+dir)
 		return lintFixture(files)
 	}
 	for _, tc := range []struct {
@@ -204,9 +202,9 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		dir   string
 		files map[string]string
 	}{
-		{"a claim whose only package holds test files alone", "zztests", map[string]string{envoyTree + "/zztests/only_test.go": "package zztests\n"}},
-		{"a claim whose only file carries go:build ignore", "zzignored", map[string]string{envoyTree + "/zzignored/ignored.go": "//go:build ignore\n\npackage zzignored\n"}},
-		{"a claimed directory whose only source is in _child", "zzchild", map[string]string{envoyTree + "/zzchild/_child/p.go": "package child\n"}},
+		{"a claim whose only package holds test files alone", "zztests", map[string]string{EnvoyTree + "/zztests/only_test.go": "package zztests\n"}},
+		{"a claim whose only file carries go:build ignore", "zzignored", map[string]string{EnvoyTree + "/zzignored/ignored.go": "//go:build ignore\n\npackage zzignored\n"}},
+		{"a claimed directory whose only source is in _child", "zzchild", map[string]string{EnvoyTree + "/zzchild/_child/p.go": "package child\n"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pattern := "./" + tc.dir + "/..."
@@ -219,8 +217,8 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 
 	t.Run("the first non-test file of a claim with test files alone", func(t *testing.T) {
 		root := writeTree(t, claimed("zztests", map[string]string{
-			envoyTree + "/zztests/only_test.go": "package zztests\n",
-			envoyTree + "/zztests/first.go":     "package zztests\n",
+			EnvoyTree + "/zztests/only_test.go": "package zztests\n",
+			EnvoyTree + "/zztests/first.go":     "package zztests\n",
 		}))
 		if patterns := claimPatterns(t, root); !slices.Contains(patterns, "./zztests/...") {
 			t.Errorf("ClaimPatterns() = %v, want ./zztests/...", patterns)
@@ -228,10 +226,10 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	})
 
 	t.Run("OrderProblems refuses the _child directory", func(t *testing.T) {
-		files := claimed("zzchild", map[string]string{envoyTree + "/zzchild/_child/p.go": "package child\n"})
+		files := claimed("zzchild", map[string]string{EnvoyTree + "/zzchild/_child/p.go": "package child\n"})
 		problems := loadFixture(t, files).OrderProblems()
-		if !hasProblem(problems, envoyTree+"/zzchild/_child", "starts with _") {
-			t.Errorf("OrderProblems() = %v, want %s/zzchild/_child named", problems, envoyTree)
+		if !hasProblem(problems, EnvoyTree+"/zzchild/_child", "starts with _") {
+			t.Errorf("OrderProblems() = %v, want %s/zzchild/_child named", problems, EnvoyTree)
 		}
 	})
 
@@ -242,16 +240,16 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		want  []string
 	}{
 		{"a vendored descendant", "zzv", map[string]string{
-			envoyTree + "/zzv/ok/ok.go":              "package ok\n",
-			envoyTree + "/zzv/vendor/zzlib/zzlib.go": "package zzlib\n",
-		}, []string{envoyTree + "/zzv/ok"}},
+			EnvoyTree + "/zzv/ok/ok.go":              "package ok\n",
+			EnvoyTree + "/zzv/vendor/zzlib/zzlib.go": "package zzlib\n",
+		}, []string{EnvoyTree + "/zzv/ok"}},
 		{"a claimed directory whose only source is in a nested module", "zznest", map[string]string{
-			envoyTree + "/zznest/sub/go.mod": "module example.com/nested\n\ngo 1.26\n",
-			envoyTree + "/zznest/sub/sub.go": "package sub\n",
+			EnvoyTree + "/zznest/sub/go.mod": "module example.com/nested\n\ngo 1.26\n",
+			EnvoyTree + "/zznest/sub/sub.go": "package sub\n",
 		}, nil},
 		{"an ignore line over a claimed directory's only package", "zzignore", map[string]string{
-			envoyTree + "/go.mod":        "module example.com/fixture\n\ngo 1.26\n\nignore ./zzignore\n",
-			envoyTree + "/zzignore/p.go": "package zzignore\n",
+			EnvoyTree + "/go.mod":        "module example.com/fixture\n\ngo 1.26\n\nignore ./zzignore\n",
+			EnvoyTree + "/zzignore/p.go": "package zzignore\n",
 		}, nil},
 	} {
 		t.Run(tc.name+" is covered as go list loads it", func(t *testing.T) {
@@ -272,9 +270,9 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	}
 
 	t.Run("a test file of an unrelated package name", func(t *testing.T) {
-		files := claimed("zzpkg", map[string]string{envoyTree + "/zzpkg/pkg.go": "package zzpkg\n"})
+		files := claimed("zzpkg", map[string]string{EnvoyTree + "/zzpkg/pkg.go": "package zzpkg\n"})
 		before := claimPatterns(t, writeTree(t, files))
-		files[envoyTree+"/zzpkg/other_test.go"] = "package unrelated\n"
+		files[EnvoyTree+"/zzpkg/other_test.go"] = "package unrelated\n"
 		if after := claimPatterns(t, writeTree(t, files)); !slices.Equal(after, before) || !slices.Contains(before, "./zzpkg/...") {
 			t.Errorf("ClaimPatterns() = %v with the test file, %v without, want the same, with ./zzpkg/...", after, before)
 		}
@@ -282,12 +280,12 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 
 	t.Run("a glob claim of test files beside a shared package", func(t *testing.T) {
 		files := lintFixture(map[string]string{
-			architectureDir + "/dispatch-zzmodule.md":      noteText("dispatch-server", nil, envoyTree+"/internal/weborigin/dispatch_*_test.go"),
-			envoyTree + "/internal/weborigin/weborigin.go": "package weborigin\n",
+			ArchitectureDir + "/dispatch-zzmodule.md":      noteText("dispatch-server", nil, EnvoyTree+"/internal/weborigin/dispatch_*_test.go"),
+			EnvoyTree + "/internal/weborigin/weborigin.go": "package weborigin\n",
 		})
 		root := writeTree(t, files)
 		before, beforeLint := claimPatterns(t, root), lintPackages(t, root)
-		files[envoyTree+"/internal/weborigin/dispatch_x_test.go"] = "package weborigin\n"
+		files[EnvoyTree+"/internal/weborigin/dispatch_x_test.go"] = "package weborigin\n"
 		root = writeTree(t, files)
 		if after, afterLint := claimPatterns(t, root), lintPackages(t, root); !slices.Equal(after, before) || !slices.Equal(afterLint, beforeLint) || slices.Contains(before, "./internal/weborigin/...") {
 			t.Errorf("ClaimPatterns() and LintPackages() = %v and %v with the first matching test file, %v and %v without, want the same, with no ./internal/weborigin/...",
@@ -297,9 +295,9 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 }
 
 // lintListProblems names each package that the lint must load and the list does not cover, by
-// SameCoverage against the packages themselves, and each pattern of the list that is neither a
-// claim's pattern nor one of INFRA-7342's two roots. A pattern that covers no package is no problem:
-// check warns of it.
+// SameCoverage's rule against the packages themselves, and each pattern of the list that is
+// neither a claim's pattern nor one of the lint's fixed roots. A pattern that covers no package is
+// no problem: check warns of it.
 func lintListProblems(t *testing.T, root string, list []string) []string {
 	t.Helper()
 	set, tree, err := readLintTree(root)
@@ -312,13 +310,10 @@ func lintListProblems(t *testing.T, root string, list []string) []string {
 	}
 	literal := make([]string, 0, len(targets))
 	for _, dir := range targets {
-		rel, _ := envoyRel(dir)
+		rel, _ := EnvoyRel(dir)
 		literal = append(literal, "./"+rel)
 	}
-	problems, err := SameCoverage(root, list, literal)
-	if err != nil {
-		t.Fatal(err)
-	}
+	problems := sameCoverage(targets, list, literal)
 	allowed := append(set.claimCandidates(), lintRoots...)
 	for _, pattern := range list {
 		if !slices.Contains(allowed, pattern) {
@@ -329,13 +324,13 @@ func lintListProblems(t *testing.T, root string, list []string) []string {
 }
 
 // lintFixture is a fixture repository with dispatch-server.md, packages/envoy/go.mod and a package
-// under each of INFRA-7342's two roots, with files added.
+// under each of the lint's fixed roots, with files added.
 func lintFixture(files map[string]string) map[string]string {
 	fixture := map[string]string{
-		architectureDir + "/dispatch-server.md":    "---\ntitle: Dispatch server\n---\nDispatch.\n",
-		envoyTree + "/go.mod":                      "module example.com/fixture\n\ngo 1.26\n",
-		envoyTree + "/cmd/dispatch/main.go":        "package main\n",
-		envoyTree + "/internal/dispatch/core/c.go": "package core\n",
+		ArchitectureDir + "/dispatch-server.md":    "---\ntitle: Dispatch server\n---\nDispatch.\n",
+		EnvoyTree + "/go.mod":                      "module example.com/fixture\n\ngo 1.26\n",
+		EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+		EnvoyTree + "/internal/dispatch/core/c.go": "package core\n",
 	}
 	for name, data := range files {
 		fixture[name] = data
@@ -375,7 +370,7 @@ func coveredDirs(t *testing.T, root, pattern string) []string {
 	}
 	var dirs []string
 	for _, pkg := range pkgs {
-		if rel, _ := envoyRel(pkg.Dir); covered(matchers([]string{pattern}), rel) {
+		if rel, _ := EnvoyRel(pkg.Dir); covered(matchers([]string{pattern}), rel) {
 			dirs = append(dirs, pkg.Dir)
 		}
 	}
@@ -386,7 +381,7 @@ func coveredDirs(t *testing.T, root, pattern string) []string {
 // loads for pattern in a fixture whose module is example.com/fixture.
 func goListDirs(t *testing.T, root, pattern string) []string {
 	t.Helper()
-	pkgs, err := goList(t.Context(), filepath.Join(root, envoyTree), []string{"-f", "{{.ImportPath}}", pattern})
+	pkgs, err := goList(t.Context(), filepath.Join(root, EnvoyTree), []string{"-f", "{{.ImportPath}}", pattern})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +391,7 @@ func goListDirs(t *testing.T, root, pattern string) []string {
 		if !ok {
 			t.Fatalf("go list %s gave %s, outside the fixture's module", pattern, pkg)
 		}
-		dirs = append(dirs, envoyTree+"/"+rel)
+		dirs = append(dirs, EnvoyTree+"/"+rel)
 	}
 	return dirs
 }
@@ -455,13 +450,12 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		listed := setOf(strings.Fields(string(out))...)
-		if !mapsEqual(listed, distPairs) {
-			t.Errorf("go tool dist list = %v, want distPairs %v", strings.Fields(string(out)), distPairs)
+		if pairs := strings.Fields(string(out)); !maps.Equal(setOf(pairs...), distPairs) {
+			t.Errorf("go tool dist list = %v, want distPairs %v", pairs, distPairs)
 		}
 	})
 
-	const D = dispatchTree
+	const D = dispatchDir
 	type named struct{ path, phrase string }
 	for _, tc := range []struct {
 		name      string
@@ -474,7 +468,7 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 		notWalked []string // Packages walks none
 		exact     bool     // the inventory and OrderProblems name nothing else
 	}{
-		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", envoyTree + "/sqlcheck"}},
+		{name: "the fixture alone", exact: true, walked: []string{D + "/asks", EnvoyTree + "/sqlcheck"}},
 		{name: "a package with no claim", files: map[string]string{D + "/zzorphan/orphan.go": "package zzorphan\n"},
 			inventory: []named{{D + "/zzorphan", "no Dispatch module claim"}}, exact: true},
 		{name: "a package whose one file a build constraint excludes", files: map[string]string{D + "/zzbuilt/built.go": "//go:build ignore\n\npackage zzbuilt\n"},
@@ -485,20 +479,20 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 			inventory: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}, notOrder: []string{D + "/asks/zz.v2"}},
 		{name: "an explicit claim of zz.v2 that holds only a test file",
 			files: map[string]string{
-				architectureDir + "/dispatch-asks.md": noteText("dispatch-server", nil, D+"/asks", D+"/asks/zz.v2"),
+				ArchitectureDir + "/dispatch-asks.md": noteText("dispatch-server", nil, D+"/asks", D+"/asks/zz.v2"),
 				D + "/asks/zz.v2/only_test.go":        "package zz\n",
 			},
 			inventory: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}, notOrder: []string{D + "/asks/zz.v2"}},
 		{name: "an explicit claim of zz.v2 with its first non-test file",
 			files: map[string]string{
-				architectureDir + "/dispatch-asks.md": noteText("dispatch-server", nil, D+"/asks", D+"/asks/zz.v2"),
+				ArchitectureDir + "/dispatch-asks.md": noteText("dispatch-server", nil, D+"/asks", D+"/asks/zz.v2"),
 				D + "/asks/zz.v2/only_test.go":        "package zz\n",
 				D + "/asks/zz.v2/first.go":            "package zz\n",
 			},
 			inventory: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}, order: []named{{D + "/asks/zz.v2", "regexp.QuoteMeta"}}},
 		{name: "a package under an ignore line",
 			files: map[string]string{
-				envoyTree + "/go.mod":  "module example.com/fixture\n\ngo 1.26\n\nignore ./internal/dispatch/scratchpkg\n",
+				EnvoyTree + "/go.mod":  "module example.com/fixture\n\ngo 1.26\n\nignore ./internal/dispatch/scratchpkg\n",
 				D + "/scratchpkg/s.go": "package scratchpkg\n",
 			},
 			inventory: []named{{D + "/scratchpkg", "under the ignore line"}}},
@@ -523,38 +517,38 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 			},
 			inventory: []named{{D + "/asks/_part_test.go", `starts with "_"`}, {D + "/asks/.part_test.go", `starts with "."`}, {D + "/asks/zzcgo_test.go", `imports "C"`}, {D + "/asks/part_windows_s390x_test.go", "windows/s390x"}},
 			notOrder:  []string{D + "/asks/_part_test.go", D + "/asks/.part_test.go", D + "/asks/zzcgo_test.go", D + "/asks/part_windows_s390x_test.go"}},
-		{name: "a package under a claimed directory outside the fixed roots", files: map[string]string{envoyTree + "/sqlcheck/sub/sub.go": "package sub\n"},
-			walked: []string{envoyTree + "/sqlcheck/sub"}, exact: true},
+		{name: "a package under a claimed directory outside the fixed roots", files: map[string]string{EnvoyTree + "/sqlcheck/sub/sub.go": "package sub\n"},
+			walked: []string{EnvoyTree + "/sqlcheck/sub"}, exact: true},
 		{name: "a directory under a fixed root with a go.mod of its own",
 			files:     map[string]string{D + "/zznested/go.mod": "module example.com/nested\n\ngo 1.26\n", D + "/zznested/nested.go": "package nested\n"},
 			notWalked: []string{D + "/zznested"}, exact: true},
-		{name: "an unclaimed wire family", files: map[string]string{wireRoot + "/types/types.go": "package types\n"},
-			inventory: []named{{wireRoot + "/types", "the wire family"}}, exact: true},
+		{name: "an unclaimed wire family", files: map[string]string{WireRoot + "/types/types.go": "package types\n"},
+			inventory: []named{{WireRoot + "/types", "the wire family"}}, exact: true},
 		{name: "an outside path in neither place and one in both",
 			files: map[string]string{
-				architectureDir + "/dispatch-server.md": serverNote(envoyTree+"/internal/pglisten", envoyTree+"/going"),
-				architectureDir + "/dispatch-going.md":  noteText("dispatch-server", nil, envoyTree+"/going"),
+				ArchitectureDir + "/dispatch-server.md": serverNote(EnvoyTree+"/internal/pglisten", EnvoyTree+"/going"),
+				ArchitectureDir + "/dispatch-going.md":  noteText("dispatch-server", nil, EnvoyTree+"/going"),
 			},
 			outside:   []string{"internal/runnerlog", "going"},
-			inventory: []named{{envoyTree + "/internal/runnerlog", "neither held by a module nor listed"}, {envoyTree + "/going", "listed as shared"}}, exact: true},
+			inventory: []named{{EnvoyTree + "/internal/runnerlog", "neither held by a module nor listed"}, {EnvoyTree + "/going", "listed as shared"}}, exact: true},
 		{name: "new files of internal/cistore and internal/contracts in neither place",
 			files: map[string]string{
-				envoyTree + "/internal/cistore/zz_new.go":        "package cistore\n",
-				envoyTree + "/internal/cistore/zz_new_test.go":   "package cistore\n",
-				envoyTree + "/internal/contracts/zz_new_test.go": "package contracts\n",
+				EnvoyTree + "/internal/cistore/zz_new.go":        "package cistore\n",
+				EnvoyTree + "/internal/cistore/zz_new_test.go":   "package cistore\n",
+				EnvoyTree + "/internal/contracts/zz_new_test.go": "package contracts\n",
 			},
 			inventory: []named{
-				{envoyTree + "/internal/cistore/zz_new.go", "no module's file claim"},
-				{envoyTree + "/internal/cistore/zz_new_test.go", "no module's file claim"},
-				{envoyTree + "/internal/contracts/zz_new_test.go", "no module's file claim"},
+				{EnvoyTree + "/internal/cistore/zz_new.go", "no module's file claim"},
+				{EnvoyTree + "/internal/cistore/zz_new_test.go", "no module's file claim"},
+				{EnvoyTree + "/internal/contracts/zz_new_test.go", "no module's file claim"},
 			}, exact: true},
 		{name: "a claimed file of internal/cistore in the list of shared files",
-			files:     map[string]string{architectureDir + "/dispatch-deploys.md": noteText("dispatch-server", nil, envoyTree+"/internal/cistore/reader.go", envoyTree+"/internal/cistore/cistore.go")},
-			inventory: []named{{envoyTree + "/internal/cistore/cistore.go", "in the test's list of shared files"}}, exact: true},
+			files:     map[string]string{ArchitectureDir + "/dispatch-deploys.md": noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go", EnvoyTree+"/internal/cistore/cistore.go")},
+			inventory: []named{{EnvoyTree + "/internal/cistore/cistore.go", "in the test's list of shared files"}}, exact: true},
 		{name: "two conflicting paths and a package with no claim",
 			files: map[string]string{
-				architectureDir + "/dispatch-zzone.md": noteText("dispatch-server", nil, D+"/zzc1", D+"/zzc2"),
-				architectureDir + "/dispatch-zztwo.md": noteText("dispatch-server", nil, D+"/zzc1", D+"/zzc2"),
+				ArchitectureDir + "/dispatch-zzone.md": noteText("dispatch-server", nil, D+"/zzc1", D+"/zzc2"),
+				ArchitectureDir + "/dispatch-zztwo.md": noteText("dispatch-server", nil, D+"/zzc1", D+"/zzc2"),
 				D + "/zzc1/a.go":                       "package zzc1\n",
 				D + "/zzc2/b.go":                       "package zzc2\n",
 				D + "/zzorphan/orphan.go":              "package zzorphan\n",
@@ -612,35 +606,23 @@ func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
 	}
 }
 
-func mapsEqual(a, b map[string]bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for key := range a {
-		if !b[key] {
-			return false
-		}
-	}
-	return true
-}
-
 // inventoryFixture is a fixture repository whose inventory names nothing: a module that holds a
 // package of internal/dispatch, one that holds a claimed directory outside the fixed roots, one
 // that holds the wire root, one that claims a file of internal/cistore, and shared packages.
 func inventoryFixture() map[string]string {
 	return map[string]string{
-		architectureDir + "/dispatch-server.md":        serverNote(envoyTree + "/internal/pglisten"),
-		architectureDir + "/dispatch-lib.md":           noteText("dispatch-server", nil, wireRoot),
-		architectureDir + "/dispatch-asks.md":          noteText("dispatch-server", nil, dispatchTree+"/asks"),
-		architectureDir + "/dispatch-platform.md":      noteText("dispatch-server", nil, envoyTree+"/sqlcheck"),
-		architectureDir + "/dispatch-deploys.md":       noteText("dispatch-server", nil, envoyTree+"/internal/cistore/reader.go"),
-		envoyTree + "/go.mod":                          "module example.com/fixture\n\ngo 1.26\n",
-		dispatchTree + "/asks/asks.go":                 "package asks\n",
-		envoyTree + "/sqlcheck/sqlcheck.go":            "package sqlcheck\n",
-		envoyTree + "/internal/pglisten/p.go":          "package pglisten\n",
-		envoyTree + "/internal/cistore/reader.go":      "package cistore\n",
-		envoyTree + "/internal/cistore/cistore.go":     "package cistore\n",
-		envoyTree + "/internal/contracts/contracts.go": "package contracts\n",
+		ArchitectureDir + "/dispatch-server.md":        serverNote(EnvoyTree + "/internal/pglisten"),
+		ArchitectureDir + "/dispatch-lib.md":           noteText("dispatch-server", nil, WireRoot),
+		ArchitectureDir + "/dispatch-asks.md":          noteText("dispatch-server", nil, dispatchDir+"/asks"),
+		ArchitectureDir + "/dispatch-platform.md":      noteText("dispatch-server", nil, EnvoyTree+"/sqlcheck"),
+		ArchitectureDir + "/dispatch-deploys.md":       noteText("dispatch-server", nil, EnvoyTree+"/internal/cistore/reader.go"),
+		EnvoyTree + "/go.mod":                          "module example.com/fixture\n\ngo 1.26\n",
+		dispatchDir + "/asks/asks.go":                  "package asks\n",
+		EnvoyTree + "/sqlcheck/sqlcheck.go":            "package sqlcheck\n",
+		EnvoyTree + "/internal/pglisten/p.go":          "package pglisten\n",
+		EnvoyTree + "/internal/cistore/reader.go":      "package cistore\n",
+		EnvoyTree + "/internal/cistore/cistore.go":     "package cistore\n",
+		EnvoyTree + "/internal/contracts/contracts.go": "package contracts\n",
 	}
 }
 
@@ -692,9 +674,9 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 		}
 		// A package below the wire root is held only where dispatch-lib or the module of its
 		// family's name claims the family's directory.
-		if rest, ok := strings.CutPrefix(pkg.Dir, wireRoot+"/"); ok {
+		if rest, ok := strings.CutPrefix(pkg.Dir, WireRoot+"/"); ok {
 			family, _, _ := strings.Cut(rest, "/")
-			root := wireRoot + "/" + family
+			root := WireRoot + "/" + family
 			if !slices.ContainsFunc(set.claims, func(c claim) bool {
 				return c.kind == directoryClaim && c.path == root && (c.module == family || c.module == "lib")
 			}) {
@@ -706,7 +688,7 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 
 	shared := sharedPackages(model)
 	for _, rel := range lists.outside {
-		name := envoyTree + "/" + rel
+		name := EnvoyTree + "/" + rel
 		switch module := set.PackageModule(name); {
 		case module != "" && shared[name]:
 			problems = append(problems, Problem{name, fmt.Sprintf("%s belongs to dispatch-%s and is listed as shared", name, module)})
@@ -717,9 +699,9 @@ func inventoryProblems(t *testing.T, repo fs.FS, lists inventoryLists) (*Set, []
 
 	listed := map[string]bool{}
 	for _, rel := range lists.shared {
-		listed[envoyTree+"/"+rel] = true
+		listed[EnvoyTree+"/"+rel] = true
 	}
-	for _, dir := range []string{envoyTree + "/internal/cistore", envoyTree + "/internal/contracts"} {
+	for _, dir := range []string{EnvoyTree + "/internal/cistore", EnvoyTree + "/internal/contracts"} {
 		entries, err := fs.ReadDir(repo, dir)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

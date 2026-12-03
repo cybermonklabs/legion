@@ -14,7 +14,7 @@ import (
 )
 
 // lintPackagesFile is lint-packages.txt, under packages/envoy.
-var lintPackagesFile = strings.TrimPrefix(path.Join(path.Dir(tables.BaselineDir), tables.LintPackagesFile), envoyTree+"/")
+var lintPackagesFile = strings.TrimPrefix(path.Join(path.Dir(tables.BaselineDir), tables.LintPackagesFile), tables.EnvoyTree+"/")
 
 // output is one file that write writes: its name under packages/envoy and its bytes.
 type output struct {

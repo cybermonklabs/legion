@@ -12,8 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 )
 
-const architectureDir = ".dispatch/architecture"
-const envoyTree = "packages/envoy"
+// ArchitectureDir is the directory of the architecture notes, from the repository's root.
+const ArchitectureDir = ".dispatch/architecture"
+
+// EnvoyTree is the Go module packages/envoy, from the repository's root.
+const EnvoyTree = "packages/envoy"
 
 // Module is a note directly under dispatch-server. Paths includes its descendants' claims;
 // DependsOn contains the note IDs from the module note, including any outside Dispatch.
@@ -47,17 +50,17 @@ type claim struct {
 }
 
 func readArchitectureNotes(repo fs.FS) (notes.Model, error) {
-	dir, err := fs.Sub(repo, architectureDir)
+	dir, err := fs.Sub(repo, ArchitectureDir)
 	if err != nil {
-		return notes.Model{}, fmt.Errorf("%s: %w", architectureDir, err)
+		return notes.Model{}, fmt.Errorf("%s: %w", ArchitectureDir, err)
 	}
-	noteSet, err := notes.ReadSet(dir, architectureDir, notes.IsNote)
+	noteSet, err := notes.ReadSet(dir, ArchitectureDir, notes.IsNote)
 	if err != nil {
-		return notes.Model{}, fmt.Errorf("%s: %w", architectureDir, err)
+		return notes.Model{}, fmt.Errorf("%s: %w", ArchitectureDir, err)
 	}
 	model, err := notes.Parse(noteSet.Files)
 	if err != nil {
-		return notes.Model{}, fmt.Errorf("%s: %w", architectureDir, err)
+		return notes.Model{}, fmt.Errorf("%s: %w", ArchitectureDir, err)
 	}
 	return model, nil
 }

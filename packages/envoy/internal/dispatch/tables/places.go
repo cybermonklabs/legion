@@ -16,7 +16,7 @@ func IsStoreFile(name string) bool {
 
 // StorePlace gives the repository-relative store and module note to use when adding a store.
 func StorePlace(owner string) (store, note string) {
-	return path.Join(dispatchDir, "domains", owner, "store"), path.Join(architectureDir, "dispatch-"+owner+".md")
+	return path.Join(dispatchDir, "domains", owner, "store"), path.Join(ArchitectureDir, "dispatch-"+owner+".md")
 }
 
 // IsTestSupport takes a repository-relative package directory, not a source filename.

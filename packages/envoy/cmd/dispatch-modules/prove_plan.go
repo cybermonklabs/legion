@@ -21,7 +21,7 @@ import (
 const (
 	// scratchRoot holds each module's scratch claim, scratchRoot/<module>p: no real claim holds it,
 	// and no claim's last element ends in test, so tables.IsTestSupport is false for it.
-	scratchRoot = envoyTree + "/internal/dispatch/zzprove"
+	scratchRoot = tables.EnvoyTree + "/internal/dispatch/zzprove"
 	// scratchNotePrefix names the scratch note under each module note that holds its scratch claim.
 	scratchNotePrefix = "zzprove-"
 	// targetFile is the one file of a fixture package that imports nothing.
@@ -49,7 +49,7 @@ type proofPlanner struct {
 	// targets are the real targets, each a package that Go can import (a non-test .go file and a
 	// package clause other than main), with its package name.
 	targets map[string]string
-	// notTargets give the reason that a walked package that a module holds is no target.
+	// notTargets give the reason that a walked package is no target.
 	notTargets map[string]string
 	// includes caches whether a target holds a non-test file that a build context includes.
 	includes map[string]bool
@@ -66,7 +66,7 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 	}
 	pkgs, err := set.TreePackages()
 	if err != nil {
-		return nil, fmt.Errorf("walk %s: %w", envoyTree, err)
+		return nil, fmt.Errorf("walk %s: %w", tables.EnvoyTree, err)
 	}
 	pl := &proofPlanner{repo: repo, fsys: fsys, set: set, claims: set.ModuleClaims(), closures: map[string][]string{},
 		pkgs: map[string]tables.Package{}, targets: map[string]string{}, notTargets: map[string]string{}, includes: map[string]bool{}}
@@ -171,7 +171,7 @@ func noteClaims(text string) []string {
 // row plans one row, merged into the run's write of its file.
 func (pl *proofPlanner) row(run int, kind, name, file string, imports []string, want map[string][]string) *proofRow {
 	r := &proofRow{Run: run, Kind: kind, Name: name, File: file, Imports: imports, Want: want}
-	r.GOOS, r.GOARCH = fileContext(path.Base(file))
+	r.GOOS, r.GOARCH = tables.FileContext(path.Base(file))
 	pl.write(run, file).add(r)
 	pl.runs[run-1].Rows = append(pl.runs[run-1].Rows, r)
 	return r
@@ -235,12 +235,9 @@ func (pl *proofPlanner) fixture(m, group string) string {
 	return scratchDir(m) + "/" + group + "/" + group + ".go"
 }
 
-// importPath gives the import path of a directory under packages/envoy.
+// importPath gives the import path of a directory under packages/envoy (envoyImportPath).
 func (pl *proofPlanner) importPath(dir string) string {
-	if rel, _ := envoyRel(dir); rel != "" {
-		return pl.repo.modulePath + "/" + rel
-	}
-	return pl.repo.modulePath
+	return envoyImportPath(pl.repo.modulePath, dir)
 }
 
 func (pl *proofPlanner) holder(dir string) string { return packageHolder(pl.set, pl.dirClaims, dir) }
@@ -266,7 +263,7 @@ func (pl *proofPlanner) problem(format string, args ...any) {
 func (pl *proofPlanner) packageName(pkg tables.Package) (string, bool) {
 	first := ""
 	for _, name := range pkg.Files {
-		if !isNonTestGo(name) {
+		if !tables.IsNonTestGo(name) {
 			continue
 		}
 		clause, err := pl.clause(pkg.Dir + "/" + name)
@@ -317,47 +314,4 @@ func identifier(name string) string {
 		id += "_"
 	}
 	return id
-}
-
-// fileContext reads a Go file's name as go/build's goodOSArchFile does and gives the GOOS and the
-// GOARCH that its suffix sets, each "" where it sets none.
-func fileContext(name string) (string, string) {
-	name, _, _ = strings.Cut(name, ".")
-	i := strings.Index(name, "_")
-	if i < 0 {
-		return "", ""
-	}
-	l := strings.Split(name[i:], "_")
-	if n := len(l); l[n-1] == "test" {
-		l = l[:n-1]
-	}
-	n := len(l)
-	switch {
-	case n >= 2 && knownGOOS[l[n-2]] && knownGOARCH[l[n-1]]:
-		return l[n-2], l[n-1]
-	case n >= 1 && knownGOOS[l[n-1]]:
-		return l[n-1], ""
-	case n >= 1 && knownGOARCH[l[n-1]]:
-		return "", l[n-1]
-	}
-	return "", ""
-}
-
-// knownGOOS and knownGOARCH are go/build's lists of the values that a file name's suffix sets, as
-// tables keeps them for OrderProblems (internal/syslist of Go 1.27.3, which go/build does not
-// export).
-var (
-	knownGOOS = setOf("aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js", "linux",
-		"nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos")
-	knownGOARCH = setOf("386", "amd64", "amd64p32", "arm", "armbe", "arm64", "arm64be", "loong64", "mips", "mipsle",
-		"mips64", "mips64le", "mips64p32", "mips64p32le", "ppc", "ppc64", "ppc64le", "riscv", "riscv64", "s390",
-		"s390x", "sparc", "sparc64", "wasm")
-)
-
-func setOf(values ...string) map[string]bool {
-	set := make(map[string]bool, len(values))
-	for _, value := range values {
-		set[value] = true
-	}
-	return set
 }

@@ -61,7 +61,7 @@ func (s *Set) NotePaths(id string) []string {
 // go.mod of its own. It runs no go list.
 func (s *Set) TreePackages() ([]Package, error) {
 	var pkgs []Package
-	if err := walkPackages(s.repo, envoyTree, map[string]bool{}, &pkgs); err != nil {
+	if err := walkPackages(s.repo, EnvoyTree, map[string]bool{}, &pkgs); err != nil {
 		return nil, err
 	}
 	slices.SortFunc(pkgs, func(a, b Package) int { return strings.Compare(a.Dir, b.Dir) })

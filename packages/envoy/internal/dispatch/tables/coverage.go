@@ -43,8 +43,26 @@ func CoverageOf(root string, patterns []string) ([]Coverage, error) {
 	coverage := make([]Coverage, 0, len(patterns))
 	for _, pattern := range patterns {
 		match := matchers([]string{pattern})
-		covers := func(dir string) bool { rel, _ := envoyRel(dir); return covered(match, rel) }
+		covers := func(dir string) bool { rel, _ := EnvoyRel(dir); return covered(match, rel) }
 		coverage = append(coverage, Coverage{Pattern: pattern, Loads: slices.ContainsFunc(loaded, covers), Lints: slices.ContainsFunc(targets, covers)})
 	}
 	return coverage, nil
+}
+
+// LoadingPatterns reads the module notes and the tree in the repository at root and returns, in the
+// list's order, each pattern of patterns that covers a package that go's ... wildcard loads
+// (Coverage.Loads): a list for go list or the lint, with no pattern that would give an error
+// package or a warning. It runs no go list.
+func LoadingPatterns(root string, patterns []string) ([]string, error) {
+	coverage, err := CoverageOf(root, patterns)
+	if err != nil {
+		return nil, err
+	}
+	var loading []string
+	for _, pattern := range coverage {
+		if pattern.Loads {
+			loading = append(loading, pattern.Pattern)
+		}
+	}
+	return loading, nil
 }

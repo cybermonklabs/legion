@@ -6401,15 +6401,10 @@ echo "case: a change to only an input of the Dispatch lint step's commands selec
 selected=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" <<'PY'
 import sys, yaml, workflow_paths as wp
 from pathlib import Path
+from ci_filter_coverage import flatten
 
 filters = yaml.load(Path(sys.argv[1]).read_text(), Loader=wp.UniqueKeyLoader)
-
-
-def flat(entry):
-    return [entry] if isinstance(entry, str) else [p for x in entry for p in flat(x)]
-
-
-go_notices = wp.PathsFilter(flat(filters["go_notices"]), "some-with-excludes")
+go_notices = wp.PathsFilter(flatten(filters["go_notices"]), "some-with-excludes")
 # Each change by name, and the paths it changes; the changes job selects a filter when any of a
 # change's paths matches it.
 CHANGES = (
@@ -6424,9 +6419,6 @@ CHANGES = (
     ("gomod", ["packages/envoy/go.mod"]),
     ("pin", ["tools/quality/internal/tools/golangci.go"]),
     ("mode", [".github/scripts/dispatch-modules-mode.sh"]),
-    ("move", ["tools/moves/registry/asks-to-questions/manifest.json",
-              "packages/envoy/internal/dispatch/asks/followers.go",
-              "packages/envoy/internal/dispatch/questions/followers.go"]),
     ("web", ["packages/dispatch/web/src/main.tsx"]),
 )
 for name, paths in CHANGES:
@@ -6446,7 +6438,6 @@ check "and one to only a Go file of sqlcheck/, a claim outside the fixed roots" 
 check "and one to only packages/envoy/go.mod" "$(contains "$selected" '^gomod: True$')"
 check "and one to only tools/quality/internal/tools/golangci.go, the pin" "$(contains "$selected" '^pin: True$')"
 check "and one to only .github/scripts/dispatch-modules-mode.sh" "$(contains "$selected" '^mode: True$')"
-check "a change that adds a move map and moves a Go package's files selects it" "$(contains "$selected" '^move: True$')"
 check "a change to only packages/dispatch/web/src/main.tsx does not" "$(contains "$selected" '^web: False$')"
 
 # Rule 13 reads the root manifest as check-bun-workspace-manifests.sh reads it, at every shape:

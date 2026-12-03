@@ -26,8 +26,8 @@ type pairGaps struct {
 }
 
 // baselineGaps reads the repository whose packages/envoy is envoy: for each non-test Go file of
-// W1's walk and each claimed file, and each of its imports, every rule that Refusals gives makes a
-// refused pair, which a line of baseline.txt with that rule must hold.
+// tables.Set.Packages' walk and each claimed file, and each of its imports, every rule that
+// Refusals gives makes a refused pair, which a line of baseline.txt with that rule must hold.
 func baselineGaps(t *testing.T, envoy string) pairGaps {
 	t.Helper()
 	repo, err := findRepository(envoy)
@@ -54,7 +54,7 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 			t.Errorf("%s: %v", file, err)
 			continue
 		}
-		importer, _ := envoyRel(path.Dir(file))
+		importer, _ := tables.EnvoyRel(path.Dir(file))
 		for _, imp := range imports {
 			rules, err := pol.Refusals(file, imp)
 			if err != nil {
@@ -67,15 +67,7 @@ func baselineGaps(t *testing.T, envoy string) pairGaps {
 		}
 	}
 
-	modules := map[string]bool{}
-	for _, m := range set.Modules {
-		modules[m.ID] = true
-	}
-	data, err := os.ReadFile(filepath.Join(repo.envoy, filepath.FromSlash(baselineFile)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines, err := parseBaseline(baselineFile, data, modules)
+	lines, err := readBaseline(repo.envoy, set)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,24 +120,20 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	})
 
 	files := func(baseline string) map[string]string {
-		files := fixture(map[string]string{
+		return moduleRepo(map[string]*moduleSpec{
+			"lib":  {nil, []string{dispatchDir + "/text"}},
+			"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
+		}, map[string]string{
 			dispatchDir + "/text/text.go": "package text\n\nimport _ \"" + fixtureMod + "/internal/dispatch/asks\"\n",
 			dispatchDir + "/asks/asks.go": "package asks\n\nimport _ \"" + fixtureMod + "/internal/dispatch/text\"\n",
 			fixtureBase:                   baseline,
 		})
-		for _, note := range [][2]string{
-			pair(moduleNote("lib", nil, dispatchDir+"/text")),
-			pair(moduleNote("asks", []string{"dispatch-lib"}, dispatchDir+"/asks")),
-		} {
-			files[note[0]] = note[1]
-		}
-		return files
 	}
 
 	t.Run("a fixture tree with no line for its refused import", func(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, files(""))
-		gaps := baselineGaps(t, filepath.Join(root, envoyTree))
+		gaps := baselineGaps(t, filepath.Join(root, tables.EnvoyTree))
 		want := []string{"internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib: no line of " + baselineFile +
 			" holds the pair, which the rule refuses in " + dispatchDir + "/text/text.go"}
 		if !slices.Equal(gaps.missing, want) || len(gaps.unused) > 0 {
@@ -156,7 +144,7 @@ func TestTheBaselineHoldsEachRefusedPairAtTheHead(t *testing.T) {
 	t.Run("the same tree with the line", func(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, files("internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n"))
-		if gaps := baselineGaps(t, filepath.Join(root, envoyTree)); len(gaps.missing) > 0 || len(gaps.unused) > 0 {
+		if gaps := baselineGaps(t, filepath.Join(root, tables.EnvoyTree)); len(gaps.missing) > 0 || len(gaps.unused) > 0 {
 			t.Errorf("the gaps are %v, with the unused lines %v; want none", gaps.missing, gaps.unused)
 		}
 	})
@@ -173,12 +161,18 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	}
 	own := func(rel string) string { return fixtureMod + "/" + rel }
 	d := func(rel string) string { return own("internal/dispatch/" + rel) }
-	files := fixture(map[string]string{
-		notesDir + "/clock.md":                        "---\ntitle: Clock\npaths:\n  - '" + envoyTree + "/internal/clock'\n---\nA note.\n",
-		envoyTree + "/internal/clock/clock.go":        "package clock\n",
-		envoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
-		envoyTree + "/internal/contracts/c.go":        "package contracts\n",
-		envoyTree + "/internal/cipher/oauthwire/o.go": "package oauthwire\n",
+	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
+		"lib":      {[]string{"clock"}, []string{dispatchDir + "/text", tables.WireRoot, tables.WireRoot + "/events"}},
+		"platform": {[]string{"dispatch-lib"}, []string{dispatchDir + "/outbox"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/asks", tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
+		"usecases": {[]string{"dispatch-asks", "dispatch-lib", "dispatch-platform"}, []string{dispatchDir + "/usecases"}},
+		"model":    {[]string{"dispatch-lib"}, []string{dispatchDir + "/model"}},
+	}, map[string]string{
+		tables.ArchitectureDir + "/clock.md":                 "---\ntitle: Clock\npaths:\n  - '" + tables.EnvoyTree + "/internal/clock'\n---\nA note.\n",
+		tables.EnvoyTree + "/internal/clock/clock.go":        "package clock\n",
+		tables.EnvoyTree + "/internal/pglisten/pglisten.go":  "package pglisten\n",
+		tables.EnvoyTree + "/internal/contracts/c.go":        "package contracts\n",
+		tables.EnvoyTree + "/internal/cipher/oauthwire/o.go": "package oauthwire\n",
 		dispatchDir + "/text/text.go": "package text\n\n" + imports(d("asks"), "github.com/jackc/pgx/v5", "net/http", "net/http/httptest", "fmt",
 			own("internal/pglisten"), own("internal/clock"), own("internal/contracts"), own("internal/cipher/oauthwire"),
 			d("outbox/outboxtest"), own("dispatchwire"), own("dispatchwire/asks")),
@@ -188,23 +182,13 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		dispatchDir + "/asks/asks.go":                    "package asks\n\n" + imports(d("model"), d("outbox"), d("outbox/outboxtest"), own("internal/cipher/oauthwire")),
 		dispatchDir + "/asks/contract/contract.go": "package contract\n\n" + imports("net/http", "fmt", "github.com/jackc/pgx/v5", d("model"), d("text"),
 			d("outbox"), d("asks"), own("dispatchwire/asks"), own("dispatchwire")),
-		wireRoot + "/root.go":                    "package dispatchwire\n",
-		wireRoot + "/asks/asks.go":               "package asks\n\n" + imports("net/http", "fmt", own("dispatchwire"), d("model"), "github.com/nats-io/nats.go"),
-		wireRoot + "/events/events.go":           "package events\n\n" + imports(d("asks"), own("dispatchwire/asks")),
-		wireRoot + "/events/asks.go":             "package events\n\n" + imports("github.com/jackc/pgx/v5", d("model"), own("dispatchwire/asks"), d("text")),
+		tables.WireRoot + "/root.go":             "package dispatchwire\n",
+		tables.WireRoot + "/asks/asks.go":        "package asks\n\n" + imports("net/http", "fmt", own("dispatchwire"), d("model"), "github.com/nats-io/nats.go"),
+		tables.WireRoot + "/events/events.go":    "package events\n\n" + imports(d("asks"), own("dispatchwire/asks")),
+		tables.WireRoot + "/events/asks.go":      "package events\n\n" + imports("github.com/jackc/pgx/v5", d("model"), own("dispatchwire/asks"), d("text")),
 		dispatchDir + "/usecases/group/op/op.go": "package op\n\n" + imports("github.com/jackc/pgx/v5", d("usecases/other"), d("asks"), d("model")),
 		dispatchDir + "/usecases/other/other.go": "package other\n\n" + imports(d("usecases/group/op"), d("text")),
-	})
-	for _, note := range [][2]string{
-		pair(moduleNote("lib", []string{"clock"}, dispatchDir+"/text", wireRoot, wireRoot+"/events")),
-		pair(moduleNote("platform", []string{"dispatch-lib"}, dispatchDir+"/outbox")),
-		pair(moduleNote("asks", []string{"dispatch-lib", "dispatch-platform"}, dispatchDir+"/asks", wireRoot+"/asks", wireRoot+"/events/asks.go")),
-		pair(moduleNote("usecases", []string{"dispatch-asks", "dispatch-lib", "dispatch-platform"}, dispatchDir+"/usecases")),
-		pair(moduleNote("model", []string{"dispatch-lib"}, dispatchDir+"/model")),
-	} {
-		files[note[0]] = note[1]
-	}
-	root := writeRepo(t, files)
+	}))
 	mustWrite(t, root)
 	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
 	if err != nil {
@@ -234,7 +218,8 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	if got := pol.Rules(); !slices.Equal(got, names) {
 		t.Errorf("Rules() = %v, want the rules that write makes, %v", got, names)
 	}
-	for _, kind := range []string{orderPrefix + "lib", libEnvoyRule, contractPrefix + "asks", usecasePrefix + "group-op", usecasePrefix + "other", wireRule, cipherRule, testSupportRule} {
+	kinds := []string{orderPrefix + "lib", libEnvoyRule, contractPrefix + "asks", usecasePrefix + "group-op", usecasePrefix + "other", wireRule, cipherRule, testSupportRule}
+	for _, kind := range kinds {
 		if !slices.Contains(names, kind) {
 			t.Errorf("write makes no rule %s over the fixture, whose every kind of rule this test compares", kind)
 		}
@@ -243,7 +228,7 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refusals := 0
+	refusing := map[string]bool{}
 	for _, file := range sources {
 		found, err := fileImports(fsys, file)
 		if err != nil {
@@ -264,10 +249,14 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 			if !slices.Equal(got, want) {
 				t.Errorf("Refusals(%s, %s) = %v, and write's rules refuse it by %v", file, imp, got, want)
 			}
-			refusals += len(want)
+			for _, rule := range want {
+				refusing[rule] = true
+			}
 		}
 	}
-	if refusals < 20 {
-		t.Errorf("write's rules refuse %d imports over the fixture; want a fixture that refuses by each kind of rule", refusals)
+	for _, kind := range kinds {
+		if !refusing[kind] {
+			t.Errorf("write's rules refuse no import over the fixture by %s; want a fixture that refuses by each kind of rule", kind)
+		}
 	}
 }

@@ -10,11 +10,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
 func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	t.Parallel()
-	modules := map[string]bool{"lib": true, "asks": true, "api": true}
+	modules := map[string]bool{"lib": true, "asks": true}
 	for _, tc := range []struct {
 		name, text, want string
 	}{
@@ -104,28 +106,24 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 		rows = append(rows, checked{line, real.Exclusions[i], importPathOf(repo, line.Imported)})
 	}
 
-	files := fixture(map[string]string{
+	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
+		"lib":    {nil, []string{dispatchDir + "/text"}},
+		"github": {[]string{"dispatch-lib"}, []string{dispatchDir + "/githubapi"}},
+		"api":    {[]string{"dispatch-lib", "dispatch-github"}, []string{dispatchDir + "/api"}},
+	}, map[string]string{
 		fixtureBase: strings.Join([]string{
 			"internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github INFRA-7487",
 			"internal/dispatch/githubapi internal/cipher/oauthwire dispatch-cipher-published-only INFRA-6724",
 			"internal/dispatch/text github.com/jackc/pgx/v5 dispatch-module-order-lib INFRA-7488",
 		}, "\n") + "\n",
-		dispatchDir + "/api/api.go":                   "package api\n",
-		dispatchDir + "/githubapi/githubapi.go":       "package githubapi\n",
-		dispatchDir + "/text/text.go":                 "package text\n",
-		envoyTree + "/internal/cipher/oauthwire/o.go": "package oauthwire\n",
-	})
-	for _, note := range [][2]string{
-		pair(moduleNote("lib", nil, dispatchDir+"/text")),
-		pair(moduleNote("github", []string{"dispatch-lib"}, dispatchDir+"/githubapi")),
-		pair(moduleNote("api", []string{"dispatch-lib", "dispatch-github"}, dispatchDir+"/api")),
-	} {
-		files[note[0]] = note[1]
-	}
-	root := writeRepo(t, files)
+		dispatchDir + "/api/api.go":                          "package api\n",
+		dispatchDir + "/githubapi/githubapi.go":              "package githubapi\n",
+		dispatchDir + "/text/text.go":                        "package text\n",
+		tables.EnvoyTree + "/internal/cipher/oauthwire/o.go": "package oauthwire\n",
+	}))
 	mustWrite(t, root)
 	_, exclusions := readFixtureLint(t, root)
-	fixtureRepo, err := findRepository(root + "/" + envoyTree)
+	fixtureRepo, err := findRepository(root + "/" + tables.EnvoyTree)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +131,7 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(exclusions[1:], fixtureModel.Exclusions) || len(exclusions) != 4 {
+	if len(exclusions) != 4 || !slices.Equal(exclusions[1:], fixtureModel.Exclusions) {
 		t.Fatalf("the fixture's lint file holds the depguard exclusions %v, want the hand-written one and then %v", exclusions, fixtureModel.Exclusions)
 	}
 	for i, line := range fixtureModel.Baseline {

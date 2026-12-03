@@ -4,7 +4,7 @@
 # tools/quality/internal/tools/golangci.go pins, built with the sqlowner plugin of ./sqlcheck
 # (.github/actions/custom-gcl):
 #
-#   custom-gcl run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+#   custom-gcl run -c .golangci-boundaries.yml --tests=false $(go run ./cmd/dispatch-modules patterns)
 #
 # Any finding fails the step, and with it the lint job (.github/ci-notes/ci.md, "Dispatch reaches
 # Envoy through public packages"). The root .golangci.yml is the quality report's, which only

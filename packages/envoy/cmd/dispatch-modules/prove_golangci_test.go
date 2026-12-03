@@ -2,9 +2,9 @@ package main
 
 // The files of testdata/golangci are the real executables' outputs, which prove's reader and
 // version rule must read. They were captured on 2026-12-03 in the Kubernetes Job
-// infra-dispatch-modules-fixtures-zbrnz of the builds namespace, in the image
-// mirror.gcr.io/library/golang@sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e
-// (go1.27.3 linux/amd64), with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0
+// infra-dispatch-modules-fixtures-zbrnz of the builds namespace, in the official image golang:1.27.3
+// at the digest sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3
+// linux/amd64), with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0
 // installed by
 //
 //	GOBIN=/work/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
@@ -50,6 +50,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/tables"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -66,7 +67,7 @@ func golangciCapture(t *testing.T, name string) []byte {
 // captureRow is a row of the captured module example.com/fix, whose packages/envoy is that module:
 // file plants imp, and the policy refuses it by refused.
 func captureRow(name, file, imp string, refused ...string) *proofRow {
-	return &proofRow{Name: name, File: envoyTree + "/" + file, Imports: []string{imp},
+	return &proofRow{Name: name, File: tables.EnvoyTree + "/" + file, Imports: []string{imp},
 		Refused: map[string][]string{imp: refused}, Dropped: map[string][]string{}}
 }
 
@@ -89,7 +90,7 @@ func TestProveReadsEveryRefusalOfTheReport(t *testing.T) {
 		}
 		return findings
 	}
-	refused := envoyTree + "/refused/r.go"
+	refused := tables.EnvoyTree + "/refused/r.go"
 
 	t.Run("a report with two rules' refusals on one line gives both", func(t *testing.T) {
 		t.Parallel()
@@ -149,7 +150,7 @@ func TestProveReadsEveryRefusalOfTheReport(t *testing.T) {
 	t.Run("the load check names a planted file that the build leaves out", func(t *testing.T) {
 		t.Parallel()
 		part := captureRow("part_windows.go", "ignored/part_windows.go", captureTarget)
-		shared := &proofRow{Name: "shared.go", File: envoyTree + "/ignored/shared.go"}
+		shared := &proofRow{Name: "shared.go", File: tables.EnvoyTree + "/ignored/shared.go"}
 		problems, err := loadProblems(captureModule, contextLabel("linux", ""), []*proofRow{part, shared}, golangciCapture(t, "golist-ignored.json"))
 		if err != nil {
 			t.Fatal(err)
@@ -294,10 +295,10 @@ func TestProveRefusesAnotherGolangciLint(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	putFiles(t, root, map[string]string{
-		golangciPinFile:       "package tools\n\n// GolangciVersion pins it.\nconst GolangciVersion = \"v2.15.0\"\n",
-		envoyTree + "/go.mod": "module " + fixtureMod + "\n",
+		golangciPinFile:              "package tools\n\n// GolangciVersion pins it.\nconst GolangciVersion = \"v2.15.0\"\n",
+		tables.EnvoyTree + "/go.mod": "module " + fixtureMod + "\n",
 	})
-	repo := repository{envoy: filepath.Join(root, envoyTree), root: root}
+	repo := repository{envoy: filepath.Join(root, tables.EnvoyTree), root: root}
 	capture := func(name string) string {
 		file, err := filepath.Abs(filepath.Join("testdata", "golangci", name))
 		if err != nil {

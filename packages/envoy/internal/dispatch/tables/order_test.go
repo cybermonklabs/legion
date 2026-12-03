@@ -13,8 +13,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const dispatchTree = envoyTree + "/internal/dispatch"
-
 // The 23 module notes of the module order, and the existing notes that the modules took under them,
 // each with the module note that is its parent.
 var (
@@ -52,7 +50,7 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		case parent != "dispatch-server":
 			problems = append(problems, id+".md has the parent "+parent+", not dispatch-server")
 		default:
-			data, err := os.ReadFile(filepath.Join(*dispatchRoot, architectureDir, id+".md"))
+			data, err := os.ReadFile(filepath.Join(*dispatchRoot, ArchitectureDir, id+".md"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,16 +112,16 @@ func TestWhichPackagesAreTestSupport(t *testing.T) {
 		dir  string
 		want bool
 	}{
-		{"a last element that ends in test", dispatchTree + "/store/storetest", true},
-		{"loadtest", envoyTree + "/loadtest", true},
-		{"testlimits", dispatchTree + "/testlimits", true},
-		{"benchtime", dispatchTree + "/benchtime", true},
-		{"tests3", envoyTree + "/internal/tests3", true},
-		{"a package below a test-support package", dispatchTree + "/store/storetest/lockstep", true},
-		{"a package below testlimits", dispatchTree + "/testlimits/zzsub", true},
-		{"a package below loadtest", envoyTree + "/loadtest/vm", true},
-		{"text", dispatchTree + "/text", false},
-		{"texttrees", dispatchTree + "/texttrees", false},
+		{"a last element that ends in test", dispatchDir + "/store/storetest", true},
+		{"loadtest", EnvoyTree + "/loadtest", true},
+		{"testlimits", dispatchDir + "/testlimits", true},
+		{"benchtime", dispatchDir + "/benchtime", true},
+		{"tests3", EnvoyTree + "/internal/tests3", true},
+		{"a package below a test-support package", dispatchDir + "/store/storetest/lockstep", true},
+		{"a package below testlimits", dispatchDir + "/testlimits/zzsub", true},
+		{"a package below loadtest", EnvoyTree + "/loadtest/vm", true},
+		{"text", dispatchDir + "/text", false},
+		{"texttrees", dispatchDir + "/texttrees", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := IsTestSupport(tc.dir); got != tc.want {
@@ -136,16 +134,16 @@ func TestWhichPackagesAreTestSupport(t *testing.T) {
 func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 	order := func(lib, platform, issues, asks, app, api, loadtest []string) map[string]string {
 		return map[string]string{
-			architectureDir + "/dispatch-server.md":   "---\ntitle: Dispatch server\n---\nDispatch.\n",
-			architectureDir + "/dispatch-zzleaf.md":   noteText("dispatch-server", nil, dispatchTree+"/zzleaf"),
-			architectureDir + "/dispatch-lib.md":      noteText("dispatch-server", lib, dispatchTree+"/lib"),
-			architectureDir + "/dispatch-platform.md": noteText("dispatch-server", platform, dispatchTree+"/platform"),
-			architectureDir + "/dispatch-issues.md":   noteText("dispatch-server", issues, dispatchTree+"/issues"),
-			architectureDir + "/dispatch-asks.md":     noteText("dispatch-server", asks, dispatchTree+"/asks"),
-			architectureDir + "/dispatch-model.md":    noteText("dispatch-server", []string{"dispatch-lib"}, dispatchTree+"/model"),
-			architectureDir + "/dispatch-api.md":      noteText("dispatch-server", api, dispatchTree+"/api"),
-			architectureDir + "/dispatch-app.md":      noteText("dispatch-server", app, envoyTree+"/cmd/dispatch"),
-			architectureDir + "/dispatch-loadtest.md": noteText("dispatch-server", loadtest, envoyTree+"/loadtest"),
+			ArchitectureDir + "/dispatch-server.md":   "---\ntitle: Dispatch server\n---\nDispatch.\n",
+			ArchitectureDir + "/dispatch-zzleaf.md":   noteText("dispatch-server", nil, dispatchDir+"/zzleaf"),
+			ArchitectureDir + "/dispatch-lib.md":      noteText("dispatch-server", lib, dispatchDir+"/lib"),
+			ArchitectureDir + "/dispatch-platform.md": noteText("dispatch-server", platform, dispatchDir+"/platform"),
+			ArchitectureDir + "/dispatch-issues.md":   noteText("dispatch-server", issues, dispatchDir+"/issues"),
+			ArchitectureDir + "/dispatch-asks.md":     noteText("dispatch-server", asks, dispatchDir+"/asks"),
+			ArchitectureDir + "/dispatch-model.md":    noteText("dispatch-server", []string{"dispatch-lib"}, dispatchDir+"/model"),
+			ArchitectureDir + "/dispatch-api.md":      noteText("dispatch-server", api, dispatchDir+"/api"),
+			ArchitectureDir + "/dispatch-app.md":      noteText("dispatch-server", app, EnvoyTree+"/cmd/dispatch"),
+			ArchitectureDir + "/dispatch-loadtest.md": noteText("dispatch-server", loadtest, EnvoyTree+"/loadtest"),
 		}
 	}
 	lib, platform := []string(nil), []string{"dispatch-lib"}
@@ -211,12 +209,12 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 
 	t.Run("a claim of one module inside another's inside the first's", func(t *testing.T) {
 		files := order(lib, platform, issues, asks, app, api, loadtest)
-		files[architectureDir+"/dispatch-platform.md"] = noteText("dispatch-server", platform, dispatchTree+"/outbox", dispatchTree+"/outbox/copyrule/zz.go")
-		files[architectureDir+"/dispatch-asks.md"] = noteText("dispatch-server", asks, dispatchTree+"/outbox/copyrule")
-		files[dispatchTree+"/outbox/copyrule/zz.go"] = "package copyrule\n"
+		files[ArchitectureDir+"/dispatch-platform.md"] = noteText("dispatch-server", platform, dispatchDir+"/outbox", dispatchDir+"/outbox/copyrule/zz.go")
+		files[ArchitectureDir+"/dispatch-asks.md"] = noteText("dispatch-server", asks, dispatchDir+"/outbox/copyrule")
+		files[dispatchDir+"/outbox/copyrule/zz.go"] = "package copyrule\n"
 		problems := loadFixture(t, files).OrderProblems()
-		want := `the claim "` + dispatchTree + `/outbox/copyrule/zz.go" (dispatch-platform.md) lies inside the claim "` + dispatchTree +
-			`/outbox/copyrule" (dispatch-asks.md), which lies inside the claim "` + dispatchTree + `/outbox" (dispatch-platform.md)`
+		want := `the claim "` + dispatchDir + `/outbox/copyrule/zz.go" (dispatch-platform.md) lies inside the claim "` + dispatchDir +
+			`/outbox/copyrule" (dispatch-asks.md), which lies inside the claim "` + dispatchDir + `/outbox" (dispatch-platform.md)`
 		if len(problems) != 1 || !strings.Contains(problems[0].Message, want) {
 			t.Errorf("OrderProblems() = %v, want only one with %q", problems, want)
 		}
@@ -224,34 +222,34 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 
 	t.Run("claims under dispatchwire", func(t *testing.T) {
 		files := order(lib, platform, issues, asks, app, api, loadtest)
-		files[architectureDir+"/dispatch-lib.md"] = noteText("dispatch-server", lib, wireRoot, wireRoot+"/blocks", wireRoot+"/doctree", wireRoot+"/events", wireRoot+"/zzother")
-		files[architectureDir+"/dispatch-issues.md"] = noteText("dispatch-server", issues, wireRoot+"/issues", wireRoot+"/events/issues.go")
-		files[architectureDir+"/dispatch-asks.md"] = noteText("dispatch-server", asks, wireRoot+"/asks", wireRoot+"/posts", wireRoot+"/events/zzother.go")
-		files[architectureDir+"/dispatch-platform.md"] = noteText("dispatch-server", platform, wireRoot+"/blocks/zzpart")
+		files[ArchitectureDir+"/dispatch-lib.md"] = noteText("dispatch-server", lib, WireRoot, WireRoot+"/blocks", WireRoot+"/doctree", WireRoot+"/events", WireRoot+"/zzother")
+		files[ArchitectureDir+"/dispatch-issues.md"] = noteText("dispatch-server", issues, WireRoot+"/issues", WireRoot+"/events/issues.go")
+		files[ArchitectureDir+"/dispatch-asks.md"] = noteText("dispatch-server", asks, WireRoot+"/asks", WireRoot+"/posts", WireRoot+"/events/zzother.go")
+		files[ArchitectureDir+"/dispatch-platform.md"] = noteText("dispatch-server", platform, WireRoot+"/blocks/zzpart")
 		var refused []string
 		for _, p := range loadFixture(t, files).OrderProblems() {
 			refused = append(refused, p.Path)
 		}
 		slices.Sort(refused)
-		if want := []string{wireRoot + "/blocks/zzpart", wireRoot + "/events/zzother.go", wireRoot + "/posts", wireRoot + "/zzother"}; !slices.Equal(refused, want) {
+		if want := []string{WireRoot + "/blocks/zzpart", WireRoot + "/events/zzother.go", WireRoot + "/posts", WireRoot + "/zzother"}; !slices.Equal(refused, want) {
 			t.Errorf("OrderProblems() names %v, want %v", refused, want)
 		}
 	})
 }
 
-// claimRulesOfTheOrder holds the rows of TestTheMostSpecificClaimWins that this child adds: the
+// claimRulesOfTheOrder holds the rows of TestTheMostSpecificClaimWins of the module order: the
 // claim rule of a package against a file claim, globs and literal claims, and the claims that
 // OrderProblems refuses.
 func claimRulesOfTheOrder(t *testing.T) {
-	api := dispatchTree + "/api"
+	api := dispatchDir + "/api"
 	notes := func(apiClaims []string, gammaClaims ...string) map[string]string {
 		files := map[string]string{
-			architectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
-			architectureDir + "/dispatch-api.md":    noteText("dispatch-server", nil, append([]string{api}, apiClaims...)...),
+			ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
+			ArchitectureDir + "/dispatch-api.md":    noteText("dispatch-server", nil, append([]string{api}, apiClaims...)...),
 			api + "/api.go":                         "package api\n",
 		}
 		if len(gammaClaims) > 0 {
-			files[architectureDir+"/dispatch-gamma.md"] = noteText("dispatch-server", nil, gammaClaims...)
+			files[ArchitectureDir+"/dispatch-gamma.md"] = noteText("dispatch-server", nil, gammaClaims...)
 		}
 		return files
 	}
@@ -296,7 +294,7 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 
 	t.Run("a directory claim zz+dir is an OrderProblems line and a file claim zz+file.go is not", func(t *testing.T) {
-		dir := dispatchTree + "/zz+dir"
+		dir := dispatchDir + "/zz+dir"
 		files := notes([]string{dir}, api+"/zz+file.go")
 		files[dir+"/dir.go"] = "package dir\n"
 		files[api+"/zz+file.go"] = "package api\n"
@@ -325,10 +323,10 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 
 	t.Run("a family of an absent directory holds its first package", func(t *testing.T) {
-		family := wireRoot + "/zzfam"
+		family := WireRoot + "/zzfam"
 		files := map[string]string{
-			architectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
-			architectureDir + "/dispatch-zzfam.md":  noteText("dispatch-server", nil, family),
+			ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
+			ArchitectureDir + "/dispatch-zzfam.md":  noteText("dispatch-server", nil, family),
 		}
 		set := loadFixture(t, files)
 		for _, dir := range []string{family, family + "/sub"} {
@@ -381,13 +379,8 @@ func writeTree(t *testing.T, files map[string]string) string {
 // loadFixture reads the notes of a fixture repository and fails on a load error.
 func loadFixture(t *testing.T, files map[string]string) *Set {
 	t.Helper()
-	repo := os.DirFS(writeTree(t, files))
-	model, err := readArchitectureNotes(repo)
+	set, err := ReadModules(os.DirFS(writeTree(t, files)))
 	if err != nil {
-		t.Fatal(err)
-	}
-	set := &Set{}
-	if err := set.setModules(repo, model); err != nil {
 		t.Fatal(err)
 	}
 	return set

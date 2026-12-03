@@ -51,16 +51,16 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		}
 	}
 	modules := map[string]*moduleSpec{
-		"lib":  {nil, []string{dispatchDir + "/text", envoyTree + "/cmd/dispatch"}},
+		"lib":  {nil, []string{dispatchDir + "/text", tables.EnvoyTree + "/cmd/dispatch"}},
 		"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
 	}
 	files := map[string]string{
-		dispatchDir + "/text/text.go":                  "package text\n",
-		dispatchDir + "/asks/asks.go":                  "package asks\n",
-		envoyTree + "/cmd/dispatch/main.go":            "package main\n",
-		dispatchDir + "/empty/only_test.go":            "package empty\n",
-		envoyTree + "/internal/sharedpiece/shared.go":  "package sharedpiece\n",
-		envoyTree + "/internal/sharedpiece/README.txt": "a shared directory that no module claims\n",
+		dispatchDir + "/text/text.go":                         "package text\n",
+		dispatchDir + "/asks/asks.go":                         "package asks\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":            "package main\n",
+		dispatchDir + "/empty/only_test.go":                   "package empty\n",
+		tables.EnvoyTree + "/internal/sharedpiece/shared.go":  "package sharedpiece\n",
+		tables.EnvoyTree + "/internal/sharedpiece/README.txt": "a shared directory that no module claims\n",
 	}
 
 	t.Run("a list with patterns that cover no package", func(t *testing.T) {
@@ -75,7 +75,7 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 			"./internal/dispatch/asks/...",
 		}, "\n") + "\n"
 		root := writeRepo(t, repo)
-		envoy := filepath.Join(root, envoyTree)
+		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printed(t, envoy)
 		// ./internal/sharedpiece/... loads the package of shared.go, which holds no claimed file.
 		want := []string{"./internal/dispatch/...", "./internal/dispatch/text/...", "./internal/sharedpiece/...", "./internal/dispatch/asks/..."}
@@ -89,18 +89,17 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		t.Parallel()
 		root := writeRepo(t, moduleRepo(modules, files))
 		mustWrite(t, root)
-		envoy := filepath.Join(root, envoyTree)
+		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printed(t, envoy)
 		if want := listPatterns([]byte(outputs(t, root)[fixtureList])); len(want) < 4 || !slices.Equal(got, want) {
 			t.Errorf("patterns prints %v, want every line of the list write wrote, %v", got, want)
 		}
-		sameCoverageInOrder(t, envoy, got)
 	})
 
 	t.Run("the two-file fixture of TestAPreparedCarryPassesCheck at its carry's head", func(t *testing.T) {
 		t.Parallel()
 		root := sharedPieceCarryHead(t)
-		envoy := filepath.Join(root, envoyTree)
+		envoy := filepath.Join(root, tables.EnvoyTree)
 		got := printed(t, envoy)
 		// The carry emptied internal/sharedpiece/part.go, its one claimed file, and deleted it.
 		if !slices.Contains(got, "./internal/sharedpiece/...") {

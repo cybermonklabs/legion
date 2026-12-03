@@ -4,23 +4,19 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/programfile"
 )
-
-// notesRoot is the directory of the architecture notes, from the repository's root.
-const notesRoot = ".dispatch/architecture"
 
 // makeProof plans the proof over the checkout, plants each run in a scratch tree under scratch,
 // which it must not share with the checkout, and gives each row its expected set from Refusals over
@@ -59,7 +55,7 @@ func (p *proof) plant(run *proofRun) error {
 		return err
 	}
 	for _, name := range slices.Sorted(maps.Keys(run.Notes)) {
-		if err := putFile(run.Root, notesRoot+"/"+name, run.Notes[name]); err != nil {
+		if err := putFile(run.Root, tables.ArchitectureDir+"/"+name, run.Notes[name]); err != nil {
 			return err
 		}
 	}
@@ -69,7 +65,7 @@ func (p *proof) plant(run *proofRun) error {
 		}
 	}
 	if run.BaselineLine != "" {
-		file := filepath.Join(run.Root, envoyTree, filepath.FromSlash(baselineFile))
+		file := filepath.Join(run.Root, tables.EnvoyTree, filepath.FromSlash(baselineFile))
 		data, err := os.ReadFile(file)
 		if err != nil {
 			return err
@@ -84,7 +80,7 @@ func (p *proof) plant(run *proofRun) error {
 	if err := p.plantRuleFiles(run); err != nil {
 		return err
 	}
-	treeRepo, err := findRepository(filepath.Join(run.Root, envoyTree))
+	treeRepo, err := findRepository(filepath.Join(run.Root, tables.EnvoyTree))
 	if err != nil {
 		return err
 	}
@@ -105,12 +101,7 @@ func (p *proof) plant(run *proofRun) error {
 // name a file zz_http.go in that contract package that imports net/http: the findings are per file,
 // so the other rows' files keep their expected sets.
 func (p *proof) plantRuleFiles(run *proofRun) error {
-	fsys := os.DirFS(run.Root)
-	set, err := tables.ReadModules(fsys)
-	if err != nil {
-		return fmt.Errorf("read the scratch tree's notes: %w", err)
-	}
-	pol, err := newPolicy(set, fsys, p.repo.modulePath)
+	pol, err := p.treePolicy(run)
 	if err != nil {
 		return err
 	}
@@ -124,7 +115,7 @@ func (p *proof) plantRuleFiles(run *proofRun) error {
 			if file.rule == usecasePrefix || file.rule == contractPrefix {
 				continue
 			}
-			name, err := dirPackage(fsys, dir)
+			name, err := dirPackage(pol.fsys, dir)
 			if err != nil {
 				return err
 			}
@@ -141,18 +132,23 @@ func (p *proof) plantRuleFiles(run *proofRun) error {
 	return nil
 }
 
+// treePolicy reads the notes of the run's tree and gives the policy over the tree.
+func (p *proof) treePolicy(run *proofRun) (*policy, error) {
+	fsys := os.DirFS(run.Root)
+	set, err := tables.ReadModules(fsys)
+	if err != nil {
+		return nil, fmt.Errorf("read the scratch tree's notes: %w", err)
+	}
+	return newPolicy(set, fsys, p.repo.modulePath)
+}
+
 // check reads the run's tree: it gives each row its Refused and Dropped sets from Refusals and the
 // tree's baseline, and names each problem: a rule that Rules names and write did not make, or the
 // reverse; a planted file that lacks a row's import; a row whose import is no importable package of
 // the tree; a dropped finding that no exclusion of the tree's lint file drops; and a named row whose
 // literal disagrees with Refusals.
 func (p *proof) check(run *proofRun) ([]string, error) {
-	fsys := os.DirFS(run.Root)
-	set, err := tables.ReadModules(fsys)
-	if err != nil {
-		return nil, fmt.Errorf("read the scratch tree's notes: %w", err)
-	}
-	pol, err := newPolicy(set, fsys, p.repo.modulePath)
+	pol, err := p.treePolicy(run)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +158,7 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 	}
 
 	run.Rules = pol.Rules()
-	data, err := os.ReadFile(filepath.Join(run.Root, envoyTree, lintFile))
+	data, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, lintFile))
 	if err != nil {
 		return nil, err
 	}
@@ -186,47 +182,31 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 		}
 	}
 
-	modules := map[string]bool{}
-	for _, m := range set.Modules {
-		modules[m.ID] = true
-	}
-	baseData, err := os.ReadFile(filepath.Join(run.Root, envoyTree, filepath.FromSlash(baselineFile)))
+	lines, err := readBaseline(filepath.Join(run.Root, tables.EnvoyTree), pol.set)
 	if err != nil {
 		return nil, err
 	}
-	lines, err := parseBaseline(baselineFile, baseData, modules)
-	if err != nil {
-		return nil, err
-	}
-	g := &generator{fsys: fsys, modulePath: p.repo.modulePath}
 	held := map[refusedPair]bool{}
 	for _, line := range lines {
-		held[refusedPair{line.Importer, g.baselineImportPath(line.Imported), line.Rule}] = true
+		held[refusedPair{line.Importer, baselineImportPath(pol.fsys, p.repo.modulePath, line.Imported), line.Rule}] = true
 	}
-	var exclusions [][2]*regexp.Regexp
-	for _, e := range sections.exclusions {
-		pathRe, errPath := regexp.Compile(e.Path)
-		textRe, errText := regexp.Compile(e.Text)
-		if err := errors.Join(errPath, errText); err != nil {
-			fail("the tree's exclusion of %s for %s does not compile: %v", e.Path, e.Text, err)
-			continue
-		}
-		exclusions = append(exclusions, [2]*regexp.Regexp{pathRe, textRe})
-	}
+	exclusions := compileExclusions(sections.exclusions, func(e exclusion, err error) {
+		fail("the tree's exclusion of %s for %s does not compile: %v", e.Path, e.Text, err)
+	})
 
 	planted := map[string][]string{}
 	packages := map[string]string{}
 	for _, r := range run.Rows {
 		got, ok := planted[r.File]
 		if !ok {
-			if got, err = fileImports(fsys, r.File); err != nil {
+			if got, err = fileImports(pol.fsys, r.File); err != nil {
 				fail("the row %q: %v", r.Name, err)
 			}
 			planted[r.File] = got
 		}
 		r.Refused, r.Dropped = map[string][]string{}, map[string][]string{}
-		importer, _ := envoyRel(path.Dir(r.File))
-		rel, _ := envoyRel(r.File)
+		importer, _ := tables.EnvoyRel(path.Dir(r.File))
+		rel, _ := tables.EnvoyRel(r.File)
 		for _, imp := range r.Imports {
 			if !slices.Contains(got, imp) {
 				fail("the row %q: %s does not import %s", r.Name, r.File, imp)
@@ -234,7 +214,7 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 			if dir, own := pol.packageDir(imp); own {
 				name, known := packages[dir]
 				if !known {
-					name, _ = dirPackage(fsys, dir)
+					name, _ = dirPackage(pol.fsys, dir)
 					packages[dir] = name
 				}
 				if !pol.importable[dir] || name == "main" {
@@ -252,7 +232,7 @@ func (p *proof) check(run *proofRun) ([]string, error) {
 				}
 				r.Dropped[imp] = append(r.Dropped[imp], rule)
 				message := depguardMessage(imp, rule)
-				if !slices.ContainsFunc(exclusions, func(e [2]*regexp.Regexp) bool { return e[0].MatchString(rel) && e[1].MatchString(message) }) {
+				if !excluded(exclusions, rel, message) {
 					fail("the row %q: a line of the tree's baseline holds %s's import of %s under %s, and no exclusion of the tree's %s drops the finding %q in %s",
 						r.Name, importer, imp, rule, lintFile, message, rel)
 				}
@@ -290,7 +270,7 @@ func (p *proof) coverage() []string {
 	return problems
 }
 
-// verdict writes a set of refusals as the row table does.
+// verdict writes a set of refusals in a problem: a pass, or a refusal by its rules.
 func verdict(rules []string) string {
 	if len(rules) == 0 {
 		return "a pass"
@@ -306,7 +286,7 @@ func dirPackage(fsys fs.FS, dir string) (string, error) {
 		return "", err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() && isNonTestGo(entry.Name()) {
+		if !entry.IsDir() && tables.IsNonTestGo(entry.Name()) {
 			return packageClause(fsys, dir+"/"+entry.Name())
 		}
 	}
@@ -326,7 +306,7 @@ func putFile(root, name, text string) error {
 // it makes: the scratch tree has the repository's layout, and it shares no file with the checkout.
 func copyTree(repo repository, root string) error {
 	var files [][2]string // source, destination
-	notes := filepath.Join(repo.root, filepath.FromSlash(notesRoot))
+	notes := filepath.Join(repo.root, filepath.FromSlash(tables.ArchitectureDir))
 	if err := filepath.WalkDir(notes, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -342,7 +322,7 @@ func copyTree(repo repository, root string) error {
 		return err
 	}
 	for _, name := range tracked {
-		files = append(files, [2]string{filepath.Join(repo.envoy, filepath.FromSlash(name)), filepath.Join(root, envoyTree, filepath.FromSlash(name))})
+		files = append(files, [2]string{filepath.Join(repo.envoy, filepath.FromSlash(name)), filepath.Join(root, tables.EnvoyTree, filepath.FromSlash(name))})
 	}
 	dirs := map[string]bool{}
 	for _, f := range files {
@@ -381,8 +361,9 @@ func copyTree(repo repository, root string) error {
 	}
 }
 
-// copyFile copies a regular file with its mode, or a symbolic link as a link; a file that git
-// tracks and the working copy lacks, or a directory (a submodule), is passed over.
+// copyFile copies a regular file with its mode, by programfile.Write since a copied file may be a
+// program that a process runs, or a symbolic link as a link; a file that git tracks and the working
+// copy lacks, or a directory (a submodule), is passed over.
 func copyFile(source, destination string) error {
 	info, err := os.Lstat(source)
 	switch {
@@ -404,15 +385,7 @@ func copyFile(source, destination string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	return out.Close()
+	return programfile.Write(destination, os.O_EXCL, info.Mode().Perm(), in)
 }
 
 // trackedFiles lists the files of dir and below that git tracks, and those it would track (not
