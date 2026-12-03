@@ -92,13 +92,84 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 }
 
 // twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own
-// that the deployment of definingAgents defines (a: impl-a and rev-x, b: impl-b and reviewer-2),
-// both running at their review, and c, needing both, waiting.
+// (a: impl-a and rev-x, b: impl-b and reviewer-2), both running at their review, and c, needing
+// both, waiting.
 func twoTasksAtReview() []planTask {
 	return []planTask{
 		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(2)},
 		{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"impl-b", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
+	}
+}
+
+// Two tasks of one issue keep their own counts of returns: of tasks a and b, each `implementer
+// reviewer` with agents of their own, both at their review, b's review requests changes once and
+// a's three times. a counts 3 rounds and 3 passes, b 1 and 1; the owner is told review_round_cap
+// once, in a notice that names task a, and nothing of b. With the hook a deployment runs that
+// names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
+// implementer and the reviewer of a and no one else, each prompt naming task a: a has no tester,
+// and b's reviewer, whose start came last on the reviewer's phases row, is no agent of a.
+//
+// The fault it catches is counts that one task shares with another (its control: the counts read
+// and written for the plan's first task whatever the task, which raises a's rounds to 4 with b's
+// one return), and a hook that prompts an agent of another task or a role a has no step of.
+func TestTwoTasksOfOneIssueKeepTheirOwnCounts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation, twoTasksAtReview()...)
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerReviewRejected, changesBody)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	for range 2 {
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	}
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	if a := tasks["a"].Counts; a.Rounds != 3 || a.Pass != 3 {
+		t.Fatalf("task a counts %d rounds and %d passes, want 3 and 3: its own three returns", a.Rounds, a.Pass)
+	}
+	if b := tasks["b"].Counts; b.Rounds != 1 || b.Pass != 1 {
+		t.Fatalf("task b counts %d rounds and %d passes, want 1 and 1: its own one return", b.Rounds, b.Pass)
+	}
+	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != capped {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a: %q", root.Key, notices, capped)
+	}
+
+	// a's fourth return, then its fifth, between whose review and request for changes b's
+	// implementer hands b to its reviewer, so the reviewer's phases row names b's agent when a's
+	// fifth return fires the hook.
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.StepTask != "b" {
+		t.Fatalf("the reviewer's phases row runs a step of task %q before a's fifth return, want b's: the case's premise", row.StepTask)
+	}
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+
+	prompted := map[claim.Role]claim.Token{}
+	for _, prompt := range hookPrompts(t, pool) {
+		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's fifth return to name task a", prompt)
+		}
+		if _, twice := prompted[prompt.Role]; twice {
+			t.Fatalf("the hook prompted the %s twice: %+v", prompt.Role, hookPrompts(t, pool))
+		}
+		prompted[prompt.Role] = prompt.Claim
+	}
+	want := map[claim.Role]claim.Token{
+		claim.RoleImplementer: agentClaim(t, root.Key, "impl-a"),
+		claim.RoleReviewer:    agentClaim(t, root.Key, "rev-x"),
+	}
+	if len(prompted) != len(want) || prompted[claim.RoleImplementer] != want[claim.RoleImplementer] || prompted[claim.RoleReviewer] != want[claim.RoleReviewer] {
+		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer alone: %v", prompted, want)
+	}
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of a: review_round_cap tells each value once", root.Key, notices)
 	}
 }
 
