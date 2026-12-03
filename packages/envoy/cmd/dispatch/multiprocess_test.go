@@ -2478,18 +2478,14 @@ func storedCopiesOf(t *testing.T, js natsgo.JetStreamContext, head uint64, subje
 // request, made at boot - until release is closed, which is how a row makes one process hold that
 // sweep's lease long enough for the other to find it held. It counts those listings too: the
 // listing is the call the webhook-redelivery lease exists to make once however many processes
-// sweep, so a row about that lease reads the count rather than the log alone. It counts the pull
-// requests the processes fetch for the same reason: one envelope handed to one intake is one
-// fetch, and the count is the only thing that tells one bound subscriber from two
-// (TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce).
+// sweep, so a row about that lease reads the count rather than the log alone.
 type githubFake struct {
 	server  *httptest.Server
 	release chan struct{}
 	once    sync.Once
 
-	mu      sync.Mutex
-	listed  int
-	fetched int
+	mu     sync.Mutex
+	listed int
 }
 
 // startGitHubFake serves on loopback until the test ends.
@@ -2500,9 +2496,6 @@ func startGitHubFake(t *testing.T) *githubFake {
 		if strings.Contains(r.URL.Path, "/hook/deliveries") {
 			fake.countDeliveryListing()
 			fake.holdFirstDeliveryListing(r.Context())
-		}
-		if pullRequestPath.MatchString(r.URL.Path) {
-			fake.countPullRequestFetch()
 		}
 		status, body := githubFakeAnswer(r)
 		w.WriteHeader(status)
@@ -2576,26 +2569,6 @@ func (f *githubFake) deliveryListings() int {
 	return f.listed
 }
 
-// pullRequestPath is GitHub's path for one pull request, /repos/<owner>/<repo>/pulls/<number>,
-// and nothing under it: a pull request's commits and its files are calls of their own, made for
-// their own reasons, and a row counting how many processes fetched one pull request counts that
-// one path.
-var pullRequestPath = regexp.MustCompile(`^/repos/[^/]+/[^/]+/pulls/[0-9]+$`)
-
-// countPullRequestFetch records one pull-request fetch, whichever process made it.
-func (f *githubFake) countPullRequestFetch() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.fetched++
-}
-
-// pullRequestFetches is how many pull requests the processes have fetched between them.
-func (f *githubFake) pullRequestFetches() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fetched
-}
-
 // githubHoldCap bounds the hold whatever the test does, well inside githubapp.RequestTimeout (20
 // s), so a row that fails before it releases leaves no request timing out.
 const githubHoldCap = 10 * time.Second
@@ -2658,7 +2631,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	holders := map[string]*dispatchProcess{}
 	bindings := map[string]durableBinding{}
 	for _, durable := range deliveryDurables {
-		binding, holder := waitForDurableBinder(t, pair, js, durable, 60*time.Second)
+		binding, holder := waitForDurableBinder(t, pair, js, durable)
 		holders[durable], bindings[durable] = holder, binding
 		t.Logf("%s delivers from %s: %s", pair.name(holder), durable, binding)
 
@@ -2882,7 +2855,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	holders := map[string]*dispatchProcess{}
 	bindings := map[string]durableBinding{}
 	for _, durable := range deliveryDurables {
-		binding, holder := waitForDurableBinder(t, pair, js, durable, 60*time.Second)
+		binding, holder := waitForDurableBinder(t, pair, js, durable)
 		holders[durable], bindings[durable] = holder, binding
 		t.Logf("%s delivers from %s: %s", pair.name(holder), durable, binding)
 	}
@@ -3307,31 +3280,28 @@ func waitForDurableDrained(t *testing.T, pair *dispatchPair, js natsgo.JetStream
 // processes, TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed.
 //
 // What two real processes show here, and one cannot, is the fan-out: one pull request merged
-// after the link is restored is fetched exactly once from the GitHub the two share. A second
-// bound subscriber is handed that same envelope and fetches that same pull request, which no log
-// line reports and which ConsumerInfo.PushBound -- one bool for one subscriber and for two --
-// cannot say either.
+// after the link is restored is handled exactly once across the pair, and the NATS server's own
+// connection listing (/connz, read through readDurableBinding) shows only one client connection
+// subscribed to the durable's deliver subject -- something ConsumerInfo.PushBound, one bool for
+// one subscriber and for two, cannot say.
 //
-// The fake answers the fetch GitHub's 404, which is all this row needs: it counts the fetch, not
-// its answer. The intake logs the failed fetch at WARN ("process event") and acknowledges the
-// message, so the 404 is redelivered to nobody and neither process logs a delivery error for the
-// durable, which this row requires, as the one-binder row does.
-//
-// The delivery reconcile runs its pass as each process starts (DISPATCH_TEST_RECONCILE_AT_START),
-// long before this row's envelope is published. That pass serves the period its start falls in, an
-// epoch-aligned bucket of duty.LeasePeriod(ReconcileInterval), four and a half minutes, so the
-// next pass needs a tick due past that bucket's end, and each process's first tick comes a uniform
-// draw within ReconcileInterval of its own start. Such a pass reads again the pull request this
-// row's envelope names, and it lands inside the second the fetches are counted in
-// (deliverySecondFetchWindow) by a chance of about that second in minutes: in almost every run it
-// comes outside the row, rather than inside it.
+// The fake answers the fetch with GitHub's 404, which makes Intake.route return an error so each
+// handling writes exactly one WARN "dispatch delivery: process event" line naming the envelope's
+// subject in the handling process's own log and then acknowledges the message. Counting that log
+// line instead of every GET of the pull request on the GitHub fake keeps the delivery reconcile
+// out of the count: the intake writes an unread head row before the fetch, and any reconcile pass
+// that falls due re-reads that head from the fake (reconcilePullRequestHeads) without writing
+// "dispatch delivery: process event". The intake acknowledges the message after logging the WARN,
+// so the 404 is redelivered to nobody and neither process logs a delivery error for the durable,
+// which this row requires, as the one-binder row does.
 func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	durable := bus.DispatchDeliveryDurable
 	// The merged pull request the row publishes. Its author has to be one the settings name: a
-	// merge by an author outside the population costs no GitHub call at all
-	// (Intake.handlePullRequestEnvelope), and the call is what this row counts.
+	// merge by an author outside the population skips the GitHub fetch
+	// (Intake.handlePullRequestEnvelope), which is what hits the fake's 404 and makes the intake
+	// write the "dispatch delivery: process event" line this row counts.
 	const (
 		owner  = "acme"
 		repo   = "widgets"
@@ -3354,7 +3324,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("JetStream context: %v", err)
 	}
 
-	binding, holder := waitForDurableBinder(t, pair, js, durable, 60*time.Second)
+	binding, holder := waitForDurableBinder(t, pair, js, durable)
 	standby := pair.other(holder)
 	t.Logf("%s delivers from %s (%s) and %s is standing by for it", pair.name(holder), durable, binding, pair.name(standby))
 	requireOneHoldPerDurable(t, pair)
@@ -3378,9 +3348,18 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	}
 
 	proxy.Restore()
-	waitUntil(t, 30*time.Second, "the cut process's NATS connection coming back", func() bool {
+	testwait.Until(t, "the cut process's NATS connection to come back", func() (string, bool) {
+		if hasExited(holder) {
+			t.Fatalf("%s exited while waiting for its NATS connection to come back:\n%s", pair.name(holder), pair.buffers())
+		}
 		report, err := holder.readHealthReport()
-		return err == nil && report.NATS != nil && *report.NATS
+		if err != nil {
+			return fmt.Sprintf("/healthz error: %v", err), false
+		}
+		if report.NATS == nil {
+			return "no nats field in /healthz", false
+		}
+		return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
 	})
 	// The binding the two servers report is the one the process had before the cut: the same
 	// deliver subject, one client connection subscribed to it, and the same holder of the same
@@ -3388,18 +3367,17 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	// here the cut does change -- nats.go reconnects on a new one -- so the two bindings are
 	// compared by those three and not by the whole line. The wait is for that reconnect to have
 	// re-sent the subscription, which is when the server counts the subscriber again.
-	backBy := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, fmt.Sprintf("%s to return to deliver subject %s with one subscriber and holder %s",
+		durable, binding.subject, binding.hold.holder), func() (durableBinding, bool) {
+		for _, process := range []*dispatchProcess{pair.a, pair.b} {
+			if hasExited(process) {
+				t.Fatalf("%s exited while waiting for %s to return after the link came back:\n%s",
+					pair.name(process), durable, pair.buffers())
+			}
+		}
 		back := readDurableBinding(t, pair, js, durable)
-		if back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder {
-			break
-		}
-		if time.Now().After(backBy) {
-			t.Fatalf("%s was %s before the cut and is %s 30s after the link came back, want the same deliver subject, one subscriber on it and the same holder: a NATS outage takes no durable from the process whose hold names it.\n%s",
-				durable, binding, back, pair.buffers())
-		}
-		time.Sleep(oneBinderSampleEvery)
-	}
+		return back, back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder
+	})
 	t.Logf("%s was delivering from %s again %v after the cut", pair.name(holder), durable, time.Since(cutAt).Round(time.Millisecond))
 	requireOneHoldPerDurable(t, pair)
 
@@ -3428,22 +3406,55 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("publish the merged pull request on %s: %v", subject, err)
 	}
 
-	deadline := publishedAt.Add(deliveryEnvelopeFetchWithin)
-	for fake.pullRequestFetches() == 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the pull request of the one envelope published on %s after the restore was never fetched within %v, so no process delivered it:\n%s",
-				subject, deliveryEnvelopeFetchWithin, pair.buffers())
+	handlingLine := []string{`msg="dispatch delivery: process event"`, "subject=" + subject}
+	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (string, bool) {
+		for _, process := range []*dispatchProcess{pair.a, pair.b} {
+			if hasExited(process) {
+				t.Fatalf("%s exited before the envelope published on %s was handled:\n%s",
+					pair.name(process), subject, pair.buffers())
+			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		onA, onB := len(pair.a.logLines(handlingLine...)), len(pair.b.logLines(handlingLine...))
+		return fmt.Sprintf("handlings: A %d, B %d", onA, onB), onA+onB > 0
+	})
+	t.Logf("the merged pull request was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
+	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (string, bool) {
+		for _, process := range []*dispatchProcess{pair.a, pair.b} {
+			if hasExited(process) {
+				t.Fatalf("%s exited before %s acknowledged the envelope published on %s:\n%s",
+					pair.name(process), durable, subject, pair.buffers())
+			}
+		}
+		info, err := js.ConsumerInfo(bus.Stream, durable)
+		if err != nil {
+			return err.Error(), false
+		}
+		drained := info.NumPending == 0 && info.NumAckPending == 0 &&
+			info.Delivered.Consumer > 0 &&
+			info.AckFloor.Consumer == info.Delivered.Consumer &&
+			info.AckFloor.Stream == info.Delivered.Stream
+		return fmt.Sprintf("pending %d, ack-pending %d, ack floor %d/%d of delivered %d/%d",
+			info.NumPending, info.NumAckPending,
+			info.AckFloor.Consumer, info.AckFloor.Stream,
+			info.Delivered.Consumer, info.Delivered.Stream), drained
+	})
+	// Prove the absence of a second handling from NATS server state rather than sleeping:
+	// readDurableBinding reads the server's /connz listing and confirms only one client
+	// connection subscribes to the durable's deliver subject under the holder's live hold, so
+	// NATS had no second subscriber to fan the envelope out to.
+	after := readDurableBinding(t, pair, js, durable)
+	if !after.bound() || after.subject != binding.subject || after.hold.holder != binding.hold.holder {
+		t.Errorf("%s was %s before the envelope was published and is %s after it was handled, want the same deliver subject, one subscriber on it and the same holder:\n%s",
+			durable, binding, after, pair.buffers())
 	}
-	t.Logf("the merged pull request was fetched %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
-	// The count is watched after it reaches one rather than read the moment it does: two bound
-	// subscribers are handed one envelope at the same moment, so the second fetch is milliseconds
-	// behind the first and a read taken at once would miss what this row exists to catch.
-	time.Sleep(deliverySecondFetchWindow)
-	if fetches := fake.pullRequestFetches(); fetches != 1 {
-		t.Errorf("the one pull request published after the restore was fetched %d times from the GitHub the two processes share, and a process standing by for %s fetches nothing:\n%s",
-			fetches, durable, pair.buffers())
+	handledByHolder := holder.logLines(handlingLine...)
+	handledByStandby := standby.logLines(handlingLine...)
+	if len(handledByHolder) != 1 || len(handledByStandby) != 0 {
+		t.Errorf("the one envelope published on %s after the restore was handled %d times (%d by %s, %d by %s), want once by %s alone; a process standing by for %s handles nothing:\n%s",
+			subject, len(handledByHolder)+len(handledByStandby),
+			len(handledByHolder), pair.name(holder),
+			len(handledByStandby), pair.name(standby),
+			pair.name(holder), durable, pair.buffers())
 	}
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
@@ -3463,22 +3474,12 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 // gives a take-over to land in, read here as the window in which none may.
 const deliveryHoldSurvivesACutFor = 15*time.Second + 3*2*time.Second
 
-// deliveryEnvelopeFetchWithin is how long the envelope published after the restore gets to reach
-// the process holding the durable and have its pull request fetched: one push delivery and one
-// GitHub call on loopback, milliseconds of work, so this is a hang guard.
-const deliveryEnvelopeFetchWithin = 30 * time.Second
-
-// deliverySecondFetchWindow is how long the fetch count is watched after it has reached one. A
-// second bound subscriber is handed the envelope at the same moment as the first, so its fetch is
-// milliseconds behind; a second of stillness is the margin, not the expectation.
-const deliverySecondFetchWindow = time.Second
-
 // addPopulationAuthor adds author to the delivery settings' population, leaving every other
 // setting as it is: the row is read back and written whole, which is the write the Delivery page's
 // own save makes (delivery.PutSettings). seedDeliverySettings names no population author, and a
-// merge by an author outside the population costs no GitHub call
-// (Intake.handlePullRequestEnvelope), so a row that counts the fetch of a merged pull request puts
-// its author in the population before the processes start.
+// merge by an author outside the population skips the GitHub fetch
+// (Intake.handlePullRequestEnvelope), so a row that expects the intake to fetch a merged pull
+// request puts its author in the population before the processes start.
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
 	t.Helper()
 	settings, err := delivery.GetSettings(context.Background(), database.Pool)
@@ -3720,14 +3721,15 @@ func boundBy(pair *dispatchPair, durable string) []*dispatchProcess {
 // failed 13 of 1,066 dispatch-multiprocess job attempts on main (INFRA-1568), in a run where the
 // durable's holder had already been read.
 //
-// within is a hang guard and not a wait on a jittered event: both processes poll their durables
-// every two seconds (delivery.durableBindInterval) from the moment each has read the delivery
-// settings, and the first of them to take a durable's hold binds it on that poll. A process that
-// has exited ends the wait at once, since a binding it never made will not arrive.
-func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string, within time.Duration) (durableBinding, *dispatchProcess) {
+// The wait is on the fact through testwait, with no bound of its own: both processes poll their
+// durables every two seconds (delivery.durableBindInterval) from the moment each has read the
+// delivery settings, and the first of them to take a durable's hold binds it on that poll. A
+// process that has exited ends the wait at once, since a binding it never made will not arrive.
+func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, *dispatchProcess) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for {
+	var binding durableBinding
+	var holder *dispatchProcess
+	testwait.Until(t, durable+" to be one process's to deliver from", func() (string, bool) {
 		// Whether each has exited is read before the servers and the logs, since Exited closes
 		// only once the output is whole: what is read after that flag is that process's last
 		// word, and what is read before it may yet be added to.
@@ -3737,21 +3739,19 @@ func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamC
 				gone = append(gone, process)
 			}
 		}
-		binding := readDurableBinding(t, pair, js, durable)
+		read := readDurableBinding(t, pair, js, durable)
 		bound := boundBy(pair, durable)
-		if binding.bound() && len(bound) == 1 {
-			return binding, bound[0]
+		if read.bound() && len(bound) == 1 {
+			binding, holder = read, bound[0]
+			return "", true
 		}
-		switch {
-		case len(gone) > 0:
+		if len(gone) > 0 {
 			t.Fatalf("%s exited before %s was one process's to deliver from: NATS has it %s, and %s logged a bind of it.\n%s",
-				processNames(pair, gone), durable, binding, processNames(pair, bound), pair.buffers())
-		case time.Now().After(deadline):
-			t.Fatalf("%s was not one process's to deliver from within %v: NATS has it %s, and %s logged a bind of it. A process polls its durables every two seconds, the delivery intake's once its settings cache's first read has answered, and the first of the two to take the durable's hold binds it.\n%s",
-				durable, within, binding, processNames(pair, bound), pair.buffers())
+				processNames(pair, gone), durable, read, processNames(pair, bound), pair.buffers())
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return fmt.Sprintf("NATS has it %s, and %s logged a bind of it", read, processNames(pair, bound)), false
+	})
+	return binding, holder
 }
 
 // hasExited reports whether the process has exited, without waiting for it.
