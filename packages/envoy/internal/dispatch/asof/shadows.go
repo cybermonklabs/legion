@@ -1,11 +1,16 @@
 package asof
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
-// no shadow reads another shadow of the same WITH list by its name.
+// no shadow reads another shadow of the same WITH list by its name. Definition writes that
+// literal as it is given, or not at all, since shadowList calls no Definition: it writes each
+// shadow from its template (shadowTemplates), made once from Definition's text.
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
@@ -49,6 +54,54 @@ func ShadowedTables() []string {
 		tables[index] = shadows[index].Table
 	}
 	return tables
+}
+
+// cutSentinel is the cut each shadow's template is made at (templateOf). It holds a NUL byte,
+// which no SQL text holds, so each place it stands in a definition's text is a place the
+// definition wrote its cut.
+const cutSentinel = "\x00cut\x00"
+
+// shadowTemplate is one shadow's member of a WITH list, `<table> as not materialized
+// (<definition>)`, split at its cut: the member at a cut is parts with the cut's literal between
+// each two of them. length is the length of parts together.
+type shadowTemplate struct {
+	parts  []string
+	length int
+}
+
+// shadowTemplates are the templates of shadows, by place, made once when the package starts.
+// shadowList writes each member from its template and builds no definition's text.
+var shadowTemplates = func() (templates [len(shadows)]shadowTemplate) {
+	for index := range shadows {
+		templates[index] = templateOf(shadows[index])
+	}
+	return templates
+}()
+
+// templateOf is the template of s, made from its Definition's text at cutSentinel. It panics,
+// naming the table, where the template cannot give that text at every cut: where the text holds
+// a NUL byte outside a whole sentinel, and where the template at the first instant of the year 1
+// is not Definition's text there. Either means that the definition writes its cut in a form other
+// than the literal it is given. So a text that holds no sentinel passes only where Definition
+// reads no cut, as graphTuplesShadow reads none.
+func templateOf(s shadow) shadowTemplate {
+	parts := strings.Split(s.Definition(cutSentinel), cutSentinel)
+	for _, part := range parts {
+		if strings.IndexByte(part, 0) >= 0 {
+			panic("asof: the shadow of " + s.Table + " writes its cut in a form other than the literal it is given")
+		}
+	}
+	first := CutAt(time.Time{}).Literal()
+	if strings.Join(parts, first) != s.Definition(first) {
+		panic("asof: the shadow of " + s.Table + " at " + first + " is not its template at that cut")
+	}
+	parts[0] = s.Table + " as not materialized (" + parts[0]
+	parts[len(parts)-1] += ")"
+	template := shadowTemplate{parts: parts}
+	for _, part := range parts {
+		template.length += len(part)
+	}
+	return template
 }
 
 // createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
@@ -205,10 +258,23 @@ func Shadows(cut Cut, tables ...string) string {
 }
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
-// its place in shadows.
+// its place in shadows. It writes each member from its template into one buffer grown once to
+// the list's length, so the list is one allocation beside the cut's literal.
 func shadowList(cut Cut, named *[len(shadows)]bool) string {
 	literal := cut.Literal()
+	length := 0
+	for index := range shadows {
+		if !named[index] {
+			continue
+		}
+		if length > 0 {
+			length += len(",\n")
+		}
+		template := &shadowTemplates[index]
+		length += template.length + (len(template.parts)-1)*len(literal)
+	}
 	var list strings.Builder
+	list.Grow(length)
 	for index := range shadows {
 		if !named[index] {
 			continue
@@ -216,10 +282,12 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		list.WriteString(shadows[index].Table)
-		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
-		list.WriteString(")")
+		parts := shadowTemplates[index].parts
+		list.WriteString(parts[0])
+		for _, part := range parts[1:] {
+			list.WriteString(literal)
+			list.WriteString(part)
+		}
 	}
 	return list.String()
 }
