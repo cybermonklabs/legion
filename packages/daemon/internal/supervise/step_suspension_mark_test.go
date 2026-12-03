@@ -233,6 +233,64 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("the store holds agent %q after the turn-first acknowledgement, want %q", stored.SessionAgent, keyAgentB)
 		}
 	})
+
+	t.Run("an acknowledgement after its turn ended records the agent", func(t *testing.T) {
+		h := newBareHarness(t)
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		gated := newGatedConn()
+		h.conns.Register(testToken, gated)
+		if err := h.m.Handle(h.ctx, task); err != nil {
+			t.Fatalf("deliver the task: %v", err)
+		}
+		waitFor(t, "the send", gated.entered)
+		// The task's turn starts and ends before the acknowledgement reaches the machine; settle keeps
+		// the task pending with its confirmation while the send is in flight (acked's confirmed branch).
+		for _, ev := range []Event{StreamTurnStart{Claim: testToken}, StreamTurnEnd{Claim: testToken}} {
+			if err := h.m.Handle(h.ctx, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		gated.release <- struct{}{}
+		h.m.Wait()
+		if got := h.claim(); got.SessionAgent != keyAgentB {
+			t.Fatalf("after the acknowledgement that followed its turn the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+		}
+		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
+			t.Fatalf("the store holds agent %q, want %q", stored.SessionAgent, keyAgentB)
+		}
+	})
+
+	t.Run("a prompt result before the acknowledgement records the agent", func(t *testing.T) {
+		h := newBareHarness(t)
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		gated := newGatedConn()
+		h.conns.Register(testToken, gated)
+		if err := h.m.Handle(h.ctx, task); err != nil {
+			t.Fatalf("deliver the task: %v", err)
+		}
+		sent := waitFor(t, "the send", gated.entered)
+		// The prompt's result reaches the machine before the acknowledgement, which fenceOutcome then
+		// drops; promptResulted records the agent instead.
+		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true}); err != nil {
+			t.Fatalf("the prompt result: %v", err)
+		}
+		if got := h.claim(); got.SessionAgent != keyAgentB {
+			t.Fatalf("after the prompt result the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+		}
+		gated.release <- struct{}{}
+		h.m.Wait()
+		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
+			t.Fatalf("the store holds agent %q after the prompt result, want %q", stored.SessionAgent, keyAgentB)
+		}
+	})
 }
 
 // A suspension weaker than a step-suspended claim's own leaves both the suspender and the step mark:
@@ -243,25 +301,126 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 func TestAWeakerSuspensionLeavesTheStepMark(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		request RequestSuspend
+		name  string
+		pause int64
 	}{
-		{name: "an idle release's stop", request: RequestSuspend{By: SuspendedByReleased, Reason: "its idle pod was released"}},
-		{name: "a project pause's stop", request: RequestSuspend{By: SuspendedByReleased, Reason: "the project paused", Pause: 7}},
+		{name: "an idle release's stop", pause: 0},
+		{name: "a project pause's stop", pause: 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			h := newBareHarness(t)
+			pause := &pauseFlag{}
+			h.deps.Paused = pause.Paused
 			c := queuedClaim()
 			c.SessionAgent = stepAgentA
-			h := newHarnessOf(t, c)
+			if err := h.store.PutClaim(h.ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
 			h.reach(StateIdle)
 			h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true})
-			req := tc.request
-			req.Claim = h.token
-			_ = h.handle(req)
+			if tc.pause != 0 {
+				// Open the pause now the claim is up and suspended, so its stop reaches suspendedAgain
+				// rather than being refused as a pause the resume already ended (pauseStopEnded), and
+				// its launch was not held while it came up.
+				pause.set(tc.pause)
+			}
+			h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "a weaker stop", Pause: tc.pause})
 			if got := h.claim(); !got.StepSuspended || got.SuspendedBy != SuspendedByDaemon {
 				t.Fatalf("after %s the claim is %+v, want it still daemon-suspended with the step mark", tc.name, got)
 			}
 		})
+	}
+}
+
+// A held step suspension's source and mark are kept against a weaker stop that lands rather than
+// being held, on the paths a Released stop reaches a claim the step preparation suspended mid-turn
+// (suspendRequest): here the runtime refuses the held stop and it is retried while the claim is idle,
+// and a released stop lands over it. The claim stays suspended for its step's own agent
+// (Claim.StepSuspended) rather than reading the released source with no mark. The fault: the released
+// stop cleared the step mark and took the source, and a resume that names no agent then ran the
+// other agent's session.
+func TestAHeldStepSuspensionIsKeptAgainstAWeakerStopThatLands(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.SessionAgent = stepAgentA
+	h := newHarnessOf(t, c)
+	h.reach(StateWorking)
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
+	}
+	h.rt.FailSuspend(errBoom)
+	if err := h.handle(StreamTurnEnd{Claim: h.token}); !errors.Is(err, errBoom) {
+		t.Fatalf("the turn's end with a failing stop = %v, want the runtime's error", err)
+	}
+	h.wantState(StateIdle)
+	h.rt.FailSuspend(nil)
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "its idle pod was released"})
+	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || !got.StepSuspended {
+		t.Fatalf("after the released stop the claim is %+v, want it still daemon-suspended with the step mark", got)
+	}
+}
+
+// The stop over a process the daemon found gone keeps a held step suspension's source and mark
+// (holdSuspension's suspendOverADeadProcess branch, suspend.go:112). The harness cannot compose this
+// through events — a process-gone report on a held suspension lands it through endHeld rather than
+// leaving the claim working over the dead process — so it sets the two memory fields that branch
+// reads: the held step suspension (m.held) and the process reported gone (m.processGone), the claim
+// still working over its locator. A weaker released stop then reaches holdSuspension, which decides it
+// over the dead process; the claim stays daemon-suspended for its step's own agent with the mark. The
+// fault: the released stop cleared the mark and took the source.
+func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.SessionAgent = stepAgentA
+	h := newHarnessOf(t, c)
+	h.reach(StateWorking)
+	h.m.mu.Lock()
+	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}
+	h.m.processGone = true
+	h.m.mu.Unlock()
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "its idle pod was released"})
+	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || !got.StepSuspended {
+		t.Fatalf("after the released stop over the dead process the claim is %+v, want it still daemon-suspended with the step mark", got)
+	}
+}
+
+// The paced relaunch's pause stop keeps a held step suspension's source and mark
+// (holdSuspendUntilReady's paced-relaunch branch, suspend.go:252). That branch is the launching
+// handler's, which the harness reaches only through a rule-resuming launch, so this sets the state it
+// reads — the held step suspension (m.held) and the paced relaunch waiting over the process (m.wake),
+// the claim working over its locator — and drives holdSuspendUntilReady directly with an open pause's
+// stop. The claim stays daemon-suspended for its step's own agent with the mark, and the pause's own
+// stop bookkeeping is written (stopTransaction). The fault: the pause stop cleared the mark and took
+// the source.
+func TestAPacedRelaunchPauseStopKeepsAHeldStepSuspension(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	pause := &pauseFlag{}
+	st := &stopTransaction{store: h.store}
+	h.deps.Paused = pause.Paused
+	h.deps.PauseStopped = st.PauseStopped
+	c := queuedClaim()
+	c.SessionAgent = stepAgentA
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateWorking)
+	pause.set(7)
+	h.m.mu.Lock()
+	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}
+	h.m.wake = &wake{}
+	err := holdSuspendUntilReady(h.m, h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "the project paused", Pause: 7})
+	h.m.mu.Unlock()
+	if err != nil {
+		t.Fatalf("the pause stop over the paced relaunch = %v, want it landed", err)
+	}
+	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || !got.StepSuspended {
+		t.Fatalf("after the pause stop the claim is %+v, want it still daemon-suspended with the step mark", got)
+	}
+	if len(st.made()) == 0 {
+		t.Fatalf("the pause stop transaction was not asked, want the pause's own bookkeeping written")
 	}
 }
 

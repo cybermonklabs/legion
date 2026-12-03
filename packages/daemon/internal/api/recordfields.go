@@ -123,6 +123,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "SuspensionHeldBy", Column: ColumnOperator, Keys: []string{"suspensionHeldBy"},
 		Reason: "the store never writes it, and it names the suspender besides, which no session-facing schema carries"},
+	{Field: "SuspensionHeldStep", Column: ColumnWithheld,
+		Reason: "the daemon's own mark that a held suspension is a step preparation's, read off the live machine by the outbox to leave a start that names no agent from resuming a claim whose turn has not ended; the store never writes it and no surface carries it"},
 	{Field: "Compacting", Column: ColumnOperator, Keys: []string{"compacting"},
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "ProcessGone", Column: ColumnOperator, Keys: []string{"processGone"},

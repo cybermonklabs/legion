@@ -2067,8 +2067,6 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
-	// The agent the start named (Delivery.Agent) is recorded on a running claim that records none
-	// once the agent acknowledges the prompt, not here before it goes out (acked).
 	d := *m.claim.Pending
 	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting := m.adopts(d)

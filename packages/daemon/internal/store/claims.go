@@ -1370,7 +1370,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,
 			// A delivery a release before this one wrote takes the column's default, the empty
-			// string: its task names no step's agent for the send to record (the rule
+			// string: its task names no step's agent for the acknowledgement to record (the rule
 			// supervise.Delivery.Agent owns).
 			Agent: plan.AgentID(deliveryAgent),
 		}

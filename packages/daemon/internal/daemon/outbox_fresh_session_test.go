@@ -308,7 +308,7 @@ func TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent(t *testing.T) {
 // (supervise.Machine.StartedBy), which runs after the fences and before the send — leaves the task
 // dropped at the send and the claim recording no agent, so a later start does not find another
 // agent's session. The fault: the stale start's agent recorded on the claim. The control, with no
-// later entry: the send records its agent, so a start whose work still holds records it. A live
+// later entry: its task's acknowledgement records its agent, so a start whose work still holds records it. A live
 // connection is registered so the Ready claim's task sends.
 func TestAStaleStartRecordsNoAgentOnARunningClaimThatRecordsNone(t *testing.T) {
 	t.Parallel()
@@ -529,7 +529,7 @@ func TestANoAgentResumeLeavesAStepSuspendedClaimSuspended(t *testing.T) {
 
 // A start that names no agent does not drop a step suspension held for the claim's turn: while the
 // claim is in the other agent's turn the suspension is only held, so the claim reads StepSuspended
-// false, and the outbox fence reads the held mark instead (supervise.Machine.StepSuspendHeld) and
+// false, and the outbox fence reads the held mark from one snapshot (supervise.Claim.StepSuspends) and
 // finishes the start without acting. The held suspension stands, and when the turn ends it lands,
 // suspending the claim for its step's own agent rather than handing the resume to the running
 // session. The fault: the no-agent start reached StartedBy, which dropped the held suspension, and
@@ -544,7 +544,7 @@ func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 		Reason: "its claim's next work is another agent's", StepSuspend: true}); !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
 	}
-	if !r.machine.StepSuspendHeld() {
+	if !r.machine.Claim().StepSuspends() {
 		t.Fatalf("the step suspension is not held after it was asked mid-turn")
 	}
 	spawns, resumes := r.launches()
@@ -555,7 +555,7 @@ func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 	if err := r.runner.execute(r.ctx, start); err != nil {
 		t.Fatalf("the no-agent resume = %v, want it finished without acting", err)
 	}
-	if !r.machine.StepSuspendHeld() {
+	if !r.machine.Claim().StepSuspends() {
 		t.Fatalf("the no-agent resume dropped the held step suspension")
 	}
 	if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes {
@@ -566,6 +566,38 @@ func TestANoAgentStartDoesNotDropAHeldStepSuspension(t *testing.T) {
 	}
 	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
 		t.Fatalf("after the turn the claim is %+v, want it suspended for its step's own agent with the mark", c)
+	}
+}
+
+// A start that names no agent and must act, which nothing requeues — an owner step on a claim the
+// step preparation suspended, as a production check's look is — waits for the step suspension to
+// resolve rather than finishing its row, so it is not dropped: only a resume naming none (RuleResume,
+// RetroWake) finishes, since it would run the other agent's session. Its next try runs once the
+// step's agent start has brought the claim back. The fault: the fence finished the row, and the start
+// nothing requeues was lost, stalling until its bound.
+func TestANoAgentStartThatMustActWaitsOnAStepSuspendedClaim(t *testing.T) {
+	t.Parallel()
+	r := newAgentStartRig(t, false)
+	if err := r.machine.Handle(r.ctx, supervise.RequestSuspend{Claim: r.token, By: supervise.SuspendedByDaemon,
+		Reason: "its claim's next work is another agent's", StepSuspend: true}); err != nil {
+		t.Fatalf("suspend the claim: %v", err)
+	}
+	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
+		t.Fatalf("the claim is %+v, want it step-suspended", c)
+	}
+	spawns, resumes := r.launches()
+	// A start that names no agent and carries no resume mark — an owner step.
+	start := mustOutboxRow(t, r.issue.Key, record.SuperviseRequest{Op: "start", Tree: r.issue.Tree, Role: claim.RoleImplementer,
+		Phase: phase.Implementing, Entry: 3, Task: "Build the manual.", Generation: 1, Agent: ""}, time.Now())
+	start.ID = 81
+	if err := r.runner.execute(r.ctx, start); !errors.Is(err, wait.ErrWaiting) {
+		t.Fatalf("the no-agent start that must act = %v, want it waiting for the step suspension to resolve", err)
+	}
+	if nowSpawns, nowResumes := r.launches(); nowSpawns != spawns || nowResumes != resumes {
+		t.Fatalf("the waiting start made %d spawns and %d resumes, want none", nowSpawns-spawns, nowResumes-resumes)
+	}
+	if c := r.machine.Claim(); c.State != supervise.StateSuspended || !c.StepSuspended {
+		t.Fatalf("after the waiting start the claim is %+v, want it still step-suspended", c)
 	}
 }
 

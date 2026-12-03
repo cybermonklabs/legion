@@ -3449,18 +3449,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			held := machine.Claim()
 			// A start that names no agent does not resume a claim the step preparation suspended as
 			// the daemon for the agent of another step or of the retro after a close
-			// (supervise.Claim.StepSuspended, the mark's owner, which says the rule): the claim runs
-			// the session of the agent that holds it and waits for the start of its own agent. A
-			// resume naming none — a cancelled idle release's, a retro wake's — would run the other
-			// agent's session, so the row finishes here, above StartedBy, and the suspension stands
-			// until that start comes. The state test reads the mark only of a claim still suspended,
-			// so one a retirement left over acts on nothing; while the claim is still in its turn the
-			// suspension is only held and the mark lands with it, so the held mark is read too
-			// (supervise.Machine.StepSuspendHeld), lest StartedBy drop it for this start.
-			if payload.Agent == "" && (held.StepSuspended && held.State == supervise.StateSuspended || machine.StepSuspendHeld()) {
-				r.log.Info("outbox start names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
-				return nil
+			// (supervise.Claim.StepSuspends, which reads the mark of a suspended claim and a step
+			// suspension held for the claim's turn from one snapshot): the claim runs the session of
+			// the agent that holds it and waits for the start of its own agent. A resume naming none —
+			// a cancelled idle release's, a retro wake's — would run the other agent's session, so it
+			// finishes here, above StartedBy, and the suspension stands until the step's agent start
+			// brings the claim back. A start that names no agent but must act, and that nothing
+			// requeues — a production check's look, an owner step on an architect claim — waits
+			// instead, so its row is not dropped; its next try runs once the step's agent start has
+			// resolved the suspension.
+			if payload.Agent == "" && held.StepSuspends() {
+				if payload.RuleResume || payload.RetroWake {
+					r.log.Info("outbox resume names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
+						"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
+					return nil
+				}
+				r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for a step of another agent; waiting for its step's agent start",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role)
+				return routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for its step's agent", payload.Role, issue.Key)}
 			}
 			if payload.WakeKind != "" && !afterCloseStart(payload) &&
 				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
@@ -3608,7 +3614,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The agent this start is a run of (startAgent): the one the decision that brings the claim
 		// back records at its admission (revive), and the one a running claim that records no agent of
-		// its session takes at the send of the start's task (the rule Delivery.Agent owns).
+		// its session takes at the acknowledgement of the start's task (the rule Delivery.Agent owns).
 		var held supervise.Claim
 		if found {
 			held = machine.Claim()

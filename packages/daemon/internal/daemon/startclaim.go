@@ -23,8 +23,8 @@ import (
 //
 // A phase start and a retro's start name a step; a start of no phase and no retro names none, so it
 // suspends nothing. A claim of the agent of its work, and a running claim that records no agent, are
-// left as they stand here; a running claim that records no agent takes the start's agent at the send
-// of its task (the rule Delivery.Agent owns).
+// left as they stand here; a running claim that records no agent takes the start's agent at the
+// acknowledgement of its task (the rule Delivery.Agent owns).
 //
 // The suspension is judged on issue and work as the outbox's fences read them, which a move that
 // commits between that read and this decision can leave stale: a claim suspended for a step the

@@ -933,7 +933,7 @@ type RequestDeliver struct {
 	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
-	// send records on a running claim that records none, the rule Delivery.Agent owns.
+	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
 	Agent plan.AgentID
 }
 
@@ -1908,8 +1908,9 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 // acknowledges a prompt at its admission, before its pre-turn work, and its turn is the session's
 // next whenever it starts, so a late start confirms the task (turnStarted) and the prompt's own
 // result settles it (fence, promptResulted).
-// It tells nothing of what the prompt carried, as confirmCarrying states, and so writes the
-// delivery alone, as for every other prompt.
+// It tells nothing of what the prompt carried, as confirmCarrying states, and so writes the delivery
+// alone, as for every other prompt — the claim and the delivery together where it takes the
+// session's agent (recordSessionAgent).
 //
 // It does record what the prompt carried of news of the approved design, the pending delivery's
 // own news (PromptAcked says why that is the prompt's), with the prompt (awaitResult), and as the
@@ -1934,30 +1935,36 @@ func reprobe(m *Machine, ctx context.Context, _ Event) error {
 func acked(m *Machine, ctx context.Context, ev Event) error {
 	p := m.takeAck(ev)
 	if !p.ConfirmedAt.IsZero() {
+		// The task's turn started and ended before this acknowledgement reached the machine, which
+		// kept the task pending with its confirmation (settle). The agent ran that turn, so a running
+		// claim that records no agent takes it here too; nothing else moves.
+		if m.recordSessionAgent(p) {
+			return m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+		}
 		return nil
 	}
 	m.markRead(p)
 	m.copyTurnNews(p)
 	m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
-	if recorded, err := m.recordSessionAgent(ctx, p); recorded || err != nil {
-		return err
+	if m.recordSessionAgent(p) {
+		return m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
 	}
 	return m.putPending(ctx)
 }
 
-// recordSessionAgent records the agent the pending task names (Delivery.Agent) on a running claim
-// that records no agent of its session (Claim.SessionAgent, the rule Delivery.Agent owns), taken as
-// that session's once the agent has acknowledged the task's prompt, and writes the claim with the
-// delivery; it reports whether it recorded the agent. acked and ackedInTurn both call it, since the
-// acknowledgement is the agent's whether it reaches the machine before the task's turn starts or
-// after it. A task of no agent, and a claim that records one already, leave it alone and write
-// nothing here.
-func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
+// recordSessionAgent takes the agent the pending task names (Delivery.Agent) as the session's on a
+// running claim that records none (Claim.SessionAgent, the rule Delivery.Agent owns), once the agent
+// has acknowledged or run the task's prompt. It is a pure mutation of the claim in memory and reports
+// whether it took the agent; the caller writes the claim and the delivery where it did. acked and
+// ackedInTurn call it at the acknowledgement, whether it reaches the machine before the task's turn
+// or after; promptResulted calls it where the prompt's result reaches the machine before the
+// acknowledgement. A task of no agent, and a claim that records one already, leave it alone.
+func (m *Machine) recordSessionAgent(p *Delivery) bool {
 	if m.claim.SessionAgent != "" || p.Agent == "" {
-		return false, nil
+		return false
 	}
 	m.claim.SessionAgent = p.Agent
-	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+	return true
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
@@ -1992,8 +1999,10 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 		return acked(m, ctx, ev)
 	}
 	p := m.takeAck(ev)
-	_, err := m.recordSessionAgent(ctx, p)
-	return err
+	if m.recordSessionAgent(p) {
+		return m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+	}
+	return nil
 }
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
@@ -2940,6 +2949,14 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	// ended in an error keeps the task owed, under the id it holds now when the take-back's write
 	// did not land, and a send of it still in flight is still the only word on that send.
 	m.ranTask = m.claim.Pending.ID
+	// The prompt's result proves the agent read the task, so a running claim that records no agent
+	// takes it here too, where the result reached the machine before the acknowledgement that would
+	// otherwise record it (recordSessionAgent, acked, which fenceOutcome then drops).
+	if m.recordSessionAgent(m.claim.Pending) {
+		if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
+			return err
+		}
+	}
 	if m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
 		"delivery", r.DeliveryID) {
 		if err := m.persist(ctx); err != nil {
