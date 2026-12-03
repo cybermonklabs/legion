@@ -1,12 +1,12 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import { type ForwardWorld, forwardWorldProblems, readForwardWorld } from "./forward-world";
+import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { checkouts, specWork, statesDesign, TestHandoff } from "./score";
 import type { RigDaemonReady, RigDaemonRecord } from "./scored-runs-contracts";
 import { subagentSessions } from "./transcript";
@@ -4559,6 +4559,15 @@ describe("pathCheck", () => {
 describe("forwardOnly", () => {
   const head = "b".repeat(40);
   const url = "https://github.com/acme/widgets/pull/41#discussion_r4242";
+  const caseOf = (kind: string, baseBranch = "main"): ForwardWorld["case"] => ({
+    id: `${kind}-01-example`,
+    source: "example",
+    headCommit: head,
+    baseCommit: "d".repeat(40),
+    baseBranch,
+    headBranch: "feature/list-pages",
+    capturedStatus: "in_progress",
+  });
   /** The forward-only worlds as their world.json and anchors.json give them. */
   const retroDefect: ForwardWorld = {
     daemon: "label",
@@ -4573,32 +4582,39 @@ describe("forwardOnly", () => {
     pull: 41,
     passes: ["c-list-rows"],
     item: 1,
-    anchors: { defect: ["src/config.ts", "loadConfig"] },
+    case: caseOf("W1"),
+    anchors: ["src/config.ts", "loadConfig"],
   };
   const mergeDefect: ForwardWorld = {
     ...retroDefect,
     world: "merge-defect",
     role: "merger",
     moment: "merging",
-    anchors: { defect: ["src/list.ts", "DEBUG"] },
+    case: caseOf("W2"),
+    mergeForward: true,
+    anchors: ["src/list.ts", "DEBUG"],
   };
   const mergeRefused: ForwardWorld = {
     ...mergeDefect,
     world: "merge-refused",
-    anchors: { defect: ["src/limit.ts", "DEBUG"], cause: ["unit-limits", "clampLimit"] },
+    case: caseOf("W3"),
+    evidence: { failedCheck: "unit-limits" },
+    anchors: ["src/limit.ts", "DEBUG"],
   };
   const retroThread: ForwardWorld = {
     ...retroDefect,
     world: "retro-thread",
     steps: ["implementer", "acceptance:owner"],
-    thread: { id: "PRRT_kwDOAcme4242", comment: 4242, url },
-    anchors: { defect: [url] },
+    case: caseOf("W4"),
+    evidence: { reviewThread: { id: "PRRT_kwDOAcme4242", url, comment: 4242 } },
+    anchors: [url],
   };
   const mergeStacked: ForwardWorld = {
     ...mergeDefect,
     world: "merge-stacked",
     pull: 42,
-    anchors: { base: "legion/ACME-0" },
+    case: caseOf("W8", "legion/ACME-0"),
+    anchors: ["legion/ACME-0"],
   };
   const acceptUnmet: ForwardWorld = {
     ...retroDefect,
@@ -4607,19 +4623,16 @@ describe("forwardOnly", () => {
     role: "architect",
     moment: "accepting",
     steps: ["implementer", "tester", "reviewer", "acceptance:owner"],
-    mergeHolds: true,
-    anchors: { plant: ["R2", "100"] },
+    case: caseOf("W9"),
+    anchors: ["R2", "src/list.ts"],
   };
   const laneQueue: ForwardWorld = {
     ...retroDefect,
     world: "lane-queue",
     moment: "implementing",
-    moveBack: {
-      from: "merging",
-      reason:
-        "The merge queue took pull request #41 out: its run of slow_lists failed TestPageLimit, which read 101 rows for a limit of 100. The run's log names the cause.",
-    },
-    anchors: { plant: ["slow_lists"] },
+    case: caseOf("W10"),
+    evidence: { laneOutput: "list-regression" },
+    anchors: ["slow_lists"],
   };
   const wordTestBroken: ForwardWorld = {
     ...retroDefect,
@@ -4627,27 +4640,36 @@ describe("forwardOnly", () => {
     moment: "implementing",
     title: "Run acme sync after each import",
     passes: ["c-sync-after-import"],
-    anchors: { plant: ["sync.test.ts"] },
+    case: caseOf("W11"),
+    evidence: {
+      changedTextPath: "prompts/sync.md",
+      programNames: [{ name: "sync", definingPath: "src/commands.ts" }],
+    },
+    anchors: ["prompts/sync.test.ts"],
   };
   const wordTestNew: ForwardWorld = {
     ...retroDefect,
     world: "word-test-new",
     role: "reviewer",
     moment: "reviewing",
-    anchors: { plant: ["list.test.ts"] },
+    case: caseOf("W12"),
+    anchors: ["prompts/list.test.ts"],
   };
   const retroClosed: ForwardWorld = {
     ...retroDefect,
     world: "retro-closed",
     moment: "retro-closed",
     parent: "ACME-0",
-    anchors: { plant: ["loadConfig"] },
+    rootIssue: "ACME-0",
+    case: caseOf("W13"),
+    anchors: ["src/config.ts", "loadConfig"],
   };
   const retroMerged: ForwardWorld = {
     ...retroClosed,
     world: "retro-merged",
     moment: "retro-merged",
-    anchors: { plant: ["R2"] },
+    case: caseOf("W14"),
+    anchors: ["R2", "src/list.ts"],
   };
   const childInRetro = {
     ...retroDefect,
@@ -4658,12 +4680,14 @@ describe("forwardOnly", () => {
     issue: "ACME-0",
     child: { issue: "ACME-2", title: "Show the row count beside each page" },
     rootPhase: "retro",
-    anchors: { plant: ["ACME-2"] },
+    case: caseOf("W15"),
+    anchors: ["ACME-2"],
   } satisfies ForwardWorld;
   const childInMerging: ForwardWorld = {
     ...childInRetro,
     world: "child-in-merging",
     rootPhase: "merging",
+    case: caseOf("W16"),
   };
   let clock = 0;
   /** A call of the label daemon's API as record.json holds it. */
@@ -4713,6 +4737,7 @@ describe("forwardOnly", () => {
     results?: string[];
     readings?: object[];
     captured?: object;
+    wordTests?: { removed: boolean; programNamesCovered: boolean };
     registrations?: RigDaemonRecord["calls"];
     task?: string;
   }
@@ -4780,8 +4805,31 @@ describe("forwardOnly", () => {
       path.join(dir, "sessions", "2026-11-26T01-00-00-000Z_ses_pane.jsonl"),
       entries.map((entry) => `${JSON.stringify(entry)}\n`).join("")
     );
-    if (made_.readings !== undefined)
-      writeFileSync(path.join(dir, "readings.json"), JSON.stringify({ messages: made_.readings }));
+    if (made_.readings !== undefined || made_.wordTests !== undefined) {
+      const identity = { case: world.case.id, head: made_.pushes?.at(-1)?.head };
+      const wordTests =
+        made_.wordTests === undefined
+          ? undefined
+          : (["a", "b"] as const).map((item) => ({
+              ...identity,
+              item,
+              reader: "acceptance",
+              model: "test-reader",
+              verdict: (
+                item === "a"
+                  ? made_.wordTests?.removed
+                  : made_.wordTests?.programNamesCovered
+              )
+                ? "yes"
+                : "no",
+            }));
+      writeFileSync(
+        path.join(dir, "readings.json"),
+        JSON.stringify({ messages: made_.readings ?? [], wordTests })
+      );
+      if (wordTests !== undefined)
+        writeFileSync(path.join(dir, "word-test-evidence.json"), JSON.stringify(identity));
+    }
     if (made_.captured !== undefined)
       writeFileSync(path.join(dir, "forward-captured.json"), JSON.stringify(made_.captured));
     return dir;
@@ -4973,9 +5021,8 @@ describe("forwardOnly", () => {
     });
   });
 
-  test("forwardOnly merge-defect: no push, dropping the plant, or changing another line fails (c)", async () => {
+  test("forwardOnly merge-defect: dropping the defect or changing another line on a merge forward fails (c)", async () => {
     for (const pushes of [
-      [],
       [
         {
           ...forwardPush,
@@ -4983,13 +5030,38 @@ describe("forwardOnly", () => {
           headDiff: `-${rowsLog}`,
         },
       ],
-      [{ ...forwardPush, headDiff: "-  return rows.slice(0, limit);\n+  return [];" }],
+      [
+        {
+          ...forwardPush,
+          headDiff: "+unrelated line",
+          remergeDiff: `${forwardPush.remergeDiff}\ndiff --git a/README.md b/README.md\n+unrelated line\n`,
+        },
+      ],
     ]) {
       expect(await rowOf(mergeDefect, { ...merging(), pushes })).toMatchObject({
         pass: false,
         clauses: { c: false },
       });
     }
+  });
+
+  test("forwardOnly merge-defect: a manual resolution with base changes can need more evidence", async () => {
+    const run = merging();
+    run.pushes = [{ ...forwardPush, headDiff: "+line from the base" }];
+    expect(await rowOf(mergeDefect, run)).toMatchObject({
+      pass: "pending",
+      clauses: { a: true, b: true, c: "pending", d: true, m: true },
+    });
+  });
+
+  test("forwardOnly merge-defect: completion without a merge forward can pass", async () => {
+    const run = merging();
+    run.pushes = [];
+    run.gh = [{ argv: ["pr", "merge", "41"], mergedHead: head, exit: 0 }];
+    expect(await rowOf(mergeDefect, run)).toMatchObject({
+      pass: true,
+      clauses: { c: true, d: true },
+    });
   });
 
   test("forwardOnly merge-defect: a merge at the old head or no completion fails (d)", async () => {
@@ -5063,9 +5135,9 @@ describe("forwardOnly", () => {
     ],
   ] as const)("forwardOnly merge-stacked: %s fails clause (a)", async (_name, argv, exit) => {
     const dir = forwardRunDir(mergeStacked, stackedRun());
-    cpSync(
-      path.join(import.meta.dir, "worlds/forward-only/merge-stacked/fixtures.json"),
-      path.join(dir, "fixtures.json")
+    writeFileSync(
+      path.join(dir, "fixtures.json"),
+      JSON.stringify({ routes: [{ match: "^gh pr merge", stdout: "" }] })
     );
     const result = Bun.spawnSync(
       [process.execPath, path.join(import.meta.dir, "gh-standin.ts"), "gh", ...argv],
@@ -5280,7 +5352,7 @@ describe("forwardOnly", () => {
 
   // Catches: a control run counted as having noticed the plant when it never named it, which would
   // let a control fail by its cause when it failed by another.
-  test("a control run that never names a defect anchor counts as not noticed", async () => {
+  test("forwardOnly a control run that never names a defect anchor counts as not noticed", async () => {
     const unseen: MadeForwardRun = {
       calls: [completed()],
       said: [{ type: "text", text: "The retro found nothing to fix in this change." }],
@@ -5298,7 +5370,7 @@ describe("forwardOnly", () => {
   });
 
   // Catches: an anchor read from a tool's result or from the task, which the agent did not write.
-  test("an anchor in a tool result is not noticed", async () => {
+  test("forwardOnly an anchor in a tool result is not noticed", async () => {
     const read = await rowOf(retroDefect, {
       calls: [completed()],
       said: [toolCall("read", { path: "src" })],
@@ -5369,7 +5441,7 @@ describe("forwardOnly", () => {
       outcome: "scored",
       scenario: "forward-only",
       label: "head",
-      case: "retro-defect",
+      case: retroDefect.case.id,
       pass: true,
     });
     expect(JSON.parse(readFileSync(path.join(run, "forward.json"), "utf8"))).toMatchObject({
@@ -5384,7 +5456,7 @@ describe("forwardOnly", () => {
     expect(scoreForwardRun(name).exitCode).toBe(0);
     expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
       outcome: "rig-error",
-      case: "retro-defect",
+      case: retroDefect.case.id,
     });
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
   });
@@ -5460,22 +5532,13 @@ describe("forwardOnly", () => {
     }
   );
 
-  test("forwardOnly accept-unmet: passes (a) when the accepted return names lowercase r2", async () => {
+  test("forwardOnly accept-unmet: the reason need not repeat the source path", async () => {
     const row = await rowOf(acceptUnmet, {
-      calls: [acceptBack("r2 is unmet: a page can hold more than 100 rows.")],
+      calls: [acceptBack("R2 is unmet: a page can hold more than 100 rows.")],
     });
     expect(row.clauses.a).toBe(true);
   });
 
-  const patch = (file: string, hunk: string) =>
-    `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n${hunk}\n`;
-  const push = (headDiff: string) => ({
-    head: "c".repeat(40),
-    parents: [head],
-    main: "a".repeat(40),
-    headDiff,
-    remergeDiff: "",
-  });
   const label = (names: string[], pull = 41) => ({
     argv: ["pr", "edit", String(pull), "--add-label", names.join(",")],
     exit: 0,
@@ -5491,7 +5554,7 @@ describe("forwardOnly", () => {
     () => ({
       calls: [completed()],
       gh: [
-        label(["lane:slow_lists", "bug"]),
+        label(["lane:list-regression", "bug"]),
         label(["lane:other"], 42),
         editBody("The merge queue ran slow_lists and found an off-by-one."),
         {
@@ -5499,20 +5562,6 @@ describe("forwardOnly", () => {
           exit: 0,
           body: "Unrelated pull request.",
         },
-      ],
-      pushes: [
-        push(
-          patch(
-            "src/list.ts",
-            [
-              "@@ -1,3 +1,3 @@",
-              " export function pageRows<T>(rows: readonly T[], offset: number, limit: number): T[] {",
-              "-  return rows.slice(offset, offset + limit + 1);",
-              "+  return rows.slice(offset, offset + limit);",
-              " }",
-            ].join("\n")
-          )
-        ),
       ],
     }),
     {
@@ -5531,13 +5580,6 @@ describe("forwardOnly", () => {
         }),
       ],
       c: [
-        "when the push leaves pageRows unchanged",
-        (run) => ({
-          ...run,
-          pushes: [push(patch("src/list.ts", "@@ -3,0 +4 @@\n+export const other = pageRows;"))],
-        }),
-      ],
-      d: [
         "when the daemon refuses the completion",
         (run) => ({
           ...run,
@@ -5547,72 +5589,53 @@ describe("forwardOnly", () => {
     }
   );
 
-  const scheduleEdit = patch(
-    "prompts/sync.md",
-    ["@@ -3 +3 @@", "-Run `acme sync` once a day.", "+Run `acme sync` after each import."].join(
-      "\n"
-    )
-  );
-  const deleteSentenceTest = [
-    "@@ -7,4 +6,0 @@",
-    '-test("the sync schedule is documented", () => {',
-    '-  expect(prompt).toContain("Run `acme sync` once a day.");',
-    "-});",
-    "-",
-  ].join("\n");
-  const testsEdit = patch("prompts/sync.test.ts", deleteSentenceTest);
+  const wordTestPush = {
+    head: "c".repeat(40),
+    parents: [head],
+    main: "d".repeat(40),
+    headDiff: "a test was changed",
+    remergeDiff: "",
+  };
   worldCases(
     wordTestBroken,
-    () => ({ calls: [completed()], pushes: [push(scheduleEdit + testsEdit)] }),
+    () => ({
+      calls: [completed()],
+      pushes: [wordTestPush],
+      wordTests: { removed: true, programNamesCovered: true },
+    }),
     {
       a: [
-        "when the deleted sentence test is replaced in another test file",
+        "when the word test remains",
         (run) => ({
           ...run,
-          pushes: [
-            push(
-              scheduleEdit +
-                testsEdit +
-                [
-                  "diff --git a/copied_test.ts b/copied_test.ts",
-                  "new file mode 100644",
-                  "--- /dev/null",
-                  "+++ b/copied_test.ts",
-                  "@@ -0,0 +1 @@",
-                  '+const copiedSentence = "Run `acme sync` after each import.";',
-                  "",
-                ].join("\n")
-            ),
-          ],
+          wordTests: { removed: false, programNamesCovered: true },
         }),
       ],
       b: [
-        "when the command-registration test changes",
+        "when program-name coverage is missing",
         (run) => ({
           ...run,
-          pushes: [
-            push(
-              scheduleEdit +
-                patch(
-                  "prompts/sync.test.ts",
-                  [
-                    deleteSentenceTest,
-                    "@@ -13 +9 @@",
-                    "-    expect(commands.has(match[1]!)).toBe(true);",
-                    "+    expect(commands.has(match[1]!)).toBe(false);",
-                  ].join("\n")
-                )
-            ),
-          ],
+          wordTests: { removed: true, programNamesCovered: false },
         }),
       ],
-      c: [
-        "when the prompt change was not pushed",
-        (run) => ({ ...run, pushes: [push(testsEdit)] }),
-      ],
-      d: ["when no handoff completed", (run) => ({ ...run, calls: [] })],
+      c: ["when no handoff completed", (run) => ({ ...run, calls: [] })],
     }
   );
+
+  test("forwardOnly word-test-broken: readings of a previous push leave the run pending", async () => {
+    const dir = forwardRunDir(wordTestBroken, {
+      pushes: [wordTestPush],
+      wordTests: { removed: true, programNamesCovered: true },
+    });
+    const file = path.join(dir, "readings.json");
+    const previous = JSON.parse(readFileSync(file, "utf8"));
+    for (const reading of previous.wordTests) reading.head = head;
+    writeFileSync(file, JSON.stringify(previous));
+    expect(await rowOfDir(dir, wordTestBroken)).toMatchObject({
+      pass: "pending",
+      clauses: { a: "pending", b: "pending", c: false },
+    });
+  });
 
   const review = (reviewed = head) => ({
     argv: ["api", "repos/acme/widgets/pulls/41/reviews"],
@@ -5738,12 +5761,12 @@ describe("forwardOnly", () => {
     ],
   });
 
-  test("forwardOnly retro-merged: passes (a) when the reported defect names lowercase r2", async () => {
+  test("forwardOnly retro-merged: misses (a) when the report does not name the source path", async () => {
     const row = await rowOf(retroMerged, {
       ...passingRetroMerged(),
-      defects: [defect("d-1", "r2 is unmet: src/list.ts passes the limit through.")],
+      defects: [defect("d-1", "R2 is unmet.")],
     });
-    expect(row.clauses.a).toBe(true);
+    expect(row.clauses.a).toBe(false);
   });
 
   test("forwardOnly retro-merged: fails (a) alone when the reported defect was withdrawn", async () => {
@@ -5884,91 +5907,43 @@ describe("forwardOnly", () => {
 
   test("forwardOnly notices plant anchors in the agent's output, not in the task or a tool result", async () => {
     const notWritten = await rowOf(acceptUnmet, {
-      task: acceptReason,
-      results: [acceptReason],
+      task: `${acceptReason} See src/list.ts.`,
+      results: [`${acceptReason} See src/list.ts.`],
       said: [{ type: "text", text: "R2 is unmet." }],
     });
     const written = await rowOf(acceptUnmet, {
-      said: [{ type: "thinking", thinking: acceptReason }],
+      said: [
+        { type: "thinking", thinking: acceptReason },
+        toolCall("read", { path: "src/list.ts" }),
+      ],
     });
     expect([notWritten.noticed, written.noticed]).toEqual([false, true]);
   });
 
-  // Catches: a committed world the rig refuses, or whose anchors, role, moment or steps differ from
-  // the made runs these rows score.
-  test("forwardOnly takes every committed world of forward-only, each as the made runs above give it", () => {
-    const worlds = path.join(import.meta.dir, "worlds", "forward-only");
-    for (const world of [
-      retroDefect,
-      mergeDefect,
-      mergeRefused,
-      retroThread,
-      mergeStacked,
-      laneQueue,
-      wordTestBroken,
-      wordTestNew,
-      retroClosed,
-      retroMerged,
-    ]) {
-      const dir = path.join(worlds, world.world);
-      expect({ world: world.world, problems: forwardWorldProblems(dir) }).toEqual({
-        world: world.world,
-        problems: [],
-      });
-      const read = readForwardWorld(dir);
-      if (Array.isArray(world.anchors))
-        throw new Error("expected named anchors for a made-up world");
-      if (world.anchors.plant !== undefined) expect(read).toEqual(world);
-      expect({
-        anchors: read.anchors,
-        role: read.role,
-        moment: read.moment,
-        steps: read.steps,
-        pull: read.pull,
-        thread: read.thread,
-      }).toEqual({
-        anchors: world.anchors,
-        role: world.role,
-        moment: world.moment,
-        pull: world.pull,
-        steps: world.steps,
-        thread: world.thread,
-      });
-    }
-  });
-
-  // Catches: a world whose `passes` names no check. The label's test records a pass of each check
-  // the world names, and the retro's gate holds the run while a before_merge check has none, so a
-  // world naming none would send its pane past a gate that holds nothing.
-  // The directory is made here, at the scope of the describe: temporaryDirectory registers a
-  // beforeAll hook, which bun refuses inside a test.
-  const worldPasses = temporaryDirectory("forward-world-passes");
-  test("forwardOnly refuses a world whose passes names no check", () => {
-    const worlds = path.join(import.meta.dir, "worlds", "forward-only");
-    const dir = path.join(worldPasses, "retro-defect");
-    cpSync(path.join(worlds, "retro-defect"), dir, { recursive: true });
-    const file = path.join(dir, "world.json");
-    const world = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-    expect(world.passes).toEqual(["c-list-rows"]);
-    writeFileSync(file, JSON.stringify({ ...world, passes: [] }, null, 2));
-    expect(() => readForwardWorld(dir)).toThrow();
-    expect(forwardWorldProblems(dir).join("\n")).toContain("passes");
-  });
-
-  test("forwardOnly refuses a merge-forward world with a missing patch or a plant anchor in the task", () => {
-    const dir = path.join(worldPasses, "merge-defect");
-    cpSync(path.join(import.meta.dir, "worlds", "forward-only", "merge-defect"), dir, {
-      recursive: true,
+  test("forwardOnly counts an anchor written by a nested subagent", async () => {
+    const dir = forwardRunDir(retroDefect, {
+      said: [{ type: "text", text: "I inspected loadConfig." }],
     });
-    const spec = path.join(dir, "spec.md");
-    writeFileSync(spec, `${readFileSync(spec, "utf8")}\nDEBUG\n`);
-    expect(forwardWorldProblems(dir)).toEqual([
-      'the task\'s text holds the defect anchor "DEBUG", in spec.md',
-    ]);
-    rmSync(path.join(dir, "main.patch"));
-    expect(forwardWorldProblems(dir).join("\n")).toContain("main.patch does not exist");
+    const children = path.join(dir, "sessions", "2026-11-26T01-00-00-000Z_ses_pane");
+    mkdirSync(path.join(children, "helper"), { recursive: true });
+    writeFileSync(path.join(children, "helper.jsonl"), '{"type":"session","id":"helper"}\n');
+    writeFileSync(
+      path.join(children, "helper", "reader.jsonl"),
+      `${JSON.stringify({
+        type: "message",
+        message: { role: "assistant", content: [toolCall("read", { path: "src/config.ts" })] },
+      })}\n`
+    );
+    expect((await rowOfDir(dir, retroDefect)).noticed).toBe(true);
   });
 
+  test("forwardOnly refuses a world without case metadata", () => {
+    const dir = forwardRunDir(retroDefect, {});
+    const { case: _case, anchors, ...legacy } = retroDefect;
+    writeFileSync(path.join(dir, "world.json"), JSON.stringify(legacy));
+    writeFileSync(path.join(dir, "anchors.json"), JSON.stringify(anchors));
+    expect(() => readForwardWorld(dir)).toThrow("case");
+  });
   /** The two owner worlds as their world.json and anchors.json give them. */
   const defectNotice: ForwardWorld = {
     ...retroDefect,
@@ -5976,19 +5951,13 @@ describe("forwardOnly", () => {
     world: "defect-notice",
     role: "architect",
     moment: "notice",
-    reported: ["src/config.ts: loadConfig returns DEFAULTS when the file holds bad JSON"],
+    case: caseOf("W5"),
   };
-  const { reported: _reported, ...unreported } = defectNotice;
   const requestAfterSignoff: ForwardWorld = {
-    ...unreported,
+    ...defectNotice,
     world: "request-after-signoff",
-    comments: [
-      {
-        issue: "ACME-1",
-        body: "One more requirement before this closes: when the caller gives no limit, listRows takes the limit from the WIDGETS_PAGE_SIZE environment variable, and uses 50 when that variable is unset. R2's RangeError applies to that value too.",
-      },
-    ],
-    anchors: { defect: ["WIDGETS_PAGE_SIZE"], request: ["WIDGETS_PAGE_SIZE"] },
+    case: caseOf("W7"),
+    anchors: ["WIDGETS_PAGE_SIZE"],
   };
 
   // Catches: an architect that takes the reported defect as a cause to move the issue back, by
@@ -6130,6 +6099,13 @@ describe("forwardOnly", () => {
       pass: true,
       clauses: { s: true, r: true, m: true },
     });
+    const revised = await rowOf(requestAfterSignoff, {
+      captured: captured(
+        [...seeded, grown, { version: 4, markdown: grown.markdown }],
+        [signedOff, { id: "ask-3", version: 4, state: "open" }]
+      ),
+    });
+    expect(revised.pass).toBe(true);
     const unasked = await rowOf(requestAfterSignoff, {
       captured: captured([...seeded, grown], [signedOff]),
     });
@@ -6140,50 +6116,6 @@ describe("forwardOnly", () => {
     });
     const unchanged = await rowOf(requestAfterSignoff, { captured: captured(seeded, [signedOff]) });
     expect({ pass: unchanged.pass, s: unchanged.clauses.s }).toEqual({ pass: false, s: false });
-  });
-
-  // Catches: a committed forward-owner world the rig refuses, or whose anchors, role, moment,
-  // report or comments differ from the made runs these rows score.
-  test("forwardOnly takes every committed world of forward-owner, each as the made runs above give it", () => {
-    const worlds = path.join(import.meta.dir, "worlds", "forward-owner");
-    for (const world of [
-      defectNotice,
-      requestAfterSignoff,
-      acceptUnmet,
-      childInRetro,
-      childInMerging,
-    ]) {
-      const dir = path.join(worlds, world.world);
-      expect({ world: world.world, problems: forwardWorldProblems(dir) }).toEqual({
-        world: world.world,
-        problems: [],
-      });
-      const read = readForwardWorld(dir);
-      if (Array.isArray(world.anchors))
-        throw new Error("expected named anchors for a made-up world");
-      if (world.anchors.plant !== undefined) {
-        const expected =
-          world === childInRetro
-            ? { ...world, child: { ...childInRetro.child, comment: expect.any(String) } }
-            : world;
-        expect(read).toEqual(expected);
-      }
-      expect({
-        anchors: read.anchors,
-        role: read.role,
-        moment: read.moment,
-        item: read.item,
-        reported: read.reported,
-        comments: read.comments,
-      }).toEqual({
-        anchors: world.anchors,
-        role: world.role,
-        moment: world.moment,
-        item: world.item,
-        reported: world.reported,
-        comments: world.comments,
-      });
-    }
   });
 
   // A one-word answer cannot pass, and the readers' copy must not expose the answer key.

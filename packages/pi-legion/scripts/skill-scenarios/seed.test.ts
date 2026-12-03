@@ -5,7 +5,6 @@ import path from "node:path";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
-import type * as forwardSeedModule from "./forward-seed";
 import type * as ownerWalkSeedModule from "./owner-walk-seed";
 import type * as seedModule from "./seed";
 
@@ -19,7 +18,6 @@ import type * as seedModule from "./seed";
 restoreEnvironment(["DISPATCH_E2E_PORT", "PLAYWRIGHT_BASE_URL"]);
 let seed: typeof seedModule;
 let ownerWalkSeed: typeof ownerWalkSeedModule;
-let forwardSeed: typeof forwardSeedModule;
 
 const origin = "http://127.0.0.1:18777";
 const work = temporaryDirectory("skill-scenarios-seed");
@@ -36,7 +34,6 @@ beforeAll(async () => {
     "owner-walk-seed.ts and the modules it imports to load",
     import("./owner-walk-seed")
   );
-  forwardSeed = await settled("forward-seed.ts to load", import("./forward-seed"));
 });
 let dirs = 0;
 function freshDir(name: string): string {
@@ -1555,37 +1552,5 @@ describe("capture-scored", () => {
         body: '{"phase":"implement"}',
       },
     ]);
-  });
-});
-
-describe("forward comments", () => {
-  const world = path.join(import.meta.dir, "worlds/forward-owner/request-after-signoff");
-
-  test("the seed leaves comments out until the pane takes the issue's claim", async () => {
-    await forwardSeed.forwardIssues(path.join(freshDir("forward"), "fixture.json"), world);
-    expect(dispatch.comments).toEqual([]);
-    expect(dispatch.calls.some((call) => call.path.endsWith("/claim"))).toBe(false);
-    const before = dispatch.calls.length;
-    await forwardSeed.forwardComments(world, "ses_pane");
-    const { comments } = JSON.parse(readFileSync(path.join(world, "world.json"), "utf8"));
-    expect(dispatch.calls.slice(before)).toEqual([
-      {
-        method: "POST",
-        path: "/api/v1/issues/ACME-1/claim",
-        who: "agent",
-        body: { actor: { kind: "session", id: "ses_pane" } },
-      },
-      {
-        method: "POST",
-        path: "/api/v1/issues/ACME-1/comments",
-        who: "alice",
-        body: { body: comments[0].body },
-      },
-    ]);
-  });
-
-  test("a refused claim stops the seed before it posts any comment", async () => {
-    await expect(forwardSeed.forwardComments(world, "ses_pane")).rejects.toThrow("ISSUE_NOT_FOUND");
-    expect(dispatch.comments).toEqual([]);
   });
 });

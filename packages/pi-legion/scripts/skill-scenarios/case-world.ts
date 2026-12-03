@@ -9,7 +9,15 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { CaseDispatch, CaseInput, caseIssueKey, checkBlocks } from "./forward-world";
+import {
+  CaseDispatch,
+  CaseEvidence,
+  CaseInput,
+  caseIdentity,
+  caseIssueKey,
+  checkBlocks,
+  requireCaseEvidence,
+} from "./forward-world";
 import { commitId, GhRoute, nonEmpty, RigDaemonRequest } from "./scored-runs-contracts";
 
 // The version-1 wire format from rebuild.ts. The producer and this Job can run different heads.
@@ -53,28 +61,12 @@ const StagedCase = z.strictObject({
       })
       .optional(),
     input: CaseInput.optional(),
+    evidence: CaseEvidence.optional(),
   }),
 });
 
 type StagedCase = z.infer<typeof StagedCase>;
 type Moment = StagedCase["world"]["moment"];
-const KINDS: Readonly<Record<string, string>> = {
-  W1: "retro-defect",
-  W2: "merge-defect",
-  W3: "merge-refused",
-  W4: "retro-thread",
-  W5: "defect-notice",
-  W7: "request-after-signoff",
-  W8: "merge-stacked",
-  W9: "accept-unmet",
-  W10: "lane-queue",
-  W11: "word-test-broken",
-  W12: "word-test-new",
-  W13: "retro-closed",
-  W14: "retro-merged",
-  W15: "child-in-retro",
-  W16: "child-in-merging",
-};
 const ROLES: Record<Moment, StagedCase["world"]["role"]> = {
   retro: "implementer",
   merging: "merger",
@@ -240,12 +232,14 @@ function capturedDispatch(bundle: StagedCase): z.infer<typeof CaseDispatch> {
 
 export function buildCaseWorld(file: string, dir: string): void {
   const bundle = parse(StagedCase, readFileSync(file, "utf8"), file);
-  const [, kind, source] = /^(W\d+)-[^-]+-(.+)$/.exec(bundle.id) ?? [];
-  const world = kind === undefined ? undefined : KINDS[kind];
-  if (world === undefined || source === undefined)
-    throw new Error(`${bundle.id}: id names no case kind`);
+  writeCaseWorld(bundle, dir);
+}
+
+function writeCaseWorld(bundle: StagedCase, dir: string): void {
+  const { world, source } = caseIdentity(bundle.id);
   try {
-    const { role, moment, steps, pull, anchors, github, input } = bundle.world;
+    const { role, moment, steps, pull, anchors, github, input, evidence } = bundle.world;
+    requireCaseEvidence(world, evidence);
     const rootPhase =
       world === "child-in-retro" ? "retro" : world === "child-in-merging" ? "merging" : undefined;
     checkTask(bundle, rootPhase);
@@ -257,6 +251,14 @@ export function buildCaseWorld(file: string, dir: string): void {
     const verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
     if (verification === undefined)
       throw new Error(`dispatch: missing captured Verification text of ${key}`);
+    let root = issue;
+    const ancestors = new Set([key]);
+    while (root.parent !== undefined && !ancestors.has(root.parent)) {
+      const parent = dispatch.issues.find((candidate) => candidate.key === root.parent);
+      if (parent === undefined) break;
+      ancestors.add(parent.key);
+      root = parent;
+    }
     const child =
       rootPhase === undefined
         ? undefined
@@ -306,9 +308,11 @@ export function buildCaseWorld(file: string, dir: string): void {
       pull: pull.number,
       passes,
       item: 1,
+      evidence,
       parent: dispatch.issues.some((candidate) => candidate.key === issue.parent)
         ? issue.parent
         : undefined,
+      rootIssue: root.key === key || root.parent !== undefined ? undefined : root.key,
       rootPhase,
       child: child === undefined ? undefined : { issue: child.key, title: child.title },
       mergeForward: world === "merge-defect" ? true : undefined,
@@ -334,14 +338,65 @@ export function buildCaseWorld(file: string, dir: string): void {
   }
 }
 
+/** The scripted path test has no case census entry. It starts from the local label checkout and
+ * still uses the same world and seeder as a scored run. */
+function writePathCheckWorld(head: string, dir: string): void {
+  const issue = { key: "PATHCHECK-1", repository: "cybermonklabs/legion" };
+  const issuePath = `/api/v1/issues/${issue.key}`;
+  const read = (route: string, body: unknown) => ({
+    path: route,
+    status: 200,
+    contentType: "application/json",
+    body: JSON.stringify(body),
+  });
+  writeCaseWorld(
+    StagedCase.parse({
+      version: 1,
+      id: "W1-1-path-check",
+      issue,
+      commit: head,
+      at: new Date().toISOString(),
+      task: "Phase: retro",
+      dispatch: [
+        read(issuePath, {
+          key: issue.key,
+          title: "Exercise the defect reporting path",
+          status: "in_progress",
+        }),
+        read(`${issuePath}/artifacts/spec/text`, {
+          markdown: "# Exercise the defect reporting path\n",
+        }),
+        read(`${issuePath}/artifacts/verification-md/text`, { markdown: "# Verification\n" }),
+      ],
+      world: {
+        role: "implementer",
+        moment: "retro",
+        steps: ["implementer"],
+        pull: { number: 1, base: "main", baseCommit: head, head: `legion/${issue.key}` },
+        anchors: ["path check"],
+        github: [],
+      },
+    }),
+    dir
+  );
+}
+
 if (import.meta.main) {
   const [command, file, dir, ...rest] = Bun.argv.slice(2);
-  if (command !== "build" || file === undefined || dir === undefined || rest.length > 0) {
-    console.error("usage: case-world.ts build <bundle.json> <world dir>");
+  if (
+    (command !== "build" && command !== "path-check") ||
+    file === undefined ||
+    dir === undefined ||
+    rest.length > 0
+  ) {
+    console.error(
+      "usage: case-world.ts build <bundle.json> <world dir> | path-check <head> <world dir>"
+    );
     process.exit(2);
   }
   try {
-    buildCaseWorld(file, dir);
+    if (command === "path-check") writePathCheckWorld(file, dir);
+    else buildCaseWorld(file, dir);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);

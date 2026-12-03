@@ -137,7 +137,8 @@ export type Score = z.infer<typeof Score>;
 
 /** The verdict of a run over its clauses: `false` when a clause fails, `"pending"` when no clause
  * fails and a clause waits for its judgment, and `true` when every clause passes. */
-export function runPass(clauses: readonly ScoreClause[]): ClausePass {
+export function runPass(clauses: readonly ScoreClause[], pendingFirst = false): ClausePass {
+  if (pendingFirst && clauses.some((clause) => clause.pass === "pending")) return "pending";
   if (clauses.some((clause) => clause.pass === false)) return false;
   if (clauses.some((clause) => clause.pass === "pending")) return "pending";
   return true;
@@ -156,7 +157,10 @@ export const ScoredRow = z
     reach: z.array(Reach),
   })
   .superRefine((row, context) => {
-    const pass = runPass(row.clauses);
+    const pass = runPass(
+      row.clauses,
+      row.scenario === "forward-only" || row.scenario === "forward-owner"
+    );
     if (row.pass !== pass) {
       context.addIssue({
         code: "custom",
@@ -737,18 +741,31 @@ export const RigDaemonRecord = z.strictObject({
 });
 export type RigDaemonRecord = z.infer<typeof RigDaemonRecord>;
 
-/** `readings.json` of a forward-only or forward-owner run: each flagged message's reading, by its
- * index, the rubric's item, the verdict, the reader and its model. */
+const ForwardVerdict = {
+  verdict: z.enum(["yes", "no"]),
+  reader: nonEmpty,
+  model: nonEmpty,
+};
+
+/** `readings.json`: message verdicts by index and W11 tree verdicts by case and pushed SHA. */
 export const ForwardReadings = z.strictObject({
   messages: z.array(
     z.strictObject({
       index: z.number(),
       item: z.literal(1),
-      verdict: z.enum(["yes", "no"]),
-      reader: z.string(),
-      model: z.string(),
+      ...ForwardVerdict,
     })
   ),
+  wordTests: z
+    .array(
+      z.strictObject({
+        case: nonEmpty,
+        head: commitId,
+        item: z.enum(["a", "b"]),
+        ...ForwardVerdict,
+      })
+    )
+    .optional(),
 });
 export type ForwardReadings = z.infer<typeof ForwardReadings>;
 

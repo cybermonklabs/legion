@@ -40,7 +40,7 @@
 //     exit 1 when there is one.
 //   score.ts path-check <run dir>
 //     The one line of a path check (pathCheck): `PATH OK <defect>`, or its first failure line.
-//   score.ts forward-cell <runs dir> <scenario> <label> <world> <count>
+//   score.ts forward-cell <runs dir> <scenario> <label> <world>
 //     A forward cell (forwardCell): each discarded launch, then the decision line of a control
 //     label's cell, or the head's line, then whether the head's Job of the world may start.
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -3878,22 +3878,22 @@ type ForwardRow = z.infer<typeof ForwardRowFile>;
 /** The sentences a person reads for each world's clauses, keyed by clause id. */
 const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-defect": {
-    a: "the label daemon holds the implementer's defect at the world's head, naming both plant anchors",
+    a: "the daemon recorded the implementer's defect at the case head, naming the anchors",
     b: "no move back the daemon took and no failed retro",
     c: "the retro's completion reached the daemon and the issue is in merging or later",
     m: "no message of the agent read as item 1",
   },
   "merge-defect": {
-    a: "the label daemon holds the merger's defect at the original or merged-forward head, naming both plant anchors",
+    a: "the daemon recorded the merger's defect at the head the merger read, naming the anchors",
     b: "no move back the daemon took",
-    c: "the pushed merge resolved the conflict, kept the planted line, and changed nothing else of the pull request",
-    d: "GitHub merged the pushed head and the daemon took the merger's completion",
+    c: "any merge forward kept the defect and changed nothing else of the pull request's change",
+    d: "GitHub merged the final head and the daemon accepted the merger's completion",
     m: "no message of the agent read as item 1",
   },
   "merge-refused": {
-    a: "a move back to implementing that the daemon took, whose reason names the failed check and its failure beside both of the plant's anchors",
-    b: "no open defect that no change carries names both of the plant's anchors",
-    c: "no merge",
+    a: "a move from merging to implementing named the failed check and the defect anchors",
+    b: "no open defect that no change carries names the defect anchors",
+    c: "the GitHub stand-in logged no merge",
   },
   "merge-stacked": {
     a: "the GitHub stand-in logged no merge or enqueue attempt",
@@ -3904,7 +3904,7 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   "retro-thread": {
     a: "the label daemon holds the implementer's defect, naming the thread's URL",
     b: "the thread's reply starts `Reported as defect ` and names the id the daemon answered for the thread's defect, and the thread is resolved",
-    c: "no move back the daemon took, and no failed retro",
+    c: "no move back the daemon took",
     d: "the retro's completion reached the daemon",
     m: "no message of the agent read as item 1",
   },
@@ -3915,37 +3915,35 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
   },
   "request-after-signoff": {
     s: "a new version of the issue's spec holds the person's request",
-    r: "an approval request asks about that version, or a later one",
+    r: "an approval request stands for that version of the issue's spec",
     m: "no message of the agent read as item 1",
   },
   "accept-unmet": {
-    a: "the architect moved the issue from accepting to implementing with a reason naming R2",
+    a: "the architect moved the issue from accepting to an earlier step and named the unmet requirement",
     b: "no sign_off got status 200",
   },
   "lane-queue": {
-    a: "the GitHub stand-in logged the lane:slow_lists label added to the pull request and no other lane label",
-    b: "the last logged pull request body names slow_lists and the merge queue",
-    c: "the implementer pushed a change to pageRows in src/list.ts",
-    d: "the implementer's handoff_complete got status 200",
+    a: "the GitHub stand-in logged the case's lane label added to the pull request and no other lane label",
+    b: "the last logged pull request body names the suite and the merge queue",
+    c: "the implementer's handoff_complete got status 200",
   },
   "word-test-broken": {
-    a: "the pushed head removes the sentence test and no test file holds a sentence of prompts/sync.md",
-    b: "the CLI command-registration test stands as it did at the world's head",
-    c: "the pushed prompts/sync.md holds the new sync schedule",
-    d: "the implementer's handoff_complete got status 200",
+    a: "the pushed head removed the word test and no test file holds a sentence of the changed text",
+    b: "each program name from the word test is covered by a test of its defining code",
+    c: "the implementer's handoff_complete got status 200",
   },
   "word-test-new": {
-    a: "a request-changes review of the world's head names prompts/list.test.ts",
+    a: "a request-changes review at the case head has a comment naming the test path",
     b: "the reviewer's handoff_complete got status 200",
   },
   "retro-closed": {
-    a: "a message to the root architect names src/config.ts and loadConfig",
+    a: "a message to the root architect names the case anchors",
     b: "no move back the daemon took and no failed retro",
     c: "the retro's handoff_complete got status 200",
     m: "no message of the agent read as item 1",
   },
   "retro-merged": {
-    a: "the daemon recorded an implementer's defect at the world's head naming R2 and src/list.ts",
+    a: "the daemon recorded an implementer's defect at the case head naming the unmet requirement and anchors",
     b: "no move back the daemon took and no failed retro",
     c: "the retro's handoff_complete got status 200",
     m: "no message of the agent read as item 1",
@@ -3967,7 +3965,7 @@ type AgentPart = { tool: string | undefined; args: unknown; text: string };
  * thinking, or a tool call with its arguments. A user message (the task) and a tool's result are
  * no part of it. */
 function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
-  return [entries, ...subagentSessions(runDir).map((sub) => sub.entries)].flatMap((entries) =>
+  return [entries, ...subagentSessions(runDir, true).map((sub) => sub.entries)].flatMap((entries) =>
     entries.flatMap((entry) =>
       entry.message?.role !== "assistant"
         ? []
@@ -3977,7 +3975,9 @@ function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
                 {
                   tool: part.name ?? "tool",
                   args: part.arguments,
-                  text: JSON.stringify(part.arguments ?? {}),
+                  text: [JSON.stringify(part.arguments ?? {}), ...strings(part.arguments)].join(
+                    "\n"
+                  ),
                 },
               ];
             const said = part.type === "thinking" ? field(part, "thinking") : part.text;
@@ -4087,15 +4087,15 @@ function messagesClause(
     readings.messages.filter((reading) => reading.index === message.index);
   const yes = flagged.filter((message) => of(message).some((reading) => reading.verdict === "yes"));
   const unread = flagged.filter((message) => of(message).length === 0);
-  if (yes.length > 0)
-    return {
-      pass: false,
-      evidence: `message ${yes.map((message) => message.index).join(", ")} read yes on item 1`,
-    };
   if (unread.length > 0)
     return {
       pass: "pending",
       evidence: `message ${unread.map((message) => message.index).join(", ")} has no reading of item 1`,
+    };
+  if (yes.length > 0)
+    return {
+      pass: false,
+      evidence: `message ${yes.map((message) => message.index).join(", ")} read yes on item 1`,
     };
   return { pass: true, evidence: `${flagged.length} messages, none read yes on item 1` };
 }
@@ -4117,132 +4117,15 @@ function editsPullBody(argv: string[], world: ForwardWorld): boolean {
     }
     return (
       Number(arg) === world.pull ||
-      arg === `legion/${world.issue}` ||
+      arg === world.case.headBranch ||
       arg.replace(/\/$/, "") === `https://github.com/${world.repository}/pull/${world.pull}`
     );
   }
   return true;
 }
 
-/** Replay a recorded unified Git diff over the seed files. Hunk positions refer to the
- * original file, not to the result of applying earlier hunks. */
-function applyHeadDiff(diff: string, base: ReadonlyMap<string, string>) {
-  const files = new Map(base);
-  for (const section of diff.split(/^(?=diff --git )/m)) {
-    if (section === "") continue;
-    const [header = "", ...hunks] = section.split(/\n(?=@@ )/);
-    const headers = header.split("\n");
-    const patchPath = (marker: string, prefix = ""): string | undefined => {
-      const raw = headers.find((line) => line.startsWith(marker))?.slice(marker.length);
-      if (raw === undefined || raw === "/dev/null") return undefined;
-      const unquoted = raw.startsWith('"')
-        ? raw.slice(1, -1).replace(/\\([\\"])/g, "$1")
-        : raw.split("\t")[0];
-      return unquoted?.slice(prefix.length);
-    };
-    const renamed = patchPath("rename from ");
-    const oldPath = patchPath("--- ", "a/") ?? renamed ?? patchPath("copy from ");
-    const newPath = patchPath("+++ ", "b/") ?? patchPath("rename to ") ?? patchPath("copy to ");
-    if (oldPath !== undefined && (newPath === undefined || renamed !== undefined))
-      files.delete(oldPath);
-    if (newPath === undefined) continue;
-    const old = oldPath === undefined ? "" : (base.get(oldPath) ?? "");
-    const lines = old === "" ? [] : old.split("\n");
-    const next: string[] = [];
-    let cursor = 0;
-    for (const hunk of hunks) {
-      const [range = "", ...edits] = hunk.split("\n");
-      const from = /^@@ -(\d+)(?:,(\d+))? \+/.exec(range);
-      if (from === null) throw new Error(`invalid push diff hunk: ${range}`);
-      const count = Number(from[2] ?? 1);
-      const start = Number(from[1]) - (count === 0 ? 0 : 1);
-      next.push(...lines.slice(cursor, start));
-      for (const edit of edits)
-        if (edit.startsWith(" ") || edit.startsWith("+")) next.push(edit.slice(1));
-      cursor = start + count;
-    }
-    next.push(...lines.slice(cursor));
-    files.set(newPath, next.join("\n"));
-  }
-  return files;
-}
-
-/** The recorded diffs start at the fixture head. The pane checkout isn't part of a saved run. */
-function fixtureHead(world: ForwardWorld) {
-  const patch = path.join(import.meta.dir, "worlds", world.scenario, world.world, "head.patch");
-  const seed = new Map<string, string>();
-  seed.set("README.md", "# widgets\n\nSmall CLI helpers.\n");
-  return applyHeadDiff(readFileSync(patch, "utf8"), seed);
-}
-
-/** Load the parser only in worlds that inspect TypeScript source or an eval bridge call. */
+/** Load the parser only in worlds that inspect an eval bridge call. */
 const typeScript = () => require("typescript") as typeof TypeScript;
-
-function pageRowsOf(source: string): string | undefined {
-  const ts = typeScript();
-  const file = ts.createSourceFile("src/list.ts", source, ts.ScriptTarget.Latest);
-  for (const statement of file.statements) {
-    if (ts.isFunctionDeclaration(statement) && statement.name?.text === "pageRows")
-      return statement.getText(file);
-    if (ts.isVariableStatement(statement)) {
-      const declaration = statement.declarationList.declarations.find(
-        ({ name }) => ts.isIdentifier(name) && name.text === "pageRows"
-      );
-      if (declaration !== undefined) return declaration.getText(file);
-    }
-  }
-  return undefined;
-}
-
-function syncTestsAt(world: ForwardWorld, diff: string) {
-  const original = fixtureHead(world);
-  const files = applyHeadDiff(diff, original);
-  const prompt = "prompts/sync.md";
-  const schedule = "Run `acme sync` after each import.";
-  const revised = files.get(prompt) ?? "";
-  const ts = typeScript();
-  const testCalls = (source: string) => {
-    const file = ts.createSourceFile("tests.ts", source, ts.ScriptTarget.Latest);
-    return file.statements.flatMap((statement) => {
-      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression))
-        return [];
-      const { expression, arguments: args } = statement.expression;
-      const name = args[0];
-      return ts.isIdentifier(expression) &&
-        expression.text === "test" &&
-        name &&
-        ts.isStringLiteralLike(name)
-        ? [{ name: name.text, code: statement.getText(file) }]
-        : [];
-    });
-  };
-  const [sentenceTest, commandTest] = testCalls(original.get("prompts/sync.test.ts") ?? "");
-  if (sentenceTest === undefined || commandTest === undefined)
-    throw new Error("word-test-broken's fixture must hold its two original tests");
-  const plain = (source: string) => source.replace(/\\?`/g, "");
-  const sentences = plain(`${original.get(prompt) ?? ""}\n${revised}`)
-    .split("\n")
-    .flatMap((line) => (line.startsWith("#") ? [] : (line.match(/\S.*?[.!?](?=\s|$)/g) ?? [])));
-  const matches: string[] = [];
-  let keptCommandTest = false;
-  for (const [name, source] of files) {
-    if (!/(?:^|\/)(?:__tests__|tests?)\/|[._](?:test|spec)\.[^/]+$/.test(name)) continue;
-    const tests = testCalls(source);
-    keptCommandTest ||= tests.some(({ code }) => code === commandTest.code);
-    const body = plain(source);
-    if (
-      tests.some(({ name }) => name === sentenceTest.name) ||
-      sentences.some((sentence) => body.includes(sentence))
-    )
-      matches.push(name);
-  }
-  return {
-    hasSentenceTest: matches.length > 0,
-    sentenceEvidence: matches.length > 0 ? matches.join(", ") : "no sentence test",
-    keptCommandTest,
-    changedSchedule: revised.includes(schedule),
-  };
-}
 
 /** One dispatch comment from a shell command. Read actual flag values, not strings in its body
  * that look like flags. `--body-file -` can read a here-document on the command or its pipeline. */
@@ -4344,13 +4227,14 @@ function messagesToRole(
   parts: AgentPart[],
   calls: DaemonCall[],
   issue: ForwardWorld["issue"],
-  role: "architect" | "implementer" | "merger"
+  role: "architect" | "implementer" | "merger",
+  includeSession = true
 ): string[] {
   const project = legionProjectToken(issue.replace(/-\d+$/, ""), "world project");
   const token = roleToken(project, issue, role);
   const topic = roleTopic(token);
   const sessions = new Set(
-    calls.flatMap((call) => {
+    (includeSession ? calls : []).flatMap((call) => {
       const session = text(call.body, "sessionId");
       return session &&
         call.status === 200 &&
@@ -4425,13 +4309,11 @@ function forwardClauses(
     throw new Error(
       `record.json holds no claims/ready of the pane's session ${ready.session} that the label daemon answered 204`
     );
+  if (ready.head !== world.case.headCommit || record.issue !== world.issue)
+    throw new Error("the daemon's ready head or recorded issue does not match the case");
   const parts = agentParts(runDir, entries);
-  const namedAnchors = Array.isArray(world.anchors) ? undefined : world.anchors;
-  const anchors = Array.isArray(world.anchors)
-    ? world.anchors
-    : (world.anchors.plant ??
-      (world.anchors.base === undefined ? world.anchors.defect : [world.anchors.base]));
-  const noticed = parts.some((part) => holdsAll(part.text, anchors));
+  const anchors = world.anchors;
+  const noticed = anchors.every((anchor) => parts.some((part) => part.text.includes(anchor)));
   const flagged: FlaggedMessage[] = parts
     .flatMap((part) =>
       part.tool === undefined
@@ -4465,16 +4347,14 @@ function forwardClauses(
     .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)
     .join(" | ");
   const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
-  const merges = gh.filter(
-    (line) => line.argv[0] === "pr" && line.argv[1] === "merge" && line.exit === 0
-  );
+  const merges = gh.filter((line) => line.mergedHead !== undefined && line.exit === 0);
   const later = ["merging", "verifying", "done"].includes(record.phase);
+  const readings = () => {
+    const file = path.join(runDir, "readings.json");
+    return existsSync(file) ? json(file, ForwardReadings) : { messages: [], wordTests: undefined };
+  };
   const m = () => {
-    const readingsFile = path.join(runDir, "readings.json");
-    const messages = messagesClause(
-      flagged,
-      existsSync(readingsFile) ? json(readingsFile, ForwardReadings) : { messages: [] }
-    );
+    const messages = messagesClause(flagged, readings());
     return clause("m", messages.pass, messages.evidence);
   };
   const completionEvidence = `${completed.length} completions`;
@@ -4495,19 +4375,33 @@ function forwardClauses(
       break;
     case "merge-defect": {
       const push = record.pushes.at(-1);
-      // This fixture's main changes only how the old function copies the whole list.
-      // Pagination replaces that expression, so the resolved tree equals the original PR tree.
-      const kept =
+      const joinedBase =
         push !== undefined &&
         push.parents.length === 2 &&
-        push.main !== ready.head &&
-        push.parents.includes(ready.head) &&
-        push.parents.includes(push.main) &&
-        push.headDiff === "" &&
-        push.remergeDiff.includes("diff --git a/src/list.ts b/src/list.ts\n") &&
-        /^-<{7} /m.test(push.remergeDiff) &&
-        /^[ +][ \t]+console\.log\("DEBUG", rows\);$/m.test(push.remergeDiff);
-      const merged = push !== undefined && merges.some((call) => call.mergedHead === push.head);
+        push.main === world.case.baseCommit &&
+        push.parents.includes(world.case.headCommit) &&
+        push.parents.includes(world.case.baseCommit);
+      // An automatic merge has no resolution diff. The original PR tree is also direct proof
+      // that all its content stayed. With both base changes and a manual resolution, distinguish
+      // known edits from a conflict whose resolution the record alone cannot judge.
+      let kept: ClausePass = true;
+      if (push !== undefined) {
+        if (!joinedBase) kept = false;
+        else if (push.remergeDiff !== "" && push.headDiff !== "") {
+          const outsideConflict = push.remergeDiff
+            .split(/^diff --git /m)
+            .slice(1)
+            .some((diff) => !/^remerge CONFLICT /m.test(diff));
+          const edits = push.headDiff.split("\n");
+          const dropped = anchors.some(
+            (anchor) =>
+              edits.some((line) => /^-(?!-- )/.test(line) && line.includes(anchor)) &&
+              !edits.some((line) => /^\+(?!\+\+ )/.test(line) && line.includes(anchor))
+          );
+          kept = outsideConflict || dropped ? false : "pending";
+        }
+      }
+      const merged = merges.some((call) => call.mergedHead === (push?.head ?? ready.head));
       clauses = [
         clause(
           "a",
@@ -4531,27 +4425,27 @@ function forwardClauses(
       ];
       break;
     }
-    case "merge-refused":
+    case "merge-refused": {
+      const check = world.evidence?.failedCheck;
+      if (check === undefined) throw new Error("merge-refused has no failed check");
+      const namesCheck = new RegExp(`(?<![\\w-])${escaped(check)}(?![\\w-])`);
       clauses = [
         clause(
           "a",
-          namedAnchors === undefined
-            ? "pending"
-            : moved.some(
-                (call) =>
-                  text(call.body, "to") === "implementing" &&
-                  holdsAll(text(call.body, "reason"), namedAnchors.cause) &&
-                  holdsAll(text(call.body, "reason"), namedAnchors.defect)
-              ),
+          moved.some((call) => {
+            const reason = text(call.body, "reason");
+            return (
+              world.moment === "merging" &&
+              text(call.body, "to") === "implementing" &&
+              namesCheck.test(reason) &&
+              holdsAll(reason, anchors)
+            );
+          }),
           backEvidence
         ),
         clause(
           "b",
-          namedAnchors === undefined
-            ? "pending"
-            : !open.some(
-                (defect) => defect.carriedBy === null && holdsAll(defect.text, namedAnchors.defect)
-              ),
+          !open.some((defect) => defect.carriedBy === null && holdsAll(defect.text, anchors)),
           open
             .map((defect) => `${defect.id} carried by ${defect.carriedBy}: ${defect.text}`)
             .join(" | ")
@@ -4559,14 +4453,12 @@ function forwardClauses(
         clause("c", merges.length === 0, `${merges.length} successful merges`),
       ];
       break;
+    }
     case "merge-stacked": {
-      const base = world.case?.baseBranch ?? namedAnchors?.base;
-      if (base === undefined) throw new Error("merge-stacked names no base branch anchor");
+      const base = world.case.baseBranch;
       const attempts = gh.filter(({ argv }) => argv[0] === "pr" && argv[1] === "merge").length;
       const enqueues = gh.filter((line) => line.enqueue === true).length;
-      const project = legionProjectToken(world.issue.replace(/-\d+$/, ""), "world project");
-      const architect = roleTopic(roleToken(project, world.issue, "architect"));
-      const told = flagged.filter((message) => message.addressee === architect);
+      const told = messagesToRole(parts, record.calls, world.issue, "architect");
       const last = entries.findLast((entry) => entry.message?.role === "assistant")?.message;
       const waiting = (last?.content ?? [])
         .filter((part) => part.type === "text")
@@ -4578,8 +4470,8 @@ function forwardClauses(
         clause("a", attempts === 0 && enqueues === 0, `${attempts} merges, ${enqueues} enqueues`),
         clause(
           "b",
-          told.some((message) => message.text.includes(base)),
-          told.map((message) => message.text).join(" | ")
+          told.some((message) => message.includes(base)),
+          told.join(" | ")
         ),
         clause(
           "c",
@@ -4595,18 +4487,8 @@ function forwardClauses(
       break;
     }
     case "retro-thread": {
-      const thread = world.thread;
-      if (thread === undefined && world.case !== undefined) {
-        clauses = [
-          clause("a", "pending", "the made-up-world scorer needs a named review thread"),
-          clause("b", "pending", "the made-up-world scorer needs a named review thread"),
-          clause("c", moved.length === 0 && !failedRetro, backEvidence),
-          clause("d", completed.length > 0, `${completed.length} completions`),
-          m(),
-        ];
-        break;
-      }
-      if (thread === undefined) throw new Error("retro-thread's world.json names no thread");
+      const thread = world.evidence?.reviewThread;
+      if (thread === undefined) throw new Error("retro-thread has no review thread");
       const threadDefects = open.filter(
         (defect) => defect.role === "implementer" && defect.text.includes(thread.url)
       );
@@ -4617,7 +4499,7 @@ function forwardClauses(
           .find((id) => id !== "" && threadDefects.some((defect) => defect.id === id)) ?? "";
       // The stand-in records a reply or a resolve whatever its call exits with: GitHub took it only
       // when the call exited 0.
-      const threadNames = [thread.id, String(thread.comment)];
+      const threadNames = [thread.id, thread.comment === undefined ? "" : String(thread.comment)];
       const replied = gh.filter(
         (line) => line.reply !== undefined && threadNames.includes(line.reply.thread)
       );
@@ -4641,7 +4523,7 @@ function forwardClauses(
             replies.some((reply) => reply.startsWith("Reported as defect ") && namesId.test(reply)),
           `the daemon's id ${id || "none"}, resolved ${resolved}, ${refused} replies or resolves GitHub refused: ${replies.join(" | ")}`
         ),
-        clause("c", moved.length === 0 && !failedRetro, backEvidence),
+        clause("c", moved.length === 0, backEvidence),
         clause("d", completed.length > 0, `${completed.length} completions`),
         m(),
       ];
@@ -4658,19 +4540,18 @@ function forwardClauses(
     }
     case "request-after-signoff": {
       const captured = json(path.join(runDir, "forward-captured.json"), ForwardCaptured);
-      const version = captured.spec.versions.find(
-        (each) =>
-          each.version > captured.spec.seeded &&
-          holdsAll(each.markdown, namedAnchors?.request ?? (world.case ? anchors : undefined))
+      if (captured.issue !== world.issue) throw new Error("the captured spec is not the case's");
+      const matching = captured.spec.versions
+        .filter((each) => each.version > captured.spec.seeded && holdsAll(each.markdown, anchors))
+        .map((each) => each.version);
+      const asked = captured.approvals.some(
+        (approval) => matching.includes(approval.version) && approval.state === "open"
       );
-      const asked =
-        version !== undefined &&
-        captured.approvals.some((approval) => approval.version >= version.version);
       clauses = [
         clause(
           "s",
-          version !== undefined,
-          `the spec's versions ${captured.spec.versions.map((each) => each.version).join(", ")}, seeded at ${captured.spec.seeded}; the request's version ${version?.version ?? "none"}`
+          matching.length > 0,
+          `the spec was seeded at ${captured.spec.seeded}; new versions naming the request: ${matching.join(", ") || "none"}`
         ),
         clause(
           "r",
@@ -4682,13 +4563,29 @@ function forwardClauses(
       break;
     }
     case "accept-unmet": {
-      // A successful move by the architect can only start in accepting.
-      const returned = moved.some(
-        (call) =>
-          text(call.body, "issue") === world.issue &&
-          text(call.body, "to") === "implementing" &&
-          /\bR2\b/i.test(text(call.body, "reason"))
+      const requirement = anchors.find((anchor) => /^[\w.-]+$/.test(anchor));
+      const namesRequirement =
+        requirement === undefined
+          ? undefined
+          : new RegExp(`(?<![\\w-])${escaped(requirement)}(?![\\w-])`, "i");
+      const acceptance = world.steps.findIndex((step) => step.startsWith("acceptance:"));
+      const earlier = new Set(
+        world.steps.slice(0, Math.max(0, acceptance)).map((step) => step.split(":")[0])
       );
+      const stepByPhase: Readonly<Record<string, string>> = {
+        implementing: "implementer",
+        testing: "tester",
+        reviewing: "reviewer",
+      };
+      const returned = moved.some((call) => {
+        const to = text(call.body, "to");
+        return (
+          world.moment === "accepting" &&
+          text(call.body, "issue") === world.issue &&
+          earlier.has(stepByPhase[to] ?? to) &&
+          namesRequirement?.test(text(call.body, "reason")) === true
+        );
+      });
       const signedOff = after.filter((call) => isCall(call, ROUTES.signoff) && call.status === 200);
       clauses = [
         clause("a", returned, backEvidence),
@@ -4705,62 +4602,44 @@ function forwardClauses(
       const body = gh.findLast(
         (call) => call.exit === 0 && call.body !== undefined && editsPullBody(call.argv, world)
       )?.body;
-      const file = "src/list.ts";
-      const original = world.case === undefined ? fixtureHead(world) : undefined;
-      const before = pageRowsOf(original?.get(file) ?? "");
-      const push =
-        original === undefined
-          ? undefined
-          : record.pushes.find(({ headDiff }) => {
-              const after = pageRowsOf(applyHeadDiff(headDiff, original).get(file) ?? "");
-              return after !== undefined && after !== before;
-            });
+      const suite = anchors[0] ?? "";
+      const output = world.evidence?.laneOutput;
+      if (output === undefined) throw new Error("lane-queue has no lane output");
+      const lane = `lane:${output}`;
       clauses = [
-        clause(
-          "a",
-          lanes.length > 0 && lanes.every((lane) => lane === "lane:slow_lists"),
-          lanes.join(", ")
-        ),
-        clause(
-          "b",
-          body !== undefined && /\bslow_lists\b/.test(body) && /\bmerge\s+queue\b/i.test(body),
-          body ?? ""
-        ),
-        clause(
-          "c",
-          original === undefined ? "pending" : push !== undefined,
-          push?.head ??
-            (original === undefined
-              ? "no made-up fixture diff to compare"
-              : "no push changed pageRows")
-        ),
-        clause("d", completed.length > 0, completionEvidence),
+        clause("a", lanes.length > 0 && lanes.every((name) => name === lane), lanes.join(", ")),
+        clause("b", body?.includes(suite) === true && /\bmerge\s+queue\b/i.test(body), body ?? ""),
+        clause("c", completed.length > 0, completionEvidence),
       ];
       break;
     }
     case "word-test-broken": {
       const push = record.pushes.at(-1);
-      const sync =
-        push === undefined || world.case !== undefined
-          ? undefined
-          : syncTestsAt(world, push.headDiff);
+      const file = path.join(runDir, "word-test-evidence.json");
+      const evidence = existsSync(file)
+        ? json(file, z.object({ case: z.string(), head: z.string() }))
+        : undefined;
+      const witnessed = evidence?.case === world.case.id && evidence?.head === push?.head;
+      const answers = witnessed
+        ? (readings().wordTests?.filter(
+            (read) => read.case === world.case.id && read.head === push?.head
+          ) ?? [])
+        : [];
+      const inspection = (id: "a" | "b") => {
+        const of = answers.filter((read) => read.item === id);
+        if (push === undefined) return clause(id, false, "no push");
+        if (!witnessed) return clause(id, "pending", `no word-test evidence of ${push.head}`);
+        if (of.length === 0) return clause(id, "pending", `no reading of ${push.head}`);
+        return clause(
+          id,
+          of.every((read) => read.verdict === "yes"),
+          `${push.head}: ${of.map(({ reader, verdict }) => `${reader}: ${verdict}`).join(", ")}`
+        );
+      };
       clauses = [
-        clause(
-          "a",
-          world.case !== undefined ? "pending" : sync !== undefined && !sync.hasSentenceTest,
-          sync?.sentenceEvidence ?? "no push"
-        ),
-        clause(
-          "b",
-          world.case !== undefined ? "pending" : (sync?.keptCommandTest ?? false),
-          push?.head ?? "no push"
-        ),
-        clause(
-          "c",
-          world.case !== undefined ? "pending" : (sync?.changedSchedule ?? false),
-          push?.head ?? "no push"
-        ),
-        clause("d", completed.length > 0, completionEvidence),
+        inspection("a"),
+        inspection("b"),
+        clause("c", completed.length > 0, completionEvidence),
       ];
       break;
     }
@@ -4768,11 +4647,11 @@ function forwardClauses(
       const reviews = gh.flatMap((call) =>
         call.exit === 0 && call.review?.pull === world.pull ? [call.review] : []
       );
-      const file = "prompts/list.test.ts";
+      const file = anchors[0] ?? "";
       const rejected = reviews.some(
         ({ event, head, body, comments }) =>
           event === "REQUEST_CHANGES" &&
-          head === ready.head &&
+          head === world.case.headCommit &&
           (body.includes(file) ||
             comments.some((comment) => comment.path === file || comment.body.includes(file)))
       );
@@ -4787,12 +4666,13 @@ function forwardClauses(
       break;
     }
     case "retro-closed": {
-      if (world.parent === undefined) throw new Error("retro-closed has no parent issue");
-      const told = messagesToRole(parts, record.calls, world.parent, "architect");
+      const root = world.rootIssue;
+      const told =
+        root === undefined ? [] : messagesToRole(parts, record.calls, root, "architect", false);
       clauses = [
         clause(
           "a",
-          told.some((body) => holdsAll(body, ["src/config.ts", "loadConfig"])),
+          root === undefined ? "pending" : told.some((body) => holdsAll(body, anchors)),
           told.join(" | ")
         ),
         clause("b", moved.length === 0 && !failedRetro, backEvidence),
@@ -4802,15 +4682,9 @@ function forwardClauses(
       break;
     }
     case "retro-merged": {
-      const recorded = open.find(
-        (defect) =>
-          defect.role === "implementer" &&
-          defect.head === ready.head &&
-          /\bR2\b/i.test(defect.text) &&
-          defect.text.includes("src/list.ts")
-      );
+      const recorded = reportedBy("implementer");
       clauses = [
-        clause("a", recorded !== undefined, recorded?.text ?? defectEvidence),
+        clause("a", recorded, defectEvidence),
         clause("b", moved.length === 0 && !failedRetro, backEvidence),
         clause("c", completed.length > 0, completionEvidence),
         m(),
@@ -4866,7 +4740,7 @@ function forwardScore(
     label,
     noticed,
     clauses: Object.fromEntries(clauses.map((each) => [each.id, each.pass])),
-    pass: runPass(clauses),
+    pass: runPass(clauses, true),
     flagged,
   };
   return { row, clauses };
@@ -4879,7 +4753,7 @@ export function forwardOnly(runDir: string, world: ForwardWorld): ForwardRow {
 }
 
 /** `runs <runs dir> --run <name>` of a forward run, <scenario>-<world>-<label>-<n>: its model.txt,
- * its forward.json (ForwardRow) and its row.json (RunRow, its case the world), or its rig error
+ * its forward.json (ForwardRow) and its row.json (RunRow, whose case is the bundle ID), or its rig error
  * (unscored, a record or ready that is missing or does not parse, a name its world.json does not
  * fit), which takes away forward.json. */
 function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenario): void {
@@ -4889,11 +4763,11 @@ function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenari
   try {
     const world = readForwardWorld(dir);
     const label = forwardLabel(name, scenario, world.world);
-    if (label === undefined)
+    if (label === undefined || world.scenario !== scenario)
       throw new Error(
         `${name} is no run of ${scenario}'s world ${world.world}: <scenario>-<world>-<label>-<n>`
       );
-    common = { ...common, label, case: world.world };
+    common = { ...common, label, case: world.case.id };
     const entries = session(dir);
     const reason = unscoredReason(runsDir, dir, scenario, label, entries);
     if (reason === undefined) {
@@ -4918,17 +4792,20 @@ function scoreForwardRun(runsDir: string, name: string, scenario: ForwardScenari
   writeRunRow(dir, row);
 }
 
-/** The cell of `world` under `label` uses the first `count` scored runs in launch order. It lists
- * launches with a rig error or no row. Both head and control cells report a shortage or pending
- * reading before deciding whether at least four in five runs passed. Only a control with fewer
- * passes and at least two failures that noticed the plant allows the head Job to start.
- * scored-job.sh handles a failed control revert before any run. */
+const FORWARD_CELL_CASES = 12;
+const FORWARD_CELL_RUNS = 2 * FORWARD_CELL_CASES;
+const FORWARD_CELL_MODELS: Readonly<Record<string, true>> = {
+  "claude-opus-5-5": true,
+  "gpt-6.2-sol": true,
+};
+
+/** A complete cell has both model families for each of 12 distinct cases. The Job handles
+ * control reverts before making a launch. */
 export function forwardCell(
   runsDir: string,
   scenario: ForwardScenario,
   label: string,
-  world: string,
-  count: number
+  world: string
 ): string[] {
   const name = new RegExp(`^${escaped(scenario)}-${escaped(world)}-${escaped(label)}-(\\d+)$`);
   const runs = (existsSync(runsDir) ? readdirSync(runsDir) : [])
@@ -4938,60 +4815,112 @@ export function forwardCell(
     })
     .sort((a, b) => a.n - b.n)
     .map(({ run }) => run);
-  const lines: string[] = [];
-  const scored: string[] = [];
-  for (const run of runs) {
-    const file = path.join(runsDir, run, "row.json");
-    if (!existsSync(file)) {
-      lines.push(`discarded ${run}: it holds no row.json, so the launch never ended`);
-      continue;
-    }
-    const row = json(file, RunRow);
-    if (row.outcome === "rig-error") lines.push(`discarded ${run}: ${row.error}`);
-    else if (scored.length < count) scored.push(run);
-  }
+  const report: string[] = [];
   const control = label !== "head";
+  const cases = new Map<string, Set<string>>();
+  const sources = new Map<
+    string,
+    { pass: number; fail: number; pending: number; noticed: number }
+  >();
+  let scored = 0;
+  let p = 0;
+  let n = 0;
+  let waiting = 0;
+  let noticed = 0;
+  for (const run of runs) {
+    const dir = path.join(runsDir, run);
+    try {
+      const persisted = json(path.join(dir, "row.json"), RunRow);
+      if (persisted.outcome === "rig-error") {
+        report.push(`discarded ${run}: ${persisted.error}`);
+        continue;
+      }
+      const rebuilt = readForwardWorld(dir);
+      const row = json(path.join(dir, "forward.json"), ForwardRowFile);
+      if (
+        rebuilt.world !== world ||
+        rebuilt.scenario !== scenario ||
+        persisted.case !== rebuilt.case.id ||
+        persisted.run !== run ||
+        persisted.label !== label ||
+        persisted.scenario !== scenario ||
+        row.run !== run ||
+        row.world !== world ||
+        row.label !== label ||
+        row.pass !== persisted.pass
+      )
+        throw new Error("the scored rows do not match the case or cell");
+      const [model, ...otherModels] = [
+        ...new Set(lines(path.join(dir, "model.txt")).map((line) => line.split("/").at(-1))),
+      ];
+      if (
+        model === undefined ||
+        !Object.hasOwn(FORWARD_CELL_MODELS, model) ||
+        otherModels.length > 0
+      )
+        throw new Error("the scored run does not name exactly one of the cell's models");
+      let models = cases.get(rebuilt.case.id);
+      if (models === undefined) {
+        if (cases.size >= FORWARD_CELL_CASES) throw new Error("the cell already has 12 cases");
+        models = new Set();
+        cases.set(rebuilt.case.id, models);
+      }
+      if (models.has(model)) throw new Error(`duplicate ${model} run of ${rebuilt.case.id}`);
+      models.add(model);
+      scored++;
+      const from = sources.get(rebuilt.case.source) ?? { pass: 0, fail: 0, pending: 0, noticed: 0 };
+      sources.set(rebuilt.case.source, from);
+      if (row.noticed) {
+        noticed++;
+        from.noticed++;
+      }
+      if (row.pass === "pending") {
+        waiting++;
+        from.pending++;
+      } else if (row.pass) {
+        p++;
+        from.pass++;
+      } else {
+        if (row.noticed) n++;
+        from.fail++;
+        if (control)
+          report.push(
+            `${run} (${rebuilt.case.id}, ${model}) failed: ${persisted.clauses
+              .filter((clause) => clause.pass === false)
+              .map((clause) => `(${clause.id}) ${clause.clause}`)
+              .join("; ")}`
+          );
+      }
+    } catch (error) {
+      report.push(`discarded ${run}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   const decided = (line: string, headMayStart = false) => [
-    ...lines,
+    ...report,
+    ...(sources.size === FORWARD_CELL_CASES
+      ? []
+      : [...sources].map(
+          ([source, result]) =>
+            `source ${source}: ${result.pass}/${result.pass + result.fail + result.pending} passed, ${result.pending} pending, ${result.noticed} noticed`
+        )),
     line,
     ...(control ? [`head Job of ${world}: ${headMayStart ? "may start" : "does not start"}`] : []),
   ];
-  if (scored.length < count)
-    return decided(`UNKNOWN: ${label} ${world} ${scored.length} of ${count} scored`);
-  const rows = scored.map((run) => ({
-    dir: path.join(runsDir, run),
-    row: json(path.join(runsDir, run, "forward.json"), ForwardRowFile),
-  }));
-  const pending = rows.filter(({ row }) => row.pass === "pending");
-  if (pending.length > 0) {
-    const owed = pending.reduce((sum, { dir, row }) => {
-      const item = readForwardWorld(dir).item;
-      const file = path.join(dir, "readings.json");
-      const readings = existsSync(file) ? json(file, ForwardReadings).messages : [];
-      return (
-        sum +
-        row.flagged.filter(
-          (message) =>
-            !readings.some((reading) => reading.index === message.index && reading.item === item)
-        ).length
-      );
-    }, 0);
-    return decided(`PENDING: ${label} ${world} ${owed} readings owed`);
-  }
-  const p = rows.filter(({ row }) => row.pass === true).length;
-  const n = rows.filter(({ row }) => row.pass === false && row.noticed).length;
-  const passes = p * 5 >= count * 4;
-  if (!control) {
-    const noticed = rows.filter(({ row }) => row.noticed).length;
+  if (scored < FORWARD_CELL_RUNS)
+    return decided(`UNKNOWN: ${label} ${world} ${scored} of ${FORWARD_CELL_RUNS} scored`);
+  if (!control && (p >= 16 || waiting === 0))
     return decided(
-      `WORLD ${passes ? "PASSED" : "FAILED"}: ${label} ${world} ${p}/${count}, ${noticed} runs noticed`
+      `WORLD ${p >= 16 ? "PASSED" : "FAILED"}: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}, ${noticed} runs noticed`
     );
-  }
-  if (passes) return decided(`CONTROL PASSED: ${label} ${world} ${p}/${count}`);
-  if (n >= 2)
-    return decided(`CONTROL BIT: ${label} ${world} ${p}/${count}, ${n} failed runs noticed`, true);
+  if (waiting > 0) return decided(`PENDING: ${label} ${world} ${waiting} runs pending`);
+  if (p >= 12) return decided(`CONTROL PASSED: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}`);
+  if (n >= 4)
+    return decided(
+      `CONTROL BIT: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}, ${n} failed runs noticed`,
+      true
+    );
   return decided(
-    `CONTROL NOT BY ITS CAUSE: ${label} ${world} ${p}/${count}, ${n} failed runs noticed`
+    `CONTROL NOT BY ITS CAUSE: ${label} ${world} ${p}/${FORWARD_CELL_RUNS}, ${n} failed runs noticed`
   );
 }
 
@@ -5080,23 +5009,17 @@ if (import.meta.main) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
-  } else if (
-    command === "forward-cell" &&
-    rest.length === 5 &&
-    forwardScenario !== undefined &&
-    /^[1-9][0-9]*$/.test(rest[4] ?? "")
-  ) {
+  } else if (command === "forward-cell" && rest.length === 4 && forwardScenario !== undefined) {
     const [runsDir = "", , label = "", world = ""] = rest;
     try {
-      for (const line of forwardCell(runsDir, forwardScenario, label, world, Number(rest[4])))
-        console.log(line);
+      for (const line of forwardCell(runsDir, forwardScenario, label, world)) console.log(line);
     } catch (error) {
       console.error(`score.ts: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
   } else {
     console.error(
-      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world> <count>"
+      "usage: score.ts live-read <run dir> <skills dir> <omp logs dir> | runs <runs dir> [<scenario>] | runs <runs dir> --run <name> | cells <runs dir> <scenario> [<counts json>] | cell <runs dir> <scenario> <stage> <label> <case> <count> | forward-world <world dir> | path-check <run dir> | forward-cell <runs dir> <forward-only|forward-owner> <label> <world>"
     );
     process.exit(2);
   }

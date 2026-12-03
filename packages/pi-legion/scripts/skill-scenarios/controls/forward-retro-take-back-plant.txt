@@ -1,2 +1,0 @@
-# ctl-retro-plant (W15, child-in-retro): the patch adds one sentence telling the architect to ask the implementer in retro to take the accepted ancestor back.
-patch controls/patches/forward-retro-take-back-plant.patch

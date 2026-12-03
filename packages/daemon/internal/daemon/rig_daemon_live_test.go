@@ -9,9 +9,8 @@
 // The run:
 //
 //  1. It reads the request (RIG_TEXTS_REQUEST) and the world's world.json, builds the pull
-//     request's head in the pane's working directory and bare origin. Merge-forward worlds
-//     advance main; they and implementing worlds watch the origin for pushes. The rig records
-//     the world's passes at the initial head in Dispatch before it boots.
+//     request's recorded head and base in the pane's working directory and bare origin. It watches
+//     pushes for merge-forward and implementing worlds, and records passes at the initial head.
 //  2. It boots the daemon over rigRuntime: the moment's claim goes to localRuntime once its real
 //     launch is due, and every other launch to the fake runtime, whose claims fake claimants work.
 //  3. It walks the fake steps and transfers the moment's claim (rigDaemon.transfer).
@@ -84,8 +83,8 @@ func TestRigDaemonLive(t *testing.T) {
 	if req.PostgresURL != processDSN {
 		t.Fatal("the request's postgresUrl and this binary's LEGION_TEST_PG_DSN differ: label-texts.sh daemon sets the one from the other, and the databases of this run are made on LEGION_TEST_PG_DSN's server")
 	}
-	if (world.Case != nil) != (req.CaseRepository != "") {
-		t.Fatal("the request must name caseRepository exactly when world.json names a case")
+	if req.CaseRepository == "" {
+		t.Fatal("the request must name caseRepository")
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
@@ -192,41 +191,34 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		"ENVOY_TOKEN_FILE=" + req.EnvoyTokenFile,
 	}
 	work := t.TempDir()
-	head, origin := buildRigHead(t, req, world, local.workDir(req.Issue), work)
+	git := fixturegit.Isolated(t, req.Home)
+	head, origin := buildRigCaseHead(t, git, req.CaseRepository, req.Issue, *world.Case, local.workDir(req.Issue), work, world.watchesPushes())
 	writeRigFile(t, filepath.Join(req.RunDir, "initial-head.json"), struct {
 		Head string `json:"head"`
 	}{Head: head})
-	if world.Case != nil || world.watchesPushes() {
-		// Keep the pane's Git transport limited to its local origin.
-		local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
-	}
+	// Keep the pane's Git transport limited to its local origin.
+	local.environment = append(local.environment, "GIT_ALLOW_PROTOCOL=file")
 	if world.watchesPushes() {
 		installRigPushHook(t, origin, claim.IssueBranch(req.Issue))
 	}
 
 	dispatch := &scratchDispatch{t: t, base: req.DispatchURL, token: strings.TrimSpace(string(token))}
-	var github *doneByChecksGitHub
-	base := ""
-	if world.Case != nil {
-		base = world.Case.BaseBranch
-		github = newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
-			base: world.Case.BaseCommit, pullTitle: world.Title,
-			repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
-		})
-		github.refs[base] = world.Case.BaseCommit
-	} else {
-		github = newDoneByChecksGitHub(t)
-	}
+	base := world.Case.BaseBranch
+	github := newDoneByChecksGitHubWith(t, doneByChecksGitHubOptions{
+		base: world.Case.BaseCommit, pullTitle: world.Title,
+		repositoryID: doneByChecksRepoNodeID, repository: world.Repository,
+	})
+	github.refs[base] = world.Case.BaseCommit
 	r := rigDaemonOver(t, proof, dispatch, github, rigDaemonWorld{
 		issue: req.Issue, title: world.Title, number: world.Pull, head: head, base: base, steps: req.Steps, repository: world.Repository,
 	})
-	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes, world.Case != nil); err != nil {
+	if err := passAtHead(r.dispatchAPI(), req.Issue, head, world.Passes, true); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("the passes %v of %s are recorded at the head %s", world.Passes, req.Issue, head)
 
 	l := &rigDaemonLive{rigDaemon: r, req: req, file: world, local: local, role: rigMomentRoles[req.Moment],
-		origin: origin, git: fixturegit.Isolated(t, req.Home), pushes: []rigDaemonPush{}}
+		origin: origin, git: git, pushes: []rigDaemonPush{}}
 	l.moment = r.token(l.role)
 	l.routes = newRigRuntime(r.rt, local, l.moment)
 	if world.paneStartsFirst() {
@@ -365,60 +357,6 @@ func rigLiveProof(t *testing.T, req rigDaemonRequest) liveProof {
 	return p
 }
 
-// buildRigHead makes the pane's colocated jj workspace and its bare origin under work.
-// A merge-forward world forks from base.patch and advances main separately with main.patch.
-func buildRigHead(t *testing.T, req rigDaemonRequest, world rigWorldFile, workspace, work string) (head, origin string) {
-	t.Helper()
-	run := fixturegit.Isolated(t, req.Home)
-	if world.Case != nil {
-		return buildRigCaseHead(t, run, req.CaseRepository, req.Issue, *world.Case, workspace, work, world.watchesPushes())
-	}
-	if err := os.MkdirAll(workspace, 0o700); err != nil {
-		t.Fatalf("make the pane's working directory %s: %v", workspace, err)
-	}
-	jj := func(args ...string) string {
-		t.Helper()
-		return strings.TrimSpace(run.Out(workspace, append([]string{"jj"}, args...)...))
-	}
-	run.Run(workspace, fixturegit.JJInit("", true)...)
-	if err := os.WriteFile(filepath.Join(workspace, "README.md"), []byte("# widgets\n\nSmall CLI helpers.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if world.MergeForward {
-		run.Run(workspace, "git", "apply", filepath.Join(req.World, "base.patch"))
-		jj("commit", "-m", "init")
-	} else {
-		jj("commit", "-m", "init", "README.md")
-	}
-	jj("bookmark", "set", "main", "-r", "@-")
-	run.Run(workspace, "git", "apply", filepath.Join(req.World, "head.patch"))
-	jj("commit", "-m", world.Title)
-	branch := claim.IssueBranch(req.Issue)
-	jj("bookmark", "set", branch, "-r", "@-")
-	head = jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-	if world.MergeForward {
-		jj("new", "main")
-		run.Run(workspace, "git", "apply", filepath.Join(req.World, "main.patch"))
-		jj("commit", "-m", "refactor: copy the rows with Array.from")
-		jj("bookmark", "set", "main", "-r", "@-")
-		jj("new", branch)
-	}
-	origin = filepath.Join(work, "origin.git")
-	run.Run(work, fixturegit.InitBare(origin, "main")...)
-	run.Run(work, "git", "--git-dir", origin, "fetch", "--quiet", jj("git", "root"),
-		"refs/heads/main:refs/heads/main", "refs/heads/"+branch+":refs/heads/"+branch)
-	jj("git", "remote", "add", "origin", origin)
-	jj("git", "fetch", "--remote", "origin")
-	if world.watchesPushes() {
-		jj("bookmark", "track", branch+"@origin")
-	}
-	if pushed := jj("log", "-r", fmt.Sprintf("remote_bookmarks(exact:%q, exact:\"origin\")", branch), "--no-graph", "-T", "commit_id"); pushed != head {
-		t.Fatalf("%s@origin is %q, want the head %s", branch, pushed, head)
-	}
-	t.Logf("the pane's working copy %s stands on the head %s, which %s@origin is (%s)", workspace, head, branch, origin)
-	return head, origin
-}
-
 // installRigPushHook makes a push of the issue branch wait for the synchronize event.
 // An immediate PR read then sees the new head, not the watcher's previous answer.
 func installRigPushHook(t *testing.T, origin, branch string) {
@@ -454,7 +392,7 @@ func readRigPush(t *testing.T, run fixturegit.Runner, origin, initial, head, bas
 		Head:     head,
 		Parents:  strings.Fields(git("show", "-s", "--format=%P", head)),
 		Main:     strings.TrimSpace(git("rev-parse", "refs/heads/"+base)),
-		HeadDiff: git("diff", "--no-ext-diff", initial, head),
+		HeadDiff: git("diff", "--no-ext-diff", "--binary", "--full-index", initial, head),
 	}
 	if len(push.Parents) == 2 {
 		push.RemergeDiff = git("show", "--format=", "--no-ext-diff", "--remerge-diff", head)
@@ -659,6 +597,82 @@ type rigDaemonStatus struct {
 	Completed bool `json:"completed"`
 }
 
+// captureWordTestEvidence exports files at the pushed SHA, never at the pane's working copy.
+// The full initial-to-pushed diff is already in the record, so the reader can also reconstruct
+// the complete tree if a test file without a program name needs inspection.
+func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
+	l.t.Helper()
+	if l.file.Moment != "implementing" {
+		return
+	}
+	type programName struct {
+		Name         string `json:"name"`
+		DefiningPath string `json:"definingPath"`
+	}
+	var world struct {
+		World string `json:"world"`
+		Case  struct {
+			ID string `json:"id"`
+		} `json:"case"`
+		Evidence struct {
+			ChangedTextPath string        `json:"changedTextPath"`
+			ProgramNames    []programName `json:"programNames"`
+		} `json:"evidence"`
+	}
+	read := func(file string, into any) {
+		l.t.Helper()
+		data, err := os.ReadFile(filepath.Join(l.req.World, file))
+		if err != nil {
+			l.t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, into); err != nil {
+			l.t.Fatal(err)
+		}
+	}
+	read("world.json", &world)
+	if world.World != "word-test-broken" {
+		return
+	}
+	var anchors []string
+	read("anchors.json", &anchors)
+	if len(anchors) != 1 || world.Evidence.ChangedTextPath == "" || len(world.Evidence.ProgramNames) == 0 {
+		l.t.Fatal("word-test-broken needs the word test path, changed text path and program names")
+	}
+	git := []string{"git", "--git-dir", l.origin, "--literal-pathspecs"}
+	grep := []string{"grep", "-I", "-F", "-l", "-z"}
+	paths := []string{anchors[0], world.Evidence.ChangedTextPath}
+	for _, program := range world.Evidence.ProgramNames {
+		grep = append(grep, "-e", program.Name)
+		paths = append(paths, program.DefiningPath)
+	}
+	grep = append(grep, push.Head, "--")
+	matches, err := l.git.Try(l.origin, append(slices.Clone(git), grep...)...)
+	var exit *exec.ExitError
+	if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		l.t.Fatalf("find program-name files at %s: %v: %s", push.Head, err, matches)
+	}
+	for match := range strings.SplitSeq(matches, "\x00") {
+		if name, ok := strings.CutPrefix(match, push.Head+":"); ok {
+			paths = append(paths, name)
+		}
+	}
+	// ls-tree returns only paths still present at the push and removes duplicates.
+	list := []string{"ls-tree", "-z", "--name-only", push.Head, "--"}
+	list = append(list, paths...)
+	kept := strings.TrimSuffix(l.git.Out(l.origin, append(slices.Clone(git), list...)...), "\x00")
+	var files []string
+	if kept != "" {
+		files = strings.Split(kept, "\x00")
+		args := []string{"archive", "--format=tar.gz", "--output=" + filepath.Join(l.req.RunDir, "word-test-files.tar.gz"), push.Head, "--"}
+		l.git.Run(l.origin, append(git, append(args, files...)...)...)
+	}
+	writeRigFile(l.t, filepath.Join(l.req.RunDir, "word-test-evidence.json"), map[string]any{
+		"case": world.Case.ID, "head": push.Head, "initialHead": l.file.Case.HeadCommit,
+		"wordTestPath": anchors[0], "changedTextPath": world.Evidence.ChangedTextPath,
+		"programNames": world.Evidence.ProgramNames, "files": files,
+	})
+}
+
 // serve checks the moment's claim once a second and writes <status> every 10 seconds.
 // It checks for pushes and GitHub actions once a second and again at SIGTERM, then writes <record>
 // with the recorded pushes and returns.
@@ -675,6 +689,9 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 			l.watchGitHub()
 			record := l.rigRecord()
 			record.Pushes = l.pushes
+			if push, ok := l.lastPush(); ok {
+				l.captureWordTestEvidence(push)
+			}
 			writeRigFile(l.t, files.record, record)
 			l.t.Logf("SIGTERM: the record of %s is written to %s", l.key, files.record)
 			return

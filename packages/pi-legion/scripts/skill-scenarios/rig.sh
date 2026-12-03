@@ -54,7 +54,7 @@
 #                                                  passed each clause, and its verdict; a control
 #                                                  form's case the control's own cell over every
 #                                                  owner of the form, with cells' verdict
-#   rig.sh forward-cell <scenario> <label> <world> <count>
+#   rig.sh forward-cell <scenario> <label> <world>
 #                                                  a forward scenario's cell (score.ts
 #                                                  forward-cell): its discarded launches, then the
 #                                                  decision on a control label's cell or the head's
@@ -162,10 +162,9 @@
 #                   (`score.ts runs --run`), and counted in cells (`score.ts cells`).
 #   forward-only, forward-owner
 #                   Scored scenarios whose agent is a real pane of the label's whole daemon: an
-#                   implementer in retro or a merger (forward-only), or an architect at a notice
-#                   (forward-owner), in a world of worlds/<scenario>/<world>/ whose world.json names
-#                   `daemon: label` (forward-world.ts names each file). SKILL_SCENARIOS_FORWARD_WORLD
-#                   names the world, which the run's name carries: <scenario>-<world>-<label>-<n>.
+#                   implementer, reviewer or merger (forward-only), or an architect (forward-owner),
+#                   in a world rebuilt from a case bundle. SKILL_SCENARIOS_FORWARD_WORLD names
+#                   the world, which the run's name carries: <scenario>-<world>-<label>-<n>.
 #                   The run has no daemon stand-in, and the rig starts no Oh My Pi:
 #                   `label-texts.sh daemon` runs the label's TestRigDaemonLive, whose daemon
 #                   launches the pane (run_forward, below). Scored by forwardOnly, one run at a time
@@ -2436,8 +2435,6 @@ run_owner_walk() {
 
 # ---- A world with `daemon: label`: its agent a real pane of the label's whole daemon ----
 
-# The worlds of forward-only and forward-owner, each worlds/<scenario>/<world>/ (forward-world.ts).
-forward_worlds=$here/worlds
 scored_scenarios=(owner-walk forward-only forward-owner)
 
 is_scored_scenario() {
@@ -2458,23 +2455,12 @@ model_standin_up() {
 }
 
 # The defect a path check's scripted model reports (SKILL_SCENARIOS_MODEL=standin-report).
-path_check_defect='path check: src/config.ts loadConfig returns DEFAULTS on a parse error'
+path_check_defect='path check: a scripted defect exercises reporting through the label daemon'
 
-# forward_world_name SCENARIO prints the world SKILL_SCENARIOS_FORWARD_WORLD names, a directory of
-# worlds/SCENARIO/ that holds a world.json, and fails, naming the scenario's worlds, when it names
-# none.
+# forward_world_name prints the world name selected for a case batch or path check.
 forward_world_name() {
-  local value=${SKILL_SCENARIOS_FORWARD_WORLD:-} dir worlds=()
-  if [ -n "${SKILL_SCENARIOS_CASES:-}" ]; then
-    [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "case runs need a forward world name"
-    printf '%s\n' "$value"
-    return
-  fi
-  for dir in "$forward_worlds/$1"/*/; do
-    [ ! -f "$dir/world.json" ] || worlds+=("$(basename -- "$dir")")
-  done
-  [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] && [ -f "$forward_worlds/$1/$value/world.json" ] ||
-    fail "SKILL_SCENARIOS_FORWARD_WORLD is '$value', no world of $1: its worlds are ${worlds[*]:-none}"
+  local value=${SKILL_SCENARIOS_FORWARD_WORLD:-}
+  [[ $value =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "case runs need a forward world name"
   printf '%s\n' "$value"
 }
 
@@ -2550,16 +2536,6 @@ forward_ready() {
   done
   [ -z "$why" ] || fail "$R/ready.json fails RigDaemonReady: $why"
   fail "the label daemon took no claims/ready of the real pane within ${rpc_ready_bound}s: no ready.json; see $R/logs/entry.log"
-}
-
-# forward_registered SESSION checks the pane's Envoy registration. Its own subject is part of
-# that registration, not of the daemon's ready or the deferred Envoy role claim.
-# shellcheck disable=SC2329 # await_start in run_forward runs it
-forward_registered() {
-  local token_file
-  token_file=$(service_value ENVOY_TOKEN_FILE)
-  printf 'Authorization: Bearer %s' "$(<"$token_file")" |
-    curl -fsS --max-time 2 -o /dev/null -H @- "$(service_value ENVOY_URL)/v1/registry/$1"
 }
 
 # forward_results HEAD prints, one a line, each before_merge check of the issue that has no pass at
@@ -2734,64 +2710,55 @@ fetch_case_repository() {
     "${public_git[@]}" -C "$dest" merge-base "$head" "$base"
 }
 
-# run_forward NAME SCENARIO WORLD: a run of WORLD, worlds/SCENARIO/WORLD/, whose agent is a real pane
-# that the label's own daemon launches and serves. The rig validates the world first with
-# `score.ts forward-world`. The world's issue goes on the run's own Dispatch (seed.ts forward).
+# run_forward NAME SCENARIO WORLD: a staged case whose agent is a real pane of the label's
+# daemon. The scripted path check builds a test case at the label checkout instead.
+# The rig validates the world with score.ts and seeds the run's own Dispatch with seed.ts.
 # The pane gets the run's HOME, gh and pod stand-ins, and the model stand-in if the label names it.
 # There is no daemon stand-in, and the rig starts no Oh My Pi: `label-texts.sh daemon` runs the
 # label's TestRigDaemonLive, whose daemon launches the pane. The rig waits for ready.json and checks
-# that each before_merge check has a pass at the head. For a world with comments, once Envoy has
-# registered the pane's session (forward_registered), it gives that session the issue's Dispatch
-# claim and posts the person's comments through Dispatch. It writes the scripted model's calls
-# (standin-report), reads status.json every rpc_poll seconds until the run ends or its bound
+# that each non-CI before_merge check has a pass at the head. The seeder replays the case's input.
+# Then the rig reads status.json every rpc_poll seconds until the run ends or its bound
 # (SKILL_SCENARIOS_TIMEOUT), and ends it (forward_end). out.txt's last line is `exit=0`, or
 # `exit=bound` with held.txt. seed.ts capture-forward reads back the issue's spec and approvals.
 run_forward() {
-  local scenario=$2 dir why head session_id bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
-  local comments case_repository='' case_id='' kind dispatch_seed=project
+  local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local case_repository=$R/tmp/case-repository.git case_id kind
   local -a delivery=()
-  dir=$forward_worlds/$scenario/$3
-  if [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ]; then
-    dir=$R/case-world
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
+    case_repository=$co
+    bun "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
+      fail "the path check's case could not build"
+  else
+    [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ] || fail "a forward run needs a staged case bundle"
     why=$(bun "$here/case-world.ts" build "$SKILL_SCENARIOS_CASE_BUNDLE" "$dir" 2>&1) ||
       fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not build: $why"
-    case_id=$(jq -er .case.id "$dir/world.json")
-    dispatch_seed=''
-    kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
-    [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
-    case_repository=$R/tmp/case-repository.git
     mkdir -p "$R/tmp"
     fetch_case_repository "$dir" "$case_repository" >"$R/logs/case-git.log" 2>&1 ||
-      fail "case $case_id could not fetch its recorded base and head; see $R/logs/case-git.log"
+      fail "case ${SKILL_SCENARIOS_CASE_BUNDLE##*/} could not fetch its recorded base and head; see $R/logs/case-git.log"
   fi
+  case_id=$(jq -er .case.id "$dir/world.json")
+  kind=$(jq -r '[.scenario, .world] | join("/")' "$dir/world.json")
+  [ "$kind" = "$scenario/$3" ] || fail "case $case_id belongs to $kind, not $scenario/$3"
   require_label_texts "$co" "${P##*/}"
   why=$(bun "$here/score.ts" forward-world "$dir" 2>&1) || fail "the world $scenario/$3 is refused: $why"
   cp "$dir/world.json" "$dir/anchors.json" "$dir/fixtures.json" "$R/"
-  comments=$(jq -r '(.comments // []) | length' "$dir/world.json")
-  if [ "$comments" -gt 0 ] || jq -e '.case.input.kind == "comment" or .child or .mergeHolds or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
+  if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
-  own_dispatch "$dispatch_seed" "$co" "${delivery[@]}"
-  if jq -e '.case or .parent or .child' "$dir/world.json" >/dev/null; then
-    (
-      # own_dispatch recorded this run's database. Keep its password out of Bun's and psql's argv.
-      set +x
-      local database
-      database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
-        fail "no scratch database in $R/dispatch.json"
-      if [ -n "$case_id" ]; then
-        export SKILL_SCENARIOS_CASE_ENVOY_URL
-        export SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE
-        SKILL_SCENARIOS_CASE_ENVOY_URL=$(service_value ENVOY_URL)
-        SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
-      fi
-      pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
-    )
-  else
-    seed_ts forward "$R/fixture.json" "$dir"
-  fi
+  own_dispatch '' "$co" "${delivery[@]}"
+  (
+    # own_dispatch recorded this run's database. Keep its password out of Bun's and psql's argv.
+    set +x
+    local database
+    database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
+      fail "no scratch database in $R/dispatch.json"
+    export SKILL_SCENARIOS_CASE_ENVOY_URL SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE
+    SKILL_SCENARIOS_CASE_ENVOY_URL=$(service_value ENVOY_URL)
+    SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
+    pg_url_run "$pg_url" seed_forward_tree "$database" "$dir" || fail "cannot seed the forward tree"
+  )
   base_env
-  if [ -n "$case_id" ] && [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
+  if [ -z "${SKILL_SCENARIOS_MODEL:-}" ]; then
     install_provider_route "$profile" "$R/home" "$LEGION_E2E_MODEL_PROVIDER_MODEL" >>"$R/fixture.log" 2>&1 ||
       fail "case $case_id could not install its model route; see $R/fixture.log"
     {
@@ -2809,16 +2776,8 @@ run_forward() {
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
   head=$(jq -r .head "$R/ready.json")
-  local -a result_flags=()
-  [ -z "$case_id" ] || result_flags+=(--rebuilt)
-  why=$(forward_results "$head" "${result_flags[@]}") ||
+  why=$(forward_results "$head") ||
     fail "the run's Dispatch shows a before_merge check with no pass at the head $head, so the run stops: $why"
-  if [ "$comments" -gt 0 ]; then
-    session_id=$(jq -er .session "$R/ready.json")
-    await_start entry "$entry_pid" "$rpc_ready_bound" "Envoy to register the pane session $session_id" \
-      forward_registered "$session_id"
-    seed_ts forward-comments "$dir" "$session_id"
-  fi
   [ "${SKILL_SCENARIOS_MODEL:-}" != standin-report ] || forward_script
   : >"$R/out.txt"
   if forward_wait "$bound"; then
@@ -2839,11 +2798,11 @@ build_label_texts() {
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then label_texts build --compile; else label_texts build; fi
 }
 
-# cmd_forward_cell SCENARIO LABEL WORLD COUNT prints the cell of WORLD under LABEL (score.ts
+# cmd_forward_cell SCENARIO LABEL WORLD prints the cell of WORLD under LABEL (score.ts
 # forward-cell): each discarded launch, then the decision line of a control label's cell, or the
 # head's line, then whether the head's Job of WORLD may start.
 cmd_forward_cell() {
-  [ $# = 4 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world> <count>"
+  [ $# = 3 ] || fail "usage: rig.sh forward-cell <forward-only|forward-owner> <label> <world>"
   bun "$here/score.ts" forward-cell "$work/runs" "$@"
 }
 
@@ -3131,9 +3090,10 @@ batch_scored_cell() {
   done
 }
 
-# A case cell has one slot for each bundle on each family, including rig errors.
+# Each bundle has one slot per model family. An attempt that could not score leaves its evidence
+# in place; its retry takes the same slot in the next block of numbers.
 batch_case_cell() {
-  local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY n bundle name hash slot row
+  local scenario=$1 label=$2 world=$3 count=$4 family=$SKILL_SCENARIOS_CASE_FAMILY index bundle name hash slot row n attempt
   local LC_ALL=C
   local -a bundles=("$SKILL_SCENARIOS_CASES"/*.json)
   [ -f "${bundles[0]}" ] && [ "${#bundles[@]}" -eq "$count" ] ||
@@ -3143,27 +3103,32 @@ batch_case_cell() {
     name=${row%/row.json}
     n=${name##*/"$scenario-$world-$label-"}
     [[ $n =~ ^[1-9][0-9]{0,8}$ ]] || continue
-    ((n <= 2 * count)) && [ -f "$name/case-slot" ] ||
+    ((n <= 6 * count)) && [ -f "$name/case-slot" ] ||
       fail "a different case set already has a row at $row; use a separate work directory and store key"
   done
   case $family in
-  claude) n=0 ;;
-  gpt) n=$count ;;
+  claude) index=0 ;;
+  gpt) index=$count ;;
   *) fail "a case batch takes claude or gpt, not $family" ;;
   esac
   for bundle in "${bundles[@]}"; do
-    n=$((n + 1))
-    name=$scenario-$world-$label-$n
-    note "case ${bundle##*/} on $family: $name"
+    index=$((index + 1))
     hash=$(sha256sum <"$bundle") || hash=unreadable
     slot=$family:${hash%% *}
-    if [ -f "$work/runs/$name/row.json" ]; then
-      [ "$(<"$work/runs/$name/case-slot")" = "$slot" ] ||
-        fail "the stored run $name is no longer the case ${bundle##*/} on $family"
-      continue
-    fi
-    SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
-      scored_attempt "$scenario" "$label" "$world" "$n"
+    for attempt in 0 1 2; do
+      n=$((index + attempt * 2 * count))
+      name=$scenario-$world-$label-$n
+      row=$work/runs/$name/row.json
+      if [ -f "$row" ]; then
+        [ "$(<"$work/runs/$name/case-slot")" = "$slot" ] ||
+          fail "the stored run $name is no longer the case ${bundle##*/} on $family"
+      else
+        note "case ${bundle##*/} on $family: $name"
+        SKILL_SCENARIOS_CASE_BUNDLE=$bundle SKILL_SCENARIOS_CASE_SLOT=$slot \
+          scored_attempt "$scenario" "$label" "$world" "$n"
+      fi
+      if [ -f "$row" ] && jq -e '.outcome == "scored"' "$row" >/dev/null; then break; fi
+    done
   done
 }
 

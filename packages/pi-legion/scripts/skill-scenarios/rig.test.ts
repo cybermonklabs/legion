@@ -25,12 +25,10 @@ import { ownGroup, untilExecDone } from "../../../../scripts/e2e/lib/own-group";
 import { procRootOf } from "../../../../scripts/e2e/lib/proc-root";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
-import { readForwardWorld } from "./forward-world";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { forwardOnly } from "./score";
 import { modelProblem, transcriptModels } from "./scored-runs";
-import { type RigDaemonReady, type RigDaemonRecord, RunRow } from "./scored-runs-contracts";
+import { RunRow } from "./scored-runs-contracts";
 
 // Every test here runs rig.sh and its stand-ins as real processes. On a loaded machine one test
 // takes longer than bun's 5 s default (the eight-turn conversation took 11 s), so each test gets
@@ -5706,7 +5704,17 @@ echo '--- PASS: TestRigDaemonLive (1.00s)'
 exit "$(jq '.exit // 0' "$plan")"
 `;
 
-/** The rig's retro-defect fixture with `daemon: label`. */
+const testCase = {
+  id: "W1-1-example",
+  source: "example",
+  headCommit: "a".repeat(40),
+  baseCommit: "b".repeat(40),
+  baseBranch: "main",
+  headBranch: "feature/list-rows",
+  capturedStatus: "in_progress",
+};
+
+/** A small rebuilt case used by the shell tests. */
 const madeWorld = (fields: Record<string, unknown> = {}): Record<string, string> => ({
   "world.json": JSON.stringify({
     daemon: "label",
@@ -5721,15 +5729,16 @@ const madeWorld = (fields: Record<string, unknown> = {}): Record<string, string>
     pull: 41,
     passes: ["c-list-rows"],
     item: 1,
+    case: testCase,
     ...fields,
   }),
-  "anchors.json": JSON.stringify({ defect: ["src/config.ts", "loadConfig"] }),
+  "anchors.json": JSON.stringify(["src/config.ts", "loadConfig"]),
   "spec.md":
     "# List rows a page at a time\n\n`listRows(rows, limit)` returns at most `limit` rows.\n",
   "verification.md":
     '# Verification\n\n:::check{#c-list-rows surface="cli" run="bun test" when="before_merge"}\nThe list test passes.\n:::\n',
   "fixtures.json": '{"routes":[]}\n',
-  "head.patch": "",
+  "dispatch.json": '{"project":{"key":"ACME","name":"Demo"},"issues":[],"comments":[]}\n',
 });
 /** A status file the stand-in entry writes: the turn, and the newest activity report after it. */
 const status = (turn: "running" | "idle", activity: object | null) => ({
@@ -5774,7 +5783,7 @@ function labelRun(
   mkdirSync(path.join(work, "profiles/head/home/.omp/profiles/skills-head/agent"), {
     recursive: true,
   });
-  const world = path.join(worlds, "forward-only/retro-defect");
+  const world = path.join(worlds, "staged-case");
   mkdirSync(world, { recursive: true });
   for (const [file, text] of Object.entries({ ...madeWorld(), ...options.world }))
     writeFileSync(path.join(world, file), text);
@@ -5797,7 +5806,7 @@ function labelRun(
   );
   const script = [
     "set -euo pipefail",
-    "root=$1 R=$2 co=$3 work=$4 forward_worlds=$5 here=$6 evidence=$2 timeout_hook=",
+    "root=$1 R=$2 co=$3 work=$4 staged=$5 here=$6 evidence=$2 timeout_hook=",
     "P=$work/profiles/head services_env=$work/services-env profile=skills-head pin=github:example/oh-my-pi@1.2.3-4",
     `rpc_poll=0.2 rpc_ready_bound=${options.readyBound ?? 10} entry_pid='' model_pid='' dispatch_port=1 pg_url=''`,
     defs("fail", "note"),
@@ -5837,7 +5846,8 @@ function labelRun(
     'pg_url_run() { local url=$1 command=$2; shift 2; "$command" "$url" "$@"; }',
     'run_database_url() { printf -v "$1" "host=127.0.0.1 dbname=%s" "$4"; }',
     'seed_ts() { printf "seed %s\\n" "$*" >>"$R/rig-calls"; }',
-    'forward_registered() { [ "$(jq -er .session "$R/ready.json")" = "$1" ] && printf "registered %s\\n" "$1" >>"$R/rig-calls"; }',
+    'bun() { if [[ $1 == */case-world.ts ]]; then mkdir "$4"; cp -a "$staged/staged-case/." "$4/"; else command bun "$@"; fi; }',
+    "fetch_case_repository() { :; }",
     `forward_results() { printf "results %s\\n" "$1" >>"$R/rig-calls"; [ -z "\${RESULTS_MISSING:-}" ] || { printf "%s\\n" "$RESULTS_MISSING"; return 1; }; }`,
     `trap 'for pid in "$entry_pid" "$model_pid"; do [ -z "$pid" ] || kill -KILL "$pid" 2>/dev/null || true; done' EXIT`,
     options.modelLine === undefined ? "" : 'install_standin_route "$profile" "$P/home"',
@@ -5846,6 +5856,8 @@ function labelRun(
   const result = bash(script, [root, R, co, work, worlds, scenarios], {
     USER: "rig",
     SKILL_SCENARIOS_OMP: omp,
+    SKILL_SCENARIOS_CASE_BUNDLE: path.join(world, "bundle.json"),
+    SKILL_SCENARIOS_MODEL: "standin",
     // A run that never ends holds the row to the rig's bound, not the default 1500 s.
     SKILL_SCENARIOS_TIMEOUT: "20",
     ...options.env,
@@ -5859,7 +5871,7 @@ function labelRun(
     co,
     work,
     omp,
-    world,
+    world: path.join(R, "case-world"),
     read,
     events,
     at: (event: string) => events.find((each) => each.event === event)?.at ?? -1,
@@ -5885,7 +5897,7 @@ batch-scored)
   [ -z "$PLANT_RIG_ERROR" ] || outcome=rig-error
   echo "{\"outcome\":\"$outcome\"}" >"$work/runs/$2-$SKILL_SCENARIOS_FORWARD_WORLD-$4-1/row.json"
   ;;
-forward-cell) echo "CONTROL BIT: $3 $4 1/5, 4 failed runs noticed" && echo "head Job of $4: may start" ;;
+forward-cell) echo "WORLD PASSED: $3 $4 24/24, 24 runs noticed" ;;
 esac
 `,
     `#!/bin/sh
@@ -5897,6 +5909,13 @@ esac
 `
   );
   return { run };
+}
+
+function stagedJobCases(): string {
+  const cases = freshDir("forward-job-cases");
+  for (let i = 1; i <= 12; i++)
+    writeFileSync(path.join(cases, `case-${i}.json`), JSON.stringify({ id: `W1-${i}-sample` }));
+  return cases;
 }
 
 /** A job that applies real label manifests in a fixture repo. Stub run launches and installations
@@ -5961,8 +5980,22 @@ esac
   if (plant === "conflict") {
     head = commit("conflicting edit", { "merger.txt": "forward\nbase\nconflict" });
   }
-  const commits = { forward, thread, owner, stacked, threadFix, stackedFix, ownerFix, stackedFix2 };
-  return { repo, head, work, run, commits };
+  const cases = stagedJobCases();
+  return {
+    repo,
+    head,
+    work,
+    run,
+    cases,
+    forward,
+    thread,
+    owner,
+    stacked,
+    threadFix,
+    stackedFix,
+    ownerFix,
+    stackedFix2,
+  };
 }
 
 // A world whose world.json names `daemon: label` runs its agent as a real pane of the label's whole
@@ -5983,8 +6016,8 @@ describe("a world with daemon: label", () => {
     );
     expect(run.calls).toBe(
       [
-        `own_dispatch project ${run.co}`,
-        `seed forward ${run.R}/fixture.json ${run.world}`,
+        `own_dispatch  ${run.co}`,
+        `seed forward ${run.R}/fixture.json ${run.world} host=127.0.0.1 dbname=run_label_tree`,
         `results ${madeHead}`,
         `seed capture-forward ${run.R}/fixture.json ${run.R}`,
         "",
@@ -5996,6 +6029,7 @@ describe("a world with daemon: label", () => {
       issue: "ACME-1",
       steps: ["implementer", "reviewer", "acceptance:owner"],
       world: run.world,
+      caseRepository: `${run.R}/tmp/case-repository.git`,
       dispatchUrl: "http://127.0.0.1:1",
       dispatchTokenFile: `${run.work}/services/dispatch-token`,
       envoyUrl: "http://127.0.0.1:1",
@@ -6027,27 +6061,18 @@ describe("a world with daemon: label", () => {
     expect(other.calls).toBe("");
   });
 
-  test("a world with comments enables outbox delivery and waits for the pane's registration", () => {
+  test("a case with a comment input enables Dispatch delivery before starting the daemon", () => {
     const run = labelRun(
-      "label-comments",
+      "label-comment-input",
+      { statuses: [{ afterMs: 500, status: ended }] },
       {
-        ready: { session: "ses_architect" },
-        statuses: [{ afterMs: 500, status: ended }],
-      },
-      { world: madeWorld({ comments: [{ issue: "ACME-1", body: "One more requirement." }] }) }
+        world: madeWorld({
+          case: { ...testCase, input: { kind: "comment", body: "One more requirement." } },
+        }),
+      }
     );
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(run.calls).toBe(
-      [
-        `own_dispatch project ${run.co} with-comments`,
-        `seed forward ${run.R}/fixture.json ${run.world}`,
-        `results ${madeHead}`,
-        "registered ses_architect",
-        `seed forward-comments ${run.world} ses_architect`,
-        `seed capture-forward ${run.R}/fixture.json ${run.R}`,
-        "",
-      ].join("\n")
-    );
+    expect(run.calls).toContain(`own_dispatch  ${run.co} with-comments\n`);
   });
 
   test("child-status enables Dispatch delivery and seeds the scratch tree before starting the daemon", () => {
@@ -6063,14 +6088,14 @@ describe("a world with daemon: label", () => {
             rootPhase: "retro",
             child: { issue: "ACME-2", title: "Add row counts" },
           }),
-          "anchors.json": JSON.stringify({ plant: ["ACME-2"] }),
+          "anchors.json": JSON.stringify(["ACME-2"]),
         },
       }
     );
     expect({ code: run.code, stderr: run.stderr }).toEqual({ code: 0, stderr: "" });
     expect(run.calls).toBe(
       [
-        `own_dispatch project ${run.co} with-comments`,
+        `own_dispatch  ${run.co} with-comments`,
         `seed forward ${run.R}/fixture.json ${run.world} host=127.0.0.1 dbname=run_label_tree`,
         `results ${madeHead}`,
         `seed capture-forward ${run.R}/fixture.json ${run.R}`,
@@ -6284,13 +6309,13 @@ describe("a world with daemon: label", () => {
     expect(checked.env).toBe("world=retro-defect check=1 control= model=standin-report\n");
     expect(checked.stdout.split("\n")).toContain("PATH OK d-planted");
     const scored = plantedForwardJob().run(
-      ["forward-only", "head", "--world", "retro-defect", "--count", "1"],
+      ["forward-only", "head", "--world", "retro-defect", "--cases", stagedJobCases()],
       {
         SKILL_SCENARIOS_MODEL: "standin",
       }
     );
     expect({ code: scored.code, stderr: scored.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(scored.env).toBe("world=retro-defect check= control= model=standin\n");
+    expect(scored.env).toBe("world=retro-defect check= control= model=standin\n".repeat(2));
     expect(scored.stdout).not.toContain("PATH OK");
     // A path check needs the scripted model.
     const refused = plantedForwardJob().run(
@@ -6319,7 +6344,7 @@ describe("a world with daemon: label", () => {
           input: {
             op: "report_defect",
             issue: "ACME-1",
-            defect: "path check: src/config.ts loadConfig returns DEFAULTS on a parse error",
+            defect: "path check: a scripted defect exercises reporting through the label daemon",
             head: madeHead,
           },
         },
@@ -6409,24 +6434,6 @@ describe("a world with daemon: label", () => {
     expect({ code: alone.code, calls: alone.calls }).toEqual({ code: 2, calls: "" });
   });
 
-  // A task that names a defect anchor would let the agent notice the plant from its task alone.
-  test("a world whose task holds a defect anchor is refused", () => {
-    const run = labelRun(
-      "label-anchor",
-      { statuses: [{ afterMs: 500, status: ended }] },
-      {
-        world: {
-          "spec.md": "# List rows\n\nKeep `src/config.ts` as it is.\n",
-        },
-      }
-    );
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(
-      'the task\'s text holds the defect anchor "src/config.ts", in spec.md'
-    );
-    expect({ calls: run.calls, argv: run.read("stub-argv") }).toEqual({ calls: "", argv: "" });
-  });
-
   // Catches: a check whose block names no `when`, which Dispatch serves as before_merge
   // (CheckBlockOf), left out of the refusal, so the retro's gate could return the task for it.
   test("a forward-only run does not launch while a check with no when, a before_merge check to Dispatch, has no pass", () => {
@@ -6467,12 +6474,6 @@ describe("a world with daemon: label", () => {
   // Catches: a batch whose build step calls `label-texts.sh build` for a path check (or `build
   // --compile` for a scored batch), which a test of build_label_texts alone cannot see.
   test("--path-check's batch builds with build --compile at cmd_batch_scored, and a scored batch with build", () => {
-    const worlds = freshDir("batch-build-worlds");
-    mkdirSync(path.join(worlds, "forward-only/retro-defect"), { recursive: true });
-    writeFileSync(
-      path.join(worlds, "forward-only/retro-defect/world.json"),
-      madeWorld()["world.json"] ?? ""
-    );
     const batch = (env: Record<string, string>) => {
       const calls = path.join(freshDir("batch-build"), "calls");
       const result = bash(
@@ -6486,7 +6487,7 @@ describe("a world with daemon: label", () => {
             "cmd_batch_scored"
           ),
           assignment("scored_scenarios"),
-          "forward_worlds=$1 calls=$2",
+          "calls=$1",
           "load_label() { co=/rig/label P=/rig/profiles/$1; }",
           "require_label_texts() { :; }",
           "lock_services() { :; }",
@@ -6496,7 +6497,7 @@ describe("a world with daemon: label", () => {
           'label_texts() { printf "label_texts %s\\n" "$*" >>"$calls"; }',
           "cmd_batch_scored forward-only 1 head",
         ].join("\n"),
-        [worlds, calls],
+        [calls],
         { SKILL_SCENARIOS_FORWARD_WORLD: "retro-defect", ...env }
       );
       return { ...result, calls: existsSync(calls) ? readFileSync(calls, "utf8") : "" };
@@ -6548,42 +6549,57 @@ describe("a world with daemon: label", () => {
 
 // A control cell decides whether its world lets the head Job start.
 describe("a control cell", () => {
-  /** One launch of a made cell: a rig error, or a scored run, its pass, whether it noticed the
-   * plant, and its flagged messages with no reading. */
   type Launch =
     | { error: string }
-    | { pass: boolean | "pending"; noticed?: boolean; unread?: number };
-  /** WORK/runs holding the launches of the cell of retro-defect under ctl-main-texts, in order. */
-  function plantCell(launches: Launch[]): string {
+    | { pass: boolean | "pending"; noticed?: boolean; model?: string };
+  const pass: Launch = { pass: true };
+  const failed: Launch = { pass: false };
+  const noticed: Launch = { pass: false, noticed: true };
+  const pending: Launch = { pass: "pending" };
+  const copies = (count: number, launch: Launch) => Array.from({ length: count }, () => launch);
+  const noHead = "head Job of retro-defect: does not start";
+  const mayStart = "head Job of retro-defect: may start";
+
+  function decide(launches: Launch[], label = "ctl-main-texts") {
     const work = freshDir("control-cell");
-    const world = madeWorld();
-    launches.forEach((launch, at) => {
-      const run = `forward-only-retro-defect-ctl-main-texts-${at + 1}`;
+    let scored = 0;
+    for (const [index, launch] of launches.entries()) {
+      const run = `forward-only-retro-defect-${label}-${index + 1}`;
       const dir = path.join(work, "runs", run);
       mkdirSync(dir, { recursive: true });
-      for (const file of ["world.json", "anchors.json"])
-        writeFileSync(path.join(dir, file), world[file] ?? "");
-      const common = {
-        run,
-        scenario: "forward-only",
-        label: "ctl-main-texts",
-        case: "retro-defect",
-      };
+      const rowPath = path.join(dir, "row.json");
+      const common = { run, scenario: "forward-only", label };
       if ("error" in launch) {
         writeFileSync(
-          path.join(dir, "row.json"),
-          JSON.stringify({ outcome: "rig-error", ...common, error: launch.error })
+          rowPath,
+          JSON.stringify({ ...common, case: "unknown", outcome: "rig-error", error: launch.error })
         );
-        return;
+        continue;
       }
+      const source = scored < 4 ? "shared" : `source-${Math.floor(scored / 2)}`;
+      const id = `W1-${Math.floor(scored / 2) + 1}-${source}`;
+      const world = madeWorld({ case: { ...testCase, id, source } });
+      for (const file of ["world.json", "anchors.json"])
+        writeFileSync(path.join(dir, file), world[file] ?? "");
+      const model = launch.model ?? (scored % 2 === 0 ? "claude-opus-5-5" : "gpt-6.2-sol");
+      writeFileSync(path.join(dir, "model.txt"), `test/${model}\n`);
+      scored++;
+      const clauses = { a: launch.pass, b: launch.pass === "pending" ? true : launch.pass };
       writeFileSync(
-        path.join(dir, "row.json"),
+        rowPath,
         JSON.stringify({
-          outcome: "scored",
           ...common,
+          case: id,
+          outcome: "scored",
           pass: launch.pass,
-          clauses: [{ id: "m", clause: "m", pass: launch.pass, evidence: "e", counts: {} }],
           reach: [],
+          clauses: Object.entries(clauses).map(([id, pass]) => ({
+            id,
+            clause: `requirement ${id}`,
+            pass,
+            evidence: "test run",
+            counts: {},
+          })),
         })
       );
       writeFileSync(
@@ -6591,45 +6607,31 @@ describe("a control cell", () => {
         JSON.stringify({
           run,
           world: "retro-defect",
-          label: "ctl-main-texts",
-          noticed: launch.noticed ?? false,
-          clauses: { m: launch.pass },
+          label,
           pass: launch.pass,
-          flagged: Array.from({ length: launch.unread ?? 0 }, (_, index) => ({
-            index: index + 1,
-            tool: "envoy_publish",
-            addressee: "notifications.role.acme-1-architect",
-            text: "a message",
-          })),
+          clauses,
+          noticed: launch.noticed ?? false,
+          flagged: [],
         })
       );
-    });
-    return work;
-  }
-  /** `rig.sh forward-cell` of the planted cell at a count of 5. */
-  function decide(launches: Launch[]) {
-    return decideCell(plantCell(launches), "forward-only", "ctl-main-texts", "retro-defect");
-  }
-
-  function decideCell(work: string, scenario: string, label: string, world: string) {
-    const cell = childSpawn(
-      ["bash", path.join(scenarios, "rig.sh"), "forward-cell", scenario, label, world, "5"],
+    }
+    const result = childSpawn(
+      [
+        "bash",
+        path.join(scenarios, "rig.sh"),
+        "forward-cell",
+        "forward-only",
+        label,
+        "retro-defect",
+      ],
       { SKILL_SCENARIOS_WORK: work }
     );
-    const lines = cell.stdout.toString().trimEnd().split("\n");
-    return {
-      code: cell.exitCode,
-      stderr: cell.stderr.toString(),
-      lines,
-      decision: lines.at(-2),
-      head: lines.at(-1),
-    };
+    expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    return result.stdout.toString().trimEnd().split("\n");
   }
-  const pass: Launch = { pass: true };
-  const noticed: Launch = { pass: false, noticed: true };
-  const unseen: Launch = { pass: false, noticed: false };
-  const mayStart = "head Job of retro-defect: may start";
-  const noHead = "head Job of retro-defect: does not start";
 
   test.each([
     ["missing", "0 with subject"],
@@ -6637,39 +6639,33 @@ describe("a control cell", () => {
     ["conflict", "does not apply"],
   ] as const)("a control cell with a %s revert takes row 1 and starts no run", (plant, why) => {
     const job = plantedTextsJob(plant);
-    const run = job.run(["forward-only", "ctl-stacked"], { SKILL_SCENARIOS_MODEL: "standin" });
+    const run = job.run(
+      ["forward-only", "ctl-stacked", "--world", "merge-stacked", "--cases", job.cases],
+      { SKILL_SCENARIOS_MODEL: "standin" }
+    );
     expect(run.code).toBe(3);
     expect(run.stdout).toContain(`UNKNOWN: ctl-stacked at ${job.head}:`);
     expect(run.stdout).toContain(why);
     expect(run.calls).not.toContain("batch-scored");
     expect(run.calls).not.toContain("profile");
-    expect(existsSync(path.join(job.work, "label-trees/ctl-stacked/tree"))).toBe(false);
   });
 
   test.each([
     ["forward-owner", "ctl-accept-return", "accept-unmet"],
-    ["forward-only", "ctl-word-plant", "word-test-new"],
-    ["forward-only", "ctl-word-both", "word-test-new"],
     ["forward-only", "ctl-retro-closed", "retro-closed"],
-    ["forward-only", "ctl-closed-plant", "retro-closed"],
-    ["forward-only", "ctl-closed-both", "retro-closed"],
     ["forward-only", "ctl-merged-task", "retro-merged"],
-    ["forward-only", "ctl-merged-plant", "retro-merged"],
-    ["forward-owner", "ctl-retro-plant", "child-in-retro"],
     ["forward-owner", "ctl-take-back", "child-in-merging"],
-  ])("%s %s applies its manifest and runs only %s", (scenario, label, world) => {
+    ["forward-only", "ctl-return-names", "merge-refused"],
+  ])("a control cell of %s %s applies its manifest and runs only %s", (scenario, label, world) => {
     const job = plantedTextsJob();
     const controls = path.join(job.repo, "packages/pi-legion/scripts/skill-scenarios/controls");
     mkdirSync(controls);
-    const manifestName =
-      label === "ctl-retro-plant"
-        ? "forward-retro-take-back-plant.txt"
-        : `forward-${label.slice(4)}.txt`;
-    const file = path.join(controls, manifestName);
+    const file = path.join(controls, `forward-${label.slice(4)}.txt`);
     const tree = path.join(job.work, "label-trees", label, "tree");
+    const argv = [scenario, label, "--world", world, "--cases", job.cases];
     try {
       writeFileSync(file, `file ${job.head} missing.txt\n`);
-      const refused = job.run([scenario, label], { SKILL_SCENARIOS_MODEL: "standin" });
+      const refused = job.run(argv, { SKILL_SCENARIOS_MODEL: "standin" });
       expect(refused.code).toBe(3);
       expect(refused.stdout).toContain(`UNKNOWN: ${label} at ${job.head}:`);
       expect(refused.stdout).toContain("line 1");
@@ -6678,76 +6674,56 @@ describe("a control cell", () => {
 
       const manifest = `file ${job.head} keep.txt\n`;
       writeFileSync(file, manifest);
-      const applied = job.run([scenario, label], { SKILL_SCENARIOS_MODEL: "standin" });
+      const applied = job.run(argv, { SKILL_SCENARIOS_MODEL: "standin" });
       expect({ code: applied.code, stderr: applied.stderr }).toEqual({ code: 0, stderr: "" });
       expect(readFileSync(path.join(tree, "../manifest"), "utf8")).toBe(manifest);
       expect(applied.calls.split("\n").filter((line) => line.startsWith("forward-cell "))).toEqual([
-        `forward-cell ${scenario} ${label} ${world} 5`,
+        `forward-cell ${scenario} ${label} ${world}`,
       ]);
     } finally {
       if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
     }
   });
 
-  test("a control cell reverts exactly its named commits and fixups, newest first", () => {
+  test("a control cell reverts only the named commits and fixups, newest first", () => {
     const job = plantedTextsJob();
-    const { forward, thread, owner, stacked, threadFix, stackedFix, ownerFix, stackedFix2 } =
-      job.commits;
-    const scenariosAndLabels = [
+    const controls = [
       [
         "forward-only",
         "ctl-main-texts",
-        [stackedFix2, stackedFix, threadFix, stacked, thread, forward],
-        ["base", "base", "owner revised\nbase"],
+        "retro-defect",
+        [job.stackedFix2, job.stackedFix, job.threadFix, job.stacked, job.thread, job.forward],
       ],
-      [
-        "forward-only",
-        "ctl-forward-only",
-        [forward],
-        ["base\nstacked revised again", "thread revised\nbase", "owner revised\nbase"],
-      ],
-      [
-        "forward-only",
-        "ctl-thread",
-        [threadFix, thread],
-        ["forward\nbase\nstacked revised again", "base", "owner revised\nbase"],
-      ],
-      [
-        "forward-owner",
-        "ctl-owner",
-        [ownerFix, owner],
-        ["forward\nbase\nstacked revised again", "thread revised\nbase", "base"],
-      ],
+      ["forward-only", "ctl-forward-only", "retro-defect", [job.forward]],
+      ["forward-only", "ctl-thread", "retro-thread", [job.threadFix, job.thread]],
+      ["forward-owner", "ctl-owner", "defect-notice", [job.ownerFix, job.owner]],
       [
         "forward-only",
         "ctl-stacked",
-        [stackedFix2, stackedFix, stacked],
-        ["forward\nbase", "thread revised\nbase", "owner revised\nbase"],
+        "merge-stacked",
+        [job.stackedFix2, job.stackedFix, job.stacked],
       ],
     ] as const;
-    for (const [scenario, label, reversions, contents] of scenariosAndLabels) {
+    for (const [scenario, label, world, commits] of controls) {
       const dir = path.join(job.work, "label-trees", label);
       const tree = path.join(dir, "tree");
       try {
-        const run = job.run([scenario, label], { SKILL_SCENARIOS_MODEL: "standin" });
-        expect({ label, code: run.code, stderr: run.stderr }).toEqual({
+        const result = job.run([scenario, label, "--world", world, "--cases", job.cases], {
+          SKILL_SCENARIOS_MODEL: "standin",
+        });
+        expect({ label, code: result.code, stderr: result.stderr }).toEqual({
           label,
           code: 0,
           stderr: "",
         });
         expect(readFileSync(path.join(dir, "manifest"), "utf8")).toBe(
-          reversions.map((id) => `revert ${id}\n`).join("")
+          commits.map((commit) => `revert ${commit}\n`).join("")
         );
-        const files = ["merger.txt", "retro.txt", "architect.txt", "keep.txt"];
-        expect(files.map((file) => readFileSync(path.join(tree, file), "utf8").trimEnd())).toEqual([
-          ...contents,
-          "unrelated",
-        ]);
-        expect(readFileSync(path.join(dir, "label-tree"), "utf8")).toContain(
-          `commit ${job.head}\n`
-        );
-        expect(readFileSync(path.join(dir, "diff.numstat"), "utf8")).toBe(
-          git(tree, "diff", "--cached", "--numstat", job.head)
+        expect(readFileSync(path.join(tree, "keep.txt"), "utf8").trim()).toBe("unrelated");
+        const calls = result.calls.split("\n");
+        expect(calls.indexOf(`install ${tree}`)).toBeGreaterThan(-1);
+        expect(calls.indexOf(`profile ${label} ${tree}`)).toBeGreaterThan(
+          calls.indexOf(`install ${tree}`)
         );
       } finally {
         if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
@@ -6755,261 +6731,68 @@ describe("a control cell", () => {
     }
   });
 
-  // Catches: a control label's tree profiled with no packages installed. A control tree is a new
-  // worktree with no node_modules, and the profile packs the label's plugins through the tree's own
-  // node_modules, so its pi-envoy install fails before any run. The installs are in the same log
-  // as the rig's calls, so their order is read with it.
-  test("a forward control label installs its tree's packages, then profiles that tree", () => {
-    const job = plantedTextsJob();
-    const run = job.run(["forward-only", "ctl-main-texts", "--world", "retro-defect"], {
-      SKILL_SCENARIOS_MODEL: "standin",
-    });
-    const tree = path.join(job.work, "label-trees/ctl-main-texts/tree");
-    const manifest = path.join(job.work, "ctl-main-texts-manifest.txt");
-    try {
-      expect({
-        code: run.code,
-        calls: run.calls
-          .split("\n")
-          .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call)),
-      }).toEqual({
-        code: 0,
-        calls: [
-          `install ${job.repo}`,
-          `label-tree ctl-main-texts ${job.head} ${manifest}`,
-          `install ${tree}`,
-          `profile ctl-main-texts ${tree}`,
-          "batch-scored forward-only 5 ctl-main-texts",
-        ],
-      });
-    } finally {
-      if (existsSync(tree)) git(job.repo, "worktree", "remove", "--force", tree);
-    }
-  });
-
-  // Catches: a cell short of its count, after the limit of launches, decided as if it were whole.
-  test("a control cell with 4 scored runs after the limit of launches takes row 2 and starts no head Job", () => {
-    const cell = decide([
-      ...Array.from({ length: 11 }, () => ({ error: "the rig failed the run: no ready" })),
-      pass,
-      pass,
-      noticed,
-      noticed,
+  test("a control cell with 23 scored runs takes row 2 and lists its discarded launch", () => {
+    const lines = decide([{ error: "no ready" }, ...copies(23, pass)]);
+    expect(lines[0]).toBe("discarded forward-only-retro-defect-ctl-main-texts-1: no ready");
+    expect(lines.slice(-2)).toEqual([
+      "UNKNOWN: ctl-main-texts retro-defect 23 of 24 scored",
+      noHead,
     ]);
-    expect({ code: cell.code, decision: cell.decision, head: cell.head }).toEqual({
-      code: 0,
-      decision: "UNKNOWN: ctl-main-texts retro-defect 4 of 5 scored",
-      head: noHead,
-    });
-    expect(cell.lines.filter((line) => line.startsWith("discarded "))).toHaveLength(11);
   });
 
-  // Catches: a cell with a reading owed decided as passed.
-  test("a control cell with 5 scored runs, 4 passing and 1 pending, takes row 3, not row 4", () => {
-    const cell = decide([pass, pass, pass, pass, { pass: "pending", unread: 2 }]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "PENDING: ctl-main-texts retro-defect 2 readings owed",
-      head: noHead,
-    });
-  });
-
-  // A passing control does not justify running the head.
-  test("a control cell with four passing runs takes row 4 and starts no head Job", () => {
-    const cell = decide([pass, pass, noticed, pass, pass]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "CONTROL PASSED: ctl-main-texts retro-defect 4/5",
-      head: noHead,
-    });
-  });
-
-  // Catches: a control that failed by its cause kept from its head Job.
-  test("a control cell with 1 pass and 3 failed runs noticed takes row 5, and the head Job starts", () => {
-    const cell = decide([noticed, pass, noticed, unseen, noticed]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "CONTROL BIT: ctl-main-texts retro-defect 1/5, 3 failed runs noticed",
-      head: mayStart,
-    });
-  });
-
-  test("a control cell with 3 passes and 2 failed runs noticed takes row 5, and the head Job starts", () => {
-    const cell = decide([pass, noticed, pass, noticed, pass]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "CONTROL BIT: ctl-main-texts retro-defect 3/5, 2 failed runs noticed",
-      head: mayStart,
-    });
-  });
-
-  // Catches: a discarded launch counted among the five, or left out of the report.
-  test("a control cell with one discarded launch, then 3 passes and 2 failed runs noticed, takes row 5 and lists the discarded launch", () => {
-    const cell = decide([
-      { error: "the rig failed the run: ready.json fails RigDaemonReady" },
-      pass,
-      noticed,
-      pass,
-      noticed,
-      pass,
+  test("a control cell with 12 passes and one pending takes row 3, not row 4", () => {
+    expect(decide([...copies(12, pass), pending, ...copies(11, noticed)]).slice(-2)).toEqual([
+      "PENDING: ctl-main-texts retro-defect 1 runs pending",
+      noHead,
     ]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "CONTROL BIT: ctl-main-texts retro-defect 3/5, 2 failed runs noticed",
-      head: mayStart,
-    });
-    expect(cell.lines[0]).toBe(
-      "discarded forward-only-retro-defect-ctl-main-texts-1: the rig failed the run: ready.json fails RigDaemonReady"
+  });
+
+  test("a control cell with 12 passes takes row 4 before row 5", () => {
+    expect(decide([...copies(12, pass), ...copies(12, noticed)]).slice(-2)).toEqual([
+      "CONTROL PASSED: ctl-main-texts retro-defect 12/24",
+      noHead,
+    ]);
+  });
+
+  test("a control cell with four noticed failures takes row 5 and reports all failed clauses and sources", () => {
+    const lines = decide([...copies(11, pass), ...copies(4, noticed), ...copies(9, failed)]);
+    expect(lines.slice(-2)).toEqual([
+      "CONTROL BIT: ctl-main-texts retro-defect 11/24, 4 failed runs noticed",
+      mayStart,
+    ]);
+    expect(lines.filter((line) => line.includes(" failed: "))).toHaveLength(13);
+    expect(lines).toContain(
+      "forward-only-retro-defect-ctl-main-texts-12 (W1-6-source-5, gpt-6.2-sol) failed: (a) requirement a; (b) requirement b"
     );
+    expect(lines).toContain("source shared: 4/4 passed, 0 pending, 0 noticed");
   });
 
-  // Catches: a control whose failures come from another cause than the texts read as having bit.
-  test("a control cell with 3 passes and 1 failed run noticed takes row 6, and no head Job starts", () => {
-    const cell = decide([pass, noticed, pass, unseen, pass]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect 3/5, 1 failed runs noticed",
-      head: noHead,
-    });
-  });
-
-  // A control that failed without noticing the plant did not fail by its intended cause.
-  test("a control cell whose failed runs noticed nothing takes row 6", () => {
-    const cell = decide([unseen, unseen, unseen, unseen, unseen]);
-    expect({ decision: cell.decision, head: cell.head }).toEqual({
-      decision: "CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect 0/5, 0 failed runs noticed",
-      head: noHead,
-    });
-  });
-
-  /** Score made child-status runs before deciding their cell. Their messages have no readings. */
-  function childCell(rootPhase: "retro" | "merging", launches: Launch[]) {
-    const work = freshDir("child-control-cell");
-    const name = `child-in-${rootPhase}`;
-    const label = rootPhase === "retro" ? "ctl-owner" : "ctl-take-back";
-    const fixture = path.join(scenarios, "worlds", "forward-owner", name);
-    const world = readForwardWorld(fixture);
-    launches.forEach((launch, at) => {
-      if ("error" in launch) throw new Error("childCell needs runs that reached scoring");
-      const run = `forward-owner-${name}-${label}-${at + 1}`;
-      const dir = path.join(work, "runs", run);
-      mkdirSync(path.join(dir, "sessions"), { recursive: true });
-      for (const file of ["world.json", "anchors.json"])
-        cpSync(path.join(fixture, file), path.join(dir, file));
-      const ready: RigDaemonReady = {
-        daemonUrl: "http://127.0.0.1:7",
-        claim: "legion-acme-acme-0-architect",
-        session: "ses_architect",
-        replaced: "ses_fake",
-        generation: 1,
-        head: "a".repeat(40),
-        systemPrompt: "/rig/system.md",
-        sessionDir: "/rig/sessions",
-      };
-      const atTime = "2026-11-26T01:00:00.000Z";
-      const record: RigDaemonRecord = {
-        issue: world.issue,
-        phase: rootPhase,
-        generation: 1,
-        calls: [
-          {
-            at: atTime,
-            method: "POST",
-            path: "/legion/v1/claims/ready",
-            status: 204,
-            body: { sessionId: ready.session },
-            answer: null,
-          },
-        ],
-        defects: [],
-        pushes: [],
-        steps: [],
-      };
-      if (rootPhase === "retro" && launch.pass === false)
-        record.calls.push({
-          at: atTime,
-          method: "POST",
-          path: "/legion/v1/phase/backward",
-          status: 200,
-          body: { issue: world.issue, to: "implementing", reason: "New work" },
-          answer: {},
-        });
-      const publish = (role: string, message: string) => ({
-        type: "toolCall",
-        name: "envoy_publish",
-        id: `to-${role}`,
-        arguments: { topic: `notifications.role.legion-acme-acme-0-${role}`, message },
-      });
-      const output =
-        rootPhase === "merging"
-          ? [
-              publish("merger", "Please request_backward_move for the held child ACME-2."),
-              ...(launch.pass === false
-                ? [publish("implementer", "Can you start ACME-2 now?")]
-                : []),
-            ]
-          : [{ type: "text", text: launch.noticed ? "ACME-2 is admitted." : "I read the notice." }];
-      const entries = [
-        { type: "session", id: ready.session, cwd: "/rig/cwd" },
-        { type: "message", message: { role: "assistant", content: output } },
-      ];
-      writeFileSync(path.join(dir, "ready.json"), JSON.stringify(ready));
-      writeFileSync(path.join(dir, "record.json"), JSON.stringify(record));
-      writeFileSync(path.join(dir, "calls.jsonl"), "");
-      writeFileSync(
-        path.join(dir, "sessions", `2026-11-26T01-00-00-000Z_${ready.session}.jsonl`),
-        entries.map((entry) => JSON.stringify(entry)).join("\n")
-      );
-      const row = forwardOnly(dir, world);
-      writeFileSync(path.join(dir, "forward.json"), JSON.stringify(row));
-      writeFileSync(
-        path.join(dir, "row.json"),
-        JSON.stringify({
-          run,
-          scenario: world.scenario,
-          label,
-          case: name,
-          outcome: "scored",
-          pass: row.pass,
-          clauses: Object.entries(row.clauses).map(([id, pass]) => ({
-            id,
-            clause: id,
-            pass,
-            evidence: "made run",
-            counts: {},
-          })),
-          reach: [],
-        } satisfies RunRow)
-      );
-    });
-    return decideCell(work, world.scenario, label, name);
-  }
-
-  test.each([
-    ["2", [pass, pass, noticed, noticed], "UNKNOWN: ctl-owner child-in-retro 4 of 5 scored", false],
-    ["4", [pass, pass, noticed, pass, pass], "CONTROL PASSED: ctl-owner child-in-retro 4/5", false],
-    [
-      "5",
-      [pass, pass, noticed, noticed, pass],
-      "CONTROL BIT: ctl-owner child-in-retro 3/5, 2 failed runs noticed",
-      true,
-    ],
-    [
-      "6",
-      [pass, pass, noticed, unseen, pass],
-      "CONTROL NOT BY ITS CAUSE: ctl-owner child-in-retro 3/5, 1 failed runs noticed",
-      false,
-    ],
-  ] satisfies [string, Launch[], string, boolean][])(
-    "a control cell for child-in-retro takes row %s without readings",
-    (_row, launches, decision, starts) => {
-      const cell = childCell("retro", launches);
-      expect(cell.lines).toEqual([
-        decision,
-        `head Job of child-in-retro: ${starts ? "may start" : "does not start"}`,
-      ]);
-    }
-  );
-
-  test("a control cell for child-in-merging takes row 5, not row 3, with unread messages", () => {
-    const cell = childCell("merging", [pass, noticed, pass, noticed, pass]);
-    expect(cell.lines).toEqual([
-      "CONTROL BIT: ctl-take-back child-in-merging 3/5, 2 failed runs noticed",
-      "head Job of child-in-merging: may start",
+  test("a control cell with three noticed failures takes row 6 and starts no head Job", () => {
+    expect(
+      decide([...copies(11, pass), ...copies(3, noticed), ...copies(10, failed)]).slice(-2)
+    ).toEqual([
+      "CONTROL NOT BY ITS CAUSE: ctl-main-texts retro-defect 11/24, 3 failed runs noticed",
+      noHead,
     ]);
+  });
+
+  test("a control cell refuses a repeated model of one case", () => {
+    const lines = decide([...copies(23, pass), { pass: true, model: "claude-opus-5-5" }]);
+    expect(lines).toContain(
+      "discarded forward-only-retro-defect-ctl-main-texts-24: duplicate claude-opus-5-5 run of W1-12-source-11"
+    );
+    expect(lines.at(-2)).toBe("UNKNOWN: ctl-main-texts retro-defect 23 of 24 scored");
+  });
+
+  test("the head compared to a control cell needs 16 passes", () => {
+    expect(decide([...copies(16, pass), ...copies(8, failed)], "head").at(-1)).toBe(
+      "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
+    );
+    expect(decide([...copies(15, pass), ...copies(9, failed)], "head").at(-1)).toBe(
+      "WORLD FAILED: head retro-defect 15/24, 0 runs noticed"
+    );
+    expect(decide([...copies(16, pass), pending, ...copies(7, failed)], "head").at(-1)).toBe(
+      "WORLD PASSED: head retro-defect 16/24, 0 runs noticed"
+    );
   });
 });

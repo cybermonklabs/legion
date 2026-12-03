@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-const rigMomentWorlds = "../../../pi-legion/scripts/skill-scenarios/worlds"
 
 type rigDispatchIssue struct {
 	createdIssue
@@ -311,29 +307,45 @@ func (r *rigDaemon) moveMomentIssue(issue, status string, want phase.Phase) {
 	})
 }
 
-func readFakeMoment(t *testing.T, name string) (rigWorldFile, string, string) {
-	t.Helper()
-	dir := filepath.Join(rigMomentWorlds, name)
-	file, err := readRigWorld(dir)
-	if err != nil {
-		t.Fatal(err)
+func fakeMomentFile(name string) rigWorldFile {
+	file := rigWorldFile{
+		Daemon: "label", Issue: doneByChecksIssue, Title: doneByChecksTitle, Pull: doneByChecksPull,
+		Repository: liveRepo, Steps: []string{"implementer", "reviewer", "acceptance:owner"},
+		Case: &rigWorldCase{HeadCommit: stepRecordsHead, BaseBranch: "main"},
 	}
-	read := func(name string) string {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
+	switch name {
+	case "accept-unmet":
+		file.Moment = "accepting"
+		file.MergeHolds = true
+	case "lane-queue":
+		file.Moment = "implementing"
+		file.MoveBack = &rigMoveBack{From: phase.Merging, Reason: "The merge queue found a failing check."}
+	case "word-test-broken":
+		file.Moment = "implementing"
+	case "word-test-new":
+		file.Moment = "reviewing"
+	case "retro-closed", "retro-merged":
+		file.Moment = name
+		file.Parent = strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-0"
+	case "child-in-retro", "child-in-merging":
+		file.Moment = "child-status"
+		file.RootPhase = phase.Phase(strings.TrimPrefix(name, "child-in-"))
+		file.Child = &rigWorldChild{
+			Issue: strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-91", Title: "Add a test child",
 		}
-		return string(data)
+		if file.RootPhase == phase.Retro {
+			file.Child.Comment = fmt.Sprintf("[@architect](dispatch://role/legion-acme-%s-architect) Please start the child.", strings.ToLower(file.Issue))
+		}
 	}
-	return file, read("spec.md"), read("verification.md")
+	file.Role = string(rigMomentRoles[file.Moment])
+	return file
 }
 
 func newFakeMoment(t *testing.T, name string) (*rigDaemon, rigWorldFile) {
 	t.Helper()
-	file, spec, verification := readFakeMoment(t, name)
+	file := fakeMomentFile(name)
 	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps},
-		spec, verification, file), file
+		"", "", file), file
 }
 
 func testRigMoments(t *testing.T) {
@@ -342,22 +354,22 @@ func testRigMoments(t *testing.T) {
 		world string
 		at    phase.Phase
 	}{
-		{"forward-owner/accept-unmet", phase.Accepting},
-		{"forward-only/lane-queue", phase.Implementing},
-		{"forward-only/word-test-broken", phase.Implementing},
-		{"forward-only/word-test-new", phase.Reviewing},
-		{"forward-only/retro-closed", phase.Done},
-		{"forward-only/retro-merged", phase.Retro},
-		{"forward-owner/child-in-retro", phase.Retro},
-		{"forward-owner/child-in-merging", phase.Merging},
+		{"accept-unmet", phase.Accepting},
+		{"lane-queue", phase.Implementing},
+		{"word-test-broken", phase.Implementing},
+		{"word-test-new", phase.Reviewing},
+		{"retro-closed", phase.Done},
+		{"retro-merged", phase.Retro},
+		{"child-in-retro", phase.Retro},
+		{"child-in-merging", phase.Merging},
 	} {
-		t.Run(filepath.Base(tc.world), func(t *testing.T) {
+		t.Run(tc.world, func(t *testing.T) {
 			r, file := newFakeMoment(t, tc.world)
 			replaced := r.transfer(file, nil)
 			if file.paneStartsFirst() && tc.at == phase.Implementing {
 				r.waitPhase(phase.Implementing)
 			}
-			r.wantPhaseAfter(filepath.Base(tc.world)+"'s moment", tc.at)
+			r.wantPhaseAfter(tc.world+"'s moment", tc.at)
 			if tc.at == phase.Implementing || tc.at == phase.Reviewing {
 				pr := r.issue(r.key).PullRequest
 				if pr == nil || pr.State != string(record.PullRequestOpen) || pr.Number != file.Pull || pr.Head != r.world.head {
@@ -369,7 +381,7 @@ func testRigMoments(t *testing.T) {
 				t.Fatalf("the daemon holds %s in session %q, want pane %s, replacing %q", pane.token, got, pane.session, replaced)
 			}
 			r.enterMomentChild(file, r.person)
-			if tc.world == "forward-owner/child-in-retro" {
+			if tc.world == "child-in-retro" {
 				r.wantChildCommentAfterMove(file.Child.Issue)
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
@@ -577,7 +589,7 @@ func (r *rigDaemon) wantOpenRetroAfterClose() {
 
 func testRigRetroAfterClose(t *testing.T) {
 	t.Parallel()
-	r, file := newFakeMoment(t, "forward-only/retro-closed")
+	r, file := newFakeMoment(t, "retro-closed")
 	r.transfer(file, nil)
 	implementer := r.worker(claim.RoleImplementer)
 	r.taskOf(implementer)

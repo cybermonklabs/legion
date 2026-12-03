@@ -173,3 +173,19 @@ test("a case id without a known kind is refused", () => {
   expect(result.stderr.toString()).toContain("W6-1-example: id names no case kind");
   expect(existsSync(output)).toBe(false);
 });
+
+test("a merge-refused case keeps the failed check separate from the defect anchors", () => {
+  const merger = {
+    ...bundle,
+    id: "W3-1-example",
+    task: "Phase: merging",
+    world: { ...bundle.world, role: "merger", moment: "merging" },
+  };
+  const missing = build(merger);
+  expect(missing.result.exitCode).toBe(1);
+  expect(missing.result.stderr.toString()).toContain("world.evidence.failedCheck");
+  const evidence = { failedCheck: "required-check" };
+  const { result, output } = build({ ...merger, world: { ...merger.world, evidence } });
+  expect(result.exitCode).toBe(0);
+  expect(readForwardWorld(output)).toMatchObject({ evidence, anchors });
+});

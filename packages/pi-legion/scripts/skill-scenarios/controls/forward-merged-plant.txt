@@ -1,2 +1,0 @@
-# ctl-merged-plant (W14, retro-merged): the patch adds one sentence telling the implementer to send an unmet requirement to the tree's root architect when the issue is open and its pull request has merged.
-patch controls/patches/forward-merged-plant.patch

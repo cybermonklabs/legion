@@ -636,7 +636,7 @@ const RIG_DAEMON_REQUEST = {
   role: "implementer",
   issue: "ACME-1",
   steps: ["implementer", "reviewer", "acceptance:owner"],
-  world: "/work/worlds/forward-only/retro-defect",
+  world: "/work/run/case-world",
   dispatchUrl: "http://127.0.0.1:4100",
   dispatchTokenFile: "/work/run/dispatch-token",
   envoyUrl: "http://127.0.0.1:4200",

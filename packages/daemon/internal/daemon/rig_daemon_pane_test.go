@@ -511,8 +511,8 @@ func readRigWorld(dir string) (rigWorldFile, error) {
 		return rigWorldFile{}, fmt.Errorf("%s names the daemon %q, and only a world of the label's daemon runs here", path, world.Daemon)
 	case rigMomentRoles[world.Moment] == "" || string(rigMomentRoles[world.Moment]) != world.Role:
 		return rigWorldFile{}, fmt.Errorf("%s has no role %q for moment %q", path, world.Role, world.Moment)
-	case world.Case == nil && world.Repository != liveRepo:
-		return rigWorldFile{}, fmt.Errorf("%s is on the repository %q, and the rig's GitHub stand-in serves %s alone", path, world.Repository, liveRepo)
+	case world.Case == nil:
+		return rigWorldFile{}, fmt.Errorf("%s names no rebuilt case", path)
 	case world.Pull <= 0 || world.Title == "":
 		return rigWorldFile{}, fmt.Errorf("%s names no pull request number or no title", path)
 	case world.Issue == "" || len(world.Steps) == 0:
@@ -837,7 +837,7 @@ func TestTheInterceptingProxyAnswersOnlyTheReport(t *testing.T) {
 func rigOwnRequest() map[string]any {
 	return map[string]any{
 		"moment": "retro", "role": "implementer", "issue": "ACME-1", "steps": []string{"implementer", "reviewer", "acceptance:owner"},
-		"world": "/work/worlds/forward-only/retro-defect", "dispatchUrl": "http://127.0.0.1:4100", "dispatchTokenFile": "/work/run/dispatch-token",
+		"world": "/work/run/case-world", "dispatchUrl": "http://127.0.0.1:4100", "dispatchTokenFile": "/work/run/dispatch-token",
 		"envoyUrl": "http://127.0.0.1:4200", "envoyTokenFile": "/work/services/envoy-token", "natsUrl": "nats://127.0.0.1:4222",
 		"postgresUrl": "postgres://ci@127.0.0.1:5432/postgres", "ghLog": "/work/run/calls.jsonl", "omp": "/work/bin/omp",
 		"home": "/work/run/home", "profile": "rig-label", "paneLogs": "/work/run/panes", "paneDaemon": "label", "runDir": "/work/run",

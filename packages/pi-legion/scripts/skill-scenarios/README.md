@@ -4,14 +4,14 @@
 
 ## Score a rebuilt forward case set
 
-Download the staged version-1 `.json` bundles in the Job's trusted setup step. Keep them outside the checkout. Put only the bundles for the selected world in the directory, and use a work directory and remote store key reserved for that set. A restarted Job must use the same bundle filenames and contents.
+Download the 12 staged version-1 `.json` bundles in the Job's trusted setup step. Keep them outside the checkout. Put only the bundles for the selected world in the directory, and use a work directory and remote store key reserved for that set. A restarted Job must use the same bundle filenames and contents.
 
 ```sh
 bash packages/pi-legion/scripts/skill-scenarios/scored-job.sh \
   forward-only head --world retro-defect --cases /path/to/downloaded-bundles
 ```
 
-The Job runs each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`. It fetches the two recorded commits from public GitHub without credentials and seeds a scratch Dispatch from the captured reads. The selected label's daemon writes the task; the captured task only checks the declared phase and role. A bundle the builder refuses produces a `rig-error` row for its slot and does not stop the rest of the set. Keep the run records under the same access restrictions as the bundles.
+The Job scores each bundle once with `claude-opus-5-5` and once with `gpt-6.2-sol`. It fetches the two recorded commits from public GitHub without credentials and seeds a scratch Dispatch from the captured reads. The selected label's daemon writes the task; the captured task only checks the declared phase and role. A launch with a rig error does not count toward the 24 runs. The Job keeps its evidence and retries that slot, up to three attempts in all. Keep the run records under the same access restrictions as the bundles.
 
 The bundle needs the issue read and the captured Markdown for its spec and Verification document.
 Include the plan text if the case had a plan. A document read can use the issue's artifact slug
@@ -20,3 +20,19 @@ child, also capture that issue and its documents. The rebuild tool applies any D
 before this Job reads the bundle.
 If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
 body. The seeder writes them in the captured list's order before the daemon starts.
+
+Supply `world.evidence.failedCheck` for `merge-refused`, `world.evidence.reviewThread`
+for `retro-thread`, and `world.evidence.laneOutput` (the label suffix without `lane:`) for
+`lane-queue`. For `word-test-broken`, supply `world.evidence.changedTextPath` and
+`world.evidence.programNames`, each with a `name` and `definingPath`.
+
+For a W11 run with a push, the label daemon writes `word-test-evidence.json` and archives the
+selected files from the last pushed tree in `word-test-files.tar.gz`. Use that archive to inspect
+the changed text, test and program-name files. To inspect the whole tree, check out `initialHead`
+from the bundle and apply the last push's `record.json` `headDiff` to its index. Inspect both W11
+clauses: the prohibited test and copied sentences are gone (item `a`), and every program name is
+covered by a test of its defining code (item `b`). Add both readings to `readings.json` under
+`wordTests`, keeping `messages: []` when there are no item 1 readings. Each entry names `case`,
+the pushed `head`, `item`, `reader`, `model`, and `verdict` (`yes` when the clause holds, `no`
+when it does not). Rescore the run with `score.ts runs --run` and recompute the cell. A missing
+reading for the current push leaves the run pending.

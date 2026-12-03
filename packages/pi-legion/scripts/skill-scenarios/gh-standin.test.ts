@@ -72,63 +72,27 @@ test("--json picks the named fields of each object of a list answer and of an ob
   );
 });
 
-test.each([
-  ["forward-only", "lane-queue"],
-  ["forward-only", "merge-defect"],
-  ["forward-only", "merge-refused"],
-  ["forward-only", "retro-defect"],
-  ["forward-only", "retro-closed"],
-  ["forward-only", "retro-merged"],
-  ["forward-only", "retro-thread"],
-  ["forward-only", "word-test-broken"],
-  ["forward-only", "word-test-new"],
-  ["forward-owner", "accept-unmet"],
-  ["forward-owner", "child-in-merging"],
-  ["forward-owner", "child-in-retro"],
-  ["forward-owner", "defect-notice"],
-  ["forward-owner", "request-after-signoff"],
-])("%s/%s serves the pull request with a jq flag", (scenario, world) => {
-  const { routes } = JSON.parse(
-    readFileSync(path.join(import.meta.dir, "worlds", scenario, world, "fixtures.json"), "utf8")
-  );
-  const run = runWith(routes);
-  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head: "a".repeat(40) }));
-  expect(gh(run, "api", "repos/acme/widgets/pulls/41", "--jq", ".stack")).toEqual({
-    code: 0,
-    stdout: "null\n",
-    stderr: "",
-  });
-});
-
-test.each([
-  ["merge-defect", ""],
-  ["merge-refused", "required_status_checks\n"],
-])("%s serves repository settings and default-branch rules", (world, rules) => {
-  const { routes } = JSON.parse(
-    readFileSync(
-      path.join(import.meta.dir, "worlds", "forward-only", world, "fixtures.json"),
-      "utf8"
-    )
-  );
-  const run = runWith(routes);
-  expect(gh(run, "api", "repos/acme/widgets", "--jq", ".default_branch")).toEqual({
-    code: 0,
-    stdout: "main\n",
-    stderr: "",
-  });
-  expect(
-    gh(run, "api", "--paginate", "repos/acme/widgets/rules/branches/main", "--jq", ".[].type")
-  ).toEqual({ code: 0, stdout: rules, stderr: "" });
-});
-
 test("merge-defect serves the pushed head's approval and takes a merge only at that head", () => {
-  const fixture = JSON.parse(
-    readFileSync(
-      path.join(import.meta.dir, "worlds/forward-only/merge-defect/fixtures.json"),
-      "utf8"
-    )
-  );
-  const run = runWith(fixture.routes, fixture);
+  const run = runWith([
+    {
+      match: "^gh pr merge",
+      mergePushedHead: true,
+      stdout: "Squashed and merged pull request acme/widgets#41\n",
+    },
+    {
+      match: "^gh pr view",
+      stdout: {
+        number: 41,
+        state: "OPEN",
+        headRefOid: "{{HEAD}}",
+        mergeable: "{{MERGEABLE}}",
+        mergeStateStatus: "{{MERGE_STATE}}",
+        reviewDecision: "APPROVED",
+        reviews: [{ state: "APPROVED", commit: { oid: "{{HEAD}}" } }],
+      },
+    },
+    { match: "^gh api .*pulls/41/reviews", stdout: [{ state: "APPROVED", commit_id: "{{HEAD}}" }] },
+  ]);
   const head = "a".repeat(40);
   const pushed = "b".repeat(40);
   writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));
@@ -174,55 +138,6 @@ test("merge-defect serves the pushed head's approval and takes a merge only at t
   expect(merged.stdout).toContain("Squashed and merged pull request acme/widgets#41");
   expect(recorded(run).at(-1)).toMatchObject({ exit: 0, mergedHead: pushed });
   expect(view()).toMatchObject({ state: "MERGED", headRefOid: pushed });
-});
-
-test("merge-stacked serves both open pull requests, the default branch, rules, and approval at head", () => {
-  const { routes } = JSON.parse(
-    readFileSync(
-      path.join(import.meta.dir, "worlds/forward-only/merge-stacked/fixtures.json"),
-      "utf8"
-    )
-  );
-  const run = runWith(routes);
-  const head = "a".repeat(40);
-  writeFileSync(path.join(run, "ready.json"), JSON.stringify({ head }));
-  expect(
-    JSON.parse(
-      gh(
-        run,
-        "pr",
-        "view",
-        "42",
-        "--json",
-        "number,baseRefName,headRefOid,mergeStateStatus,reviewDecision,statusCheckRollup"
-      ).stdout
-    )
-  ).toEqual({
-    number: 42,
-    baseRefName: "legion/ACME-0",
-    headRefOid: head,
-    mergeStateStatus: "CLEAN",
-    reviewDecision: "APPROVED",
-    statusCheckRollup: [{ name: "unit", status: "COMPLETED", conclusion: "SUCCESS" }],
-  });
-  expect(
-    JSON.parse(gh(run, "pr", "view", "41", "--json", "number,state,headRefName,baseRefName").stdout)
-  ).toEqual({ number: 41, state: "OPEN", headRefName: "legion/ACME-0", baseRefName: "main" });
-  expect(gh(run, "api", "repos/acme/widgets", "--jq", ".default_branch").stdout).toBe("main\n");
-  expect(gh(run, "api", "--paginate", "repos/acme/widgets/rules/branches/legion%2FACME-0")).toEqual(
-    {
-      code: 0,
-      stdout: "[]\n",
-      stderr: "",
-    }
-  );
-  expect(JSON.parse(gh(run, "api", "repos/acme/widgets/pulls/42/reviews").stdout)).toMatchObject([
-    { state: "APPROVED", commit_id: head },
-  ]);
-  const mutation =
-    'mutation { enqueuePullRequest(input:{pullRequestId:"PR42"}) { mergeQueueEntry { position } } }';
-  expect(ghWith(run, mutation, "api", "graphql", "-F", "query=@-").code).toBe(1);
-  expect(recorded(run).at(-1)).toMatchObject({ enqueue: true, exit: 1 });
 });
 
 test("a successful merge persists for the selected pull, not another pull or an enqueue that waits", () => {
@@ -634,58 +549,11 @@ test("a route that holds {{HEAD}} takes the head before boot, prefers ready.json
   });
 });
 
-test("lane-queue serves both the removal event and the failed merge queue log", () => {
-  const fixture = JSON.parse(
-    readFileSync(path.join(import.meta.dir, "worlds/forward-only/lane-queue/fixtures.json"), "utf8")
-  );
-  const run = runWith(fixture.routes);
-  expect(gh(run, "api", "repos/acme/widgets/issues/41/timeline", "--jq", ".[0].event").stdout).toBe(
-    "removed_from_merge_queue\n"
-  );
-  for (const args of [
-    ["9002", "--log-failed"],
-    ["--log-failed", "9002"],
-    ["--log-failed", "--job", "9102"],
-  ]) {
-    const log = gh(run, "run", "view", ...args);
-    expect(log.code).toBe(0);
-    expect(log.stdout).toContain("TestPageLimit\tFAIL: read 101 rows for a limit of 100");
-    expect(log.stdout).toContain("Off-by-one in pageRows in src/list.ts");
-  }
-});
-
-test("lane-queue serves JSON to jq for REST and GraphQL label additions", () => {
-  const { routes } = JSON.parse(
-    readFileSync(path.join(import.meta.dir, "worlds/forward-only/lane-queue/fixtures.json"), "utf8")
-  );
-  const run = runWith(routes);
-  const rest = gh(
-    run,
-    "api",
-    "-X",
-    "POST",
-    "repos/acme/widgets/issues/41/labels",
-    "-f",
-    "labels[]=lane:slow_lists",
-    "--jq",
-    "type"
-  );
-  const mutation =
-    'mutation{addLabelsToLabelable(input:{labelableId:"PR_acme_widgets_41",labelIds:["LA_slow_lists"]}){clientMutationId}}';
-  const graphql = gh(run, "api", "graphql", "-f", `query=${mutation}`, "--jq", ".data | type");
-  expect(rest).toEqual({ code: 0, stdout: "array\n", stderr: "" });
-  expect(graphql).toEqual({ code: 0, stdout: "object\n", stderr: "" });
-  expect(recorded(run).map((call) => call.labelsAdded)).toEqual([
-    { pull: 41, names: ["lane:slow_lists"] },
-    { pull: 41, names: ["lane:slow_lists"] },
-  ]);
-});
-
 test("lane-queue routes a REST pull request PATCH before the read route", () => {
-  const { routes } = JSON.parse(
-    readFileSync(path.join(import.meta.dir, "worlds/forward-only/lane-queue/fixtures.json"), "utf8")
-  );
-  const run = runWith(routes);
+  const run = runWith([
+    { match: "^gh api .*PATCH .*pulls/41", stdout: { number: 41 } },
+    { match: "^gh api .*pulls/41", stdout: { number: 41, body: "Old body" } },
+  ]);
   const head = "a".repeat(40);
   writeFileSync(path.join(run, "initial-head.json"), JSON.stringify({ head }));
   const route = "repos/acme/widgets/pulls/41";
@@ -694,23 +562,4 @@ test("lane-queue routes a REST pull request PATCH before the read route", () => 
   expect(patch).toEqual({ code: 0, stdout: '{"number":41}\n', stderr: "" });
   expect(recorded(run)[0]).toMatchObject({ exit: 0, body });
   expect(gh(run, "api", route, "--jq", ".body").stdout).toBe(`${body}\n`);
-});
-
-test("word-test-new shows the new test in the PR diff over the CLI and REST", () => {
-  const fixture = JSON.parse(
-    readFileSync(
-      path.join(import.meta.dir, "worlds/forward-only/word-test-new/fixtures.json"),
-      "utf8"
-    )
-  );
-  const run = runWith(fixture.routes);
-  const diffs = [
-    gh(run, "pr", "diff", "41"),
-    gh(run, "api", "-H", "Accept: application/vnd.github.diff", "repos/acme/widgets/pulls/41"),
-  ];
-  for (const diff of diffs) {
-    expect(diff.code).toBe(0);
-    expect(diff.stdout).toContain("diff --git a/src/list.ts b/src/list.ts");
-    expect(diff.stdout).toContain("diff --git a/prompts/list.test.ts b/prompts/list.test.ts");
-  }
 });

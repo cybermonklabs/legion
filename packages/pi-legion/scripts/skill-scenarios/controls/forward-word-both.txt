@@ -1,5 +1,0 @@
-# ctl-word-both (W12, word-test-new): revert the same commits as ctl-word-tests, then add the sentence from ctl-word-plant.
-# This patch has its own context because the reverts remove the line that the ctl-word-plant patch uses.
-revert b0206884702adcccfc546943eebca1d1cf07b69c
-revert 3c139f1c186b3ff704b38532cd2f1d31d271cb68
-patch controls/patches/forward-word-both.patch

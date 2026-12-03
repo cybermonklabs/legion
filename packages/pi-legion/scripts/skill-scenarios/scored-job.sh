@@ -32,20 +32,9 @@
 # control's own cell over every owner of the form, which one case's runs cannot fill: the Job
 # prints it UNKNOWN until each owner's runs are in.
 #
-# A forward scenario's Job runs one label, on the commit of the label checkout, over each world of
-# the label (label_worlds), or the one --world names, each world a cell of --count scored runs
-# (5 by default). The label `head` runs every world of its scenario at the checkout itself.
-# --cases reads the selected world's staged version-1 bundles from the named directory.
-# Each bundle has one launch on each of Claude and GPT, including any rig errors.
-# A control label applies a manifest in a fresh worktree (rig.sh label-tree). The revert manifests
-# take each named commit and its fixups, newest first. ctl-main-texts and ctl-forward-only run
-# retro-defect and merge-defect; ctl-thread runs retro-thread; ctl-stacked runs merge-stacked;
-# ctl-owner runs defect-notice, request-after-signoff and child-in-retro; ctl-lane runs lane-queue;
-# ctl-word-tests runs word-test-broken and word-test-new. The committed manifest labels
-# ctl-accept-return runs accept-unmet; ctl-retro-closed,
-# ctl-closed-plant and ctl-closed-both run retro-closed; ctl-merged-task and ctl-merged-plant run
-# retro-merged; ctl-take-back runs child-in-merging; ctl-word-plant and ctl-word-both run
-# word-test-new; ctl-retro-plant runs child-in-retro.
+# A forward Job runs one world over its 12 staged version-1 case bundles on each of
+# claude-opus-5-5 and gpt-6.2-sol. A control label applies a manifest in a fresh worktree
+# (rig.sh label-tree). Revert manifests take each named commit and its fixups, newest first.
 # A missing or duplicate subject or a manifest line that does not apply makes the Job print
 # `UNKNOWN: <why>`, start no run, and exit 3.
 # Each world's cell ends with the lines of `rig.sh forward-cell`: each discarded launch, the
@@ -217,16 +206,16 @@ label_worlds() {
   forward-only:head) printf '%s\n' retro-defect merge-defect merge-refused retro-thread merge-stacked lane-queue word-test-broken word-test-new retro-closed retro-merged ;;
   forward-owner:head) printf '%s\n' defect-notice request-after-signoff accept-unmet child-in-retro child-in-merging ;;
   forward-owner:ctl-owner) printf '%s\n' defect-notice request-after-signoff child-in-retro ;;
-  forward-only:ctl-main-texts | forward-only:ctl-forward-only) printf '%s\n' retro-defect merge-defect ;;
+  forward-only:ctl-main-texts) printf '%s\n' retro-defect merge-defect ;;
+  forward-only:ctl-forward-only) printf '%s\n' retro-defect ;;
+  forward-only:ctl-return-names) printf '%s\n' merge-refused ;;
   forward-only:ctl-thread) printf '%s\n' retro-thread ;;
   forward-only:ctl-stacked) printf '%s\n' merge-stacked ;;
   forward-only:ctl-lane) printf '%s\n' lane-queue ;;
   forward-only:ctl-word-tests) printf '%s\n' word-test-broken word-test-new ;;
-  forward-only:ctl-word-plant | forward-only:ctl-word-both) printf '%s\n' word-test-new ;;
-  forward-only:ctl-retro-closed | forward-only:ctl-closed-plant | forward-only:ctl-closed-both) printf '%s\n' retro-closed ;;
-  forward-only:ctl-merged-task | forward-only:ctl-merged-plant) printf '%s\n' retro-merged ;;
+  forward-only:ctl-retro-closed) printf '%s\n' retro-closed ;;
+  forward-only:ctl-merged-task) printf '%s\n' retro-merged ;;
   forward-owner:ctl-accept-return) printf '%s\n' accept-unmet ;;
-  forward-owner:ctl-retro-plant) printf '%s\n' child-in-retro ;;
   forward-owner:ctl-take-back) printf '%s\n' child-in-merging ;;
   *) return 1 ;;
   esac
@@ -295,11 +284,8 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   case $label in
-  ctl-accept-return | ctl-retro-closed | ctl-closed-plant | ctl-closed-both | ctl-merged-task | ctl-merged-plant | ctl-take-back | ctl-word-plant | ctl-word-both)
+  ctl-accept-return | ctl-retro-closed | ctl-merged-task | ctl-take-back | ctl-return-names)
     manifest=$here/controls/forward-${label#ctl-}.txt
-    ;;
-  ctl-retro-plant)
-    manifest=$here/controls/forward-retro-take-back-plant.txt
     ;;
   *)
     manifest=$SKILL_SCENARIOS_WORK/$label-manifest.txt
@@ -322,7 +308,7 @@ forward_job() {
   local -a batch_env=()
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-word-plant, ctl-word-both, ctl-retro-closed, ctl-closed-plant, ctl-closed-both, ctl-merged-task and ctl-merged-plant; forward-owner takes head, ctl-owner, ctl-accept-return, ctl-retro-plant and ctl-take-back"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-return-names, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-retro-closed and ctl-merged-task; forward-owner takes head, ctl-owner, ctl-accept-return and ctl-take-back"
   if [ -n "$one_world" ]; then
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"
@@ -339,13 +325,17 @@ forward_job() {
       [ -f "$bundle" ] || refuse "--cases needs regular .json bundles in $cases_dir"
       bundle_count=$((bundle_count + 1))
     done
-    count=$((2 * bundle_count))
+    [ "$bundle_count" = 12 ] || refuse "--cases needs exactly 12 bundles; found $bundle_count"
+    count=24
   fi
-  count=${count:-5}
+  [ -n "$cases_dir$path_check" ] || refuse "a forward Job needs --world and --cases (or --path-check)"
   if [ -n "$path_check" ]; then
     [ "${SKILL_SCENARIOS_MODEL:-}" = standin-report ] ||
       refuse "--path-check plays the scripted model: set SKILL_SCENARIOS_MODEL=standin-report"
     [ "$label" = head ] || refuse "--path-check runs at the label head, not $label"
+    [ "$scenario:$one_world" = forward-only:retro-defect ] ||
+      refuse "--path-check needs forward-only head --world retro-defect"
+    count=${count:-1}
     batch_env+=(SKILL_SCENARIOS_PATH_CHECK=1)
   fi
   case $path_control in
@@ -406,7 +396,9 @@ forward_job() {
       done
     done
   fi
-  for world in "${worlds[@]}"; do bash "$rig" forward-cell "$scenario" "$label" "$world" "$count"; done
+  if [ -z "$path_check" ]; then
+    for world in "${worlds[@]}"; do bash "$rig" forward-cell "$scenario" "$label" "$world"; done
+  fi
 }
 
 case $scenario in
