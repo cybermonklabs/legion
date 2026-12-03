@@ -187,8 +187,8 @@ func TestTheConnectionBudgetTakesABudgetForASecondRole(t *testing.T) {
 // A block the account cannot be made of is refused at preview, before anything registers, as a
 // core.InputError naming the input as the schema does, roles and otherProcesses by their own
 // names, with the entry in its message: roles without server, a value below 1 in maxConnections,
-// in a role's budget, or in a process's count or connections, a negative otherDatabases, and a
-// process with no kind.
+// in a role's budget, or in a process's count or connections, a negative otherDatabases, a role
+// with no name, and a process with no kind.
 func TestTheConnectionBudgetRefusesAnIncompleteBlock(t *testing.T) {
 	// The block every row edits is taken as it is: one recreated pod in roles.server perPod.
 	_, err := gcp.ResolveDispatch(connectionBudgetArgs(1, false, exampleConnectionBudget(perPod, 0)))
@@ -209,6 +209,9 @@ func TestTheConnectionBudgetRefusesAnIncompleteBlock(t *testing.T) {
 			func(b *gcp.DispatchConnectionBudgetArgs) { b.Roles["server"] = 0 }},
 		{"a negative budget for a second role", "connectionBudget.roles", "connectionBudget.roles.worker -5 is below 1: a role's budget is the most connections all its processes may hold together",
 			func(b *gcp.DispatchConnectionBudgetArgs) { b.Roles["worker"] = -5 }},
+		{"a role with no name", "connectionBudget.roles",
+			"connectionBudget.roles has an empty role name: each key names the role in the budget's account, such as server",
+			func(b *gcp.DispatchConnectionBudgetArgs) { b.Roles[""] = 10 }},
 		{"a process count of 0", "connectionBudget.otherProcesses",
 			"connectionBudget.otherProcesses[1].count 0 is below 1: it is the most census processes that hold connections at one time; leave the process out when none runs",
 			func(b *gcp.DispatchConnectionBudgetArgs) { b.OtherProcesses[1].Count = 0 }},

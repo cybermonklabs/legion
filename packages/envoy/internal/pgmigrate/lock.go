@@ -161,10 +161,11 @@ type Locking struct {
 // refuses a larger bound first, before anything is sent.
 const maxLockTimeout = math.MaxInt32 * time.Millisecond
 
-// errUnpinnableTimeout is what a Locking whose Timeout or IndexBuildTimeout Postgres cannot take as
-// lock_timeout is refused with (timeoutRefusal), so the package's tests tell that refusal from a
+// errUnpinnableTimeout is what a Locking whose Timeout or IndexBuildTimeout, or a Migration whose
+// StatementTimeout, Postgres cannot take as a millisecond timeout setting is refused with
+// (timeoutRefusal, statementTimeoutRefusal), so the package's tests tell that refusal from a
 // failure of the database.
-var errUnpinnableTimeout = fmt.Errorf("a Locking's Timeout and IndexBuildTimeout are each zero, for LockTimeout and IndexBuildLockTimeout, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
+var errUnpinnableTimeout = fmt.Errorf("a timeout bound is zero, for its default, or a whole number of milliseconds, at least one and at most %d", maxLockTimeout.Milliseconds())
 
 // timeoutRefusal is why Postgres cannot take l's Timeout or l's IndexBuildTimeout as lock_timeout,
 // nil where it can take both: each is zero, which is LockTimeout or IndexBuildLockTimeout, or a
@@ -188,9 +189,22 @@ func (l Locking) timeoutRefusal() error {
 	return fmt.Errorf("%w; its %s is %v: Postgres takes lock_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, name, refused, maxLockTimeout.Milliseconds())
 }
 
-// pinnable reports whether a Locking takes d as a Timeout or an IndexBuildTimeout: zero, for the
-// package's default, or a whole number of milliseconds from 1 to 2147483647 (maxLockTimeout),
-// which Postgres takes as lock_timeout exactly.
+// statementTimeoutRefusal is why Postgres cannot take m's StatementTimeout as statement_timeout,
+// nil where it is zero (no declaration) or a whole number of milliseconds from 1 to 2147483647
+// (maxLockTimeout). Exec and ExecNonTransactional return it before pinning the transaction or the
+// session, so a Migration built in Go with a bound Postgres cannot take is refused as Load refuses
+// one in a file (statementTimeoutDeclaration), and never runs under 0ms (no bound) or a rounded
+// bound.
+func (m Migration) statementTimeoutRefusal() error {
+	if pinnable(m.StatementTimeout) {
+		return nil
+	}
+	return fmt.Errorf("%w; its StatementTimeout is %v: Postgres takes statement_timeout in whole milliseconds, reads 0 as no bound at all and refuses one above %d ms", errUnpinnableTimeout, m.StatementTimeout, maxLockTimeout.Milliseconds())
+}
+
+// pinnable reports whether Postgres takes d as a millisecond timeout setting (lock_timeout or
+// statement_timeout): zero, for the default, or a whole number of milliseconds from 1 to
+// 2147483647 (maxLockTimeout), which Postgres takes exactly.
 func pinnable(d time.Duration) bool {
 	return d == 0 || (d > 0 && d <= maxLockTimeout && d%time.Millisecond == 0)
 }
@@ -567,10 +581,10 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // has there (store.RoleStatementTimeout). A migration that needs longer declares its bound
 // (Migration.StatementTimeout), and Exec sets it transaction-local after its first Pin and its
 // first lock, around the migration's statements alone: it reads tx's statement_timeout first, and
-// once the statements have run, gives tx that value back before its second Pin, so its first lock
-// and the runner's statements after the migration's run under the session's own bound. A
-// statement that outlasts the bound in force fails the migration with Postgres's SQLSTATE 57014,
-// prefixed with the migration's file name.
+// once the statements have run and its second Pin has reset the transaction's settings, gives tx
+// that value back, so its first lock and the runner's statements after the migration's run under
+// the session's own bound. A statement that outlasts the bound in force fails the migration with
+// Postgres's SQLSTATE 57014, prefixed with the migration's file name.
 //
 // signIn is the BeforeConnect of the pool tx came from, nil when the pool has none: the watch's
 // own connection signs in as the pool's new connections do. A pool that signs in with a token
@@ -585,11 +599,15 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
 // watch last saw them. Any other error comes back prefixed with the migration's file name, the
 // refusal of a Timeout that Postgres cannot take among them: the first Pin returns it before it
-// sets anything, so Exec runs no statement of the migration and starts no watch under such a
-// Timeout.
+// sets anything, and a Migration.StatementTimeout that Postgres cannot take
+// (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
+// the migration and starts no watch under either.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
+	}
+	if err := migration.statementTimeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if err := l.Pin(ctx, tx); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
@@ -611,14 +629,14 @@ func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signI
 	if err := l.execWatched(ctx, tx.Conn(), migration, signIn); err != nil {
 		return err
 	}
+	if err := l.Pin(ctx, tx); err != nil {
+		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
+	}
 	if own != nil {
 		restore, args := setConfig(true, own)
 		if _, err := tx.Exec(ctx, restore, args...); err != nil {
 			return fmt.Errorf("migration %s: give the session's statement_timeout back after its statements: %w", migration.Name, err)
 		}
-	}
-	if err := l.Pin(ctx, tx); err != nil {
-		return fmt.Errorf("migration %s: after its statements: %w", migration.Name, err)
 	}
 	return nil
 }

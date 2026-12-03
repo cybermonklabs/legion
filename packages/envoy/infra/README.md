@@ -1663,10 +1663,10 @@ Recreated, at one replica or under `replaceUnderHold`, it is the `replicas` pods
 The component refuses two accounts, each refusal naming every term, its count and its connections:
 `connectionBudget.roles` when those pods, at `dispatchConnectionsPerPod` connections each (`store.ConnectionsPerProcess`, which `TestDispatchConnectionsPerPodIsTheServers` holds it to), pass `roles.server`, naming the least `roles.server` that fits;
 and `connectionBudget` when every role's budget and every other process's count times its connections pass the instance's budget, `maxConnections` less `otherDatabases` less the 3 connections PostgreSQL reserves for a superuser.
-It refuses a field out of its range, and a `roles` with no `server`, naming the field.
+It refuses a field out of its range, a `roles` with no `server`, and an empty role name, naming the field.
 Unset, neither variable renders and nothing is checked, and `clusterOnly` refuses it, as it refuses every input that configures Dispatch.
 
-Production's values, from its instance as read on 2026-12-02 (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects:
+Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`, 615 in this build: raise it with that constant.
 The instance's budget is 800 less 165 less 3, 632, and the account holds 621 of it:

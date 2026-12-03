@@ -100,11 +100,15 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // comes back as a *LockTimeoutError naming that bound. A statement that outlasts the build's
 // statement bound fails with Postgres's SQLSTATE 57014, prefixed with the migration's file name.
 // signIn has Exec's meaning.
-// A Timeout or IndexBuildTimeout that Postgres cannot take (timeoutRefusal) is refused first,
-// before the settings are read, the session is pinned, a leftover is dropped or a watch starts, so
-// the session is left as it was found and nothing is built.
+// A Timeout or IndexBuildTimeout (timeoutRefusal) or a Migration.StatementTimeout
+// (statementTimeoutRefusal) that Postgres cannot take is refused first, before the settings are
+// read, the session is pinned, a leftover is dropped or a watch starts, so the session is left as
+// it was found and nothing is built.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) (err error) {
 	if err := l.timeoutRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
+	if err := migration.statementTimeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if !migration.NonTransactional {

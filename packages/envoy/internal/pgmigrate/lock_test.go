@@ -458,10 +458,11 @@ func TestALockingPinsItsTimeoutOnTheMigration(t *testing.T) {
 // A migration that declares a statement bound (Migration.StatementTimeout, read by Load from its
 // -- pgmigrate:statement-timeout line) runs its own statements under it: Exec sets it
 // transaction-local after its first Pin and its first lock, and gives the transaction the
-// session's own statement_timeout back before its second Pin, so the runner's statements after
-// the migration's, its insert of the version among them, run under the session's value. A
-// migration that declares none runs under the session's own value, which in Dispatch's database
-// is the role's default there. The session sets a value of its own, 45s, so a statement that read
+// session's own statement_timeout back after its second Pin, so the runner's statements after the
+// migration's, its insert of the version among them, run under the session's value even when the
+// migration leaves a search_path whose schema shadows pg_catalog.set_config. A migration that
+// declares none runs under the session's own value, which in Dispatch's database is the role's
+// default there. The session sets a value of its own, 45s, so a statement that read
 // the server's default instead would read 0.
 func TestExecSetsADeclaredStatementTimeoutOnTheMigrationsStatementsAlone(t *testing.T) {
 	t.Parallel()
@@ -475,6 +476,11 @@ func TestExecSetsADeclaredStatementTimeoutOnTheMigrationsStatementsAlone(t *test
 	}{
 		{"a migration that declares 2s", "-- pgmigrate:statement-timeout 2s\n" + statements, "2s"},
 		{"a migration that declares 20m", "-- 0001_seen.up.sql\n--\n-- pgmigrate:statement-timeout 20m\n" + statements, "20min"},
+		{"a migration that declares 2s and leaves a search_path shadowing set_config",
+			"-- pgmigrate:statement-timeout 2s\n" + statements +
+				"; create schema decoy; create function decoy.set_config(text, text, boolean) returns text language sql as $$ select 'decoy' $$; " +
+				"set local search_path = decoy, pg_catalog",
+			"2s"},
 		{"a migration that declares none", statements, "45s"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -511,6 +517,85 @@ func TestExecSetsADeclaredStatementTimeoutOnTheMigrationsStatementsAlone(t *test
 			}
 		})
 	}
+}
+
+// A Migration built in Go with a StatementTimeout that Postgres cannot take (statementTimeoutRefusal)
+// is refused by both Exec and ExecNonTransactional before the transaction or session is pinned, so
+// nothing runs and search_path stays as the caller left it. A zero StatementTimeout (no
+// declaration) stays allowed in both.
+func TestExecAndExecNonTransactionalRefuseAnUnpinnableStatementTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := testpg.URL(t)
+	conn := connect(t, ctx, url)
+	if _, err := conn.Exec(ctx, "create table things (kind text)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bound := range []time.Duration{
+		500 * time.Microsecond,
+		-time.Millisecond,
+		1500 * time.Microsecond,
+		2147483648 * time.Millisecond,
+	} {
+		t.Run("Exec/"+bound.String(), func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, err := tx.Exec(ctx, "set local search_path = pg_catalog"); err != nil {
+				t.Fatal(err)
+			}
+			err = Exec(ctx, tx, Migration{Name: "0001_note.up.sql", SQL: "create table public.should_not_exist (id int)", StatementTimeout: bound}, nil)
+			if !errors.Is(err, errUnpinnableTimeout) {
+				t.Fatalf("Exec with StatementTimeout %v returned %v, want errUnpinnableTimeout", bound, err)
+			}
+			var path string
+			if err := tx.QueryRow(ctx, "select current_setting('search_path')").Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if path != "pg_catalog" {
+				t.Errorf("refused Exec changed search_path to %q, want pg_catalog untouched before Pin", path)
+			}
+			var table *string
+			if err := tx.QueryRow(ctx, "select to_regclass('public.should_not_exist')::text").Scan(&table); err != nil {
+				t.Fatal(err)
+			}
+			if table != nil {
+				t.Errorf("refused Exec created table %q", *table)
+			}
+		})
+		t.Run("ExecNonTransactional/"+bound.String(), func(t *testing.T) {
+			session := connect(t, ctx, url)
+			if _, err := session.Exec(ctx, "set search_path = pg_catalog"); err != nil {
+				t.Fatal(err)
+			}
+			migration := indexMigration()
+			migration.StatementTimeout = bound
+			err := ExecNonTransactional(ctx, session, migration, nil)
+			if !errors.Is(err, errUnpinnableTimeout) {
+				t.Fatalf("ExecNonTransactional with StatementTimeout %v returned %v, want errUnpinnableTimeout", bound, err)
+			}
+			var path string
+			if err := session.QueryRow(ctx, "select current_setting('search_path')").Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if path != "pg_catalog" {
+				t.Errorf("refused ExecNonTransactional changed search_path to %q, want pg_catalog untouched before PinSession", path)
+			}
+			if got := indexState(t, ctx, session, "things_kind"); got != (relation{}) {
+				t.Errorf("refused ExecNonTransactional left things_kind %+v, want no relation", got)
+			}
+		})
+	}
+	t.Run("ExecNonTransactional/zero stays allowed", func(t *testing.T) {
+		if err := ExecNonTransactional(ctx, conn, indexMigration(), nil); err != nil {
+			t.Fatalf("ExecNonTransactional with zero StatementTimeout: %v", err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}) {
+			t.Errorf("ExecNonTransactional with zero StatementTimeout left things_kind %+v, want a valid index on things", got)
+		}
+	})
 }
 
 // A Locking's census reads under the Locking's Timeout, as its runner waits under it: a table that

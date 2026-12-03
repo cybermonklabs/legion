@@ -129,9 +129,10 @@ func newDispatchConnectionBudget(args *DispatchArgs, replicas int, replaceUnderH
 
 // refuseDispatchConnectionBudget refuses a block whose account cannot be made: a maxConnections
 // below 1, which no instance runs with; a negative otherDatabases; roles without server, whose
-// budget the app's pods are checked against and DISPATCH_CONNECTION_BUDGET renders; a role's
-// budget below 1; and a process with no kind, which the account could not name, or with a count
-// or connections below 1, which would count nothing. Each refusal is a core.InputError naming the
+// budget the app's pods are checked against and DISPATCH_CONNECTION_BUDGET renders; a role with no
+// name, which the account could not name, or a role's budget below 1; and a process with no kind,
+// which the account could not name, or with a count or connections below 1, which would count
+// nothing. Each refusal is a core.InputError naming the
 // input as the schema does, roles and otherProcesses by their own names, and its message names
 // the entry. dispatchSeededInput has refused a seed in a role's name or a kind already, so a
 // refusal may quote one.
@@ -146,8 +147,11 @@ func refuseDispatchConnectionBudget(b *DispatchConnectionBudgetArgs) error {
 		return core.InputErrorf("connectionBudget.roles", "connectionBudget.roles has no server: the server role's budget, which the app's pods are checked against and DISPATCH_CONNECTION_BUDGET renders, is required")
 	}
 	for _, role := range dispatchConnectionRoles(b.Roles) {
-		if budget := b.Roles[role]; budget < 1 {
-			return core.InputErrorf("connectionBudget.roles", "connectionBudget.roles.%s %d is below 1: a role's budget is the most connections all its processes may hold together", role, budget)
+		switch {
+		case role == "":
+			return core.InputErrorf("connectionBudget.roles", "connectionBudget.roles has an empty role name: each key names the role in the budget's account, such as server")
+		case b.Roles[role] < 1:
+			return core.InputErrorf("connectionBudget.roles", "connectionBudget.roles.%s %d is below 1: a role's budget is the most connections all its processes may hold together", role, b.Roles[role])
 		}
 	}
 	for i, process := range b.OtherProcesses {
