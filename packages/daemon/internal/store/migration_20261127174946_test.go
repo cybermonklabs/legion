@@ -33,7 +33,7 @@ func TestMigration20261127174946AddsTheWaitColumns(t *testing.T) {
 	if got := rowsAsText(t, store, index); len(got) != 0 {
 		t.Fatalf("outbox_wait_for before the migration = %v, want none", got)
 	}
-	// The earlier release's insert and its retry name these columns and no other (record's
+	// The earlier release's insert and its retry write none of the seven wait columns (record's
 	// Enqueue and RetryOutbox before this release).
 	const releaseBeforesInsert = `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 		values ('notice', 'LEGION-208', '{}', 2, now(), 'the listener refused it', '', null)`
