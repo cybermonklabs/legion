@@ -153,11 +153,13 @@
 # plugin asks Dispatch to accept the delivery attempt, which a session with Dispatch off never
 # does), and, once both sessions have registered, prints the Dispatch URL, the Agents page, the
 # header a browser must send to be that person, both session ids, the Claude Code session's
-# CLAUDE_CONFIG_DIR and transcript path, and the evidence directory. Then it holds: nothing is
-# published, no window runs, nothing is counted and no table is printed, until the run is stopped
-# (Ctrl-C, or SIGTERM to the script), when the teardown every run ends with stops every process
-# and drops the database. It names no window, so it is not given with --disruptions,
-# --expect-lost or --resume-plugins-from.
+# CLAUDE_CONFIG_DIR and transcript path, the Dispatch database name, and the evidence directory.
+# Run the printed `kill -USR1 <pid>` command to restart only Claude Code, with `--resume` under
+# the same session id and with the same transcript. Wait for `Claude Code restart complete:`
+# before reopening its live view. This also works with `--serve --plugins-from <rev>`.
+# The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
+# script. Teardown stops every process and drops the database. Do not give --serve with
+# --disruptions, --expect-lost or --resume-plugins-from.
 #
 # --log-model-requests, which only --serve takes, starts a logging proxy in front of the model
 # gateway ANTHROPIC_BASE_URL names and hands both sessions that proxy as their own
@@ -1092,12 +1094,16 @@ note "cc: $(session_view cc); transcript ${transcript[cc]}"
 session_delivery_shown "both sessions registered"
 
 # ---- serve ------------------------------------------------------------------------------------
-# --serve: the whole stack stays up, with the Agents page served, so a browser can open it and a
-# person can work the sessions from it. Nothing of what follows runs: nothing is published, no
-# window runs, nothing is counted and no table is printed. The run holds until it is stopped, and
-# the EXIT trap then stops every process and drops the database, as it does for every other run.
+# cc_instance_id [PREVIOUS]: the client instance ID of the served Claude Code session.
+# SIGKILL leaves the old registration behind. Exclude that instance after resuming.
+cc_instance_id() {
+  curl -fsS --max-time 5 "$(listener_url shared)/v1/registry/${sid[cc]}?view=registration" |
+    jq -er --arg previous "${1:-}" '.client_instance_id | strings | select(length > 0 and . != $previous)'
+}
 if [[ -n "$serve" ]]; then
   begin serve
+  restart_cc_requested=0
+  trap 'restart_cc_requested=1' USR1
   printf 'Dispatch             %s\n' "$dispatch_url"
   printf 'Agents page          %s/agents\n' "$dispatch_url"
   printf 'the browser sends    X-Dispatch-User: %s\n' "$dispatch_person"
@@ -1112,15 +1118,30 @@ if [[ -n "$serve" ]]; then
   printf '  transcript         %s\n' "${transcript[cc]}"
   printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
   printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
+  printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
   if [[ -n "$model_proxy_url" ]]; then
     printf 'model requests       %s, one JSON line per request (header names, model and thinking\n' "$model_proxy_log"
     printf '                     configuration, no header value and no message text); both sessions\n'
     printf '                     reach the gateway through %s\n' "$model_proxy_url"
   fi
+  printf 'restart Claude Code  kill -USR1 %s\n' "$$"
   printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
-  while true; do sleep 1; done
+  while true; do
+    if ((restart_cc_requested)); then
+      previous_cc_instance=$(cc_instance_id) ||
+        fail "could not read the client instance ID for Claude Code session ${sid[cc]}"
+      kill_label cc KILL
+      close_fd cc
+      start_cc resume
+      await cc "$(err_log cc)" 300 cc_instance_id "$previous_cc_instance"
+      # Requests received during the restart are already satisfied by this restart.
+      restart_cc_requested=0
+      note "Claude Code restart complete: session ${sid[cc]} registered again (bridge pid ${pid[cc]})"
+    fi
+    sleep 1
+  done
 fi
 
 # ---- publishing -------------------------------------------------------------------------------
