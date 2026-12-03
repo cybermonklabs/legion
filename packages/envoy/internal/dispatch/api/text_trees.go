@@ -258,10 +258,10 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode) *rea
 //     comment moves both lists' validators, so the read after a write is this case and not the
 //     restart: 199 of the 200 bodies of a feed are where the comment list left them. Such a text
 //     is neither asked for nor stored, saving the only query this read would otherwise make.
-//     If this process built a tree but did not store it, the fill pass (texttreefill) can store
-//     it for a non-document text within the fill's 30-day window. The fill skips documents.
-//     If this process holds a document's tree but the table does not, only a read that misses
-//     its cache can store the tree: in another process, or here after eviction or restart.
+//     If this process built a tree but did not store it, the fill (texttreefill) can store it
+//     only for a non-document text in its 30-day window written before the pass for this parser
+//     version opened. Every other tree waits for a read that misses the cache, in another process
+//     or in this one after an eviction or a restart.
 //   - The rest are one query, however many texts or modes the answer carries: a comment list of
 //     two hundred bodies after a restart is one round trip, and a list of comments that reply to
 //     document blocks is one round trip too, bodies and excerpts together. What the table answers
