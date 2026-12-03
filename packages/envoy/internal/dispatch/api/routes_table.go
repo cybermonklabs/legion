@@ -46,8 +46,9 @@ const (
 	scopeProject writeScope = "project"
 	// scopeSession is a write that belongs to the calling session rather than to any project:
 	// an agent conversation's own artifact, messages and stream frames, the two routes a
-	// session answers its own delivery on, and the caller-private `me` rows. There is no
-	// project to compare, and each row is held to its caller another way, each one read:
+	// session answers its own delivery on, the caller-private `me` rows, and the hit a caller
+	// opened from its own search. There is no project to compare, and each row is held to its
+	// caller another way, each one read:
 	//
 	//   - The rows whose path names a session — the `agents/{session_id}` writes and
 	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
@@ -65,6 +66,10 @@ const (
 	//     and `403 REPLY_FORBIDDEN`.
 	//   - The `me` token rows name no session at all: they are the calling person's, read and
 	//     written by a credential holding the `person` scope and keyed on that person.
+	//   - `POST /api/v1/search-records/{id}/opened-hits` and its /api/v2 path name a search,
+	//     which may span every project and whose record names none, and refuse a search whose
+	//     record names another caller than the one reporting the hit, `403 SEARCH_RECORD_NOT_YOURS`
+	//     (search_opened_hits.go).
 	scopeSession writeScope = "session"
 	// scopeDeployment is a write that belongs to the deployment rather than to any project: a
 	// credential that names one project may not create another or change a deployment-wide
@@ -273,9 +278,12 @@ type routeDecl struct {
 	// no priority under a parent that reads P0 from a session that is not that parent's architect
 	// (refuseNewChildP0WithoutScope). Their personal tokens hold the set each token's row
 	// names. A broker-issued token that acts for its person holds `person` alone
-	// (brokerTokenActor), except an approve-only token, which holds `person` and `approve` and
-	// calls only the routes that state ApproveOnly, and a Dispatch sign-in's token, which holds the
-	// ones of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
+	// (brokerTokenActor), except three: an approve-only token, which holds `person` and `approve`
+	// and calls only the routes that state ApproveOnly; a confirmed box sign-in's token, which
+	// holds `person` and `approve` (brokerSignInApproveScopes) and is refused 403
+	// BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
+	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
+	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
 	// shared token, a pod's service-account token, a project-scoped session's token and a
 	// broker-issued token that names a service and no person hold none of them.
 	//
@@ -323,6 +331,10 @@ type routeDecl struct {
 	// reason the route index (GET /api/v1), the OpenAPI document and the reference generated from
 	// it do not carry it.
 	ResultsScope bool
+
+	// CreatesCredential marks a route that a box sign-in with approve cannot call
+	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
+	CreatesCredential bool
 
 	// ApproveOnly is a route an approve-only token may call: the token the secrets broker mints
 	// for a person's approve grant, binds to its own pod's key and spends through its proxy, never
