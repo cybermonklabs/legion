@@ -6,6 +6,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { IssueDetails, Version } from "../../api/types";
 import { pageInkBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
@@ -1352,6 +1353,7 @@ function DetailsOver({ children, open }: { children: ReactNode; open: boolean })
 // row is laid out 900 px across, where the eight toggles fit beside More and the version control
 // and Filter do not; Details, 200 px wide, leaves it 700 px.
 test("with Details open over the row's end, the controls under it move into More, and come back as it shuts", () => {
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(900, 200);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const drawn = (open: boolean): ReactNode => (
@@ -1371,6 +1373,9 @@ test("with Details open over the row's end, the controls under it move into More
   const view = render(drawn(false));
   const row = () => view.container.querySelector<HTMLElement>(`[${FILTER_ROW_ATTRIBUTE}]`);
   try {
+    // A browser calls the row's observer back for each box it first observes, and for the drawer
+    // each time it opens or shuts: the unit DOM's stub is called back by hand.
+    sizes.resize();
     const shut: RowPlaces = {
       inMore: ["version", "filter"],
       more: "drawn",
@@ -1378,6 +1383,7 @@ test("with Details open over the row's end, the controls under it move into More
     };
     expect(rowPlaces(view.container), "with Details shut").toEqual(shut);
     view.rerender(drawn(true));
+    sizes.resize();
     expect(rowPlaces(view.container), "with Details open over the row's end").toEqual({
       inMore: ["threads", "documents", "version", "filter"],
       more: "drawn",
@@ -1385,12 +1391,14 @@ test("with Details open over the row's end, the controls under it move into More
     });
     expect(row()?.style.paddingRight, "the row draws its end under Details").toBe("200px");
     view.rerender(drawn(false));
+    sizes.resize();
     expect(rowPlaces(view.container), "with Details shut again").toEqual(shut);
     expect(row()?.style.paddingRight, "the row keeps an end clear with Details shut").toBe("");
   } finally {
     view.unmount();
     restoreMatchMedia();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1402,10 +1410,12 @@ test("with Details open over the row's end, the controls under it move into More
 // across (`layOutRow`), where the eight toggles fit beside More and the version control does not.
 test("the version control in More's menu opens its picker", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(900);
   const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    sizes.resize();
     expect(rowPlaces(row.container)).toEqual({
       inMore: ["version", "filter"],
       more: "drawn",
@@ -1432,6 +1442,7 @@ test("the version control in More's menu opens its picker", async () => {
   } finally {
     row.done();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1440,16 +1451,20 @@ test("the version control in More's menu opens its picker", async () => {
 // which go into More with the version control.
 test("Filter in More's menu opens the words box with the caret in it, at the row's end before More", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(900);
   const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    sizes.resize();
     expect(rowPlaces(row.container).inMore).toEqual(["version", "filter"]);
     await user.click(moreControl());
     await user.click(screen.getByRole("menuitem", { name: CONTROL_LABELS.filter }));
     const box = row.container.querySelector(WORDS_BOX);
     expect(box, "Filter in More's menu drew no words box").not.toBeNull();
     expect(document.activeElement, "the words box does not hold the caret").toBe(box);
+    // The open box widens Filter's control, which a browser calls the row's observer back for.
+    sizes.resize();
     expect(rowPlaces(row.container)).toEqual({
       inMore: ["threads", "documents", "version"],
       more: "drawn",
@@ -1458,6 +1473,7 @@ test("Filter in More's menu opens the words box with the caret in it, at the row
   } finally {
     row.done();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1466,10 +1482,12 @@ test("Filter in More's menu opens the words box with the caret in it, at the row
 // More, with the caret in it.
 test("t f opens the words box from More, at the row's end before More, with the caret in it", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(900);
   const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    sizes.resize();
     expect(rowPlaces(row.container).inMore).toEqual(["version", "filter"]);
     await user.keyboard("tf");
     await waitFor(() =>
@@ -1477,6 +1495,8 @@ test("t f opens the words box from More, at the row's end before More, with the 
         row.container.querySelector(WORDS_BOX)
       )
     );
+    // The open box widens Filter's control, which a browser calls the row's observer back for.
+    sizes.resize();
     expect(rowPlaces(row.container)).toEqual({
       inMore: ["threads", "documents", "version"],
       more: "drawn",
@@ -1485,6 +1505,7 @@ test("t f opens the words box from More, at the row's end before More, with the 
   } finally {
     row.done();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1494,10 +1515,12 @@ test("t f opens the words box from More, at the row's end before More, with the 
 // beside More.
 test("Keys and a view's control in More's menu open as they do from the row", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(700);
   const row = drawPageRow(SPEC, { issue: VERSIONED_ISSUE, keys: true });
   try {
     await screen.findByRole("button", { name: CONTROL_LABELS.version });
+    sizes.resize();
     expect(rowPlaces(row.container).inMore).toEqual([
       "threads",
       "documents",
@@ -1523,6 +1546,7 @@ test("Keys and a view's control in More's menu open as they do from the row", as
   } finally {
     row.done();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1531,6 +1555,7 @@ test("Keys and a view's control in More's menu open as they do from the row", as
 // gives the focus back to More. At 700 px Threads and Documents are in More.
 test("More's Enter, Space, Down and Up open its menu on its first item, and Escape shuts it and gives the focus back to More", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(700);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
@@ -1539,6 +1564,7 @@ test("More's Enter, Space, Down and Up open its menu on its first item, and Esca
     </MemoryRouter>
   );
   try {
+    sizes.resize();
     const more = moreControl();
     for (const key of ["{Enter}", " ", "{ArrowDown}", "{ArrowUp}"]) {
       more.focus();
@@ -1555,6 +1581,7 @@ test("More's Enter, Space, Down and Up open its menu on its first item, and Esca
     view.unmount();
     restoreMatchMedia();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1563,6 +1590,7 @@ test("More's Enter, Space, Down and Up open its menu on its first item, and Esca
 // Decisions, Threads and Documents are in More.
 test("the arrow keys, Home and End walk More's menu in the row's order, wrapping", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(600);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
@@ -1571,6 +1599,7 @@ test("the arrow keys, Home and End walk More's menu in the row's order, wrapping
     </MemoryRouter>
   );
   try {
+    sizes.resize();
     moreControl().focus();
     await user.keyboard("{Enter}");
     expect(screen.getAllByRole("menuitemradio"), "More's menu is not in the row's order").toEqual([
@@ -1596,6 +1625,7 @@ test("the arrow keys, Home and End walk More's menu in the row's order, wrapping
     view.unmount();
     restoreMatchMedia();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1605,6 +1635,7 @@ test("the arrow keys, Home and End walk More's menu in the row's order, wrapping
 // Documents are in More, and Documents is on.
 test("the active view in More draws More as the active control and its item checked, and the toolbar walks the toggles drawn", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const restoreLayout = layOutRow(700);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
@@ -1613,6 +1644,7 @@ test("the active view in More draws More as the active control and its item chec
     </MemoryRouter>
   );
   try {
+    sizes.resize();
     expect(moreControl(), "More is not drawn as the active control").toHaveClass(
       `font-semibold ${pageInkText} ${pageInkBorder}`
     );
@@ -1646,6 +1678,7 @@ test("the active view in More draws More as the active control and its item chec
     view.unmount();
     restoreMatchMedia();
     restoreLayout();
+    sizes.restore();
   }
 });
 
@@ -1731,6 +1764,7 @@ test("each view's control, each item of More's menu, the one control below 1024 
   }
 
   // In More's menu when Verification, Plan, Decisions, Threads and Documents move into More.
+  const sizes = installResizeObserver();
   const restoreMoreLayout = layOutRow(400);
   const restoreMoreViewport = stubViewport(DESKTOP_WIDTH);
   const withMore = render(
@@ -1744,6 +1778,7 @@ test("each view's control, each item of More's menu, the one control below 1024 
     </MemoryRouter>
   );
   try {
+    sizes.resize();
     await user.click(moreControl());
     const menu = screen.getByRole("menu");
     for (const word of signalWords) {
@@ -1771,6 +1806,7 @@ test("each view's control, each item of More's menu, the one control below 1024 
     withMore.unmount();
     restoreMoreViewport();
     restoreMoreLayout();
+    sizes.restore();
   }
 
   // The one control below 1024 px (its own button for each view with words, and each entry of its

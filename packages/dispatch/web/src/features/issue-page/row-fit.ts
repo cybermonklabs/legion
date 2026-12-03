@@ -181,16 +181,18 @@ function measure(
  * a control in More is drawn `IN_MORE`, still at its whole width, so no width depends on the fit
  * and the fit cannot swing back and forth. `pinned` names the controls that stay on the row.
  * Answers the names of the controls in More, in the row's order, and whether the row is the one
- * control. The row is measured after each draw, and again whenever the row or any control changes
- * size - a count arriving, the page's typeface loading, the window moving its edge - or Details'
- * drawer opens, shuts or is drawn wider, through one `ResizeObserver` over the row, every control,
- * More and the drawer; the row draws again as Details opens or shuts too, so a drawer the shell
- * mounted after the row's last draw is measured and observed. Answers, as well, `covered`, the
- * width at the row's end the drawer stands over, which the row keeps clear, so More stands left
- * of it. Where nothing is laid out (happy-dom, whose `ResizeObserver` never calls back, if it has
- * one), every width reads 0, so every control fits. A control that moves into More while it holds
- * the focus hands it to More, since a control in More takes none: the version control, as its
- * panel shuts with the focus in it.
+ * control. The row is measured by one `ResizeObserver` over the row, every control, More and the
+ * drawer: as it first observes each, and again whenever the row or any control changes size - a
+ * count arriving, the page's typeface loading, the window moving its edge - or Details' drawer
+ * opens, shuts or is drawn wider. A draw of the row reads no box, since each read lays the whole
+ * page out again, except a draw in which a control or More left the row and nothing new is
+ * observed, which no callback follows. The row draws again as Details opens or shuts too, so a
+ * drawer the shell mounted after the row's last draw is observed and measured. Answers, as well,
+ * `covered`, the width at the row's end the drawer stands over, which the row keeps clear, so More
+ * stands left of it. Where nothing is laid out (happy-dom, whose `ResizeObserver` never calls
+ * back, if it has one), every width reads 0, so every control fits. A control that moves into
+ * More while it holds the focus hands it to More, since a control in More takes none: the version
+ * control, as its panel shuts with the focus in it.
  */
 export function useRowFit(
   row: RefObject<HTMLElement | null>,
@@ -226,7 +228,6 @@ export function useRowFit(
   useLayoutEffect(() => {
     const element = row.current;
     if (element === null) return;
-    measure(element, setReading);
     const focused = document.activeElement;
     if (
       moved.some(
@@ -244,16 +245,23 @@ export function useRowFit(
     ]);
     const drawer = document.querySelector(DETAILS_DRAWER);
     if (drawer !== null) now.add(drawer);
+    let gone = false;
     for (const target of watched.current) {
       if (now.has(target)) continue;
       observer.unobserve(target);
       watched.current.delete(target);
+      gone = true;
     }
+    let added = false;
     for (const target of now) {
       if (watched.current.has(target)) continue;
       observer.observe(target);
       watched.current.add(target);
+      added = true;
     }
+    // A new target is measured by the observer's first callback for it; a target that went is
+    // called back for by nothing, so a draw that only let targets go measures the row here.
+    if (gone && !added) measure(element, setReading);
   });
   return { covered: reading.covered, moved, one: fit.one };
 }

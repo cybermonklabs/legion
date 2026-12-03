@@ -25,6 +25,7 @@ import {
   artifactRecordHandler,
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { api } from "../../api/client";
 import type {
   ArtifactBlock,
@@ -1192,9 +1193,19 @@ function layOutViewRow(room: number): { mockRestore(): void } {
 // do not.
 test("the focus in the empty words box opened from More: one Escape shuts the box, and More takes the focus", async () => {
   const user = userEvent.setup();
+  const sizes = installResizeObserver();
   const boxes = layOutViewRow(900);
   const view = drawPage(`/issues/${KEY}/spec`);
   try {
+    // The version control joins the row as the issue's read answers, and a browser calls the
+    // row's observer back for its box as it first observes it: the unit DOM's stub is called back
+    // by hand once it is drawn.
+    const version = await waitFor(() => {
+      const control = view.container.querySelector(`[${ROW_CONTROL_ATTRIBUTE}="version"]`);
+      if (control === null) throw new Error("the version control has not joined the row");
+      return control;
+    });
+    sizes.resize(version);
     // Filter goes into More once the version control has joined the row.
     await waitFor(() =>
       expect(view.container.querySelector(`[${ROW_CONTROL_ATTRIBUTE}="filter"]`)).toHaveClass(
@@ -1215,6 +1226,7 @@ test("the focus in the empty words box opened from More: one Escape shuts the bo
   } finally {
     view.unmount();
     boxes.mockRestore();
+    sizes.restore();
   }
 });
 
