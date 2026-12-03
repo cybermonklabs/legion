@@ -210,6 +210,7 @@ type brokerReference struct {
 //
 //	go run ./cmd/cipher-refgen --refusals ../.. | jq '{routes: (.routes | with_entries(select(.key == "POST /v1/credential-requests/{record}/approve"))), bodies: (.bodies | with_entries(select(.key == "DECIDE_ON_BROKER_PAGE")))}' > internal/dispatch/api/testdata/broker-refusals.json
 func TestTheBrokerReferenceReaderDecodesARefusalAndItsBody(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("testdata/broker-refusals.json")
 	if err != nil {
 		t.Fatal(err)

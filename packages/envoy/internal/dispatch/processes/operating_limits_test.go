@@ -7,6 +7,7 @@ import (
 )
 
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
+	t.Parallel()
 	want := map[string]string{
 		"HeartbeatInterval":              HeartbeatInterval.String(),
 		"LiveWindow":                     LiveWindow.String(),
