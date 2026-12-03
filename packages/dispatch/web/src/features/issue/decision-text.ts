@@ -34,15 +34,21 @@ export function wordsOf(node: DisplayTree): string {
   return words;
 }
 
-/** The tree of a decision's own content: the content of the one `decision` block its text reads
- *  as, at the top level, where a section's blocks stood. */
-export function ownTree(tree: DisplayTree | undefined): DisplayTree | undefined {
+/** The one `decision` block a decision's reading is, at its top level, as the decisions read
+ *  answers a decision's text; undefined for a reading that is no such block, such as the blocks
+ *  of a section. */
+export function decisionBlockOf(tree: DisplayTree | undefined): DisplayTree | undefined {
   const content = tree?.content;
-  if (tree === undefined || !Array.isArray(content) || content.length !== 1) return tree;
+  if (!Array.isArray(content) || content.length !== 1) return undefined;
   const only = (content as DisplayTree[])[0];
-  return only?.type === "decision" && Array.isArray(only.content)
-    ? { ...tree, content: only.content }
-    : tree;
+  return only?.type === "decision" && Array.isArray(only.content) ? only : undefined;
+}
+
+/** The tree of a decision's own content: the content of the one `decision` block its text reads
+ *  as (`decisionBlockOf`), at the top level, where a section's blocks stood. */
+export function ownTree(tree: DisplayTree | undefined): DisplayTree | undefined {
+  const block = decisionBlockOf(tree);
+  return tree === undefined || block === undefined ? tree : { ...tree, content: block.content };
 }
 
 /** The block of a decision's own content that names it: the first that holds any words. */

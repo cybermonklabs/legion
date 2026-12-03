@@ -10,7 +10,7 @@ import type {
   IssueDecisions,
   IssueDetails,
 } from "../../api/types";
-import { ownTree } from "../issue/decision-text";
+import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
@@ -47,21 +47,27 @@ export type DecisionDocuments = Pick<IssueDetails, "key" | "primary_artifact_id"
 
 /**
  * What `decision` says: the decisions read answers a decision's text as its one `decision` block
- * (`decisionread`'s words, the block rendered alone) and the server's reading of it as that
- * block's (`DecisionEntry.text_tree`), so its own words are that text with the lines that open and
- * close the block left out (`ownWords`), and its own reading is the block's content at the top
- * level (`ownTree`), where a section's blocks stood. A text or a reading that is no such block is
- * its own already. `tree` is absent where the read sent no reading. Every reader of a decision's
- * words reads them here: the tree's node (`issue-page/tree-drafts.ts`) and a Change's quote
- * (`anchorQuote`).
+ * (`decisionread`'s words, the block rendered alone, the readings it closes with left out as
+ * `pmdoc.TypedContent` leaves them) and the server's reading of it as that block's
+ * (`DecisionEntry.text_tree`), so its own words are that text with the lines that open and close
+ * the block left out (`ownWords`), and its own reading is the block's content at the top level
+ * (`ownTree`), where a section's blocks stood. `decisionBlock` says the reading was that one
+ * block (`decisionBlockOf`), so `tree` is its content. A text or a reading that is no such block
+ * is its own already. `tree` is absent where the read sent no reading. Every reader of a
+ * decision's words reads them here: the tree's node (`issue-page/tree-drafts.ts`) and a Change's
+ * quote (`anchorQuote`).
  */
 export function decisionContent(decision: Pick<DecisionEntry, "text" | "text_tree">): {
+  readonly decisionBlock?: true;
   readonly text: string;
   readonly tree?: DisplayTree;
 } {
   const text = ownWords(decision.text);
   const tree = ownTree(decision.text_tree);
-  return tree === undefined ? { text } : { text, tree };
+  if (tree === undefined) return { text };
+  return decisionBlockOf(decision.text_tree) === undefined
+    ? { text, tree }
+    : { decisionBlock: true, text, tree };
 }
 
 /**

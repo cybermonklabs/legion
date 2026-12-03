@@ -85,7 +85,7 @@ import {
   IDENTITY_HEIGHT_PROPERTY,
 } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
-import type { NodeChip, TreeNode } from "./issue-tree";
+import { buildIssueTree, type IssueTreeReads, type NodeChip, type TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
@@ -12707,16 +12707,37 @@ test("the read that draws the reader's edit of a statement holding a link and a 
   }
 });
 
-// A decision is a `decision` block whose heading and words are blocks of their own inside it, and
-// its row's editor holds that whole block (`holdEditsToBlock`): an edit of the heading is noted
-// with the words of the heading and of the words under it (`own-act.ts`'s `editNote`). A read
-// draws the decision by its reading, the content of that block (`TreeNode.decisionBlock`), read
-// whole by the same rule (`drawnWords`): the read that draws the heading's new words spends the
-// edit's note. A collaborator's edit of the heading then takes the filter's word out, and the read
-// that drops the row is another session's. Read by its first block that holds words, as a section
-// of the release before is, the decision was drawn with its heading's words alone, so no read
-// spent the note, and the read that dropped the row counted as the reader's.
-test("the read that draws the reader's edit of a decision's heading spends the edit's note", async () => {
+/** Decision `d1`'s text as the spec stores it, its heading reading `title`: a `decision` block
+ *  whose heading and words close with an agent's reading of it. */
+function storedDecision(title: string): string {
+  return `::::decision{#d1}\n### ${title}\n\nKeep the model pure.\n\n:::reading{#g1}\nThe agent reads it as pure.\n:::\n::::\n`;
+}
+
+/** Decision `d1`'s text as the decisions read answers it, its heading reading `title`: the
+ *  `decision` block rendered alone, with the reading it closes with left out
+ *  (`pmdoc.TypedContent`), where the spec stores it with that reading (`storedDecision`). */
+function decisionsReadText(title: string): string {
+  return `:::decision{#d1}\n### ${title}\n\nKeep the model pure.\n:::\n`;
+}
+
+/** The node `spec#b-d1` the page's own builder draws from `reads` of the issue
+ *  (`buildIssueTree`), taken out of the tree it built. */
+function builtDecision(reads: Omit<IssueTreeReads, "issue">): TreeNode {
+  const built = buildIssueTree({ ...reads, issue: issueDetails() }).children.find(
+    (child) => child.id === "spec#b-d1"
+  );
+  if (built?.type !== "decision") throw new Error("the page's builder drew no decision d1");
+  return built;
+}
+
+/**
+ * The reader's edit of decision `d1`'s heading in its row's editor, the document's own, whose
+ * block closes with a reading, and then a collaborator's edit that takes the filter's word out.
+ * `decided` is the node a read draws the decision as, its heading reading `title`, between two
+ * comments. The read that draws the reader's words must spend the edit's note, so the read that
+ * then drops the row is another session's and the focus stays on the page's body.
+ */
+async function editDecisionHeading(decided: (title: string) => TreeNode): Promise<void> {
   setViewport(1440);
   const user = userEvent.setup();
   const room = liveRoom();
@@ -12726,30 +12747,25 @@ test("the read that draws the reader's edit of a decision's heading spends the e
     content: [
       { attrs: { level: 3 }, content: [{ text: "Keep it", type: "text" }], type: "heading" },
       { content: [{ text: "Keep the model pure.", type: "text" }], type: "paragraph" },
+      {
+        attrs: { blockId: "g1" },
+        content: [
+          { content: [{ text: "The agent reads it as pure.", type: "text" }], type: "paragraph" },
+        ],
+        type: "reading",
+      },
     ],
     type: "decision",
   });
   const first = node({ id: "comment-1", text: "The first words.", type: "comment" });
   const arrived = node({ id: "comment-3", text: "A comment that arrived.", type: "comment" });
-  // The issue as a read draws it, the decision's heading reading `title`, or with no decision. The
-  // decisions read sends the decision's reading as its `decision` block, and the node holds the
-  // block's content (`tree-drafts.ts`'s `addDecisions`).
-  const read = (title?: string) => {
-    const own = `### ${title}\n\nKeep the model pure.`;
-    const decided =
-      title === undefined
-        ? []
-        : [
-            node({
-              decisionBlock: true,
-              id: "spec#b-d1",
-              text: own,
-              tree: readingOf(own),
-              type: "decision",
-            }),
-          ];
-    return node({ children: [first, ...decided, arrived], id: KEY, type: "issue" });
-  };
+  // The issue as a read draws it, the decision's heading reading `title`, or with no decision.
+  const read = (title?: string) =>
+    node({
+      children: [first, ...(title === undefined ? [] : [decided(title)]), arrived],
+      id: KEY,
+      type: "issue",
+    });
   const view = renderTree(read("Keep it"), {
     artifacts: [specDocument],
     editor: (handlers) => <LiveEditor blocks={blocks} handlers={handlers} room={room} />,
@@ -12779,6 +12795,10 @@ test("the read that draws the reader's edit of a decision's heading spends the e
     { timeout: 10_000 }
   );
   const { view: editor } = await madeEditor(room, "the decision's row took no editor");
+  expect(
+    editor.state.doc.child(1).lastChild?.type.name,
+    "the editor's decision closes with no reading"
+  ).toBe("reading");
   const headingWords = editable.querySelector('[data-block-id="d1"] h3')?.firstChild;
   if (!(headingWords instanceof Text))
     throw new Error("the editor draws no heading in the decision");
@@ -12803,6 +12823,67 @@ test("the read that draws the reader's edit of a decision's heading spends the e
     view,
     "after a collaborator's edit that followed the read of the reader's edit"
   );
+}
+
+// A decision is a `decision` block whose heading, words and the readings it closes with are
+// blocks of their own inside it, and its row's editor holds that whole block
+// (`holdEditsToBlock`). An edit of the heading is noted with the words of the decision's own
+// content, its heading and the words under it, the reading left out (`own-act.ts`'s `editNote`).
+// The decisions read sends the decision's reading as that one block, with the reading it closes
+// with left out, and the page's builder marks the node it draws so (`tree-drafts.ts`'s
+// `addDecisions`, `TreeNode.decisionBlock`). A read draws the decision by the same rule
+// (`drawnWords`), and the read that draws the heading's new words spends the edit's note.
+// A collaborator's edit of the heading then takes the filter's word out, and the read that drops
+// the row is another session's. Noted with the reading's words, the edit was drawn by no read;
+// read by its first block that holds words, as a section of the release before is, the decision
+// was drawn with its heading's words alone. Either way no read spent the note, and the read that
+// dropped the row counted as the reader's.
+test("the read that draws the reader's edit of a decision's heading spends the edit's note", async () => {
+  await editDecisionHeading((title) => {
+    const text = decisionsReadText(title);
+    return builtDecision({
+      decisions: decisionsRead([{ ...decision, text, text_tree: readingOf(text) }]),
+    });
+  });
+});
+
+// The same edit where the decisions read has failed: the outline keeps the decision as the block
+// index draws it (`tree-drafts.ts`'s `addDocumentBlocks`), with the reference read's reading of
+// the block's whole stored text, its reading included. The builder marks that node too, so a read
+// draws it by its own content, and the read that draws the heading's new words spends the edit's
+// note. Unmarked, it was read by its first block that holds words, its heading, so no read spent
+// the note.
+test("the read that draws the reader's edit of a decision's heading spends the edit's note where the decisions read has failed", async () => {
+  await editDecisionHeading((title) => {
+    const text = storedDecision(title);
+    return builtDecision({
+      documents: [
+        {
+          artifactId: specDocument.id,
+          blocks: [
+            {
+              attributes: [],
+              from: 0,
+              id: "d1",
+              references: { asks: 0, comments: 0 },
+              to: text.length,
+              token: "d1",
+              type: "decision",
+            },
+          ],
+        },
+      ],
+      targets: [
+        {
+          gone: false,
+          kind: "block",
+          name: text,
+          ref: `dispatch://${KEY}/artifact/spec#b-d1`,
+          text_tree: readingOf(text),
+        },
+      ],
+    });
+  });
 });
 
 // A read that takes the row being edited out while a press on another row is held ends the

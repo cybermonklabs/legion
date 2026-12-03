@@ -258,12 +258,16 @@ export interface TreeNode {
   readonly chips: readonly NodeChip[];
   /** What the coverage read counts for a requirement. */
   readonly counts?: NodeCounts;
-  /** Whether the read sent this decision's reading as its one `decision` block
-   *  (`DecisionEntry.text_tree`), whose content `tree` holds at the top level
-   *  (`decisionContent`): the block the decision's row holds whole, its heading and its body, so
-   *  a tree draws the decision with the words of its whole reading (`own-act.ts`'s `drawnWords`).
-   *  Absent on a decision a server of the release before read as a section (`withEntries`), on
-   *  one whose read sent no reading, and on every other node. */
+  /** Whether this decision is a `decision` block whose row holds it whole, its heading, its body
+   *  and the readings it closes with. Both builders set it: `tree-drafts.ts`'s `addDecisions`
+   *  where the decisions read sent the reading as that one block (`DecisionEntry.text_tree`),
+   *  whose content `tree` holds at the top level (`decisionContent`), and `addDocumentBlocks` on
+   *  each `decision` block of a document, whose `tree` is the reference read's reading of the
+   *  block's whole stored text. A tree draws such a decision with the words of its own content,
+   *  the readings it closes with left out as `pmdoc.TypedContent` leaves them, which is how the
+   *  reader's edit of its row is read too (`own-act.ts`'s `drawnWords`, `editNote`). Absent on a
+   *  decision a server of the release before read as a section (`withEntries`), on one the
+   *  decisions read sent no reading of, and on every other node. */
   readonly decisionBlock?: true;
   /** When its author deleted this comment or message, as its read stores the time
    *  (`deleted_at`); absent on every other node. A deleted post keeps its place in the tree and

@@ -84,8 +84,9 @@ export interface Draft {
   /** What the coverage read counts for a requirement it holds (`addRequirements`); absent on
    *  every other draft, a statement of the spec drawn before that read answers among them. */
   counts?: NodeCounts;
-  /** Whether the decisions read sent this decision's reading as its `decision` block
-   *  (`TreeNode.decisionBlock`). */
+  /** Whether this decision is a `decision` block whose row holds it whole
+   *  (`TreeNode.decisionBlock`): set by `addDecisions` where the decisions read sent the reading
+   *  as that one block, and by `addDocumentBlocks` on every `decision` block of a document. */
   decisionBlock?: true;
   /** When its author deleted this comment or message (`TreeNode.deletedAt`). */
   deletedAt?: string;
@@ -369,6 +370,11 @@ function addDocumentBlocks(
         draft.tree = tree;
         draft.source = textSourceOf("artifact", document.artifactId, context.key);
       }
+      // A decision block's row holds the whole block, as does the row of the node the decisions
+      // read draws in its place (`addDecisions`), so a tree reads its words as the block's own
+      // content (`TreeNode.decisionBlock`). The outline keeps this node where that read has not
+      // answered or has failed.
+      if (block.type === "decision") draft.decisionBlock = true;
       if (block.type === "requirement" && document.artifactId === specId) draft.statement = true;
       // A check with no result recorded against it is in no state the results read would name,
       // and `no-result` is that state (`NODE_STATE_WORDS.check`), so a check drawn before the
@@ -749,9 +755,9 @@ function addDecisions(
     draft.text = own.text;
     draft.tree = own.tree;
     // `decisionContent` gives a reading that is one `decision` block as that block's content, a
-    // tree of its own, and any other reading as the read sent it: a section a server of the
-    // release before read.
-    if (own.tree !== decision.text_tree) draft.decisionBlock = true;
+    // tree of its own, and says so, and any other reading as the read sent it: a section a server
+    // of the release before read.
+    if (own.decisionBlock === true) draft.decisionBlock = true;
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).
     draft.state = decisionState(decision, changes.has(decision.ref));
