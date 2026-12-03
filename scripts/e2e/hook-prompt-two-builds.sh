@@ -144,13 +144,13 @@ begin prerequisites
   refuse "--base-commit is required: it names the commit of the earlier daemon, such as legion-v23.21.0"
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is unset: it names the loopback PostgreSQL the test creates its databases on"
+for tool in go git tar docker grep python3; do
+  command -v "$tool" >/dev/null || refuse "no $tool on PATH"
+done
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 db_host=''
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
-for tool in go git tar docker grep; do
-  command -v "$tool" >/dev/null || refuse "no $tool on PATH"
-done
 docker info >/dev/null 2>&1 || refuse "docker does not answer: the test starts its nats-server as a container"
 base_sha=$(git -C "$root" rev-parse --verify "$base_commit^{commit}" 2>/dev/null) ||
   refuse "--base-commit '$base_commit' names no commit of this repository"
