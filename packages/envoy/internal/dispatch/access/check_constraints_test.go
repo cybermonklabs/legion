@@ -27,5 +27,12 @@ func TestTheCheckRowsAgreeWithSlackChannel(t *testing.T) {
 		}
 		rows = append(rows, storetest.CheckRow{Name: fmt.Sprintf("%q", values), Values: map[string]any{"slack_channels": values}, Go: ok})
 	}
+	// The check tests the comma-joined list, so it admits one element that holds a comma, which
+	// slackChannel refuses before SetSlackChannels writes anything: that row answers the clause.
+	joined := []string{"C12345678,G87654321"}
+	admitted := true
+	rows = append(rows, storetest.CheckRow{
+		Name: fmt.Sprintf("%q", joined), Values: map[string]any{"slack_channels": joined}, Go: slackChannel.MatchString(joined[0]), Clause: &admitted,
+	})
 	storetest.HoldCheckRows(t, storetest.Open(t), "projects_slack_channels_check", rows)
 }

@@ -118,7 +118,6 @@ var checkKinds = map[string]checkClass{
 	"message_deliveries.message_deliveries_delivery_check":     testedIn("api.validDelivery", "api.TestTheCheckRowsAgreeWithValidDelivery"),
 	"message_deliveries.message_deliveries_urgency_check":      testedIn("api.validMessageUrgency", "api.TestTheCheckRowsAgreeWithValidMessageUrgency"),
 	"projects.projects_key_check":                              testedBy("contracts.ProjectKeyPattern", projectKeyRows),
-	"projects.projects_slack_channels_check":                   testedIn("access.slackChannel and MaxSlackChannels", "access.TestTheCheckRowsAgreeWithSlackChannel"),
 	"spec_check_results.spec_check_results_commit_sha_check":   testedIn("api.resultCommitSHA", "api.TestTheCheckRowsAgreeWithResultCommitSHA"),
 	"spec_check_results.spec_check_results_attempt_check":      testedBy("oauthwire.ParseCIRun", ciRunNumberRows("attempt")),
 	"spec_check_results.spec_check_results_check_run_id_check": testedBy("oauthwire.ParseCIRun", ciRunNumberRows("check_run_id")),
@@ -131,6 +130,11 @@ var checkKinds = map[string]checkClass{
 		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
 	},
 	"issue_role_holders.issue_role_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
+	"projects.projects_slack_channels_check": {
+		kind: predicate, reason: "access.slackChannel and MaxSlackChannels", internalTest: "access.TestTheCheckRowsAgreeWithSlackChannel",
+		unmirroredClause: "array_to_string(slack_channels, ',') ~ … admits one element that holds a comma",
+		clauseReason:     "the check matches the comma-joined list, and access.SetSlackChannels refuses such an element with slackChannel before any write, so no stored row holds one",
+	},
 
 	// Database invariants are grouped by the reason they have no Go mirror.
 	"embedder_active.embedder_active_one_check":                                       singleton,
