@@ -206,8 +206,10 @@ type pullRead struct {
 	timeline                               []ghItem
 	writersRead, reviewsRead, timelineRead bool
 	pull                                   Pull
-	// resolved is Dispatch's attribution at each time the recorder asked (recorder_dispatch.go).
-	resolved []resolvedAt
+	// resolved is Dispatch's resolve of the pull request, as of the read, and candidates the
+	// issue keys whose event logs may attribute it (recorder_dispatch.go).
+	resolved   resolution
+	candidates []string
 }
 
 // span is the part of the window the pull request is open in or after: from its opening, or
@@ -418,7 +420,7 @@ func (r *recorder) readPulls(ctx context.Context) error {
 	total := len(r.pulls)
 	started := time.Now()
 	var done atomic.Int64
-	err := r.runParallel(ctx, total, func(ctx context.Context, sub *recorder, i int) error {
+	err := r.runParallel(ctx, r.concurrency(), total, func(ctx context.Context, sub *recorder, i int) error {
 		p := r.pulls[i]
 		if err := sub.readPull(ctx, p); err != nil {
 			return err
@@ -1299,7 +1301,7 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		}
 		return out, nil
 	}
-	err := r.runParallel(ctx, len(batches), func(ctx context.Context, sub *recorder, i int) error {
+	err := r.runParallel(ctx, r.concurrency(), len(batches), func(ctx context.Context, sub *recorder, i int) error {
 		got, err := readHeads(ctx, sub, batches[i])
 		if err == nil {
 			answers[i] = got

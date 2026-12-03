@@ -4,7 +4,8 @@
 // Subcommands:
 //
 //	record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz>
-//	         [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--read-timeout 2m] [--cache <dir>]
+//	         [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--dispatch-concurrency 2]
+//	         [--dispatch-pace 250ms] [--read-timeout 2m] [--cache <dir>]
 //	collect  --record <file> --database <url> --out <needed.json.gz>
 //	answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz>
 //	         --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
@@ -45,7 +46,7 @@ import (
 const usageText = `Usage: merge-window-replay <subcommand> [flags]
 
 Subcommands:
-  record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz> [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--read-timeout 2m] [--cache <dir>]
+  record   --repo <owner/name> --from <RFC3339> --to <RFC3339> --out <file.json.gz> [--reserve 0.4] [--gh-owners-dir <dir>] [--concurrency 8] [--dispatch-concurrency 2] [--dispatch-pace 250ms] [--read-timeout 2m] [--cache <dir>]
   collect  --record <file> --database <url> --out <needed.json.gz>
   answer   [--repo <owner/name>] (--git <clone> | --origin <url>) --questions <needed.json.gz> --out <answers.json.gz> [--shard i/n] [--parallel GOMAXPROCS] [--requests 4]
   fold     --record <file> --answers <file>... --out <file>
@@ -105,15 +106,17 @@ func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log
 	fs.SetOutput(stderr)
 	var repo, fromRaw, toRaw, outPath, ghOwnersDir, cacheDir string
 	var reserve float64
-	var concurrency int
-	var readTimeout time.Duration
+	var concurrency, dispatchConcurrency int
+	var readTimeout, dispatchPace time.Duration
 	fs.StringVar(&repo, "repo", "", "repository as owner/name (required)")
 	fs.StringVar(&fromRaw, "from", "", "window start in RFC3339 (required)")
 	fs.StringVar(&toRaw, "to", "", "window end in RFC3339 (required)")
 	fs.StringVar(&outPath, "out", "", "output record path, .json or .json.gz (required)")
 	fs.Float64Var(&reserve, "reserve", 0.4, "fraction of GraphQL rate limit kept in reserve, in (0, 1)")
 	fs.StringVar(&ghOwnersDir, "gh-owners-dir", "", "directory holding per-owner gh config subdirectories")
-	fs.IntVar(&concurrency, "concurrency", 8, "maximum independent GitHub or Dispatch reads in flight")
+	fs.IntVar(&concurrency, "concurrency", 8, "maximum independent GitHub reads in flight")
+	fs.IntVar(&dispatchConcurrency, "dispatch-concurrency", 2, "maximum Dispatch reads in flight")
+	fs.DurationVar(&dispatchPace, "dispatch-pace", 250*time.Millisecond, "least time between the starts of two Dispatch reads, 0 for none")
 	fs.DurationVar(&readTimeout, "read-timeout", defaultReadTimeout, "deadline for each gh or dispatch read call")
 	fs.StringVar(&cacheDir, "cache", "", "directory caching successful reads so a failed run resumes; holds the repository's history (0700/0600) and stays on this machine")
 	if err := fs.Parse(args); err != nil {
@@ -130,6 +133,12 @@ func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log
 	}
 	if concurrency < 1 {
 		return fmt.Errorf("--concurrency must be >= 1, got %d", concurrency)
+	}
+	if dispatchConcurrency < 1 {
+		return fmt.Errorf("--dispatch-concurrency must be >= 1, got %d", dispatchConcurrency)
+	}
+	if dispatchPace < 0 {
+		return fmt.Errorf("--dispatch-pace must be >= 0, got %s", dispatchPace)
 	}
 	if readTimeout <= 0 {
 		return fmt.Errorf("--read-timeout must be > 0, got %s", readTimeout)
@@ -156,16 +165,19 @@ func runRecord(ctx context.Context, args []string, stdout, stderr io.Writer, log
 		gh = &cachedGitHubReader{inner: rawGH, cache: cache}
 		d = &cachedDispatchReader{inner: rawD, cache: cache}
 	}
-	return executeRecord(ctx, gh, d, rawGH.Points, repo, from, to, outPath, reserve, concurrency, stdout, log)
+	opt := replay.RecordOptions{
+		ReserveFraction:     reserve,
+		Concurrency:         concurrency,
+		DispatchConcurrency: dispatchConcurrency,
+		DispatchPace:        dispatchPace,
+	}
+	return executeRecord(ctx, gh, d, rawGH.Points, repo, from, to, outPath, opt, stdout, log)
 }
 
-func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.DispatchReader, points func() int64, repo string, from, to time.Time, outPath string, reserve float64, concurrency int, stdout io.Writer, log *slog.Logger) error {
+func executeRecord(ctx context.Context, gh replay.GitHubReader, d replay.DispatchReader, points func() int64, repo string, from, to time.Time, outPath string, opt replay.RecordOptions, stdout io.Writer, log *slog.Logger) error {
 	started := time.Now()
-	rec, err := replay.RecordWindow(ctx, gh, d, repo, from, to, replay.RecordOptions{
-		ReserveFraction: reserve,
-		Concurrency:     concurrency,
-		Log:             log,
-	})
+	opt.Log = log
+	rec, err := replay.RecordWindow(ctx, gh, d, repo, from, to, opt)
 	if err != nil {
 		return err
 	}

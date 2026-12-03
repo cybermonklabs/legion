@@ -546,12 +546,19 @@ func TestCommandFlagsAndHelpers(t *testing.T) {
 		t.Errorf("answer mismatched --repo: code=%d err=%q", code, errOut)
 	}
 
-	// record refuses out-of-range --reserve, --concurrency, and --read-timeout.
+	// record refuses out-of-range --reserve, --concurrency, --dispatch-concurrency,
+	// --dispatch-pace, and --read-timeout.
 	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--reserve", "1.0"); code != 1 || !strings.Contains(errOut, "--reserve") {
 		t.Errorf("record --reserve 1.0: code=%d err=%q", code, errOut)
 	}
 	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--concurrency", "0"); code != 1 || !strings.Contains(errOut, "--concurrency") {
 		t.Errorf("record --concurrency 0: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--dispatch-concurrency", "0"); code != 1 || !strings.Contains(errOut, "--dispatch-concurrency") {
+		t.Errorf("record --dispatch-concurrency 0: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--dispatch-pace", "-1s"); code != 1 || !strings.Contains(errOut, "--dispatch-pace") {
+		t.Errorf("record --dispatch-pace -1s: code=%d err=%q", code, errOut)
 	}
 	if code, _, errOut := invoke("record", "--repo", "o/r", "--from", "2026-06-01T09:00:00Z", "--to", "2026-06-01T10:00:00Z", "--out", filepath.Join(tmp, "r.json.gz"), "--read-timeout", "0s"); code != 1 || !strings.Contains(errOut, "--read-timeout") {
 		t.Errorf("record --read-timeout 0s: code=%d err=%q", code, errOut)

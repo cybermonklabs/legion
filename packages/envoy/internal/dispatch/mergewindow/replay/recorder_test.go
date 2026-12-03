@@ -59,6 +59,8 @@ type recorderFake struct {
 	dispatch map[string]any
 	fail     map[string]int
 	sent     map[string]int
+	// dispatchReads is the path of each Dispatch read, in order.
+	dispatchReads []string
 	// refuseWideChecks makes a query of the check runs of more than one head fail, as GitHub
 	// refuses one that is too large ("Resource limits for this query exceeded").
 	refuseWideChecks bool
@@ -149,21 +151,36 @@ func (f *recorderFake) REST(_ context.Context, path string) (json.RawMessage, st
 	return body, answer.next, err
 }
 
+// dispatchEventsPath is the route of an issue's event log, the one issue route the recorder
+// reads.
+var dispatchEventsPath = regexp.MustCompile(`^/api/v1/issues/([A-Z][A-Z0-9]*-[0-9]+)/events$`)
+
+// Get answers a Dispatch read, and fails the test on any that is not the events route of an
+// issue, the projects or the resolve of a pull request, or that sends as_of.
 func (f *recorderFake) Get(_ context.Context, path string) (json.RawMessage, error) {
+	f.dispatchReads = append(f.dispatchReads, path)
 	u, err := url.Parse(path)
 	if err != nil {
 		return nil, err
 	}
 	q := u.Query()
-	issue := strings.TrimPrefix(u.Path, "/api/v1/issues/")
 	var key string
-	switch {
+	switch events := dispatchEventsPath.FindStringSubmatch(u.Path); {
+	case q.Has("as_of"):
+		f.t.Errorf("the recorder sent as_of to Dispatch: %s", path)
+		return nil, fmt.Errorf("Dispatch GET %s sends as_of", path)
 	case u.Path == "/api/v1/issues/resolve":
-		key = "resolve|" + q.Get("ref") + "|" + q.Get("as_of")
+		if len(q) != 1 {
+			f.t.Errorf("a resolve read %s sends more than its ref", path)
+		}
+		key = "resolve|" + q.Get("ref")
 	case u.Path == "/api/v1/projects":
+		if len(q) != 0 {
+			f.t.Errorf("the projects read %s sends a query", path)
+		}
 		key = "projects"
-	case strings.HasSuffix(issue, "/events"):
-		key = "events|" + strings.TrimSuffix(issue, "/events") + "|" + q.Get("after")
+	case events != nil:
+		key = "events|" + events[1] + "|" + q.Get("after")
 		excluded := strings.Split(q.Get("exclude_types"), ",")
 		if q.Get("order") != "asc" || q.Get("limit") != "200" || len(excluded) > 50 {
 			f.t.Errorf("an event read %s is not ordered asc by 200 with at most 50 excluded types", path)
@@ -174,7 +191,8 @@ func (f *recorderFake) Get(_ context.Context, path string) (json.RawMessage, err
 			}
 		}
 	default:
-		key = "issue|" + issue + "|" + q.Get("as_of")
+		f.t.Errorf("the recorder read Dispatch by %s, which is none of the events, projects and resolve routes", path)
+		return nil, fmt.Errorf("unexpected Dispatch GET %s", path)
 	}
 	if err := f.take(key); err != nil {
 		return nil, err
@@ -292,14 +310,15 @@ const (
 //     approved by bob at 6m, force-pushed to h2 at 10m, which dismisses bob's approval, approved by
 //     alice at 12m, commented on by carol (no writer) at 15m, removed from stack 7 at 20m, queued
 //     at 30m, and merged at 40m (m1), which ends its stay. Its timeline is two pages. Its required
-//     check ci passes at h2. Dispatch's resolve finds no issue at its opening and RPL-1 after, and
-//     RPL-1's log moves it to RPL-1 at -29m.
+//     check ci passes at h2. Dispatch's resolve names RPL-1, whose log moves it to RPL-1 at -29m.
+//     Its body's Dispatch: trailer also names RPL-6, whose log holds no event, and RPL-7, which
+//     Dispatch answers 404.
 //   - #2 (branch two) opens at 5m at h3, is pushed to h4 at 15m and, after a push the activity
 //     does not hold (h4 to h5), to h6 at 35m; its base moves from one to main at 20m and its title
-//     changes at 25m; ci is in progress at h4. Its body's Dispatch: trailer names RPL-2, and
-//     RPL-2's log moves it to RPL-3 at 30m.
+//     changes at 25m; ci is in progress at h4. Dispatch's resolve names no issue. Its body's
+//     Dispatch: trailer names RPL-2, and RPL-2's log moves it to RPL-3 at 30m.
 //   - #3 (a fork's branch) opens at 50m at h7, its reviews' second page fails four times, and
-//     Dispatch resolves it to RPL-4, whose reads fail four times.
+//     Dispatch resolves it to RPL-4, whose event log reads fail four times.
 //   - RPL-1's priority falls from 1 to 0 and its rank moves from b to c at 20m, and its parent
 //     moves from RPL-9 to RPL-8 (made at 44m) at 45m.
 //   - main moves from m0 to m1 at 40m by a merge queue merge.
@@ -327,7 +346,7 @@ func recorderFixture(t *testing.T) *recorderFake {
 			"nodes": []any{one, two}}},
 		"search|repo:o/r is:pr closed:2026-06-01|<nil>": map[string]any{"search": map[string]any{"issueCount": 2, "pageInfo": page("")["pageInfo"],
 			"nodes": []any{one, nine}}},
-		"pull|1": detail(one, "first body", []string{"alice", "bob"},
+		"pull|1": detail(one, "first body\n\nDispatch: RPL-6 RPL-7\n", []string{"alice", "bob"},
 			map[string]any{"totalCount": 3, "pageInfo": page("")["pageInfo"], "nodes": []any{
 				review(101, "alice", "APPROVED", min(12), h2), review(102, "bob", "DISMISSED", min(6), h1), review(103, "carol", "COMMENTED", min(15), h2)}},
 			page("t1",
@@ -393,15 +412,10 @@ func recorderFixture(t *testing.T) *recorderFake {
 		}},
 	}
 
-	from := ts(0)
 	f.dispatch = map[string]any{
-		"resolve|o/r#1|" + ts(min(-30)): fakeNotFound{},
-		"resolve|o/r#1|" + from:         map[string]any{"key": "RPL-1"},
-		"resolve|o/r#1|" + ts(min(10)):  map[string]any{"key": "RPL-1"},
-		"resolve|o/r#1|" + ts(min(40)):  map[string]any{"key": "RPL-1"},
-		"resolve|o/r#3|" + ts(min(50)):  map[string]any{"key": "RPL-4"},
-		"issue|RPL-2|":                  issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour),
-		"issue|RPL-1|" + from:           issuePayload("RPL-1", 1, "b", "RPL-9", "in_progress", -3*time.Hour, url1),
+		"resolve|o/r#1": map[string]any{"key": "RPL-1"},
+		"resolve|o/r#2": fakeNotFound{},
+		"resolve|o/r#3": map[string]any{"key": "RPL-4"},
 		"events|RPL-1|0": []any{
 			logEvent(1, "issue.created", -3*time.Hour, issuePayload("RPL-1", 2, "a", "", "todo", -3*time.Hour)),
 			logEvent(2, "issue.updated", -time.Hour, issuePayload("RPL-1", 1, "b", "RPL-9", "in_progress", -3*time.Hour, url1)),
@@ -410,27 +424,22 @@ func recorderFixture(t *testing.T) *recorderFake {
 			logEvent(5, "issue.updated", min(20), issuePayload("RPL-1", 0, "c", "RPL-9", "in_progress", -3*time.Hour, url1)),
 			logEvent(6, "issue.updated", min(45), issuePayload("RPL-1", 0, "c", "RPL-8", "in_progress", -3*time.Hour, url1)),
 		},
-		"issue|RPL-2|" + from: issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour),
 		"events|RPL-2|0": []any{
 			logEvent(1, "issue.created", -2*time.Hour, issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour)),
 			logEvent(2, attributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
 			logEvent(3, attributionEventType, min(31), move("o/other", 2, "", "RPL-2")),
 		},
-		"issue|RPL-3|" + from: issuePayload("RPL-3", 1, "e", "", "todo", -4*time.Hour),
 		"events|RPL-3|0": []any{
 			logEvent(1, "issue.created", -4*time.Hour, issuePayload("RPL-3", 1, "e", "", "todo", -4*time.Hour)),
 			logEvent(7, attributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
 		},
-		"issue|RPL-8|" + from: fakeNotFound{},
-		"events|RPL-8|0":      []any{logEvent(1, "issue.created", min(44), issuePayload("RPL-8", 3, "f", "", "todo", min(44)))},
-		"issue|RPL-9|" + from: issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour),
-		"events|RPL-9|0":      []any{logEvent(1, "issue.created", -5*time.Hour, issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour))},
-		"projects":            []any{map[string]any{"key": "OTH"}, map[string]any{"key": "RPL", "default_repo": "o/r"}},
+		"events|RPL-6|0": []any{},
+		"events|RPL-7|0": fakeNotFound{},
+		"events|RPL-8|0": []any{logEvent(1, "issue.created", min(44), issuePayload("RPL-8", 3, "f", "", "todo", min(44)))},
+		"events|RPL-9|0": []any{logEvent(1, "issue.created", -5*time.Hour, issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour))},
+		"projects":       []any{map[string]any{"key": "OTH"}, map[string]any{"key": "RPL", "default_repo": "o/r"}},
 	}
-	for _, d := range []int{5, 15, 20, 25, 35} {
-		f.dispatch["resolve|o/r#2|"+ts(min(d))] = fakeNotFound{}
-	}
-	f.fail["issue|RPL-4|"+from] = 4
+	f.fail["events|RPL-4|0"] = 4
 	return f
 }
 
@@ -490,7 +499,7 @@ func TestRecorderReadsThePullRequestsHistory(t *testing.T) {
 		Bases:  []BaseAt{{At: at(min(-30)), Ref: "main"}},
 		Drafts: []DraftAt{{At: at(min(-30)), Draft: true}, {At: at(min(5)), Draft: false}},
 		Titles: []TextAt{{At: at(min(-30)), Text: "one"}},
-		Bodies: []TextAt{{At: at(min(-30)), Text: "first body"}},
+		Bodies: []TextAt{{At: at(min(-30)), Text: "first body\n\nDispatch: RPL-6 RPL-7\n"}},
 		Reviews: []Review{
 			{ID: 102, Author: "bob", State: "APPROVED", Commit: h1, SubmittedAt: at(min(6)), DismissedAt: atPtr(min(10)), WriteAccess: true},
 			{ID: 101, Author: "alice", State: "APPROVED", Commit: h2, SubmittedAt: at(min(12)), WriteAccess: true},
@@ -574,7 +583,7 @@ func TestRecorderReadsThePullRequestsHistory(t *testing.T) {
 		{Fact: "the reviews of #3", Pull: 3, Kind: UnreadReviews, From: at(min(50)), To: at(time.Hour)},
 		{Fact: "the push time of #3", Pull: 3, Kind: UnreadState, From: at(min(50)), To: at(time.Hour)},
 	})
-	for key, want := range map[string]int{"RecorderReviews|3|r1": 4, "issue|RPL-4|" + ts(0): 4, "RecorderTimeline|1|t1": 1} {
+	for key, want := range map[string]int{"RecorderReviews|3|r1": 4, "events|RPL-4|0": 4, "RecorderTimeline|1|t1": 1} {
 		if f.sent[key] != want {
 			t.Errorf("the recorder sent %s %d times, want %d", key, f.sent[key], want)
 		}
@@ -586,7 +595,9 @@ func TestRecorderReadsThePullRequestsHistory(t *testing.T) {
 
 	for _, note := range []string{
 		"#3: the population walks found it, and GitHub's search of the day it was created or closed did not",
-		`#2 at 2026-06-01T09:35:00Z: Dispatch's event log attributes it to "RPL-3" where its resolve answered "RPL-2"`,
+		"the attribution of #1, #2 is that of the issue.pull_request_attribution_changed events in the event logs of the candidate issues",
+		"#3: no attribution event of it exists and the event log of RPL-4, which Dispatch's resolve names, is unread: its attribution to RPL-4 is unread",
+		"RPL-6, RPL-7, which a pull request's head branch, title or body names, hold no event in Dispatch's event logs",
 		"#3: a fork's branch is no part of the repository activity",
 		"WriteAccess is whether its author is among the writers",
 	} {
@@ -712,19 +723,21 @@ func (l *lockedFake) Get(ctx context.Context, path string) (json.RawMessage, err
 }
 
 // TestRecorderConcurrencyProducesIdenticalRecord verifies that RecordWindow produces the exact
-// same encoded record bytes with Concurrency 1 and Concurrency 8, even when concurrent reads finish
-// out of order, and that progress logs cover every phase without leaking commit SHAs, titles,
-// bodies, or query text.
+// same encoded record bytes whatever Concurrency, DispatchConcurrency and DispatchPace are, even
+// when concurrent reads finish out of order, and that progress logs cover every phase without
+// leaking commit SHAs, titles, bodies, or query text.
 func TestRecorderConcurrencyProducesIdenticalRecord(t *testing.T) {
-	runOnce := func(concurrency int) ([]byte, string) {
+	runOnce := func(concurrency, dispatchConcurrency int, pace time.Duration) ([]byte, string) {
 		fake := &lockedFake{inner: recorderFixture(t)}
 		var logBuf bytes.Buffer
 		log := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		var waitMu sync.Mutex
 		var waits []time.Time
 		opt := RecordOptions{
-			Concurrency: concurrency,
-			Now:         func() time.Time { return recorderReadAt },
+			Concurrency:         concurrency,
+			DispatchConcurrency: dispatchConcurrency,
+			DispatchPace:        pace,
+			Now:                 func() time.Time { return recorderReadAt },
 			Wait: func(_ context.Context, until time.Time) error {
 				waitMu.Lock()
 				waits = append(waits, until)
@@ -735,17 +748,31 @@ func TestRecorderConcurrencyProducesIdenticalRecord(t *testing.T) {
 		}
 		rec, err := RecordWindow(context.Background(), fake, fake, "o/r", at(0), at(time.Hour), opt)
 		if err != nil {
-			t.Fatalf("RecordWindow(Concurrency=%d): %v", concurrency, err)
+			t.Fatalf("RecordWindow(Concurrency=%d, DispatchConcurrency=%d, DispatchPace=%s): %v", concurrency, dispatchConcurrency, pace, err)
 		}
 		var encoded bytes.Buffer
 		if err := EncodeRecord(&encoded, rec); err != nil {
-			t.Fatalf("EncodeRecord(Concurrency=%d): %v", concurrency, err)
+			t.Fatalf("EncodeRecord(Concurrency=%d, DispatchConcurrency=%d, DispatchPace=%s): %v", concurrency, dispatchConcurrency, pace, err)
 		}
 		return encoded.Bytes(), logBuf.String()
 	}
 
-	seqBytes, seqLog := runOnce(1)
-	parBytes, parLog := runOnce(8)
+	seqBytes, seqLog := runOnce(1, 1, 0)
+	parBytes, parLog := runOnce(8, 8, 0)
+	for _, row := range []struct {
+		name                          string
+		concurrency, dispatchesAtOnce int
+		pace                          time.Duration
+	}{
+		{"concurrent GitHub reads and sequential Dispatch reads", 8, 0, 0},
+		{"two Dispatch reads at once", 1, 2, 0},
+		{"a pace between Dispatch reads", 8, 3, 300 * time.Millisecond},
+	} {
+		got, _ := runOnce(row.concurrency, row.dispatchesAtOnce, row.pace)
+		if !bytes.Equal(seqBytes, got) {
+			t.Errorf("encoded record with %s differs from the sequential record:\n--- sequential ---\n%s\n--- %s ---\n%s", row.name, seqBytes, row.name, got)
+		}
+	}
 
 	if !bytes.Equal(seqBytes, parBytes) {
 		t.Fatalf("encoded record differs between Concurrency 1 and 8:\n--- concurrency=1 ---\n%s\n--- concurrency=8 ---\n%s", seqBytes, parBytes)
@@ -814,5 +841,198 @@ func TestRecorderReadsAnOversizedChecksQueryOneHeadAtATime(t *testing.T) {
 	}
 	if !bytes.Equal(whole, split) {
 		t.Fatalf("the record read one head at a time differs from the record of the whole query:\n--- whole ---\n%s\n--- split ---\n%s", whole, split)
+	}
+}
+
+// The recorder reads Dispatch by three routes only: the resolve of each pull request, once and
+// without as_of, the event log of each issue, and the projects, never an issue's own route. The
+// fake reader fails the test on any other path; this counts what the recorder asked it.
+func TestRecorderReadsDispatchByItsCheapRoutesOnly(t *testing.T) {
+	f := recorderFixture(t)
+	if _, _, err := recordFixture(f, RecordOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	refs, logs, projects := map[string]int{}, map[string]int{}, 0
+	for _, path := range f.dispatchReads {
+		u, err := url.Parse(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch m := dispatchEventsPath.FindStringSubmatch(u.Path); {
+		case strings.Contains(path, "as_of"):
+			t.Errorf("a Dispatch read sends as_of: %s", path)
+		case u.Path == "/api/v1/issues/resolve":
+			refs[u.Query().Get("ref")]++
+		case u.Path == "/api/v1/projects":
+			projects++
+		case m != nil:
+			logs[m[1]]++
+		default:
+			t.Errorf("a Dispatch read is none of the events, projects and resolve routes: %s", path)
+		}
+	}
+	same(t, "the resolves, one for each pull request", refs, map[string]int{"o/r#1": 1, "o/r#2": 1, "o/r#3": 1})
+	// Each issue's log is read once however many pull requests and issues name it, RPL-4's four
+	// times as its reads fail, and an issue only a branch, title or body trailer names too.
+	same(t, "the event logs read", logs, map[string]int{"RPL-1": 1, "RPL-2": 1, "RPL-3": 1, "RPL-4": 4, "RPL-6": 1, "RPL-7": 1, "RPL-8": 1, "RPL-9": 1})
+	if projects != 1 {
+		t.Errorf("the recorder read the projects %d times, want once", projects)
+	}
+}
+
+// probedFake counts how many Dispatch reads are in flight at once.
+type probedFake struct {
+	*lockedFake
+	mu             sync.Mutex
+	inflight, peak int
+}
+
+func (p *probedFake) Get(ctx context.Context, path string) (json.RawMessage, error) {
+	p.mu.Lock()
+	p.inflight++
+	p.peak = max(p.peak, p.inflight)
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.inflight--
+		p.mu.Unlock()
+	}()
+	return p.lockedFake.Get(ctx, path)
+}
+
+// DispatchPace keeps its time between the starts of two Dispatch reads, a retry's too, on the
+// recorder's own clock, and DispatchConcurrency bounds how many are in flight, whatever
+// Concurrency is.
+func TestRecorderPacesAndBoundsItsDispatchReads(t *testing.T) {
+	const pace = 300 * time.Millisecond
+	probe := &probedFake{lockedFake: &lockedFake{inner: recorderFixture(t)}}
+	var mu sync.Mutex
+	var waits []time.Time
+	opt := RecordOptions{
+		Concurrency: 8, DispatchConcurrency: 2, DispatchPace: pace,
+		Now: func() time.Time { return recorderReadAt },
+		Wait: func(_ context.Context, until time.Time) error {
+			mu.Lock()
+			waits = append(waits, until)
+			mu.Unlock()
+			return nil
+		},
+	}
+	if _, err := RecordWindow(context.Background(), probe, probe, "o/r", at(0), at(time.Hour), opt); err != nil {
+		t.Fatal(err)
+	}
+	if probe.peak > 2 {
+		t.Errorf("%d Dispatch reads were in flight at once, want at most DispatchConcurrency 2", probe.peak)
+	}
+	// The clock stands at ReadAt, so the k-th Dispatch read waits until ReadAt + k * pace. The
+	// other waits (the rate limit's reset, and the backoffs of failed reads: 1s, 2s and 4s) are
+	// no multiple of the pace.
+	var want, got []time.Time
+	for k := 1; k < len(probe.inner.dispatchReads); k++ {
+		want = append(want, recorderReadAt.Add(time.Duration(k)*pace))
+	}
+	for _, until := range waits {
+		if !until.Equal(recorderReset) && until.Sub(recorderReadAt)%pace == 0 {
+			got = append(got, until)
+		}
+	}
+	slices.SortFunc(got, func(a, b time.Time) int { return a.Compare(b) })
+	same(t, "the waits of the Dispatch pace", got, want)
+}
+
+// The keys a pull request's head branch, its body's Dispatch: trailer and its titles, the first
+// and each change, name are candidates beside the issue its resolve names: not a key elsewhere in
+// its body.
+func TestRecorderNamesTheCandidateIssuesOfAPullRequest(t *testing.T) {
+	p := &pullRead{ghPull: ghPull{
+		Title: "now: INFRA-12", HeadRefName: "sam/rpl-3-fix",
+		Body: "See RPL-30.\n\nDispatch: RPL-31, RPL-32\n  dispatch: RPL-33",
+	}}
+	p.resolved = resolution{key: "RPL-9"}
+	p.pull.Titles = []TextAt{{Text: "UTF-8 first"}, {Text: "now: INFRA-12"}}
+	p.pull.Bodies = []TextAt{{Text: "Dispatch: RPL-40"}}
+	same(t, "the candidates", p.candidateKeys(), []string{"RPL-9", "RPL-3", "RPL-31", "RPL-32", "RPL-33", "RPL-40", "INFRA-12", "UTF-8"})
+}
+
+// Where the event logs of a pull request's candidates hold no attribution event of it, its
+// attribution is the issue its resolve names from the first state of that issue's log with an
+// external link naming its URL, else none; where the resolve or a candidate's log is unread, it
+// is unread; and the notes say which case decided each.
+func TestRecorderDecidesAnAttributionByEventsByLinkOrNone(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	url3, url4 := "https://github.com/o/r/pull/3", "https://github.com/o/r/pull/4"
+	// linked makes #3's resolve name RPL-9, whose log adds links at d.
+	linked := func(d time.Duration, links ...string) func(*recorderFake) {
+		return func(f *recorderFake) {
+			f.dispatch["resolve|o/r#3"] = map[string]any{"key": "RPL-9"}
+			f.dispatch["events|RPL-9|0"] = []any{
+				logEvent(1, "issue.created", -5*time.Hour, issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour)),
+				logEvent(2, "issue.updated", d, issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour, links...)),
+			}
+		}
+	}
+	unread3 := Unread{Fact: "the Dispatch issue of #3", Pull: 3, Kind: UnreadAttribution, From: at(min(50)), To: at(time.Hour)}
+	for _, row := range []struct {
+		name   string
+		spoil  func(*recorderFake)
+		pull   int
+		want   []AttributionAt
+		unread []Unread
+		note   string
+	}{
+		{"a link added after it opened", linked(min(52), url3), 3,
+			[]AttributionAt{{At: at(min(50))}, {At: at(min(52)), Issue: "RPL-9"}}, nil,
+			"#3: no attribution event of it exists: its attribution is RPL-9, which Dispatch's resolve names, from " + ts(min(52))},
+		{"a link older than it", linked(min(-10), url3), 3,
+			[]AttributionAt{{At: at(min(50)), Issue: "RPL-9"}}, nil,
+			"#3: no attribution event of it exists: its attribution is RPL-9, which Dispatch's resolve names, from " + ts(min(50))},
+		{"a link naming another pull request", linked(min(52), url4), 3,
+			[]AttributionAt{{At: at(min(50))}}, nil,
+			"no state in the event log of RPL-9, which Dispatch's resolve names, holds an external link naming its URL: its attribution is none"},
+		{"no resolve and no event", func(f *recorderFake) { f.dispatch["resolve|o/r#3"] = fakeNotFound{} }, 3,
+			[]AttributionAt{{At: at(min(50))}}, nil,
+			"the attribution of #3 is none, read and found none"},
+		{"an unread resolve", func(f *recorderFake) { f.fail["resolve|o/r#3"] = 4 }, 3,
+			nil, []Unread{unread3},
+			"#3: no candidate's event log holds an attribution event of it and its resolve is unread: its attribution is unread"},
+		{"a resolve that names an issue whose log holds no event", func(f *recorderFake) {
+			f.dispatch["resolve|o/r#3"] = map[string]any{"key": "RPL-10"}
+			f.dispatch["events|RPL-10|0"] = []any{}
+		}, 3,
+			[]AttributionAt{{At: at(min(50)), Issue: "RPL-10"}}, []Unread{unread3},
+			"the issue RPL-10: unread: Dispatch's event log of RPL-10 holds no event"},
+		{"a resolve that names an issue created after the window", func(f *recorderFake) {
+			f.dispatch["resolve|o/r#3"] = map[string]any{"key": "RPL-10"}
+			f.dispatch["events|RPL-10|0"] = []any{logEvent(1, "issue.created", min(70), issuePayload("RPL-10", 1, "h", "", "todo", min(70)))}
+		}, 3,
+			[]AttributionAt{{At: at(min(50))}}, nil,
+			"#3: no attribution event of it exists and Dispatch's resolve names RPL-10, created at or after " + ts(time.Hour)},
+		{"a resolve that disagrees with the events", func(f *recorderFake) { f.dispatch["resolve|o/r#2"] = map[string]any{"key": "RPL-9"} }, 2,
+			[]AttributionAt{{At: at(min(5)), Issue: "RPL-2"}, {At: at(min(30)), Issue: "RPL-3"}}, nil,
+			`#2: Dispatch's event log attributes it to "RPL-3" where its resolve names RPL-9 now; the event log's stands`},
+		{"a candidate whose log is unread", func(f *recorderFake) { f.fail["events|RPL-6|0"] = 4 }, 1,
+			[]AttributionAt{{At: at(min(-30))}, {At: at(min(-29)), Issue: "RPL-1"}},
+			[]Unread{{Fact: "the Dispatch issue of #1", Pull: 1, Kind: UnreadAttribution, From: at(0), To: at(time.Hour)}},
+			"#1: the event logs of RPL-6 are unread and name it in no attribution of its own, so its attribution is unread"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			row.spoil(f)
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, fmt.Sprintf("#%d's Attribution", row.pull), rec.Pulls[row.pull-1].Attribution, row.want)
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Kind == UnreadAttribution && u.Pull == row.pull {
+					unread = append(unread, u)
+				}
+			}
+			same(t, fmt.Sprintf("the Unread attribution of #%d", row.pull), unread, row.unread)
+			if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
+				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
+			}
+		})
 	}
 }

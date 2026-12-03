@@ -17,9 +17,10 @@ import (
 // This file holds RecordWindow, the recorder of one past window: the two readers it reads GitHub
 // and Dispatch through, its retries and its rate-limit reserve. recorder_github.go reads GitHub's
 // history of the window's pull requests and of the default branch, recorder_dispatch.go reads
-// Dispatch's attribution of them and its issues' fields over time. The recorder fills every field
-// of the record but Commits, Paths, Answers and ForwardMerges: Collect finds the questions the
-// replay asks, and Fold adds the worker's answers to them.
+// Dispatch's attribution of them and its issues' fields over time from Dispatch's cheap routes
+// alone: the event logs, the resolve and the projects. The recorder fills every field of the
+// record but Commits, Paths, Answers and ForwardMerges: Collect finds the questions the replay
+// asks, and Fold adds the worker's answers to them.
 
 // GitHubReader sends one GraphQL query, or one REST GET, to GitHub and answers its JSON. The
 // command's reader runs `gh api graphql --input -` and `gh api -i <path>`, so no token passes
@@ -34,14 +35,15 @@ type GitHubReader interface {
 }
 
 // DispatchReader sends one GET under /api/v1 to Dispatch and answers its JSON. The command's
-// reader runs `dispatch api --path`, and drops the "Left out at" line an as_of read prints before
-// its JSON. Where Dispatch answers 404 its error wraps ErrNotFound.
+// reader runs `dispatch api --path`. The recorder sends it three routes and no other, none with
+// as_of: GET /api/v1/issues/<KEY>/events, GET /api/v1/issues/resolve?ref=<repo>#<n> and
+// GET /api/v1/projects. Where Dispatch answers 404 its error wraps ErrNotFound.
 type DispatchReader interface {
 	Get(ctx context.Context, path string) (json.RawMessage, error)
 }
 
 // ErrNotFound is what a DispatchReader's error wraps where Dispatch answers 404: an issue
-// reference that names no issue, or an issue that did not exist at the time read.
+// reference that names no issue, or an issue key that no issue holds.
 var ErrNotFound = errors.New("not found")
 
 // RecordOptions tunes RecordWindow.
@@ -61,11 +63,19 @@ type RecordOptions struct {
 	Now func() time.Time
 	// Log logs each phase and wait; nil logs nothing.
 	Log *slog.Logger
-	// Concurrency is how many independent GitHub or Dispatch reads may run at once: per-pull-request
-	// queries and their pages, batched check runs, attribution resolves, and issue reads. Population
-	// and activity walks always run sequentially. <= 1 runs sequentially. The recorded output is the
-	// same whatever Concurrency is. When > 1, Wait and Now may be called concurrently.
+	// Concurrency is how many independent GitHub reads may run at once: per-pull-request queries
+	// and their pages, and batched check runs. Population and activity walks always run
+	// sequentially. <= 1 runs sequentially. The recorded output is the same whatever Concurrency
+	// and DispatchConcurrency are. When either is > 1, Wait and Now may be called concurrently.
 	Concurrency int
+	// DispatchConcurrency is how many Dispatch reads (the resolves and the issues' event logs)
+	// may run at once; GitHub reads keep Concurrency. <= 1 runs them sequentially; the command's
+	// default is 2. Dispatch reads go through DispatchReader from this many goroutines at once.
+	DispatchConcurrency int
+	// DispatchPace is the least time between the starts of two Dispatch reads, kept on Now and
+	// Wait; each send of a read, a retry too, is one read. 0 is no pace; the command's default is
+	// 250ms.
+	DispatchPace time.Duration
 }
 
 const (
@@ -90,12 +100,15 @@ type recorder struct {
 	// oldest item the walk read: before it the activity says nothing.
 	activity map[string][]activityItem
 	coverage time.Time
-	// births is the creation time of each issue key the attribution's fallback asked about
-	// (held), guarded for concurrent resolves, and issues each issue read with its ancestors,
-	// wanted the keys still to read.
-	births *birthsCache
+	// issues is each issue read with its ancestors, wanted the keys still to read, and named the
+	// keys a pull request's resolve, an attribution move or an issue's parent names: of these
+	// the record must hold an issue, where the keys only a branch, a title or a body trailer
+	// names are dropped where Dispatch holds no issue of them.
 	issues map[string]*issueRead
 	wanted []string
+	named  map[string]bool
+	// pacer spaces the starts of the Dispatch reads (RecordOptions.DispatchPace).
+	pacer *dispatchPacer
 	// moves is each issue.pull_request_attribution_changed event of the issues read, by pull
 	// request number.
 	moves  map[int][]attributionMove
@@ -108,28 +121,26 @@ type recorder struct {
 	resolveAttempts int
 }
 
-// birthsCache guards and deduplicates concurrent reads of an issue key's creation time.
-type birthsCache struct {
-	mu      sync.Mutex
-	entries map[string]*birthEntry
-}
-
-type birthEntry struct {
-	done chan struct{}
-	b    birth
-	err  error
+// dispatchPacer keeps the least time between the starts of the Dispatch reads, shared by every
+// task of one recording.
+type dispatchPacer struct {
+	mu sync.Mutex
+	// next is the earliest start of the next read.
+	next time.Time
 }
 
 // RecordWindow records the window [from, to) of repo (owner/name) from GitHub's history and
-// Dispatch's event log: the pull requests open at some time in it with their heads, push times,
+// Dispatch's event logs: the pull requests open at some time in it with their heads, push times,
 // reviews, required checks' runs, merge queue stays, base and draft and title changes, states and
 // native stacks; the default branch's head over time; Dispatch's attribution of each pull request
-// over time, and each attributed issue's fields over time with its ancestors'. A read that fails
-// is sent again three times, with backoff; then its fact is an Unread over the span it covers. An
-// answer no retry mends (a stalled cursor, an activity page out of order, a search over its cap)
-// is refused, and so is a failed read of the population or the default branch's history, which
-// no record can stand without. The record it answers passes Validate; its Commits, Paths,
-// Answers and ForwardMerges are empty (Fold fills them).
+// over time, and each attributed issue's fields over time with its ancestors'. It reads Dispatch
+// by the event logs, the resolve of each pull request (once, as of now) and the projects, never
+// by an issue's own route or as of a time. A read that fails is sent again three times, with
+// backoff; then its fact is an Unread over the span it covers. An answer no retry mends (a
+// stalled cursor, an activity page out of order, a search over its cap) is refused, and so is a
+// failed read of the population or the default branch's history, which no record can stand
+// without. The record it answers passes Validate; its Commits, Paths, Answers and ForwardMerges
+// are empty (Fold fills them).
 func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo string, from, to time.Time, opt RecordOptions) (*Record, error) {
 	owner, name, ok := strings.Cut(repo, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
@@ -154,8 +165,8 @@ func RecordWindow(ctx context.Context, gh GitHubReader, d DispatchReader, repo s
 	r := &recorder{
 		gh: gh, d: d, opt: opt, owner: owner, name: name,
 		rec:    &Record{Version: RecordVersion, Repo: repo, From: from, To: to, ReadAt: readAt},
-		births: &birthsCache{entries: map[string]*birthEntry{}},
-		issues: map[string]*issueRead{}, moves: map[int][]attributionMove{},
+		pacer:  &dispatchPacer{},
+		issues: map[string]*issueRead{}, named: map[string]bool{}, moves: map[int][]attributionMove{},
 	}
 	steps := []struct {
 		phase  string
@@ -332,9 +343,12 @@ func (r *recorder) rest(ctx context.Context, path string, out any) (string, erro
 	return next, err
 }
 
-// get sends a Dispatch GET of path (try) and decodes its answer into out.
+// get sends a Dispatch GET of path (try, each send paced) and decodes its answer into out.
 func (r *recorder) get(ctx context.Context, path string, out any) error {
 	return r.try(ctx, func() error {
+		if err := r.pace(ctx); err != nil {
+			return err
+		}
 		body, err := r.d.Get(ctx, path)
 		if err != nil {
 			return err
@@ -344,6 +358,23 @@ func (r *recorder) get(ctx context.Context, path string, out any) error {
 		}
 		return nil
 	})
+}
+
+// pace waits, where DispatchPace is set, until the least time since the start of the read before
+// has passed, and holds this read's start.
+func (r *recorder) pace(ctx context.Context) error {
+	if r.opt.DispatchPace <= 0 {
+		return nil
+	}
+	now := r.opt.Now()
+	r.pacer.mu.Lock()
+	start := latest(now, r.pacer.next)
+	r.pacer.next = start.Add(r.opt.DispatchPace)
+	r.pacer.mu.Unlock()
+	if !start.After(now) {
+		return nil
+	}
+	return r.wait(ctx, start)
 }
 
 // logInfo emits an Info log line when opt.Log is set. Callers pass only phase names, counts, and
@@ -358,12 +389,20 @@ func roundSeconds(d time.Duration) float64 {
 	return math.Round(d.Seconds()*100) / 100
 }
 
-// concurrency returns the bounded worker count for concurrent read phases, at least 1.
+// concurrency returns the bounded worker count for GitHub read phases, at least 1.
 func (r *recorder) concurrency() int {
 	if r.opt.Concurrency <= 1 {
 		return 1
 	}
 	return r.opt.Concurrency
+}
+
+// dispatchConcurrency returns the bounded worker count for Dispatch read phases, at least 1.
+func (r *recorder) dispatchConcurrency() int {
+	if r.opt.DispatchConcurrency <= 1 {
+		return 1
+	}
+	return r.opt.DispatchConcurrency
 }
 
 // task returns a shallow copy of r with empty notes and unread buffers so an independent read job
@@ -380,15 +419,15 @@ func (r *recorder) join(sub *recorder) {
 	r.unread = append(r.unread, sub.unread...)
 }
 
-// runParallel runs fn(ctx, sub, i) for i in [0, n) with at most r.concurrency() goroutines at once.
+// runParallel runs fn(ctx, sub, i) for i in [0, n) with at most workers goroutines at once.
 // Each job gets its own task recorder sub; after all jobs finish without error, their notes and
 // unreads are joined onto r in index order 0..n-1 so output is independent of completion order.
 // On the first non-nil error, the derived context is canceled and that first error is returned.
-func (r *recorder) runParallel(ctx context.Context, n int, fn func(ctx context.Context, sub *recorder, i int) error) error {
+func (r *recorder) runParallel(ctx context.Context, workers, n int, fn func(ctx context.Context, sub *recorder, i int) error) error {
 	if n == 0 {
 		return nil
 	}
-	workers := min(r.concurrency(), n)
+	workers = min(workers, n)
 	if workers <= 1 {
 		for i := range n {
 			sub := r.task()

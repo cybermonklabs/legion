@@ -16,14 +16,21 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The recorder's Dispatch reads, after the ScaleWindowSim collector's Part 3: Dispatch's
-// attribution of each pull request at each time it changed (the resolve of its URL as of that
-// time, else the keys its branch, its body's trailer and its title name), corrected by the
-// issue.pull_request_attribution_changed events of the issues read; and each attributed issue's
-// fields over time from its event log, with every ancestor's.
+// The recorder reads Dispatch by three routes and no other, and by none of them as of a time:
+//
+//   - GET /api/v1/issues/resolve?ref=<repo>#<n>, once for each pull request, which names the
+//     issue Dispatch attributes it to now;
+//   - GET /api/v1/issues/<KEY>/events, paged by seq (indexed on the issue and its seq), of each
+//     candidate issue of a pull request and of each ancestor of an issue read; the whole log of
+//     an issue gives its creation time, its fields over time and the attribution moves of the
+//     pull requests;
+//   - GET /api/v1/projects, once.
+//
+// It never reads GET /api/v1/issues/<KEY>, which builds the issue's asks, documents, children,
+// progress and blocks, nor sends as_of, which builds a shadow of the whole event log.
 
 // The event types of an issue's log the recorder reads: the whole-issue events, whose payload is
-// the issue as the write left it (asof's issue state types), and the attribution moves.
+// the issue as the write left it, and the attribution moves.
 const (
 	attributionEventType = "issue.pull_request_attribution_changed"
 	eventPage            = 200
@@ -55,19 +62,15 @@ var (
 	dispatchTrailerLine = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 )
 
-// dispatchIssue is an issue as Dispatch answers it, and as a whole-issue event's payload carries
-// it.
+// dispatchIssue is an issue as a whole-issue event's payload carries it.
 type dispatchIssue struct {
-	Key           string    `json:"key"`
-	Project       string    `json:"project"`
-	Number        int       `json:"number"`
-	Status        string    `json:"status"`
-	Priority      *int      `json:"priority"`
-	Rank          string    `json:"rank"`
-	Parent        *string   `json:"parent"`
-	Repo          *string   `json:"repo"`
-	CreatedAt     time.Time `json:"created_at"`
-	LastSeq       int       `json:"last_seq"`
+	Project       string  `json:"project"`
+	Number        int     `json:"number"`
+	Status        string  `json:"status"`
+	Priority      *int    `json:"priority"`
+	Rank          string  `json:"rank"`
+	Parent        *string `json:"parent"`
+	Repo          *string `json:"repo"`
 	ExternalLinks []struct {
 		URL string `json:"url"`
 	} `json:"external_links"`
@@ -88,13 +91,6 @@ func (i dispatchIssue) state(at time.Time) IssueAt {
 	return s
 }
 
-// sameFields is whether two states hold the same fields, whatever their times.
-func sameFields(a, b IssueAt) bool {
-	a.At, b.At = time.Time{}, time.Time{}
-	return (a.Priority == nil) == (b.Priority == nil) && (a.Priority == nil || *a.Priority == *b.Priority) &&
-		a.Rank == b.Rank && a.Parent == b.Parent && a.Repo == b.Repo && a.Status == b.Status && slices.Equal(a.ExternalLinks, b.ExternalLinks)
-}
-
 // dispatchEvent is an event of an issue's log.
 type dispatchEvent struct {
 	Seq       int             `json:"seq"`
@@ -111,18 +107,14 @@ type attributionMove struct {
 	From, To string
 }
 
-// birth is an issue key's creation time as Dispatch answers it now, held false where Dispatch
-// holds no such issue.
-type birth struct {
-	at   time.Time
-	held bool
-}
-
 // issueRead is one issue the recorder read, or failed to read.
 type issueRead struct {
 	issue  Issue
 	failed error
 	moves  []issueMove
+	// empty is whether the issue's event log holds no event: Dispatch holds no issue of the key.
+	// late is whether its first state is at or after To: the issue did not exist in the window.
+	empty, late bool
 }
 
 type issueMove struct {
@@ -130,180 +122,93 @@ type issueMove struct {
 	move attributionMove
 }
 
-// resolvedAt is Dispatch's attribution of a pull request at one time, as the recorder asked it:
-// read false where the reads failed.
-type resolvedAt struct {
-	at       time.Time
-	key      string
-	read     bool
-	fallback string
+// resolution is Dispatch's answer, as of the read, to which issue a pull request is attributed
+// to: key "" where Dispatch answers none, err where the read failed.
+type resolution struct {
+	key string
+	err error
 }
 
-// readAttribution asks Dispatch which issue each pull request was attributed to at its opening,
-// at From, and at each change of its head, base, title or state in the window: the issue whose
-// external link was its URL then (resolve as of that time), else the first key its head branch,
-// its body's `Dispatch:` trailer or its title names that Dispatch held then. It wants each issue
-// named, for readIssues.
+// readAttribution asks Dispatch, once for each pull request, which issue it is attributed to now
+// (the resolve, without as_of), and wants the issues whose event logs may hold the pull request's
+// attribution: that issue, and each Dispatch key its head branch, its body's `Dispatch:` trailer
+// and its titles name. readIssues reads their logs and folds the attribution out of them.
 func (r *recorder) readAttribution(ctx context.Context) error {
-	type job struct {
-		p *pullRead
-		t time.Time
-	}
-	var jobs []job
-	for _, p := range r.pulls {
-		for _, t := range r.attributionTimes(p) {
-			jobs = append(jobs, job{p: p, t: t})
+	r.resolveAttempts = len(r.pulls)
+	resolved := make([]resolution, len(r.pulls))
+	err := r.runParallel(ctx, r.dispatchConcurrency(), len(r.pulls), func(ctx context.Context, sub *recorder, i int) error {
+		res := sub.resolve(ctx, r.pulls[i])
+		if res.err != nil && fatal(ctx, res.err) {
+			return res.err
 		}
-	}
-	r.resolveAttempts = len(jobs)
-	type result struct {
-		resolved resolvedAt
-		err      error
-	}
-	results := make([]result, len(jobs))
-	err := r.runParallel(ctx, len(jobs), func(ctx context.Context, sub *recorder, i int) error {
-		resolved, err := sub.resolve(ctx, jobs[i].p, jobs[i].t)
-		if err != nil && fatal(ctx, err) {
-			return err
-		}
-		results[i] = result{resolved: resolved, err: err}
+		resolved[i] = res
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	for i, j := range jobs {
-		res := results[i]
-		if res.err != nil {
-			r.note("the Dispatch issue of #%d at %s: unread: %v", j.p.Number, stamp(j.t), res.err)
+	for i, p := range r.pulls {
+		p.resolved = resolved[i]
+		if p.resolved.err != nil {
+			r.note("the Dispatch issue of #%d: its resolve is unread: %v", p.Number, p.resolved.err)
 		}
-		j.p.resolved = append(j.p.resolved, res.resolved)
-		if res.resolved.key != "" {
-			r.want(res.resolved.key)
+		if p.resolved.key != "" {
+			r.need(p.resolved.key)
+		}
+		p.candidates = p.candidateKeys()
+		for _, key := range p.candidates {
+			r.want(key)
 		}
 	}
 	return nil
 }
 
-// attributionTimes is each time the recorder asks Dispatch for p's attribution: its opening,
-// From where it opened before, and each change of its head, base, title or state after both and
-// before To.
-func (r *recorder) attributionTimes(p *pullRead) []time.Time {
-	pull := &p.pull
-	times := []time.Time{p.CreatedAt}
-	if p.CreatedAt.Before(r.rec.From) {
-		times = append(times, r.rec.From)
-	}
-	start := latest(p.CreatedAt, r.rec.From)
-	add := func(at time.Time) {
-		if at.After(start) && at.Before(r.rec.To) {
-			times = append(times, at)
-		}
-	}
-	for _, h := range pull.Heads {
-		add(h.At)
-	}
-	for _, b := range pull.Bases {
-		add(b.At)
-	}
-	for _, t := range pull.Titles {
-		add(t.At)
-	}
-	for _, s := range pull.States {
-		add(s.At)
-	}
-	slices.SortFunc(times, func(a, b time.Time) int { return a.Compare(b) })
-	return slices.CompactFunc(times, func(a, b time.Time) bool { return a.Equal(b) })
-}
-
-// resolve is Dispatch's attribution of p at t (readAttribution).
-func (r *recorder) resolve(ctx context.Context, p *pullRead, t time.Time) (resolvedAt, error) {
-	query := url.Values{"ref": {fmt.Sprintf("%s#%d", r.rec.Repo, p.Number)}, "as_of": {stamp(t)}}
+// resolve is the issue Dispatch attributes p to now.
+func (r *recorder) resolve(ctx context.Context, p *pullRead) resolution {
+	query := url.Values{"ref": {fmt.Sprintf("%s#%d", r.rec.Repo, p.Number)}}
 	var answer struct {
 		Key string `json:"key"`
 	}
-	err := r.get(ctx, "/api/v1/issues/resolve?"+query.Encode(), &answer)
-	switch {
-	case err == nil && answer.Key != "":
-		return resolvedAt{at: t, key: answer.Key, read: true}, nil
-	case err != nil && !errors.Is(err, ErrNotFound):
-		return resolvedAt{at: t}, err
+	switch err := r.get(ctx, "/api/v1/issues/resolve?"+query.Encode(), &answer); {
+	case errors.Is(err, ErrNotFound):
+		return resolution{}
+	case err != nil:
+		return resolution{err: err}
 	}
-	title := p.Title
-	if v, ok := last(p.pull.Titles, func(v TextAt) time.Time { return v.At }, t); ok {
-		title = v.Text
-	}
-	var trailer []string
-	for _, line := range dispatchTrailerLine.FindAllStringSubmatch(p.Body, -1) {
-		trailer = append(trailer, issueKeyPattern.FindAllString(line[1], -1)...)
-	}
-	sources := []struct {
-		name string
-		keys []string
-	}{
-		{"its head branch", issueKeyPattern.FindAllString(strings.ToUpper(p.HeadRefName), -1)},
-		{"its body's Dispatch: trailer", trailer},
-		{"its title", issueKeyPattern.FindAllString(title, -1)},
-	}
-	for _, source := range sources {
-		for _, key := range source.keys {
-			held, err := r.heldAt(ctx, key, t)
-			if err != nil {
-				return resolvedAt{at: t}, fmt.Errorf("whether Dispatch held %s: %w", key, err)
-			}
-			if held {
-				return resolvedAt{at: t, key: key, read: true, fallback: source.name}, nil
-			}
-		}
-	}
-	return resolvedAt{at: t, read: true}, nil
+	return resolution{key: answer.Key}
 }
 
-// heldAt is whether Dispatch held the issue key at t: whether it holds it now, created by t.
-// Concurrent resolves for the same key share one in-flight read; a failed read is evicted so a
-// later caller retries as sequential execution would.
-func (r *recorder) heldAt(ctx context.Context, key string, t time.Time) (bool, error) {
-	for {
-		r.births.mu.Lock()
-		entry, ok := r.births.entries[key]
-		if !ok {
-			entry = &birthEntry{done: make(chan struct{})}
-			r.births.entries[key] = entry
-			r.births.mu.Unlock()
-
-			var answer dispatchIssue
-			err := r.get(ctx, "/api/v1/issues/"+url.PathEscape(key), &answer)
-			switch {
-			case errors.Is(err, ErrNotFound):
-				entry.b = birth{}
-			case err != nil:
-				entry.err = err
-				r.births.mu.Lock()
-				delete(r.births.entries, key)
-				r.births.mu.Unlock()
-				close(entry.done)
-				return false, err
-			default:
-				entry.b = birth{at: answer.CreatedAt, held: true}
+// candidateKeys are the issue keys whose event logs may hold an attribution of p: the issue its
+// resolve names, then the keys its head branch, its body's `Dispatch:` trailer and its titles, the
+// opening's and each change's, name.
+func (p *pullRead) candidateKeys() []string {
+	var keys []string
+	add := func(found ...string) {
+		for _, key := range found {
+			if key != "" && !slices.Contains(keys, key) {
+				keys = append(keys, key)
 			}
-			close(entry.done)
-			return entry.b.held && !entry.b.at.After(t), nil
 		}
-		r.births.mu.Unlock()
-
-		select {
-		case <-entry.done:
-		case <-ctx.Done():
-			return false, ctx.Err()
-		}
-		if entry.err != nil {
-			if fatal(ctx, entry.err) {
-				return false, entry.err
-			}
-			continue
-		}
-		return entry.b.held && !entry.b.at.After(t), nil
 	}
+	add(p.resolved.key)
+	add(issueKeyPattern.FindAllString(strings.ToUpper(p.HeadRefName), -1)...)
+	bodies := []string{p.Body}
+	for _, b := range p.pull.Bodies {
+		bodies = append(bodies, b.Text)
+	}
+	for _, body := range bodies {
+		for _, line := range dispatchTrailerLine.FindAllStringSubmatch(body, -1) {
+			add(issueKeyPattern.FindAllString(line[1], -1)...)
+		}
+	}
+	titles := []string{p.Title}
+	for _, t := range p.pull.Titles {
+		titles = append(titles, t.Text)
+	}
+	for _, title := range titles {
+		add(issueKeyPattern.FindAllString(title, -1)...)
+	}
+	return keys
 }
 
 // want asks readIssues to read the issue key.
@@ -313,9 +218,16 @@ func (r *recorder) want(key string) {
 	}
 }
 
-// readIssues reads each wanted issue, and each issue its states name as a parent or its
-// attribution moves name, until every one is read. It then folds each pull request's attribution
-// over time.
+// need wants the issue key, which a resolve, an attribution move or an issue's parent names: the
+// record must hold the issue, or its Unread.
+func (r *recorder) need(key string) {
+	r.named[key] = true
+	r.want(key)
+}
+
+// readIssues reads the event log of each wanted issue, and of each issue its states name as a
+// parent or its attribution moves name, until every one is read. It then settles which issues
+// the record holds and folds each pull request's attribution over time.
 func (r *recorder) readIssues(ctx context.Context) error {
 	population := make(map[int]bool, len(r.pulls))
 	for _, p := range r.pulls {
@@ -330,7 +242,7 @@ func (r *recorder) readIssues(ctx context.Context) error {
 			r.issues[key] = &issueRead{}
 		}
 		reads := make([]*issueRead, len(wave))
-		err := r.runParallel(ctx, len(wave), func(ctx context.Context, sub *recorder, i int) error {
+		err := r.runParallel(ctx, r.dispatchConcurrency(), len(wave), func(ctx context.Context, sub *recorder, i int) error {
 			key := wave[i]
 			read, err := sub.readIssue(ctx, key, population)
 			if err != nil {
@@ -357,44 +269,68 @@ func (r *recorder) readIssues(ctx context.Context) error {
 				}
 				for _, named := range []string{m.move.From, m.move.To} {
 					if named != "" {
-						r.want(named)
+						r.need(named)
 					}
 				}
 			}
 			read.moves = nil
 			for _, s := range read.issue.States {
 				if s.Parent != "" {
-					r.want(s.Parent)
+					r.need(s.Parent)
 				}
 			}
 		}
 	}
-	for _, p := range r.pulls {
-		r.foldAttribution(p)
-	}
+	r.settleIssues()
+	r.foldAttributions()
 	r.unreadIssues()
 	return nil
 }
 
-// readIssue reads the issue key: its state at From (as of From), and its event log, paged by seq,
-// from which each whole-issue event gives its fields at the event's time and each attribution
-// move of a pull request of the population is kept.
-func (r *recorder) readIssue(ctx context.Context, key string, population map[int]bool) (*issueRead, error) {
-	var atFrom dispatchIssue
-	err := r.get(ctx, "/api/v1/issues/"+url.PathEscape(key)+"?"+url.Values{"as_of": {stamp(r.rec.From)}}.Encode(), &atFrom)
-	foundAtFrom := err == nil
-	if err != nil && !errors.Is(err, ErrNotFound) {
-		return nil, err
+// settleIssues decides which of the issues read the record holds. An issue whose log holds no
+// event is no Dispatch issue: where the record must hold it (a resolve, a move or a state names
+// it) it is unread, else it is dropped, as is an issue created at or after To.
+func (r *recorder) settleIssues() {
+	var unheld, late []string
+	for _, key := range sortedKeys(r.issues) {
+		read := r.issues[key]
+		switch {
+		case read.empty && r.named[key]:
+			read.empty, read.failed = false, fmt.Errorf("Dispatch's event log of %s holds no event", key)
+			r.note("the issue %s: unread: %v", key, read.failed)
+		case read.empty:
+			unheld = append(unheld, key)
+			delete(r.issues, key)
+		case read.late:
+			late = append(late, key)
+			delete(r.issues, key)
+		}
 	}
-	issue := Issue{Key: key, Project: atFrom.Project, Number: atFrom.Number}
+	if len(unheld) > 0 {
+		r.note("%s, which a pull request's head branch, title or body names, hold no event in Dispatch's event logs: they are no Dispatch issue and the record holds none of them", strings.Join(unheld, ", "))
+	}
+	if len(late) > 0 {
+		r.note("%s, which a pull request's head branch, title, body or resolve names, were created at or after %s: the record holds none of them", strings.Join(late, ", "), stamp(r.rec.To))
+	}
+}
+
+// readIssue reads the whole event log of the issue key, paged by seq: each whole-issue event
+// gives the issue's fields at the event's time (the first is its creation), and each attribution
+// move of a pull request of the population is kept. A log with no event is an issue read empty.
+func (r *recorder) readIssue(ctx context.Context, key string, population map[int]bool) (*issueRead, error) {
+	issue := Issue{Key: key}
 	var moves []issueMove
-	after := 0
+	events, after := 0, 0
 	for {
 		query := url.Values{"order": {"asc"}, "after": {strconv.Itoa(after)}, "limit": {strconv.Itoa(eventPage)}, "exclude_types": {excludedEventTypes}}
 		var page []dispatchEvent
 		if err := r.get(ctx, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), &page); err != nil {
+			if errors.Is(err, ErrNotFound) && after == 0 {
+				return &issueRead{empty: true}, nil
+			}
 			return nil, err
 		}
+		events += len(page)
 		for _, e := range page {
 			if e.Seq <= after {
 				return nil, refuse("Dispatch's event log of %s answers seq %d on the page after seq %d", key, e.Seq, after)
@@ -434,28 +370,18 @@ func (r *recorder) readIssue(ctx context.Context, key string, population map[int
 			break
 		}
 	}
-	if foundAtFrom {
-		s := atFrom.state(r.rec.From)
-		switch folded, ok := last(issue.States, func(s IssueAt) time.Time { return s.At }, r.rec.From); {
-		case !ok:
-			s.At = earliest(atFrom.CreatedAt, r.rec.From)
-			issue.States = slices.Insert(issue.States, 0, s)
-			r.note("%s: its event log holds no state at or before %s; its state as of then stands from its creation at %s", key, stamp(r.rec.From), stamp(s.At))
-		case !sameFields(folded, s):
-			k, _ := slices.BinarySearchFunc(issue.States, r.rec.From, func(v IssueAt, t time.Time) int {
-				if v.At.After(t) {
-					return 1
-				}
-				return -1
-			})
-			issue.States = slices.Insert(issue.States, k, s)
-			r.note("%s: its state as of %s differs from its event log's fold; the record holds the state as of then from then", key, stamp(r.rec.From))
-		}
+	switch {
+	case events == 0:
+		return &issueRead{empty: true}, nil
+	case len(issue.States) == 0:
+		return nil, fmt.Errorf("Dispatch's event log of %s holds no event that carries its fields", key)
 	}
+	project, number, _ := strings.Cut(key, "-")
+	issue.Project, issue.Number = cmp.Or(issue.Project, project), cmp.Or(issue.Number, atoi(number))
 	issue.States = keepBefore(issue.States, func(s IssueAt) time.Time { return s.At }, r.rec.To)
 	switch {
 	case len(issue.States) == 0:
-		return nil, fmt.Errorf("Dispatch answers no state of %s before %s", key, stamp(r.rec.To))
+		return &issueRead{late: true, moves: moves}, nil
 	case !projectPattern.MatchString(issue.Project) || issue.Number <= 0:
 		return nil, fmt.Errorf("Dispatch answers %s in the project %q with the number %d", key, issue.Project, issue.Number)
 	}
@@ -475,60 +401,134 @@ func deref(s *string) string {
 	return *s
 }
 
-// foldAttribution is p's attribution over time: the resolve's answer at each time asked, where
-// Dispatch's event log says otherwise its moves' (the event wins, and the notes say so), and each
-// move at its own time. A time whose reads failed and that no move covers makes the attribution
-// unread until the next time asked.
-func (r *recorder) foldAttribution(p *pullRead) {
-	n := p.Number
+// attributionSource is how a pull request's attribution was decided, for foldAttributions' notes.
+type attributionSource int
+
+const (
+	// attributionNoted is a source whose note foldAttribution made for the pull request alone.
+	attributionNoted attributionSource = iota
+	attributionByEvents
+	attributionNone
+)
+
+// foldAttributions folds each pull request's attribution over time and notes how each was decided,
+// the common cases once for all the pull requests they decided.
+func (r *recorder) foldAttributions() {
+	var byEvents, none []string
+	for _, p := range r.pulls {
+		switch r.foldAttribution(p) {
+		case attributionByEvents:
+			byEvents = append(byEvents, "#"+strconv.Itoa(p.Number))
+		case attributionNone:
+			none = append(none, "#"+strconv.Itoa(p.Number))
+		}
+	}
+	if len(byEvents) > 0 {
+		r.note("the attribution of %s is that of the issue.pull_request_attribution_changed events in the event logs of the candidate issues (the issue Dispatch's resolve names now, the keys its head branch, titles and body's Dispatch: trailer name, and the issues those events name) and their ancestors: each event moves it at its own time, and before the first it was the first event's from", strings.Join(byEvents, ", "))
+	}
+	if len(none) > 0 {
+		r.note("the attribution of %s is none, read and found none: no candidate's event log holds an attribution event of it and Dispatch's resolve names no issue", strings.Join(none, ", "))
+	}
+}
+
+// foldAttribution is p's attribution over time: its attribution events' moves, each at its own
+// time, where the event logs of its candidates hold any; else the issue Dispatch's resolve names,
+// from the first state of its log that holds an external link naming p's URL; else none. A
+// candidate whose log is unread makes the attribution unread. It answers how it was decided.
+func (r *recorder) foldAttribution(p *pullRead) attributionSource {
+	n, resolved := p.Number, p.resolved
 	moves := r.moves[n]
 	slices.SortFunc(moves, func(a, b attributionMove) int { return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Seq, b.Seq)) })
-	byEvents := func(t time.Time) (string, bool) {
-		if m, ok := last(moves, func(m attributionMove) time.Time { return m.At }, t); ok {
-			return m.To, true
-		}
-		if len(moves) > 0 {
-			return moves[0].From, true
-		}
-		return "", false
+	unread := func() {
+		r.addUnread(Unread{Fact: fmt.Sprintf("the Dispatch issue of #%d", n), Pull: n, Kind: UnreadAttribution, From: p.CreatedAt, To: r.rec.To})
 	}
 	var entries []AttributionAt
-	fallback := map[string]bool{}
-	for i, resolved := range p.resolved {
-		key, ok := byEvents(resolved.at)
-		switch {
-		case ok && resolved.read && key != resolved.key:
-			r.note("#%d at %s: Dispatch's event log attributes it to %q where its resolve answered %q; the event log's stands", n, stamp(resolved.at), key, resolved.key)
-		case ok:
-		case resolved.read:
-			key = resolved.key
-			if resolved.fallback != "" {
-				fallback[resolved.fallback] = true
-			}
-		default:
-			to := r.rec.To
-			if i+1 < len(p.resolved) {
-				to = p.resolved[i+1].at
-			}
-			r.addUnread(Unread{Fact: fmt.Sprintf("the Dispatch issue of #%d", n), Pull: n, Kind: UnreadAttribution, From: resolved.at, To: to})
-			continue
+	source := attributionNoted
+	switch {
+	case len(moves) > 0:
+		source = attributionByEvents
+		entries = attributionByMoves(p, moves, r.rec.To)
+		if final := moves[len(moves)-1].To; resolved.key != "" && resolved.key != final {
+			r.note("#%d: Dispatch's event log attributes it to %q where its resolve names %s now; the event log's stands", n, final, resolved.key)
 		}
-		entries = append(entries, AttributionAt{At: resolved.at, Issue: key})
+	case resolved.err != nil:
+		unread()
+		r.note("#%d: no candidate's event log holds an attribution event of it and its resolve is unread: its attribution is unread", n)
+	case resolved.key == "":
+		source = attributionNone
+		entries = []AttributionAt{{At: p.CreatedAt}}
+	default:
+		entries = r.attributionByLink(p)
 	}
-	for _, m := range moves {
-		if !m.At.Before(p.CreatedAt) && m.At.Before(r.rec.To) {
-			entries = append(entries, AttributionAt{At: m.At, Issue: m.To})
-		}
-	}
-	slices.SortStableFunc(entries, func(a, b AttributionAt) int { return a.At.Compare(b.At) })
 	for _, e := range entries {
 		if k := len(p.pull.Attribution); k == 0 || p.pull.Attribution[k-1].Issue != e.Issue {
 			p.pull.Attribution = append(p.pull.Attribution, e)
 		}
 	}
-	if len(fallback) > 0 {
-		r.note("#%d: where no issue linked its URL, its attribution is the first key Dispatch held then in %s, not Dispatch's record", n, strings.Join(sortedKeys(fallback), " or "))
+	var unreadKeys []string
+	for _, key := range p.candidates {
+		if read := r.issues[key]; read != nil && read.failed != nil && !slices.ContainsFunc(p.pull.Attribution, func(a AttributionAt) bool { return a.Issue == key }) {
+			unreadKeys = append(unreadKeys, key)
+		}
 	}
+	if len(unreadKeys) > 0 {
+		unread()
+		r.note("#%d: the event logs of %s are unread and name it in no attribution of its own, so its attribution is unread", n, strings.Join(unreadKeys, ", "))
+	}
+	return source
+}
+
+// attributionByMoves is the attribution of p by its attribution moves, sorted: at its opening the
+// issue the last move up to then moved it to, or the first move's from where none was made yet,
+// then each move before to at its own time.
+func attributionByMoves(p *pullRead, moves []attributionMove, to time.Time) []AttributionAt {
+	issue := moves[0].From
+	if m, ok := last(moves, func(m attributionMove) time.Time { return m.At }, p.CreatedAt); ok {
+		issue = m.To
+	}
+	entries := []AttributionAt{{At: p.CreatedAt, Issue: issue}}
+	for _, m := range moves {
+		if m.At.After(p.CreatedAt) && m.At.Before(to) {
+			entries = append(entries, AttributionAt{At: m.At, Issue: m.To})
+		}
+	}
+	return entries
+}
+
+// attributionByLink is the attribution of p where no candidate's event log holds an attribution
+// event of it, and Dispatch's resolve names an issue: that issue from the first state of its log
+// whose external links name p's URL. Where its log holds no such link, or the issue is not in the
+// record, p is attributed to none; where its log is unread the attribution is to it, unread.
+func (r *recorder) attributionByLink(p *pullRead) []AttributionAt {
+	n, key := p.Number, p.resolved.key
+	none := []AttributionAt{{At: p.CreatedAt}}
+	read := r.issues[key]
+	switch {
+	case read == nil:
+		r.note("#%d: no attribution event of it exists and Dispatch's resolve names %s, created at or after %s: its attribution is none", n, key, stamp(r.rec.To))
+		return none
+	case read.failed != nil:
+		r.note("#%d: no attribution event of it exists and the event log of %s, which Dispatch's resolve names, is unread: its attribution to %s is unread", n, key, key)
+		return []AttributionAt{{At: p.CreatedAt, Issue: key}}
+	}
+	k := slices.IndexFunc(read.issue.States, func(s IssueAt) bool {
+		return slices.ContainsFunc(s.ExternalLinks, func(link string) bool { return sameURL(link, p.URL) })
+	})
+	if k < 0 {
+		r.note("#%d: no attribution event of it exists and no state in the event log of %s, which Dispatch's resolve names, holds an external link naming its URL: its attribution is none", n, key)
+		return none
+	}
+	from := read.issue.States[k].At
+	r.note("#%d: no attribution event of it exists: its attribution is %s, which Dispatch's resolve names, from %s, the first state of its event log with an external link naming its URL", n, key, stamp(latest(from, p.CreatedAt)))
+	if !from.After(p.CreatedAt) {
+		return []AttributionAt{{At: p.CreatedAt, Issue: key}}
+	}
+	return []AttributionAt{{At: p.CreatedAt}, {At: from, Issue: key}}
+}
+
+// sameURL is whether two URLs are one, whatever their case and trailing slash.
+func sameURL(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, "/"), strings.TrimSuffix(b, "/"))
 }
 
 // unreadIssues records each issue whose reads failed as an Unread of kind issue over the window,
