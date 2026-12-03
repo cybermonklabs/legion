@@ -1,0 +1,170 @@
+// Package carry takes an open pull request's branch across the structural moves its target made:
+// it applies every move map in B..U to the branch's merge base B and head H, merges U with T(H)
+// over T(B) in one git merge-tree run, and writes that one tree, or its conflict, into the branch
+// owner's checkout.
+package carry
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
+	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+)
+
+// afterMerge are the steps a kind's own file of this package registers from its init, run in
+// order on the one merge-tree result before anything is written (file_split's settle rules).
+// Each returns the result to write and may print what it changed; a step that settles every
+// conflicted path returns Clean true and no Stages.
+var afterMerge []func(ctx context.Context, r *gitx.Repo, moves []manifest.Loaded, merged gitx.MergeResult, stdout io.Writer) (gitx.MergeResult, error)
+
+// Options is one carry: the checkout (Dir, default the working directory), the target U (default
+// main as the remote has it), an explicit merge base for a branch whose parent squash-merged
+// (Base, default the one merge base of H and U), and whether to leave a clean merge uncommitted.
+type Options struct {
+	Dir, Target, Base string
+	NoCommit          bool
+}
+
+// Result is what a carry that returned no error did: its exit code (0 clean, 2 conflicts left for
+// the author), the maps it applied in order, and the paths it left conflicted.
+type Result struct {
+	Exit       int
+	Moves      []string
+	Conflicted []string
+}
+
+// Run carries the branch checked out in o.Dir onto o.Target. It prints its report to stdout and
+// returns any refusal or failure for the caller to print with refuse.Print, which gives its exit
+// code. With no map in B..U it makes the same merge over B, an ordinary merge.
+func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
+	co, err := vcs.Detect(ctx, o.Dir)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := co.Refuse(ctx); err != nil {
+		return Result{}, err
+	}
+	target := o.Target
+	if target == "" {
+		target = co.DefaultTarget()
+	}
+	head, upstream, err := co.Heads(ctx, target)
+	if err != nil {
+		return Result{}, err
+	}
+	r := co.Repo()
+	base, err := mergeBase(ctx, r, o.Base, head, upstream)
+	if err != nil {
+		return Result{}, err
+	}
+	if o.Base != "" {
+		held, err := r.Run(ctx, nil, "log", "--oneline", "--no-decorate", upstream+".."+base)
+		if err != nil {
+			return Result{}, err
+		}
+		_, _ = fmt.Fprintf(stdout, "legion-carry: --base %s: these commits of the base, which %s does not hold, are treated as already in %s:\n", gitx.Short(base), target, target)
+		for line := range strings.Lines(string(held)) {
+			_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(strings.TrimSuffix(line, "\n")))
+		}
+	}
+	if base == upstream {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: the branch at %s already holds %s (%s): nothing to carry\n", gitx.Short(head), target, gitx.Short(upstream))
+		return Result{}, nil
+	}
+	moves, err := manifest.Enumerate(ctx, r, base, upstream)
+	if err != nil {
+		return Result{}, err
+	}
+	var result Result
+	for _, m := range moves {
+		result.Moves = append(result.Moves, m.ID)
+	}
+	if len(moves) == 0 {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: no move map in %s..%s: an ordinary merge over %s\n", gitx.Short(base), gitx.Short(upstream), gitx.Short(base))
+	} else {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: moves in %s..%s, in %s's first-parent order: %s\n", gitx.Short(base), gitx.Short(upstream), target, strings.Join(result.Moves, ", "))
+	}
+
+	baseSide, headSide := base, head
+	if len(moves) > 0 {
+		if baseSide, err = transform.Compose(ctx, r, base+"^{tree}", moves); err != nil {
+			return result, fmt.Errorf("T(B), the merge base %s with the moves applied: %w", gitx.Short(base), err)
+		}
+		if headSide, err = transform.Compose(ctx, r, head+"^{tree}", moves); err != nil {
+			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
+		}
+	}
+	merged, err := r.MergeTree(ctx, baseSide, upstream, headSide)
+	if err != nil {
+		return result, err
+	}
+	for _, step := range afterMerge {
+		if merged, err = step(ctx, r, moves, merged, stdout); err != nil {
+			return result, err
+		}
+	}
+
+	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target}
+	if merged.Clean {
+		if err := co.WriteClean(ctx, m, o.NoCommit); err != nil {
+			return result, err
+		}
+		if o.NoCommit {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: the merge of %s (%s) into %s is left for you to commit\nNext: %s\n", target, gitx.Short(upstream), gitx.Short(head), co.Next(vcs.Staged, m))
+		} else {
+			_, _ = fmt.Fprintf(stdout, "legion-carry: CLEAN: merged %s (%s) into %s, parents %s then %s\nNext: %s\n", target, gitx.Short(upstream), gitx.Short(head), gitx.Short(head), gitx.Short(upstream), co.Next(vcs.Committed, m))
+		}
+		return result, nil
+	}
+	m.Stages = merged.Stages
+	if err := co.WriteConflict(ctx, m); err != nil {
+		return result, err
+	}
+	result.Conflicted = merged.Conflicted
+	result.Exit = 2
+	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
+	for _, p := range merged.Conflicted {
+		_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(p))
+	}
+	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
+	return result, nil
+}
+
+// mergeBase is B: the explicit base where one is given, which must be an ancestor of H past which
+// H's first-parent history adds at least one commit (a stacked branch whose parent squash-merged
+// names the parent's last head it holds), else the one merge base of H and U. A criss-cross
+// history's several merge bases are refused: choosing one can silently drop changes.
+func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream string) (string, error) {
+	if explicit != "" {
+		base, err := r.Commit(ctx, explicit)
+		if err != nil {
+			return "", &refuse.Refusal{Kind: "unknown-base", Subject: explicit, Reason: "--base names no commit this checkout holds",
+				Next: "name the last commit of the parent branch that this branch holds, by its SHA"}
+		}
+		ancestor, err := r.IsAncestor(ctx, base, head)
+		if err != nil {
+			return "", err
+		}
+		if !ancestor {
+			return "", &refuse.Refusal{Kind: "base-not-ancestor", Subject: gitx.Short(base), Reason: fmt.Sprintf("--base %s is not in the branch's history (%s)", gitx.Short(base), gitx.Short(head)),
+				Next: "name the last commit of the parent branch that this branch holds, by its SHA"}
+		}
+		own, err := r.Line(ctx, "rev-list", "--first-parent", "--count", base+".."+head)
+		if err != nil {
+			return "", err
+		}
+		if own == "0" {
+			return "", &refuse.Refusal{Kind: "base-holds-branch", Subject: gitx.Short(base),
+				Reason: fmt.Sprintf("--base %s holds every commit of the branch's first-parent history up to %s, so the carry would merge nothing of the branch and drop its work", gitx.Short(base), gitx.Short(head)),
+				Next:   "name the last commit of the parent branch that this branch holds, which the branch's own commits follow (`git log --first-parent --oneline` lists them)"}
+		}
+		return base, nil
+	}
+	return r.SingleMergeBase(ctx, head, upstream)
+}

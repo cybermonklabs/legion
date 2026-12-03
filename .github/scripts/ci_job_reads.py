@@ -2681,6 +2681,8 @@ TEXT_CHECK_TEXT = {module: f"go test -count=1{' -tags ' + tags if tags else ''} 
 # runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
 # quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
 TOOLS_TEST_STEP = "Test the tools module"
+# The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
+TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
