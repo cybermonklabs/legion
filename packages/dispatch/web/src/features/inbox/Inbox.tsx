@@ -6,6 +6,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -19,6 +20,7 @@ import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -60,7 +62,7 @@ import {
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
-import { closestMatching, focusedMatching, roveFocus } from "../shell/roving";
+import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { useThreadOrder } from "../threads/thread-order";
@@ -75,6 +77,13 @@ import { waitingOnHuman } from "./BlockedOnYou";
 import { BlockedOnYou } from "./BlockedOnYouLink";
 import { BulkBar } from "./BulkBar";
 import { DismissControl, RowDismissContext } from "./DismissControl";
+import {
+  DISMISSED_CARD_ROW_PX,
+  DISMISSED_SHORT_ROW_PX,
+  DismissedWindow,
+  type DismissedWindowHandle,
+  WindowSlotContext,
+} from "./dismissed-window";
 import { inboxEntryState } from "./entry-state";
 import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "./grouping";
 import { AskHandOnLiveContext } from "./hand-on-live";
@@ -211,6 +220,7 @@ function InboxRowShell({
   selected: boolean;
 }): ReactNode {
   const id = rowId(row);
+  const slot = useContext(WindowSlotContext);
   const releaseOnFocusOut =
     onRelease === undefined
       ? undefined
@@ -224,6 +234,8 @@ function InboxRowShell({
        biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
     <li
       aria-current={selected ? "true" : undefined}
+      aria-posinset={slot === undefined ? undefined : slot.index + 1}
+      aria-setsize={slot?.count}
       className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
@@ -231,6 +243,7 @@ function InboxRowShell({
       data-inbox-row={id}
       data-inbox-section={section}
       data-inbox-selected={selected ? "true" : undefined}
+      data-index={slot?.index}
       onBlur={releaseOnFocusOut}
       onClick={
         onSelect === undefined
@@ -246,6 +259,7 @@ function InboxRowShell({
             }
       }
       onPointerLeave={onRelease}
+      ref={slot?.measure}
       tabIndex={-1}
     >
       {children}
@@ -785,6 +799,7 @@ export function Inbox({
   const listRef = useRef<HTMLElement>(null);
   /** The list column, which scrolls in itself beside the reading column. */
   const listScroller = useRef<HTMLDivElement>(null);
+  const dismissedWindow = useRef<DismissedWindowHandle | null>(null);
   /** The reading column, where `h`, `o`, `y`, Enter and `1`-`9` act while it is on. Written by
    *  `holdPane` below rather than handed to the wrapper, so the column's unmount is seen. */
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -1134,12 +1149,11 @@ export function Inbox({
   // they chose. A row whose own snooze write is still in flight stays rendered inside the fold,
   // so it still counts. One rule, read by the selection here and by the render below.
   const drawnIn = (bandKey: string, rows: readonly InboxListRow[]): readonly InboxListRow[] => {
+    // Selection includes every loaded Dismissed row, even those outside the drawn window.
+    if (showDismissed) return rows;
     if (folded.has(bandKey)) {
       return rows.filter((row) => row.kind === "ask" && snoozing.has(row.ask.id));
     }
-    // The Dismissed view pages at the server: every row a page answered is drawn, and **Show
-    // more** reads the next 200 rather than revealing rows already here.
-    if (showDismissed) return rows;
     return rows.slice(0, (pages.get(bandKey) ?? 1) * GROUP_PAGE);
   };
   const drawnIds = new Set(
@@ -1300,7 +1314,20 @@ export function Inbox({
     if (readBack !== undefined) recordAnswered(id, readBack);
   };
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
-  const step = (delta: 1 | -1) => roveFocus(rows(), rowAround(document.activeElement), delta);
+  const step = (delta: 1 | -1) => {
+    const current = rowAround(document.activeElement);
+    if (!showDismissed) {
+      roveFocus(rows(), current, delta);
+      return;
+    }
+    const placed = presented.current;
+    const currentId = current?.dataset.inboxRow;
+    const at =
+      currentId === undefined ? -1 : placed.findIndex(({ row }) => rowId(row) === currentId);
+    const next = roveIndex(placed.length, at, delta);
+    const target = placed[next];
+    if (target !== undefined) dismissedWindow.current?.focusRow(rowId(target.row), next);
+  };
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;
   /** The row a recorded origin names: null where nothing was recorded, and null where the row
@@ -2425,32 +2452,44 @@ export function Inbox({
         rootRef={listRef}
         scroller={mode === "columns" ? listScroller : scroller}
       >
-        <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }, index) =>
-            groupItems({
-              folded: folded.has(band.key),
-              // On a phone the first band draws no heading over the first row, which shows its
-              // own band's marks; a folded first band keeps its heading, the way to open it.
-              group:
-                phonePage && index === 0 && !folded.has(band.key)
-                  ? { ...band, label: undefined }
-                  : band,
-              held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-              onShowMore: showMore,
-              onToggleFold: toggleFold,
-              renderRow: (row) => renderRow(band.key, row),
-              rows: visible,
-            })
-          )}
-        </ul>
+        {showDismissed ? (
+          <DismissedWindow
+            box={mode === "columns" ? listScroller : scroller}
+            hand={mode === "columns" ? paneSelection.id : undefined}
+            handle={dismissedWindow}
+            nextCursor={threads.nextCursor}
+            onNearEnd={threads.showMore}
+            renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
+            rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
+            rows={drawn[0]?.rows ?? []}
+          />
+        ) : (
+          <ul className="space-y-3">
+            {drawn.flatMap(({ band, rows: visible }, index) =>
+              groupItems({
+                folded: folded.has(band.key),
+                // On a phone the first band draws no heading over the first row, which shows its
+                // own band's marks; a folded first band keeps its heading, the way to open it.
+                group:
+                  phonePage && index === 0 && !folded.has(band.key)
+                    ? { ...band, label: undefined }
+                    : band,
+                held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+                onShowMore: showMore,
+                onToggleFold: toggleFold,
+                renderRow: (row) => renderRow(band.key, row),
+                rows: visible,
+              })
+            )}
+          </ul>
+        )}
         {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
             cursor the last page named, rather than rows this page is holding back. */}
         {threads.showMore === undefined ? null : (
           <button
             className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
             data-inbox-show-more="dismissed"
-            disabled={threads.showingMore}
-            onClick={threads.showMore}
+            {...heldPress(threads.showingMore, threads.showMore)}
             type="button"
           >
             {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}

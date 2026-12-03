@@ -174,6 +174,10 @@ export const realStackReasons: Record<string, string> = {
   "inbox-decline.e2e.ts":
     "every decline is a write the server takes and the surfaces re-read; the kind it refuses to decline is the server's; the note's bound is the route's",
   "inbox-dismiss.e2e.ts": "dismiss and restore writes, bulk requests, refusals and reloads",
+  "inbox-dismissed-timing.e2e.ts":
+    "times the real server's first Dismissed page over thousands of stored dismissals; follows the cursor and restores a row, on one worker in chromium-alone",
+  "inbox-dismissed-window.e2e.ts":
+    "counts drawn rows over a thousand stored dismissals, and checks focus during scroll and after a real restore from outside the page",
   "inbox-drawer.e2e.ts": "answers an ask in the drawer",
   "inbox-mark-all.e2e.ts": "mark-all is a server write, including its refusal",
   "inbox-pane-scroll.e2e.ts":

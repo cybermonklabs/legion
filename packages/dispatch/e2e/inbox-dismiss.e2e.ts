@@ -1,4 +1,5 @@
 import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
+import type { MyRepliesResponse } from "../web/src/api/types";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
@@ -10,6 +11,7 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
+import { isDismissedPage } from "./dismissed-seed";
 import { typeFilterCount } from "./inbox-filter";
 import {
   backToList,
@@ -32,11 +34,10 @@ import {
   THREAD_SESSION,
   unreadThreadRows,
 } from "./inbox-threads";
-import { openView } from "./inbox-view";
+import { chooseShow } from "./inbox-view";
 import { commentWithBody } from "./margin-helpers";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { refusePosts, WRITE_REFUSED } from "./sends";
-import { expandedState } from "./settled";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -174,15 +175,6 @@ async function seenReplies(): Promise<Record<string, InboxDismissSeen>> {
           : { version: row.version },
       ])
   );
-}
-
-/** Picks one choice of the **View** menu's **Show** section and shuts the menu again. */
-async function chooseShow(page: Page, label: string): Promise<void> {
-  const menu = await openView(page);
-  const trigger = page.locator("[data-inbox-view]");
-  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
-  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
-  await expect(menu).toHaveCount(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -532,14 +524,24 @@ test("Select all dismisses every row of the group in one request that names each
     expect(await inboxThreads()).toBe(0);
     expect(posted).toHaveLength(1);
 
-    // The Dismissed view reads them a page at a time, and **Show more** reads the next page.
+    // Count loaded rows, not the rows drawn by the window.
+    const first = page.waitForResponse((response) => isDismissedPage(response));
     await chooseShow(page, "Dismissed");
     await expect(page).toHaveURL(/show=dismissed/);
-    await expect(rows).toHaveCount(INBOX_DISMISSED_PAGE);
+    const firstPage = (await (await first).json()) as MyRepliesResponse;
+    expect(firstPage.next_cursor).toBeTruthy();
+    await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
     const more = page.locator('[data-inbox-show-more="dismissed"]');
     await expect(more).toHaveText(`Show ${INBOX_DISMISSED_PAGE} more`);
-    await more.click();
-    await expect(rows).toHaveCount(THREADS);
+    // Focus the button without scrolling to it; scrolling would load the next page on its own.
+    await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+    await expect(more).toBeFocused();
+    const next = page.waitForResponse((response) =>
+      isDismissedPage(response, firstPage.next_cursor ?? undefined)
+    );
+    await page.keyboard.press("Enter");
+    await next;
+    await expect(rows.first()).toHaveAttribute("aria-setsize", String(THREADS));
     await expect(more).toHaveCount(0);
   } finally {
     await alice.close();

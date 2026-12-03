@@ -22,6 +22,8 @@ export interface InboxThreadRows {
    *  list holds none of its rows. */
   readonly ready: boolean;
   readonly rows: readonly InboxListRow[];
+  /** The next Dismissed cursor, exposed to automatic paging once its rows are in the list. */
+  readonly nextCursor: string | undefined;
   /** Reads the next page of the Dismissed view, or undefined where there is none to read: the
    *  Inbox's own list is unpaged, and the last dismissed page names no next cursor. */
   readonly showMore: (() => void) | undefined;
@@ -35,7 +37,8 @@ export interface InboxThreadRows {
  *
  * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
  * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
- * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and **Show more** follows its cursor.
+ * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time. Scrolling near the end or pressing
+ * **Show more** follows its cursor.
  */
 export function useInboxThreadRows({
   asksOnly,
@@ -86,6 +89,10 @@ export function useInboxThreadRows({
       !reads ||
       (shownRead.isFetched && (shownRead.isError || read === undefined || adopted !== undefined)),
     rows: listed.map((thread): InboxListRow => ({ kind: "thread", thread })),
+    nextCursor:
+      show === "dismissed" && read === adopted && !dismissed.isFetching
+        ? (pages?.at(-1)?.next_cursor ?? undefined)
+        : undefined,
     showMore:
       show === "dismissed" && dismissed.hasNextPage
         ? () => void dismissed.fetchNextPage()

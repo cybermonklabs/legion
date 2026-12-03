@@ -372,13 +372,26 @@ export async function openField(page: Page, field: string): Promise<Locator> {
 
 /** The **View** menu, opened. Its trigger says whether it is open already. On a phone it is
  *  under the bar's Options, which this opens first. */
-export async function openView(page: Page): Promise<Locator> {
-  const menu = page.getByRole("menu", { name: "View" });
-  await showPhoneOptions(page);
-  const trigger = page.locator("[data-inbox-view]");
+export async function openView(page: Page, within: Page | Locator = page): Promise<Locator> {
+  const menu = within.getByRole("menu", { name: "View" });
+  if (within === page) await showPhoneOptions(page);
+  const trigger = within.locator("[data-inbox-view]");
   if ((await expandedState("the View menu", trigger)) === "shut") await trigger.click();
   await expect(menu).toHaveCount(1);
   return menu;
+}
+
+/** Chooses **View → Show** in the page or the Inbox drawer, then closes its menu. */
+export async function chooseShow(
+  page: Page,
+  label: "Inbox" | "Dismissed",
+  within: Page | Locator = page
+): Promise<void> {
+  const menu = await openView(page, within);
+  const trigger = within.locator("[data-inbox-view]");
+  await menu.getByRole("group", { name: "Show" }).getByRole("radio", { name: label }).click();
+  if ((await expandedState("the View menu", trigger)) === "open") await trigger.click();
+  await expect(menu).toHaveCount(0);
 }
 
 /** One choice of one section of the open **View** menu, read through the section's fieldset. */

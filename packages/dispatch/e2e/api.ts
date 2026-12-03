@@ -636,6 +636,14 @@ export function markInboxRead(
   return post("/api/v1/me/inbox/read", { body }, options);
 }
 
+/** Dismiss or restore the named threads, or dismiss the threads under the reader's narrowing. */
+export function dismissInbox(
+  body: Body<"/api/v1/me/inbox/dismiss", "post">,
+  options: ApiOptions = {}
+) {
+  return post("/api/v1/me/inbox/dismiss", { body }, options);
+}
+
 /** `PUT /api/v1/me/asks/{id}/snooze`: the caller's own snooze on an Inbox row, until
  *  `snoozedUntil` (RFC 3339, in the future). */
 export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {

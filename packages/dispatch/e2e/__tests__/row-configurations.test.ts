@@ -42,9 +42,9 @@ const ambientProcessCount: Record<string, string> =
 // which carry `default: false` since dispatch://INFRA-1280, and the bus project beside them
 // (`busProjectNames`, the same module), which carries it too. A listing that names no project
 // holds no row of theirs, so without this one the accounting below would read the suite with
-// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `nested-directive.e2e.ts` and
-// `answer-parties.bus.e2e.ts` missing: the 51 rows this head's wall-clock listing holds, and the
-// bus project's. One listing for both lists rather than one each, since a listing of the full
+// `agent-workspace-timing.e2e.ts`, `heavy-bodies.e2e.ts`, `inbox-dismissed-timing.e2e.ts`,
+// `nested-directive.e2e.ts` and `answer-parties.bus.e2e.ts` missing: 52 clock rows and the bus
+// project's rows. One listing for both lists rather than one each, since a listing of the full
 // config is a `node` of 300 to 500 MiB (e2e/__tests__/shard-split.test.ts).
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
@@ -135,12 +135,8 @@ test(
 
     // Every project of the configuration owns at least one row of those listings. The question
     // is asked of the rows and never of `listedProjects(report)`: Playwright reports every
-    // project of the resolved configuration whatever the command selected - this head's
-    // wall-clock listing names three projects and reports all fifteen - so an assertion over
-    // the project list could not fail, and would pass with the wall-clock listing missing
-    // altogether. Measured at this head, the two listings hold 1,427 rows and every project
-    // owns some: the smallest is `firefox-download-navigation` with one, and the wall-clock
-    // three hold 23, 14 and 17.
+    // project of the resolved configuration whatever the command selected. An assertion over
+    // the project list alone would pass even with the wall-clock listing missing.
     const projectsWithRows = new Set(rows.map((row) => row.project));
     const namedProjects = (realConfig.projects ?? [])
       .map((project) => project.name)
@@ -153,6 +149,15 @@ test(
         "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
         "the project's name in the one its rows belong to. Otherwise its selectors match no file."
     ).toEqual([]);
+
+    if (harnessProcessCount === 1) {
+      expect(
+        rows
+          .filter((row) => row.file.endsWith("inbox-dismissed-timing.e2e.ts"))
+          .map((row) => row.project),
+        "the Dismissed timing runs once, only in Chromium on its own worker"
+      ).toEqual(["chromium-alone"]);
+    }
 
     // The config as it stands has no repeat - that is what this run found when it was first
     // written - so this assertion proves nothing about the change that brought it. It is the
@@ -196,7 +201,7 @@ test(
 // The four fields that give a wall-clock row its quiet machine and keep it out of a bare run,
 // and the list that is how every accounting of this suite finds those rows at all. Nothing else
 // in the suite reads them: `workers: 1` and `retries: 0` are what make a reading the page's own
-// work rather than the other workers', `default: false` is what keeps 51 rows out of a run that
+// work rather than the other workers', `default: false` is what keeps 52 rows out of a run that
 // names no project, and a `dependencies` is what pulled the whole suite in behind a file filter
 // until dispatch://INFRA-1280 (e2e/playwright.config.ts, above `aloneProjects`).
 //
