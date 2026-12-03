@@ -114,9 +114,9 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 		return m.suspendOverADeadProcess(ctx, request)
 	}
 	// The flag and the deadline are the asker's own: suspendRequest hands a request weaker than a
-	// held operator's or controller's suspension that hold's own source, which must not give the
-	// request the stop timeout too, nor hold a request whose asker reports a refusal as nothing
-	// having happened.
+	// held operator's or controller's suspension, or a held step suspension, that hold's own source,
+	// which must not give the request the stop timeout too, nor hold a request whose asker reports a
+	// refusal as nothing having happened.
 	if ev.(RequestSuspend).NeverHold {
 		return &RefusedError{State: m.claim.State, Request: "suspend",
 			Reason: "the claim's agent is in a turn, and this suspension is not one that is held for the turn's end"}
@@ -220,9 +220,10 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 //
 // A hold already standing is replaced by the newest request, as it always was, with two
 // exceptions that keep a stronger hold's own words: a released request — the idle release's or a
-// pause's — leaves a held daemon's suspension its source and reason (an operator's is kept by
-// suspendRequest before this reads it), and the idle release's leaves a pause's hold its pause, so
-// that hold still fires for the pause and is dropped once that pause ends (dropEndedPauseHold).
+// pause's — leaves a held daemon's suspension its source and reason (an operator's, a controller's
+// and a held step suspension are kept unchanged against a weaker request by suspendRequest before
+// this reads it), and the idle release's leaves a pause's hold its pause, so that hold still fires
+// for the pause and is dropped once that pause ends (dropEndedPauseHold).
 func holdSuspendUntilReady(m *Machine, ctx context.Context, ev Event) error {
 	request, err := suspendRequest(m, ev)
 	if err != nil {
@@ -403,24 +404,21 @@ func suspendRequest(m *Machine, ev Event) (RequestSuspend, error) {
 	if err := m.current().HeldAgainst(request.By); err != nil {
 		return RequestSuspend{}, &RefusedError{State: m.claim.State, Request: "suspend", Err: err}
 	}
-	// A held suspension that holds — an operator's or the controller's — wins everywhere —
-	// launching, registered, ready while its stop retries, and working — over every request it
-	// outranks, until it completes. A later daemon linger or leave, or a project pause's stop, must
-	// use that hold's source rather than change a deliberate hold into a rule-resumable daemon
-	// suspension or a released one.
-	if m.held != nil && m.held.By.Holds() && suspensionRank(request.By) < suspensionRank(m.held.By) {
+	// A held suspension that holds — an operator's or the controller's — and a held step suspension
+	// are both kept unchanged against a weaker request, on every path that lands the request rather
+	// than holding it: a held stop retried in registered, ready or idle (suspend, suspendNow), a paced
+	// relaunch's pause stop (holdSuspendUntilReady), and a stop over a process found gone
+	// (suspendOverADeadProcess). A hold wins everywhere — launching, registered, ready while its stop
+	// retries, and working — over every request it outranks until it completes, so a later daemon
+	// linger or leave, or a project pause's stop, uses that hold's source rather than change a
+	// deliberate hold into a rule-resumable daemon suspension or a released one; and a step suspension
+	// keeps the claim suspended for its step's own agent (Claim.StepSuspended) rather than reading the
+	// weaker source with no mark. The held request is returned unchanged, so the step's held request
+	// carries none of the weaker one's pause (Pause): the pause's stop then ends as taken over (the
+	// daemon's pauseStop, store.PauseStopTakenOver) rather than its pause being held onto the step hold
+	// and dropping it once that pause ends (dropEndedPauseHold).
+	if m.held != nil && (m.held.By.Holds() || m.held.StepSuspend) && suspensionRank(request.By) < suspensionRank(m.held.By) {
 		return *m.held, nil
-	}
-	// A held step suspension's source and mark are kept the same way against a weaker request, on
-	// every path that lands the request rather than holding it — the held stop retried in registered,
-	// ready or idle (suspend, suspendNow), a paced relaunch's pause stop (holdSuspendUntilReady), a
-	// stop over a process found gone (suspendOverADeadProcess) — so the claim stays suspended for its
-	// step's own agent (Claim.StepSuspended) rather than reading the weaker source with no mark. The
-	// request's own pause carries its bookkeeping (Pause), which the step's held request holds none of.
-	if m.held != nil && m.held.StepSuspend && suspensionRank(request.By) < suspensionRank(m.held.By) {
-		kept := *m.held
-		kept.Pause = request.Pause
-		return kept, nil
 	}
 	return request, nil
 }

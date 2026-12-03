@@ -75,6 +75,21 @@ func afterCloseStart(payload record.SuperviseRequest) bool {
 	return payload.RetroRun > 0 || payload.RetroWake
 }
 
+// resumeOrWake is whether payload is a resume or a wake — a start that brings a claim back where it
+// stands rather than acting on a phase, an entry or a production check's look. A start that names no
+// agent and is one of these finishes on a claim the step preparation suspended (Claim.StepSuspends),
+// since it would run the session of the agent that holds the claim: the boot's rule resume
+// (RuleResume), a cancelled idle release's resume (the daemon's releaseResume) and a wake (workflow's
+// wakeRow and PauseWakeRow), and the retro wake of a tree root's architect (RetroWake). Every one but
+// the rule resume names no phase, no entry and no look; the rule resume carries its phase and entry
+// (workflow's started) and its own mark says so. A start that must act — an owner's step, an
+// architect's start, a walk with no plan rows, a production check's look — carries a phase, an entry
+// or a look and is not of this set, so it waits on the suspension instead of finishing.
+func resumeOrWake(payload record.SuperviseRequest) bool {
+	return payload.RuleResume || payload.RetroWake || payload.WakeKind != "" ||
+		(payload.Phase == "" && payload.Entry == 0 && payload.CheckLook == 0 && payload.RetroRun == 0)
+}
+
 // workflowStart is whether payload is a start of a role in the workflow: not a look of the
 // production check (payload.CheckLook) and not a start of the retro after a close (afterCloseStart).
 // A phase worker's start, an architect's, a non-retro wake's and a news start's are all of this

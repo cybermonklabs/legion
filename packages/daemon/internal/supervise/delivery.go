@@ -296,8 +296,9 @@ type Delivery struct {
 	// Agent is the agent of the step the start that queued this task is a run of
 	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
 	// step's worker by (plan.Agent.ID). A running claim that records no agent of its session takes
-	// this agent as that session's once the agent has acknowledged the prompt of its task
-	// (Claim.SessionAgent, acked), so a send refused before then records nothing, and a task the issue
+	// this agent as that session's once the agent has acknowledged the prompt of its task, or its
+	// result has reached the machine before that acknowledgement (Claim.SessionAgent, acked,
+	// promptResulted), so a send refused before then records nothing, and a task the issue
 	// has left is dropped before it. A task of no step's agent — an operator's own, a resume — carries "".
 	Agent plan.AgentID
 }

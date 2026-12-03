@@ -3458,28 +3458,45 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// the daemon for the agent of another step or of the retro after a close
 			// (supervise.Claim.StepSuspends, which reads the mark of a suspended claim and a step
 			// suspension held for the claim's turn from one snapshot): the claim runs the session of
-			// the agent that holds it and waits for the start of its own agent. A resume naming none —
-			// a cancelled idle release's, a retro wake's — would run the other agent's session, so it
+			// the agent that holds it and waits for the start of its own agent. A resume or a wake
+			// naming none (resumeOrWake) — the boot's rule resume, a cancelled idle release's resume, a
+			// wakeRow or PauseWakeRow, the retro wake — would run that other agent's session, so it
 			// finishes here, above StartedBy, and the suspension stands until the step's agent start
-			// brings the claim back. A start that names no agent but must act, and that nothing
-			// requeues — a production check's look, an owner step on an architect claim — waits
-			// instead, so its row is not dropped; its next try runs once the step's agent start has
-			// resolved the suspension.
-			if payload.Agent == "" && held.StepSuspends() {
-				if payload.RuleResume || payload.RetroWake {
-					r.log.Info("outbox resume names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
-						"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
-					return nil
-				}
-				r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for a step of another agent; waiting for its step's agent start",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role)
-				return routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for its step's agent", payload.Role, issue.Key)}
+			// brings the claim back. A start that names no agent but must act waits below, after the
+			// wake fence, so no wake it covers is held there.
+			if payload.Agent == "" && held.StepSuspends() && resumeOrWake(payload) {
+				r.log.Info("outbox resume or wake names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
+				return nil
 			}
 			if payload.WakeKind != "" && !afterCloseStart(payload) &&
 				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 				return nil
+			}
+			// A start that names no agent but must act on a step-suspended claim — a production check's
+			// look, an owner's step, an architect's start, a walk with no plan rows — waits only while
+			// the suspension still serves a step ahead of the issue: while the agent the steps give the
+			// claim (store.ClaimAgentFromSteps) is another than the one whose session it holds
+			// (Claim.SessionOfAnotherAgent), the start of that step's agent is still to come and
+			// resolves the suspension (prepareClaimForStep, revive). Once the issue has left that step
+			// the mark is stale, no such start is coming, and this start acts rather than waiting for
+			// ever: its row is neither dropped, which would lose a start nothing requeues, nor held,
+			// which would keep the pod and a pause's hold. The wait comes below the wake fence so a
+			// wakeRow, a PauseWakeRow and every resume above finish rather than reach it.
+			if payload.Agent == "" && held.StepSuspends() {
+				stepAgent, err := store.ClaimAgentFromSteps(ctx, r.pool, issue.Key, token)
+				if err != nil {
+					return err
+				}
+				if held.SessionOfAnotherAgent(stepAgent) {
+					r.log.Info("outbox start names no agent and must act on a claim the daemon suspended for a step the issue still stands at; waiting for its step's agent start",
+						"row", row.ID, "issue", issue.Key, "role", payload.Role, "stepAgent", stepAgent)
+					return routineWaiting{err: wait.Errorf("the %s start on %s waits for the claim's step suspension to resolve for its step's agent", payload.Role, issue.Key)}
+				}
+				r.log.Info("outbox start names no agent on a claim whose step suspension the issue has left stale; acting on it",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role)
 			}
 		}
 		// An issue the workflow has taken out — closed, parked, iceboxed, sent back to triage —

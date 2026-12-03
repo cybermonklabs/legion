@@ -291,6 +291,35 @@ func TestTheAgentIsRecordedOnlyOnceThePromptIsAcknowledged(t *testing.T) {
 			t.Fatalf("the store holds agent %q after the prompt result, want %q", stored.SessionAgent, keyAgentB)
 		}
 	})
+
+	t.Run("a prompt result with a provider error records the agent", func(t *testing.T) {
+		h := newBareHarness(t)
+		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			t.Fatal(err)
+		}
+		h.start(queuedClaim())
+		h.reach(StateReady)
+		gated := newGatedConn()
+		h.conns.Register(testToken, gated)
+		if err := h.m.Handle(h.ctx, task); err != nil {
+			t.Fatalf("deliver the task: %v", err)
+		}
+		sent := waitFor(t, "the send", gated.entered)
+		// The result reaches the machine before the acknowledgement and ends in a provider error that
+		// keeps the task owed; promptResulted records the agent before that error return, since the turn
+		// ran in the session.
+		if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: sent, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529}); err != nil {
+			t.Fatalf("the prompt result with a provider error: %v", err)
+		}
+		if got := h.claim(); got.SessionAgent != keyAgentB {
+			t.Fatalf("after the provider-error result the claim records agent %q, want %q", got.SessionAgent, keyAgentB)
+		}
+		gated.release <- struct{}{}
+		h.m.Wait()
+		if stored := h.store.load(h.token); stored.SessionAgent != keyAgentB {
+			t.Fatalf("the store holds agent %q after the provider-error result, want %q", stored.SessionAgent, keyAgentB)
+		}
+	})
 }
 
 // A suspension weaker than a step-suspended claim's own leaves both the suspender and the step mark:
@@ -362,21 +391,23 @@ func TestAHeldStepSuspensionIsKeptAgainstAWeakerStopThatLands(t *testing.T) {
 }
 
 // The stop over a process the daemon found gone keeps a held step suspension's source and mark
-// (holdSuspension's suspendOverADeadProcess branch, suspend.go:112). The harness cannot compose this
-// through events — a process-gone report on a held suspension lands it through endHeld rather than
-// leaving the claim working over the dead process — so it sets the two memory fields that branch
-// reads: the held step suspension (m.held) and the process reported gone (m.processGone), the claim
-// still working over its locator. A weaker released stop then reaches holdSuspension, which decides it
-// over the dead process; the claim stays daemon-suspended for its step's own agent with the mark. The
-// fault: the released stop cleared the mark and took the source.
+// (holdSuspension's dead-process branch, suspendOverADeadProcess). The held step suspension is held
+// through Handle — a daemon step suspension held for the turn's end — and only the gone verdict is
+// set in memory: the harness cannot compose that through events, since a process-gone report on a
+// held suspension lands it through endHeld rather than leaving the claim working over the dead
+// process. A weaker released stop then reaches holdSuspension, which decides it over the dead
+// process; the claim stays daemon-suspended for its step's own agent with the mark. The fault: the
+// released stop cleared the mark and took the source.
 func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
 	c.SessionAgent = stepAgentA
 	h := newHarnessOf(t, c)
 	h.reach(StateWorking)
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("the step suspension mid-turn = %v, want it held", err)
+	}
 	h.m.mu.Lock()
-	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}
 	h.m.processGone = true
 	h.m.mu.Unlock()
 	h.must(RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "its idle pod was released"})
@@ -385,43 +416,46 @@ func TestAStopOverADeadProcessKeepsAHeldStepSuspension(t *testing.T) {
 	}
 }
 
-// The paced relaunch's pause stop keeps a held step suspension's source and mark
-// (holdSuspendUntilReady's paced-relaunch branch, suspend.go:252). That branch is the launching
-// handler's, which the harness reaches only through a rule-resuming launch, so this sets the state it
-// reads — the held step suspension (m.held) and the paced relaunch waiting over the process (m.wake),
-// the claim working over its locator — and drives holdSuspendUntilReady directly with an open pause's
-// stop. The claim stays daemon-suspended for its step's own agent with the mark, and the pause's own
-// stop bookkeeping is written (stopTransaction). The fault: the pause stop cleared the mark and took
-// the source.
-func TestAPacedRelaunchPauseStopKeepsAHeldStepSuspension(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	pause := &pauseFlag{}
-	st := &stopTransaction{store: h.store}
-	h.deps.Paused = pause.Paused
-	h.deps.PauseStopped = st.PauseStopped
+// A project pause's stop of a claim with a held step suspension is taken over by that hold rather
+// than landing: suspendRequest returns the held request unchanged in its one branch for a hold and a
+// step suspension, so the kept request carries no pause, holdSuspendUntilReady holds it, and no pause
+// stop is recorded. The step hold keeps no pause for the project's resume to drop, so the held step
+// suspension survives the resume (dropEndedPauseHold) and lands at the agent's ready, suspending the
+// claim for its step's own agent. It is driven through Handle so dropEndedPauseHold runs at the
+// resume and the hold lands at ready. The fault: the pause was copied onto the step hold, which
+// recorded a pause stop the resume could not close and dropped the step hold when the pause ended.
+func TestAPauseStopOverAHeldStepSuspensionIsTakenOverAndSurvivesTheResume(t *testing.T) {
 	c := queuedClaim()
 	c.SessionAgent = stepAgentA
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
+	h, flag, stops := pauseHarness(t, c)
+	suspendedBy(h, SuspendedByDaemon)
+	h.must(RequestRuleResume{Claim: h.token, Reason: "it owns its issue's phase"})
+	h.wantState(StateLaunching)
+	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("the step suspension on the launching claim = %v, want it held", err)
 	}
-	h.start(c)
-	h.reach(StateWorking)
-	pause.set(7)
-	h.m.mu.Lock()
-	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its next work is another agent's", StepSuspend: true}
-	h.m.wake = &wake{}
-	err := holdSuspendUntilReady(h.m, h.ctx, RequestSuspend{Claim: h.token, By: SuspendedByReleased, Reason: "the project paused", Pause: 7})
-	h.m.mu.Unlock()
-	if err != nil {
-		t.Fatalf("the pause stop over the paced relaunch = %v, want it landed", err)
+	flag.set(7)
+	if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
+		t.Fatalf("the pause's stop over the held step suspension = %v, want it held and taken over", err)
 	}
+	if n := len(stops.made()); n != 0 {
+		t.Fatalf("the pause's stop recorded %d stops, want none: the step hold took it over", n)
+	}
+	if pause, held := h.heldPause(); !held || pause != 0 {
+		t.Fatalf("after the pause's stop the hold names pause %d (held %v), want the step hold, naming no pause", pause, held)
+	}
+	flag.set(0)
+	h.must(ResumePause{Claim: h.token, Pause: 7})
+	if _, held := h.heldPause(); !held {
+		t.Fatalf("the project's resume dropped the held step suspension")
+	}
+	h.connect()
+	h.register()
+	h.ready()
 	if got := h.claim(); got.State != StateSuspended || got.SuspendedBy != SuspendedByDaemon || !got.StepSuspended {
-		t.Fatalf("after the pause stop the claim is %+v, want it still daemon-suspended with the step mark", got)
+		t.Fatalf("after the agent is ready the claim is %+v, want it suspended for its step's own agent with the mark", got)
 	}
-	if len(st.made()) == 0 {
-		t.Fatalf("the pause stop transaction was not asked, want the pause's own bookkeeping written")
-	}
+	stops.wantStops(t)
 }
 
 // A step preparation's suspension names the daemon; the machine refuses one from any other source
