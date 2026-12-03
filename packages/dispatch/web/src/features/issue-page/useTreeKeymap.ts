@@ -61,6 +61,11 @@ export interface TreeKeyboard {
   readonly onChildren?: () => void;
   /** Steps the cycle that says how much of the whole tree is drawn. */
   readonly onCycle: () => void;
+  /** Draws every row through the one at `index` of `rows`, before it returns, where the tree
+   *  draws its rows in chunks and has not drawn that row yet (`useRowChunks`): a key that moves to
+   *  a later row, or to the end, finds its row in the document. Undefined for a tree that draws
+   *  every row at once. */
+  readonly onDrawThrough?: (index: number) => void;
   /** Puts the caret in one node's own text, in the row the key was pressed on. */
   readonly onEdit: (row: string, node: TreeNode) => void;
   /** Says the caret has left a node's text, so the row gives the document back and takes the
@@ -274,8 +279,11 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
   /** Moves to the row `index`, clamped to the tree's ends (`moveToRow`), and clears whatever a
    *  key reported. Where that row is the one holding the focus itself, the key that asked for it
    *  stands at the tree's end and moved nowhere: it says `atTheEnd` at the row instead, and the
-   *  row is still brought on screen. */
+   *  row is still brought on screen. A row not drawn yet, a tree that draws in chunks, is drawn
+   *  first with every row before it (`onDrawThrough`), so a key to the end goes to the last row
+   *  of the tree and not to the last drawn. */
   const moveTo = (index: number, atTheEnd?: string): void => {
+    tree.onDrawThrough?.(index);
     const { elements } = drawn();
     if (elements.length === 0) return;
     const target = elements[Math.min(Math.max(index, 0), elements.length - 1)];

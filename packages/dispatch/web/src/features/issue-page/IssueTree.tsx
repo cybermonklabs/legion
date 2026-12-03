@@ -57,6 +57,7 @@ import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { abortOnReaderAct } from "./reader-acts";
+import { ROWS_PENDING_ATTRIBUTE, rowsThrough } from "./row-chunks";
 import { FAILED_READ_RETRY, FailedReadLine } from "./slots/failed-read-line";
 import { useFollowing } from "./slots/following";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
@@ -72,6 +73,7 @@ import {
 import { NOTHING_OPENED, type OpenedBranches, pathTo, treeRows, zoomBreadcrumb } from "./tree-fold";
 import { nodesInOrder, rowKeyOf } from "./tree-keys";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
+import { useRowChunks } from "./useRowChunks";
 import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
 
 /**
@@ -424,6 +426,25 @@ export function IssueTree({
   // The rows that carry the conversation's current point (R12). `rows` is a new list at every
   // render, so there is nothing to memoise this on.
   const points = pointMarks(rows, point);
+  // The rows drawn now (`useRowChunks`): at a cold open the first screens' worth and every row up
+  // to the ones the page is taking the reader to of its own accord - the node an address names,
+  // the open question the page opens on where no address names one (`opening`, below), the node
+  // the Contents list asked for, the node a key is going to (`wanted`) - so the landing, the
+  // focus and the reader's place find their row in the first frame; the rest come in chunks, each
+  // in a task of its own, below those.
+  const opensOnQuestion = rootRow && target === undefined;
+  const waitingQuestion = useMemo(
+    () =>
+      opensOnQuestion && branchAtMount.current === undefined
+        ? nodesInOrder(root).find((node) => node.type === "ask" && node.waiting)?.id
+        : undefined,
+    [opensOnQuestion, root]
+  );
+  const chunks = useRowChunks(
+    rows.length,
+    rowsThrough(rows, [target?.id, waitingQuestion, request?.id, wanted])
+  );
+  const drawnRows = chunks.count < rows.length ? rows.slice(0, chunks.count) : rows;
 
   // A row the page takes the reader to of its own accord - the node an address names, the open
   // question the page opens on - takes the focus while the outline's other reads are still
@@ -535,6 +556,17 @@ export function IssueTree({
       return next;
     });
   }, []);
+  // The tree's callbacks for its rows, the same from render to render (`TreeRows.tsx`'s
+  // `TreeRow`): a press that focuses a row, and the fold control's press, which folds and opens
+  // a branch where it is, at every width; zooming is `.`'s alone.
+  const focusRow = useCallback(
+    (row: string, node: TreeNode) => press.focus({ node, row }),
+    [press]
+  );
+  const toggle = useCallback(
+    (node: TreeNode, expanded: boolean | undefined) => unfold(node.id, expanded !== true),
+    [unfold]
+  );
   // A zoom the reader makes - `.` and `,`, a crumb - roots the tree at a node and draws the crumb
   // line above its rows, which is placed once they are drawn (`zoomMade`). The row it leaves the
   // reader on - the one that keeps the focus through it, a crumb's press included, or the one the
@@ -717,6 +749,8 @@ export function IssueTree({
       setCycle((held) => (held + 1) % CYCLE_STATES);
       setFoldedInEverything(NO_FOLDS);
     },
+    // A key that moves to a row not drawn yet draws every row up to it first (`useRowChunks`).
+    onDrawThrough: chunks.drawThrough,
     onEdit: edit,
     onEditEnd: stopEditing,
     onFold: unfold,
@@ -1318,6 +1352,9 @@ export function IssueTree({
         onBlur={releaseFocus}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
+        // Marks the outline while chunks of rows are still to come (`useRowChunks`), which a
+        // browser row that reads the rows waits out (`row-chunks.ts`'s `ROWS_PENDING`).
+        {...(chunks.pending ? { [ROWS_PENDING_ATTRIBUTE]: "" } : {})}
         ref={body}
         role="tree"
       >
@@ -1332,16 +1369,15 @@ export function IssueTree({
             editing={editing}
             focused={focused}
             isClosed={isClosed}
-            onFocus={(row, node) => press.focus({ node, row })}
+            onFocus={focusRow}
             onPin={pin}
-            // A branch folds and opens where it is, at every width; zooming is `.`'s alone.
-            onToggle={(node, expanded) => unfold(node.id, expanded !== true)}
+            onToggle={toggle}
             pinned={pinned}
             points={points}
             {...(report === undefined
               ? {}
               : { report: { line: report.line, row: report.row ?? tabStop } })}
-            rows={rows}
+            rows={drawnRows}
             {...(statementNumbers === undefined ? {} : { statementNumbers })}
             tabStop={tabStop}
             threads={threads}

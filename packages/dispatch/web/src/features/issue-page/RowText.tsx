@@ -340,20 +340,57 @@ export const FOCUSABLE = "a[href], area[href], button, input, select, textarea, 
  *  sideways when the diagram is wider than the words (`styles.css`). */
 const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
-/** Every element in drawn words that can scroll its own content: the ones `styles.css` gives an
- *  `overflow-x: auto` - a code block's `pre` and a table (in a node's words, a document's reading,
- *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
- *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
- *  of them cost seconds of a large issue's load, so `useOutOfTabOrder` reads the style only of
- *  these. */
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+/** The kinds of element `styles.css` gives an `overflow-x: auto`, in a node's words, a document's
+ *  reading and an ask block's footer: a code block's `pre`, a table, and a drawn diagram's
+ *  preview (`DIAGRAM_PREVIEW`). */
+const SCROLLER_KINDS = `pre, table, .${DIAGRAM_PREVIEW}`;
+
+/** Every element in drawn words that can scroll its own content: the kinds `styles.css` gives an
+ *  `overflow-x: auto` (`SCROLLER_KINDS`) and one whose own `style` sets its overflow. A row's
+ *  words hold hundreds of elements, so `useOutOfTabOrder` looks at only these. */
+const SCROLLABLE = `${SCROLLER_KINDS}, [style*="overflow"]`;
+
+/** Where `styles.css` makes a block of a node's words scroll sideways by a rule of its own - a
+ *  table anywhere in a Markdown body (`.dispatch-markdown table`), a code block in the words of a
+ *  node (`[data-node-words] .dispatch-markdown pre`), and a diagram's preview wherever it is
+ *  (`.dispatch-mermaid-preview`) - which `scrolls` reads by these names instead of asking the
+ *  browser for the element's computed style. A rule of `styles.css` that changes one of them
+ *  changes this (`row-tab-stops.test.tsx` reads the rules). */
+export const SCROLLED_BY_RULE = `.${DIAGRAM_PREVIEW}, .dispatch-markdown table, [data-node-words] .dispatch-markdown pre`;
+
+/** The overflow values that scroll. */
+const SCROLLING = /^(?:auto|scroll)$/u;
+
+/** What `element`'s own `style` declares for its overflow on `axis`, or "" where it declares
+ *  none. The shorthand `overflow: a b` declares `a` sideways and `b` down, and `overflow: a`
+ *  declares both. */
+function declaredOverflow(element: Element, axis: "x" | "y"): string {
+  const { style } = element as HTMLElement;
+  const own = style.getPropertyValue(`overflow-${axis}`);
+  if (own !== "") return own;
+  const [sideways = "", down = sideways] = style.getPropertyValue("overflow").split(/\s+/);
+  return axis === "x" ? sideways : down;
+}
 
 /** Whether `element`'s overflow lets it scroll its own content, on either axis. Chromium makes
  *  such an element a tab stop of its own once its content runs past its box, while no control
- *  inside it is in the tab order: a wide code block's `pre`, a table's scrolling wrapper. */
+ *  inside it is in the tab order: a wide code block's `pre`, a table's scrolling wrapper.
+ *
+ *  It is decided from what the page itself declares - the element's own `style`, and the rules of
+ *  its stylesheet that `SCROLLED_BY_RULE` names - and asks the browser for no computed style,
+ *  which forced the style of the whole page, a skipped group of the outline's rows included
+ *  (`TreeRows.tsx`'s `GROUP_BOX`): 816 ms in the commit that drew a conversation's 1,162 rows.
+ *  Only a code block or a table that no such rule reaches, or that declares one axis of its own,
+ *  is asked of the browser. */
 function scrolls(element: Element): boolean {
+  const sideways = declaredOverflow(element, "x");
+  const down = declaredOverflow(element, "y");
+  if (SCROLLING.test(sideways) || SCROLLING.test(down)) return true;
+  if (sideways === "" && element.matches(SCROLLED_BY_RULE)) return true;
+  // An element of another kind scrolls by what its own style declares alone, read above.
+  if (!element.matches(SCROLLER_KINDS)) return false;
   const { overflowX, overflowY } = getComputedStyle(element);
-  return [overflowX, overflowY].some((overflow) => overflow === "auto" || overflow === "scroll");
+  return SCROLLING.test(overflowX) || SCROLLING.test(overflowY);
 }
 
 /** The mark a scroller carries while `useOutOfTabOrder` keeps its tab stop, so that a tree's keys

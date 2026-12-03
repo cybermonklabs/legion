@@ -5,7 +5,6 @@ import {
   type RefObject,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -403,6 +402,15 @@ function spanIn(scroller: HTMLElement, element: Element): ScrollerSpan {
  * until the reader's first act (`abortOnReaderAct`), each change of size of what stands above
  * the list places the scroller again, by the same rule, on the sections as they are drawn now:
  * opened anew while the place has not moved since, and its line kept in view once it has.
+ *
+ * The placing reads the page's layout - the head's and the heading's heights, the scroller's own
+ * box, each entry's - so it runs as a passive effect and not a layout effect: a layout effect of
+ * this list ran before the layout effects of the outline's rows in the commit that draws both
+ * (the page's first frame), and made the browser lay the whole page out for it with the rows not
+ * yet filled (600 ms at 1440 px on a conversation of 1,162 rows), before the rows' own writes
+ * made it lay the page out again. A commit the page draws from an event, or from a layout
+ * effect, flushes its passive effects before it paints, so the scroller is placed in the frame
+ * that draws the list all the same, once every layout effect of that commit has written.
  */
 function useScrollerPlace(
   section: RefObject<HTMLElement | null>,
@@ -416,7 +424,7 @@ function useScrollerPlace(
   const moved = useRef(false);
   const above = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => above.current?.abort(), []);
-  useLayoutEffect(() => {
+  useEffect(() => {
     const element = section.current;
     const scroller = element?.closest<HTMLElement>(`[${CONTENTS_SCROLLER_ATTRIBUTE}]`);
     if (element === null || element === undefined || scroller === null || scroller === undefined) {

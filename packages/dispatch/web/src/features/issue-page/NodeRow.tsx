@@ -29,12 +29,7 @@ import {
   pageStateText,
   pageWordsText,
 } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { moveTheBox, moveTheScroll } from "../doc/readers-place";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -318,9 +313,10 @@ export function NodeRow({
       // its last line stands 8 px above the next row's first; and by touch 8 px under its box,
       // whose first line its card centres in 36 px (below), so two rows' 36 px fold controls
       // stand 8 px apart and their 44 px hit areas meet and do not overlap (design part 4). A
-      // row of the first level stands 8 px further down, but the tree's first, and under Plan's
-      // Steps 16 px from the row above with a line between (`STEP_APART`).
-      className={`relative min-w-0 pb-1 pl-[calc(var(--row-depth)*var(--row-step)+var(--own-above)*10px)] outline-none [--row-step:16px] any-pointer-coarse:pb-2 @min-[480px]:[--row-step:24px] ${level === 1 ? (trailUnderWords ? STEP_APART : "mt-2 first:mt-0") : ""}`}
+      // row of the first level stands 8 px further down, and under Plan's Steps 16 px from the
+      // row above with a line between, as the group the row heads does (`TreeRows.tsx`'s
+      // `GROUP_APART` and `STEP_APART`), so it takes no space above it of its own.
+      className="relative min-w-0 pb-1 pl-[calc(var(--row-depth)*var(--row-step)+var(--own-above)*10px)] outline-none [--row-step:16px] any-pointer-coarse:pb-2 @min-[480px]:[--row-step:24px]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -490,12 +486,6 @@ export function NodeRow({
     </div>
   );
 }
-
-/** A step's row under Plan's Steps (`trailUnderWords`, dispatch://INFRA-6968's design part 5.5):
- *  16 px from the row above with a line in the middle of them, 8 px on each side. Above the line
- *  the row above gives its own space under it, 4 px with a mouse and 8 px by touch, so the row
- *  adds 4 px with a mouse and none by touch; the tree's first row draws no line. */
-const STEP_APART = `mt-1 border-t pt-2 any-pointer-coarse:mt-0 first:mt-0 first:border-t-0 first:pt-0 ${pageLineBorder}`;
 
 /** The bullet's box, as every row draws it, its dot centred in it, and itself centred in the
  *  bullet's column, so a box wider than the column stands over it evenly on each side. */

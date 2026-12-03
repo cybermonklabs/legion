@@ -87,6 +87,7 @@ import {
 import { issueAddress, presetPath } from "./issue-address";
 import type { NodeChip, TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import * as nodeRows from "./NodeRow";
 import * as nodeCaret from "./node-caret";
 import { EDITOR_BOX_ATTRIBUTE, MAC_PLATFORM } from "./node-caret";
 import { lineOrKindWord } from "./node-line";
@@ -115,6 +116,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
+import { CHUNK_ROWS, firstRowCount, ROWS_PENDING } from "./row-chunks";
 import { EditorBox } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
@@ -13178,5 +13180,300 @@ test("a block of the spec on the Spec view's address draws the Spec view and no 
   } finally {
     names.mockRestore();
     blocks.mockRestore();
+  }
+});
+
+/** An issue whose conversation is `count` comments one after another, `comment-1` to
+ *  `comment-<count>`, each a row of the first level and a group of its own. */
+function manyCommentsTree(count: number): TreeNode {
+  return node({
+    children: Array.from({ length: count }, (_unused, at) =>
+      node({ id: `comment-${at + 1}`, text: `Comment ${at + 1}.`, type: "comment" })
+    ),
+    id: KEY,
+    type: "issue",
+  });
+}
+
+/** Every row of the outline drawn in `container`, in the order the document holds them. */
+function drawnRows(container: HTMLElement): HTMLElement[] {
+  return [...container.querySelectorAll<HTMLElement>("[data-node-row]")];
+}
+
+/** Whether the outline in `container` still has chunks of rows to come (`ROWS_PENDING`). */
+function rowsPending(container: HTMLElement): boolean {
+  return container.querySelector(ROWS_PENDING) !== null;
+}
+
+// An outline draws the rows that fill two screens in the commit that opens the page, and the rest
+// of its rows after it in chunks, each in a task of its own, below the rows already drawn
+// (`useRowChunks`): drawn in one commit, the 1,162 rows of one conversation held the main thread
+// for 2.6 s and the page's first frame came at 3.6 s. The rows that came first stay as they are:
+// no element is replaced, and each chunk is a few tens of rows.
+test("the first commit draws the rows that fill two screens, and the rest arrive in later tasks below them, until every row is drawn, none replaced", async () => {
+  setViewport(1440);
+  const total = 300;
+  const view = renderTree(manyCommentsTree(total));
+  const first = drawnRows(view.container);
+  expect(
+    first.length,
+    "the first commit drew a number of rows other than the two screens' worth"
+  ).toBe(firstRowCount(window.innerHeight));
+  expect(first.length, "the first commit drew every row").toBeLessThan(total);
+  expect(
+    first.map((row) => row.dataset.nodeId),
+    "the first commit drew other rows than the first"
+  ).toEqual(Array.from({ length: first.length }, (_unused, at) => `comment-${at + 1}`));
+  expect(rowsPending(view.container), "the outline did not say rows were still to come").toBe(true);
+  const chunks: number[] = [];
+  const watch = new MutationObserver((records) => {
+    let added = 0;
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node instanceof Element) added += node.querySelectorAll("[data-node-row]").length;
+      }
+    }
+    if (added > 0) chunks.push(added);
+  });
+  watch.observe(view.container, { childList: true, subtree: true });
+  try {
+    await waitFor(() => expect(drawnRows(view.container)).toHaveLength(total));
+    await waitFor(() => expect(rowsPending(view.container)).toBe(false));
+    const all = drawnRows(view.container);
+    expect(
+      all.map((row) => row.dataset.nodeId),
+      "the rows are not every comment, in order"
+    ).toEqual(Array.from({ length: total }, (_unused, at) => `comment-${at + 1}`));
+    expect(
+      first.every((row, at) => row === all[at]),
+      "a chunk drew an element of an earlier row anew"
+    ).toBe(true);
+    expect(chunks.length, "the rest of the rows arrived in the one task").toBeGreaterThanOrEqual(2);
+    expect(Math.max(...chunks), "a chunk drew more rows than a short task").toBeLessThanOrEqual(
+      CHUNK_ROWS
+    );
+    expect(
+      chunks.reduce((sum, size) => sum + size, 0),
+      "the chunks did not draw the rest of the rows"
+    ).toBe(total - first.length);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// The row an address names is drawn with every row before it in the first commit, so the landing
+// finds its row, as it did when every row was drawn at once, and focuses it; the rows after it
+// still come in chunks.
+test("a landing on a row far down draws every row up to it in the first commit, and focuses it", async () => {
+  setViewport(1440);
+  const total = 300;
+  const root = manyCommentsTree(total);
+  const target = root.children[249] as TreeNode;
+  const view = renderTree(root, { reveal: [root, target] });
+  try {
+    expect(target.id).toBe("comment-250");
+    expect(
+      rowsFor(view.container, "comment-250"),
+      "the first commit did not draw the row the address names"
+    ).toHaveLength(1);
+    expect(
+      drawnRows(view.container).length,
+      "the first commit drew rows other than the ones up to the row the address names"
+    ).toBe(250);
+    expect(rowsPending(view.container), "the rows after the landing's came at once").toBe(true);
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-250"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that goes to the last row draws every row at once, in the key, and focuses that row: the
+// last row drawn so far is not the last of the tree.
+test("End draws every row at once and focuses the last row", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const total = 400;
+  const view = renderTree(manyCommentsTree(total));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    expect(
+      drawnRows(view.container).length,
+      "every row was drawn before the key: nothing came in chunks"
+    ).toBeLessThan(total);
+    expect(rowsPending(view.container)).toBe(true);
+    await user.keyboard("{End}");
+    expect(
+      drawnRows(view.container),
+      "End did not draw every row of the tree before it moved"
+    ).toHaveLength(total);
+    expect(focusedRow(view.container), "End did not focus the last row of the tree").toBe(
+      `comment-${total}`
+    );
+    expect(rowsPending(view.container), "rows were still to come after End drew them all").toBe(
+      false
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+// A key that steps to the row after the last one drawn draws that row first, and the rows before
+// it that are not drawn yet.
+test("j on the last row drawn so far moves to the row after it", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderTree(manyCommentsTree(400));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    const drawn = drawnRows(view.container).length;
+    expect(drawn, "every row was drawn before the key").toBeLessThan(400);
+    // Down to the last row drawn so far: each key goes to the next row of the tree.
+    await act(async () => drawnRows(view.container)[drawn - 1]?.focus());
+    await user.keyboard("j");
+    expect(
+      focusedRow(view.container),
+      "j from the last row drawn did not go to the row after it"
+    ).toBe(`comment-${drawn + 1}`);
+  } finally {
+    view.unmount();
+  }
+});
+
+// Rows are drawn again only where one of their own props changed. The tree drew every row again
+// at each render - 254 to 434 ms for the 1,162 rows of one conversation, in the frame after the
+// page's first - for the one change of the focus that touched two of them.
+test("a move of the focus draws the row it left and the row it came to again, and no other row", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const drawn = spyOn(nodeRows, "NodeRow");
+  const view = renderTree(manyCommentsTree(40));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    const calls = () => {
+      const counts = new Map<string, number>();
+      for (const [props] of drawn.mock.calls) {
+        const id = (props as { node: TreeNode }).node.id;
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+      return counts;
+    };
+    const before = calls();
+    await user.keyboard("j");
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-2"));
+    const after = calls();
+    const again = [...after]
+      .filter(([id, count]) => count !== (before.get(id) ?? 0))
+      .map(([id]) => id)
+      .sort();
+    expect(again, "a move of the focus drew rows other than the two it touched").toEqual([
+      "comment-1",
+      "comment-2",
+    ]);
+  } finally {
+    view.unmount();
+    drawn.mockRestore();
+  }
+});
+
+/** An issue whose conversation is `count` comments with an open question after them, `ask-1`,
+ *  which `waits` on the reader or does not. */
+function commentsThenQuestion(count: number, waits: boolean): TreeNode {
+  const comments = manyCommentsTree(count);
+  return {
+    ...comments,
+    children: [
+      ...comments.children,
+      node({
+        author: { id: "bob", kind: "user" },
+        id: "ask-1",
+        question: true,
+        state: "open",
+        text: "Which flag?",
+        type: "ask",
+        waiting: waits,
+      }),
+    ],
+  };
+}
+
+// The Contents list asks the outline for a node (`ask`); a row not drawn yet is drawn, with every
+// row before it, in that act, and takes the focus.
+test("a press of a Contents entry for a row far down draws every row up to it and focuses it", async () => {
+  setViewport(1440);
+  const total = 300;
+  const tree = renderPageTree(manyCommentsTree(total));
+  const { container } = tree.view;
+  try {
+    expect(rowsFor(container, "comment-250"), "the row was drawn before the press").toHaveLength(0);
+    expect(rowsPending(container)).toBe(true);
+    await tree.ask("comment-250", false);
+    await waitFor(() => expect(focusedRow(container)).toBe("comment-250"));
+    expect(
+      drawnRows(container).length,
+      "the press did not draw every row up to the one it asked for"
+    ).toBeGreaterThanOrEqual(250);
+  } finally {
+    tree.view.unmount();
+  }
+});
+
+// `q` goes to the next open question, which the page does not draw yet while chunks are still to
+// come: the key draws its row, with every row before it, and focuses it.
+test("q to an open question far down draws every row up to it and focuses it", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const view = renderTree(commentsThenQuestion(300, false));
+  try {
+    await waitFor(() => expect(focusedRow(view.container)).toBe("comment-1"));
+    expect(rowsFor(view.container, "ask-1"), "the question was drawn before the key").toHaveLength(
+      0
+    );
+    await user.keyboard("q");
+    await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The page opens on the first open question that waits on the reader, so its row is drawn, with
+// every row before it, in the first commit, and takes the focus as it did when every row was
+// drawn at once.
+test("the page opens on a question that waits on the reader far down, drawn with every row before it in the first commit", async () => {
+  setViewport(1440);
+  const view = renderTree(commentsThenQuestion(300, true));
+  try {
+    expect(
+      rowsFor(view.container, "ask-1"),
+      "the first commit did not draw the question that waits on the reader"
+    ).toHaveLength(1);
+    expect(drawnRows(view.container).length).toBe(301);
+    await waitFor(() => expect(focusedRow(view.container)).toBe("ask-1"));
+  } finally {
+    view.unmount();
+  }
+});
+
+// The editor draws `position: fixed` elements in the row it is in, which a box that holds its
+// layout and its paint (`content-visibility: auto`) would clip and place itself. So the group of
+// the row being edited is marked as drawn in full, and no other group is.
+test("the group of the row being edited is marked, and no other group is", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const { editable, view } = await enterStatement(
+    user,
+    <div contentEditable suppressContentEditableWarning />
+  );
+  try {
+    expect(
+      editable.closest("[data-node-group]")?.hasAttribute("data-group-edited"),
+      "the group of the row being edited was not marked"
+    ).toBe(true);
+    expect(
+      view.container.querySelectorAll("[data-node-group][data-group-edited]"),
+      "a group other than the edited row's was marked"
+    ).toHaveLength(1);
+  } finally {
+    view.unmount();
   }
 });

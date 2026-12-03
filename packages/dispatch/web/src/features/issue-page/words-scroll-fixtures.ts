@@ -23,25 +23,37 @@ export interface StyleRule {
  * (`wordsScrollSheet`). Throws where `styles.css` holds none, so no case passes on no rules.
  */
 export function wordsScrollRules(): StyleRule[] {
+  const rules = styleRules().filter(
+    ({ declared, selectors }) =>
+      selectors.includes("[data-node-words]") && declared.has("overflow-x: auto")
+  );
+  if (rules.length === 0)
+    throw new Error("no rule of styles.css scrolls a block in a node's words");
+  return rules;
+}
+
+/** The selectors, one by one, of every rule of `styles.css` that declares `overflow-x: auto`,
+ *  which `RowText.tsx` decides that a block scrolls from by name (`SCROLLED_BY_RULE`). */
+export function autoScrollSelectors(): string[] {
+  return styleRules()
+    .filter(({ declared }) => declared.has("overflow-x: auto"))
+    .flatMap(({ selectors }) => selectors.split(/,\s*/u).map((selector) => selector.trim()));
+}
+
+/** Every rule of `styles.css` at any depth - an at-rule's block (`@media`, `@supports`) holds
+ *  rules of its own - with its selector list kept whole. */
+function styleRules(): StyleRule[] {
   const css = withoutComments(
     readFileSync(join(import.meta.dir, "..", "..", "styles.css"), "utf8")
   );
-  // Each rule at any depth: an at-rule's block (`@media`, `@supports`) holds rules of its own.
   const rulesOf = (sheet: string): CssBlock[] =>
     topLevelBlocks(sheet).flatMap((block) =>
       block.prelude.startsWith("@") ? rulesOf(block.body) : [block]
     );
-  const rules = rulesOf(css).flatMap(({ body, prelude }) => {
-    const declared = new Set(
-      ruleDeclarations(body).map(({ property, value }) => `${property}: ${value}`)
-    );
-    return prelude.includes("[data-node-words]") && declared.has("overflow-x: auto")
-      ? [{ declared, selectors: prelude }]
-      : [];
-  });
-  if (rules.length === 0)
-    throw new Error("no rule of styles.css scrolls a block in a node's words");
-  return rules;
+  return rulesOf(css).map(({ body, prelude }) => ({
+    declared: new Set(ruleDeclarations(body).map(({ property, value }) => `${property}: ${value}`)),
+    selectors: prelude,
+  }));
 }
 
 /** `wordsScrollRules` as one style sheet, for the test to append to the document and remove. */

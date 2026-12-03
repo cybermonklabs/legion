@@ -13,8 +13,8 @@ import { NodeFacts } from "./NodeFacts";
 import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
-import { RowText, useOutOfTabOrder } from "./RowText";
-import { overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
+import { RowText, SCROLLED_BY_RULE, useOutOfTabOrder } from "./RowText";
+import { autoScrollSelectors, overflowing, wordsScrollSheet } from "./words-scroll-fixtures";
 
 /**
  * Whether the controls inside a node's words and facts take a place in the tab order (part G's
@@ -562,13 +562,15 @@ test("useOutOfTabOrder marks each kept scroller with data-kept-scroller, and no 
   }
 });
 
-/** One row of a long conversation: a box holding a code block that scrolls and a link. */
+/** One row of a long conversation: a box holding a code block that scrolls and a link. The block
+ *  stands outside a node's words and declares no overflow of its own, so no rule that `RowText`
+ *  decides scrolling by reaches it (`SCROLLED_BY_RULE`): the browser says whether it scrolls. */
 function CodeRow(): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   useOutOfTabOrder(box, true);
   return (
     <div data-code-row="" ref={box}>
-      <pre style={{ overflowX: "auto" }}>bun run e2e</pre>
+      <pre>bun run e2e</pre>
       <a href="/issues/CORE-1">CORE-1</a>
     </div>
   );
@@ -576,10 +578,12 @@ function CodeRow(): ReactNode {
 
 const CODE_ROWS = 12;
 
-/** The rows of one commit: what a long conversation mounts at its first draw. */
+/** The rows of one commit: what a long conversation mounts at its first draw, under the rule that
+ *  makes each code block scroll sideways. */
 function ManyCodeRows(): ReactNode {
   return (
     <>
+      <style>{"[data-code-row] pre { overflow-x: auto; }"}</style>
       {Array.from({ length: CODE_ROWS }, (_unused, at) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the rows are identical and never move.
         <CodeRow key={at} />
@@ -594,7 +598,8 @@ function ManyCodeRows(): ReactNode {
 // which a conversation of 1161 rows first draws. happy-dom lays nothing out, so the cost is not
 // what this case reads: it reads the order of the reads and the writes, which is what decides it.
 // The browser calculates style once for all the reads that come before any write, and again for
-// each read that follows one.
+// each read that follows one. A block the page's rules decide scrolls (below) is asked of no
+// browser at all; the blocks that no rule reaches still are, and their reads come first.
 test("the rows one commit mounts read every style before any of them writes a tab index", () => {
   const events: string[] = [];
   const reading = window.getComputedStyle;
@@ -642,5 +647,91 @@ test("the rows one commit mounts read every style before any of them writes a ta
   } finally {
     Object.defineProperty(HTMLElement.prototype, "tabIndex", descriptor);
     styles.mockRestore();
+  }
+});
+
+// The page's own rules decide that a code block of a node's words and a table scroll sideways
+// (`SCROLLED_BY_RULE`), so a row's pass asks the browser for the computed style of neither: a
+// style read for every code block and table of a conversation's rows forced the style of the whole
+// page, a skipped group of the outline's rows included, 816 ms in the commit that drew 1,162 rows.
+test("RowText out of the tab order reads the style of neither its wide code block nor its table, and takes both out of the tab order", async () => {
+  const styles = spyOn(window, "getComputedStyle");
+  const view = draw(
+    <ReferenceNamesProvider>
+      <div data-node-words="">
+        <RowText markdown={WIDE_BLOCKS} tabStops={false} tree={displayTree(WIDE_BLOCKS)} />
+      </div>
+    </ReferenceNamesProvider>
+  );
+  try {
+    const blocks = await waitFor(() => {
+      const pre = view.container.querySelector<HTMLElement>("[data-node-words] pre");
+      const table = view.container.querySelector<HTMLElement>("[data-node-words] table");
+      if (pre === null || table === null) throw new Error("the words draw no code block or table");
+      return { pre, table };
+    });
+    await waitFor(() => {
+      expect([blocks.pre, blocks.table].map(outOfTabOrder)).toEqual([true, true]);
+    });
+    expect(
+      styles.mock.calls.filter(([element]) => view.container.contains(element)).length,
+      "the pass read the style of a block the page's rules make scroll"
+    ).toBe(0);
+  } finally {
+    view.unmount();
+    styles.mockRestore();
+  }
+});
+
+/** A box `useOutOfTabOrder` keeps out of the tab order, holding three blocks that each declare
+ *  their overflow in their own `style`: one that scrolls, one that hides it and one that shows it,
+ *  on both axes. */
+function DeclaredScrollers(): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true);
+  return (
+    <div ref={box}>
+      <div data-box="scrolls" style={{ overflow: "auto" }} />
+      <div data-box="hidden" style={{ overflow: "hidden" }} />
+      <div data-box="shown" style={{ overflowX: "visible", overflowY: "visible" }} />
+    </div>
+  );
+}
+
+// A block that declares its overflow scrolls or not by that declaration, and the browser is asked
+// for the style of none of them.
+test("a block that declares its own overflow is decided by the declaration, and the browser is asked for no style", async () => {
+  const styles = spyOn(window, "getComputedStyle");
+  const view = draw(<DeclaredScrollers />);
+  try {
+    await waitFor(() => {
+      expect(
+        [...view.container.querySelectorAll("[data-box]")].map((box) => [
+          box.getAttribute("data-box"),
+          outOfTabOrder(box),
+        ])
+      ).toEqual([
+        ["scrolls", true],
+        ["hidden", false],
+        ["shown", false],
+      ]);
+    });
+    expect(
+      styles.mock.calls.filter(([element]) => view.container.contains(element)).length,
+      "the pass read the style of a block that declares its own overflow on both axes"
+    ).toBe(0);
+  } finally {
+    view.unmount();
+    styles.mockRestore();
+  }
+});
+
+// The rules `RowText` names are the rules of `styles.css`: each selector of `SCROLLED_BY_RULE` is
+// one a rule of the sheet declares `overflow-x: auto` for, so the decision made by name is the
+// browser's.
+test("every selector RowText decides scrolling by is a rule of styles.css that declares overflow-x: auto", () => {
+  const declared = autoScrollSelectors();
+  for (const selector of SCROLLED_BY_RULE.split(/,\s*/u)) {
+    expect(declared, `styles.css declares no overflow-x: auto for ${selector}`).toContain(selector);
   }
 });
