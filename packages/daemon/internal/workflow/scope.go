@@ -35,6 +35,16 @@ func (s TaskScope) Task() string { return s.walk.Task }
 // a run with no plan rows, write them with no task in them.
 func textNamesTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
 
+// waitsByTask is the one rule of where the move of s's task into awaiting_children writes the start
+// it holds (awaitChildren): on the task's own row (record.PlanTask.HeldStart, Walk.HeldStart) where
+// s's plan holds a choice of tasks, so each task keeps the start its issue's open children hold and
+// the return sends each of them to its own task's agent (ReturnFromChildren), with the issue's wait
+// written from those starts; and on the issue alone (record.Issue.ChildrenWait) for a plan of one
+// task: it writes its wait on the issue, as a run with no plan rows does, and only the words that
+// name its task differ. The readers of a wait read it by what the tasks hold
+// (record.StoredPlan.HoldsStarts), not by this count.
+func waitsByTask(s TaskScope) bool { return s.plan != nil && len(s.plan.Tasks) > 1 }
+
 // heldSummary is what a held notice of s's task says of the step it holds (heldTaskSummary): its
 // owner reads which of its tasks is held only where the plan holds a choice of them
 // (textNamesTask), so a plan of one task, and a run with no plan rows, say none.
