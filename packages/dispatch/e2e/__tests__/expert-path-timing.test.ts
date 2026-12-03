@@ -561,7 +561,9 @@ test("missing, duplicate or mismatched exact press joins give no browser or serv
 
 test("a live-first comment keeps its draw percentile and joins a request logged before the window", () => {
   const input = allSteps();
-  const original = required(pressExamples(18).find((example) => example.step === "issue-a-comment"));
+  const original = required(
+    pressExamples(18).find((example) => example.step === "issue-a-comment")
+  );
   const { id } = original.mark;
   const at = window.from + 50;
   const context = {

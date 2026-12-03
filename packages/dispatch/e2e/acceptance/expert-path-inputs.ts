@@ -644,11 +644,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     ? context?.press_view
     : undefined;
   const view =
-    name === "dispatch.send"
-      ? context?.send_view
-      : pressView === undefined
-        ? sdkView
-        : pressView;
+    name === "dispatch.send" ? context?.send_view : pressView === undefined ? sdkView : pressView;
   if (
     data?.type !== "rum" ||
     event?.type !== "action" ||
