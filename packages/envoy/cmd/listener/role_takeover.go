@@ -713,13 +713,19 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	take := func() bool {
 		return !limited || cfg.takeoverRecoverySweep.take()
 	}
-	var last uint64
+	var (
+		last              uint64
+		formerHolderReads int
+		err               error
+	)
 	if bounded {
 		if !take() {
 			result.done = true
 			return result, nil
 		}
-		var err error
+		if limited {
+			formerHolderReads++
+		}
 		last, err = cfg.client.LastStoredSequence(ctx, agent)
 		if err != nil {
 			return result, fmt.Errorf("read the end of %s: %w", agent, err)
@@ -759,6 +765,10 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if !take() || !take() {
 			result.done = true
 			return result, nil
+		}
+		if limited {
+			// takeoverStart reads the consumer floor and may need one first-message read.
+			formerHolderReads += 2
 		}
 		start, missed, err := takeoverStart(ctx, cfg, record, agent, since, handover)
 		if err != nil {
@@ -815,7 +825,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	scanBound := cfg.keptScanBound()
 	if limited {
-		scanBound = min(scanBound, takeoverRecoveryFormerHolderLimit)
+		scanBound = min(scanBound, max(0, takeoverRecoveryFormerHolderLimit-formerHolderReads))
 	}
 	for i := 0; i < scanBound && (!bounded || next <= last); i++ {
 		if !take() {
