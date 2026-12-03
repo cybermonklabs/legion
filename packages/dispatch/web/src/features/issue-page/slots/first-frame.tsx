@@ -2,8 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
   type ReactNode,
+  startTransition,
   useCallback,
   useContext,
+  useLayoutEffect,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -53,6 +55,14 @@ import { NamesSettledContext } from "../useIssueTree";
  * settled (`NamesSettledContext`), and the gate asks the reads' own states for the rest. The
  * gate itself calling `useOutlineReads` built one whole tree more on each read's answer, to read
  * three flags.
+ *
+ * The gate opens in a transition (`useOpenInTransition`), not in the render that finds its inputs
+ * complete. The commit that opens it draws every row of the page below it, and drawn in one
+ * synchronous render that is a task of 3 s on a conversation of 1161 rows and of over 15 s on the
+ * views seed in a Job of two CPUs, in which a key or a read of the page gets no answer. React
+ * draws a transition in slices, yields to the browser between them and still commits once, so
+ * everything that reads the gate turns true in that one commit, as it did, and until it the page
+ * holds what it holds before the gate: the view row's line, and no row.
  *
  * Once it is open it stays open for as long as the page of the issue is drawn: a failed read
  * that its Retry asks again, or a view turned on while a read asks again as it mounts, puts no
@@ -110,11 +120,31 @@ function useFirstFrameGate(issue: IssueDetails): {
   const login = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH });
   const typeface = useTypefaceArrived();
   // A tree tells the gate in the layout phase of the commit that holds the names, which draws
-  // the gate open in the render after it, before the browser paints.
+  // the gate's inputs complete in the render after it, before the browser paints. The layout phase
+  // of that render's commit begins the transition that opens the gate (`useOpenInTransition`).
   const [told, setTold] = useState(false);
   const tellNamesSettled = useCallback(() => setTold(true), []);
-  const answered = readsSettled && !login.isPending && told;
-  return { open: useOnceTrue(answered && typeface), tellNamesSettled };
+  const answered = readsSettled && !login.isPending && told && typeface;
+  return { open: useOpenInTransition(answered), tellNamesSettled };
+}
+
+/** Whether `answered` has held in this render or an earlier one of the component that asks: the
+ *  first time it does, the answer turns true inside a transition (see the gate's note above), and
+ *  once it has, it stays.
+ *
+ *  An urgent update that comes while the transition draws - a read's live answer - puts the
+ *  slices drawn so far away and draws the page as it stands, the gate still shut, in a commit of
+ *  its own. The transition's update stays queued in the gate's state, so React draws it again
+ *  after that commit, on top of what the update changed, and the gate opens in one commit then.
+ *  An update cannot keep it shut: React draws a transition that has waited 5 s in one piece,
+ *  without yielding. The transition begun when `answered` first held is not taken back if
+ *  `answered` stops holding before it commits, as a gate that is open stays open. */
+function useOpenInTransition(answered: boolean): boolean {
+  const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (answered && !open) startTransition(() => setOpen(true));
+  }, [answered, open]);
+  return open;
 }
 
 /** Whether `now` has been true in this render or an earlier one of the component that asks: once
