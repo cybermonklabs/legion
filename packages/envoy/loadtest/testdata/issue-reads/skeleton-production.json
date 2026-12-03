@@ -1,0 +1,149 @@
+{
+  "issue": {
+    "status": 200,
+    "content_type": "application/json; charset=utf-8",
+    "body": {
+      "key": "PRJA-1",
+      "project": "PRJA",
+      "title": "The largest issue of its project",
+      "status": "in_progress",
+      "priority": 1,
+      "route_status": "live",
+      "created_at": "2026-11-20T10:00:00Z",
+      "updated_at": "2026-11-30T09:12:44.512Z",
+      "referenced_by_count": 41,
+      "claim": null,
+      "asks": [
+        { "id": "00000000-0000-4000-8000-000000000101", "state": "open", "question": "Which one?" },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "state": "answered",
+          "question": "Ship it?",
+          "answer": "Yes."
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "slug": "doc-1",
+          "filename": "doc-1.md",
+          "kind": "doc",
+          "role": "plan",
+          "versions": [
+            {
+              "number": 1,
+              "created_at": "2026-11-20T10:00:01Z",
+              "size": 120,
+              "authors": [{ "kind": "session", "id": "session-1" }]
+            },
+            {
+              "number": 2,
+              "created_at": "2026-11-21T10:00:01Z",
+              "size": 240,
+              "authors": [{ "kind": "session", "id": "session-1" }]
+            },
+            {
+              "number": 3,
+              "created_at": "2026-11-22T10:00:01Z",
+              "size": 360,
+              "authors": [{ "kind": "session", "id": "session-2" }]
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "slug": "file-2",
+          "filename": "file-2.pdf",
+          "kind": "file",
+          "versions": [
+            {
+              "number": 1,
+              "created_at": "2026-11-20T10:00:02Z",
+              "size": 2048,
+              "mime": "application/pdf",
+              "authors": [{ "kind": "session", "id": "session-1" }]
+            },
+            {
+              "number": 2,
+              "created_at": "2026-11-23T10:00:02Z",
+              "size": 4096,
+              "mime": "application/pdf",
+              "authors": [{ "kind": "session", "id": "session-1" }]
+            }
+          ]
+        }
+      ],
+      "children": [{ "key": "PRJA-2", "status": "done" }]
+    }
+  },
+  "text": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "asks": [{ "block_id": "block-1", "state": "open" }],
+      "markdown": "# Plan\n\nThe third version of the plan.\n",
+      "token": "token-1",
+      "unsettled": false,
+      "version": 3
+    }
+  },
+  "text_older": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "asks": [{ "block_id": "block-1", "state": "open" }],
+      "markdown": "# Plan\n\nThe first version of the plan.\n",
+      "token": "token-1",
+      "unsettled": false,
+      "version": 1
+    }
+  },
+  "text_none": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "asks": [{ "block_id": "block-1", "state": "open" }],
+      "markdown": "# Plan\n\nThe unsaved draft of the plan.\n",
+      "token": "token-1",
+      "unsettled": true,
+      "version": 3
+    }
+  },
+  "row_text": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "PRJA-1",
+      "slug": "doc-1",
+      "kind": "doc",
+      "latest_version": 3,
+      "latest_version_at": "2026-11-22T10:00:01Z",
+      "version_count": 3,
+      "markdown": "# Plan\n\nThe third version of the plan.\n",
+      "version": 3,
+      "unsettled": false
+    }
+  },
+  "row_text_older": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "issue_key": "PRJA-1",
+      "slug": "doc-1",
+      "kind": "doc",
+      "latest_version": 3,
+      "latest_version_at": "2026-11-22T10:00:01Z",
+      "version_count": 3,
+      "markdown": "# Plan\n\nThe second version of the plan\n",
+      "version": 2,
+      "unsettled": false
+    }
+  },
+  "download": {
+    "status": 200,
+    "content_type": "application/pdf",
+    "length": 4096
+  }
+}

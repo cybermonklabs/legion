@@ -1,0 +1,1046 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"math/rand/v2"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The answer skeletons of the issue-read run (dispatch://INFRA-7290, plan task 6 step 2) hold the
+// seeded copy to what production answers, for every fact a read branches on: before the clock,
+// each target production's capture read is read again on the stack, and the two answers'
+// skeletons must agree. A skeleton (skeletonOf) is an answer with nothing of what it names: its
+// status and content type; a download's byte length; and, for a JSON answer, each JSON path with
+// its facts - each value's JSON type and whether it is null, each array's length, the value of
+// each enumerated field (enumFields), the byte length of each text field (textFields), a list's
+// total, and for a text read and a v2 row with include=text which version the live text is
+// (liveFact: the newest, an older one by its distance from the newest, or none, which decides
+// the work versionOfText does). An array's elements share one path (name[]), each fact counted,
+// so a skeleton's size follows the answer's shape and not its length. Keys, slugs, ids and times
+// leave no trace but their type, and an object key that is no field name (a map keyed by ids) is
+// read as *.
+//
+// loadgen issue-reads-skeleton capture reads production (the pod's own Dispatch credential, at
+// most 5 reads a second) into skeletons.json, a run input of placeholders and skeletons alone;
+// loadgen issue-reads-skeleton compare, and loadgen issue-reads-readback after its counts, read
+// the same targets on the stack and print each difference by target and JSON path.
+
+// answerSkeleton is one answer's skeleton.
+type answerSkeleton struct {
+	Status int `json:"status"`
+	// ContentType is the answer's media type, its parameters but charset dropped.
+	ContentType string `json:"content_type,omitempty"`
+	// Length is a download's byte length (an answer that is no JSON).
+	Length *int64 `json:"length,omitempty"`
+	// Nodes is each JSON path's facts, each with how many values at the path hold it.
+	Nodes map[string]map[string]int `json:"nodes,omitempty"`
+	// Partial marks a skeleton built from the census rather than read from an answer (the
+	// session lists, which need a person's scope the capture's token holds none of): the
+	// comparison reads only the paths it holds.
+	Partial bool `json:"partial,omitempty"`
+}
+
+// The fields whose values a skeleton keeps: an enumerated field's value, a text field's byte
+// length (the strings a seeded size sets), a count field's number (a list's total and a row's
+// version count, each an array's length the answer does not spell out).
+var (
+	enumFields  = map[string]bool{"kind": true, "state": true, "status": true, "role": true, "mime": true, "route_status": true, "type": true, "result": true, "representation": true, "content_type": true}
+	textFields  = map[string]bool{"markdown": true, "text": true, "content": true}
+	countFields = map[string]bool{"total": true, "version_count": true}
+)
+
+// fieldName is an object key a skeleton keeps as itself; any other key (an id, a key, a slug a
+// map is keyed by) is read as *, so the skeleton names nothing an answer named.
+var fieldName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,63}$`)
+
+// enumValue is what an enumerated value may be in a skeleton: a word, a media type, a role. A
+// role's text after its first : (a key a person typed) is dropped, and a value that could name an
+// object (a key, an id, an address) is read as <other>.
+var enumValue = regexp.MustCompile(`^[a-z0-9][a-z0-9_.+/=; -]{0,79}$`)
+
+func skeletonEnum(v string) string {
+	if role, _, keyed := strings.Cut(v, ":"); keyed {
+		v = role + ":*"
+	}
+	if strings.HasSuffix(v, ":*") {
+		if enumValue.MatchString(strings.TrimSuffix(v, ":*")) {
+			return v
+		}
+		return "<other>"
+	}
+	if !enumValue.MatchString(v) || anyUUIDPattern.MatchString(v) {
+		return "<other>"
+	}
+	return v
+}
+
+var anyUUIDPattern = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// mediaType is a Content-Type's media type, lower case, with its charset where it names one.
+func mediaType(contentType string) string {
+	media, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return strings.ToLower(strings.TrimSpace(contentType))
+	}
+	if charset := params["charset"]; charset != "" {
+		return media + "; charset=" + strings.ToLower(charset)
+	}
+	return media
+}
+
+func isJSONMedia(media string) bool {
+	base, _, _ := strings.Cut(media, ";")
+	return base == "application/json" || strings.HasSuffix(base, "+json")
+}
+
+// skeletonOf is an answer's skeleton. newest is the newest version's number of the document a v1
+// text read answers (whose answer does not name it), 0 for any other read: a v2 row names its
+// own (latest_version). An answer other than a success keeps its status and type alone.
+func skeletonOf(status int, contentType string, body []byte, newest int) (answerSkeleton, error) {
+	s := answerSkeleton{Status: status, ContentType: mediaType(contentType)}
+	if status < 200 || status > 299 {
+		return s, nil
+	}
+	if !isJSONMedia(s.ContentType) {
+		n := int64(len(body))
+		s.Length = &n
+		return s, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return s, fmt.Errorf("a %s answer that is no JSON: %w", s.ContentType, err)
+	}
+	s.Nodes = map[string]map[string]int{}
+	skeletonWalk(s.Nodes, "$", "", v, newest)
+	return s, nil
+}
+
+func addFact(nodes map[string]map[string]int, path, fact string) {
+	if nodes[path] == nil {
+		nodes[path] = map[string]int{}
+	}
+	nodes[path][fact]++
+}
+
+// skeletonWalk adds the facts of v, the value of field name at path, and of everything under it.
+func skeletonWalk(nodes map[string]map[string]int, path, name string, v any, newest int) {
+	switch x := v.(type) {
+	case nil:
+		addFact(nodes, path, "null")
+	case bool:
+		addFact(nodes, path, "bool")
+	case json.Number:
+		if countFields[name] {
+			addFact(nodes, path, "count="+x.String())
+		} else {
+			addFact(nodes, path, "number")
+		}
+	case string:
+		switch {
+		case enumFields[name]:
+			addFact(nodes, path, "enum="+skeletonEnum(x))
+		case textFields[name]:
+			addFact(nodes, path, "text["+strconv.Itoa(len(x))+"]")
+		default:
+			addFact(nodes, path, "string")
+		}
+	case []any:
+		addFact(nodes, path, "array["+strconv.Itoa(len(x))+"]")
+		for _, e := range x {
+			skeletonWalk(nodes, path+"[]", "", e, newest)
+		}
+	case map[string]any:
+		addFact(nodes, path, "object")
+		if live, ok := liveFact(x, newest); ok {
+			addFact(nodes, path+".(live)", live)
+		}
+		for _, k := range slices.Sorted(maps.Keys(x)) {
+			seg := k
+			if !fieldName.MatchString(k) {
+				seg = "*"
+			}
+			skeletonWalk(nodes, path+"."+seg, k, x[k], newest)
+		}
+	}
+}
+
+// liveFact is which version a text answer's live text is, for an object that carries a text
+// (markdown, and unsettled not null): live=none where it is unsettled or names no version,
+// live=newest where its version is the newest, live=older:<distance> below it. The newest is the
+// row's own latest_version, else the newest the caller gives (a v1 text read's document's).
+func liveFact(obj map[string]any, newest int) (string, bool) {
+	if _, has := obj["markdown"].(string); !has {
+		return "", false
+	}
+	unsettled, has := obj["unsettled"].(bool)
+	if !has {
+		return "", false
+	}
+	version, numbered := obj["version"].(json.Number)
+	if unsettled || !numbered {
+		return "live=none", true
+	}
+	if latest, ok := obj["latest_version"].(json.Number); ok {
+		if n, err := strconv.Atoi(latest.String()); err == nil {
+			newest = n
+		}
+	}
+	n, err := strconv.Atoi(version.String())
+	if err != nil || newest <= 0 {
+		return "live=unknown", true
+	}
+	if distance := newest - n; distance > 0 {
+		return "live=older:" + strconv.Itoa(distance), true
+	}
+	return "live=newest", true
+}
+
+// drop takes out of s every path at or under each of paths: the part of an answer a key the
+// deployed build refused leaves out (the boot read's artifacts).
+func (s *answerSkeleton) drop(paths []string) {
+	for p := range s.Nodes {
+		for _, d := range paths {
+			if p == d || strings.HasPrefix(p, d+".") || strings.HasPrefix(p, d+"[]") {
+				delete(s.Nodes, p)
+			}
+		}
+	}
+}
+
+// schemaDiffers reports whether the response schemas of the two builds differ by the member at a
+// skeleton path of route's answer: one declares it and the other does not. A key only one answer
+// holds is a difference unless they do.
+type schemaDiffers func(route, path string) bool
+
+// compareSkeletons is each difference of stack's skeleton from production's, by JSON path, and
+// each key only one holds that the two builds' schemas differ by (listed, failing nothing). A
+// key one side holds and the other lacks is named at its topmost path alone, and the elements
+// of an array whose length differs are not compared further.
+func compareSkeletons(route string, production, stack answerSkeleton, differs schemaDiffers) (differences, listed []string) {
+	if production.Status != stack.Status {
+		return []string{fmt.Sprintf("$ status: production %d, the stack %d", production.Status, stack.Status)}, nil
+	}
+	// A skeleton of a status alone (a recorded miss) or of the census (a session list) names no
+	// content type, and none is compared.
+	if production.ContentType != "" && production.ContentType != stack.ContentType {
+		differences = append(differences, fmt.Sprintf("$ content type: production %q, the stack %q", production.ContentType, stack.ContentType))
+	}
+	if (production.Length == nil) != (stack.Length == nil) || production.Length != nil && *production.Length != *stack.Length {
+		differences = append(differences, fmt.Sprintf("$ length: production %s, the stack %s", lengthText(production.Length), lengthText(stack.Length)))
+	}
+	paths := map[string]bool{}
+	for p := range production.Nodes {
+		paths[p] = true
+	}
+	if !production.Partial {
+		for p := range stack.Nodes {
+			paths[p] = true
+		}
+	}
+	var oneSided, unexamined []string
+	under := func(p string, prefixes []string) bool {
+		for _, q := range prefixes {
+			if strings.HasPrefix(p, q+".") || strings.HasPrefix(p, q+"[]") {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range slices.Sorted(maps.Keys(paths)) {
+		if under(p, oneSided) || under(p, unexamined) {
+			continue
+		}
+		pf, inProduction := production.Nodes[p]
+		sf, inStack := stack.Nodes[p]
+		switch {
+		case !inStack || !inProduction:
+			oneSided = append(oneSided, p)
+			holder := "production holds"
+			if inStack {
+				holder = "the stack holds"
+			}
+			if differs != nil && !strings.HasSuffix(p, ".(live)") && differs(route, p) {
+				listed = append(listed, fmt.Sprintf("%s: a key only %s, by which the two builds' response schemas differ", p, holder))
+			} else {
+				differences = append(differences, fmt.Sprintf("%s: a key only %s", p, holder))
+			}
+		case !maps.Equal(pf, sf):
+			differences = append(differences, fmt.Sprintf("%s: production %s, the stack %s", p, factsText(pf), factsText(sf)))
+			if arrayFacts(pf) != arrayFacts(sf) {
+				unexamined = append(unexamined, p)
+			}
+		}
+	}
+	return differences, listed
+}
+
+func lengthText(n *int64) string {
+	if n == nil {
+		return "none (JSON)"
+	}
+	return strconv.FormatInt(*n, 10) + " bytes"
+}
+
+// arrayFacts is the array lengths among facts, which decide whether an array's elements compare.
+func arrayFacts(facts map[string]int) string {
+	var out []string
+	for _, f := range slices.Sorted(maps.Keys(facts)) {
+		if strings.HasPrefix(f, "array[") {
+			out = append(out, f+"×"+strconv.Itoa(facts[f]))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func factsText(facts map[string]int) string {
+	parts := make([]string, 0, len(facts))
+	for _, f := range slices.Sorted(maps.Keys(facts)) {
+		if facts[f] == 1 {
+			parts = append(parts, f)
+		} else {
+			parts = append(parts, f+"×"+strconv.Itoa(facts[f]))
+		}
+	}
+	return "{" + strings.Join(parts, ", ") + "}"
+}
+
+// openAPISchemas are the response schemas of one build: its OpenAPI documents (the v1 and the
+// v2 document, packages/contracts/schemas/dispatch-openapi.json and dispatch-openapi-v2.json).
+type openAPISchemas struct {
+	docs []map[string]any
+}
+
+func readOpenAPISchemas(files []string) (*openAPISchemas, error) {
+	s := &openAPISchemas{}
+	for _, f := range files {
+		var doc map[string]any
+		if err := readJSONFile(f, &doc); err != nil {
+			return nil, err
+		}
+		if _, ok := doc["paths"].(map[string]any); !ok {
+			return nil, fmt.Errorf("%s: no OpenAPI document (it holds no paths)", f)
+		}
+		s.docs = append(s.docs, doc)
+	}
+	return s, nil
+}
+
+// has reports whether the successful answer of GET route declares the member at a skeleton path;
+// known is false where no document declares the route's answer.
+func (s *openAPISchemas) has(route, path string) (has, known bool) {
+	for _, doc := range s.docs {
+		op, _ := jsonAt(doc, "paths", route, "get").(map[string]any)
+		if op == nil {
+			continue
+		}
+		schema, _ := jsonAt(op, "responses", "200", "content", "application/json", "schema").(map[string]any)
+		if schema == nil {
+			return false, false
+		}
+		return schemaHolds(doc, schema, skeletonSegments(path), 0), true
+	}
+	return false, false
+}
+
+func jsonAt(v any, keys ...string) any {
+	for _, k := range keys {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil
+		}
+		v = m[k]
+	}
+	return v
+}
+
+// skeletonSegments splits a skeleton path ($.a[].b.*) into its steps: a member's name, [] for an
+// array's elements, * for a map's values.
+func skeletonSegments(path string) []string {
+	var out []string
+	rest := strings.TrimPrefix(path, "$")
+	for rest != "" {
+		switch {
+		case strings.HasPrefix(rest, "[]"):
+			out, rest = append(out, "[]"), rest[2:]
+		case strings.HasPrefix(rest, "."):
+			rest = rest[1:]
+			end := strings.IndexAny(rest, ".[")
+			if end < 0 {
+				end = len(rest)
+			}
+			out, rest = append(out, rest[:end]), rest[end:]
+		default:
+			return out
+		}
+	}
+	return out
+}
+
+// schemaHolds reports whether schema, of doc, declares segs[at:]: each a property, an array's
+// items or a map's additional properties, through $ref and every allOf, anyOf and oneOf.
+func schemaHolds(doc, schema map[string]any, segs []string, depth int) bool {
+	if depth > 64 {
+		return false
+	}
+	if len(segs) == 0 {
+		return true
+	}
+	if ref, ok := schema["$ref"].(string); ok {
+		target, _ := jsonAt(doc, strings.Split(strings.TrimPrefix(ref, "#/"), "/")...).(map[string]any)
+		return target != nil && schemaHolds(doc, target, segs, depth+1)
+	}
+	for _, combiner := range []string{"allOf", "anyOf", "oneOf"} {
+		if parts, ok := schema[combiner].([]any); ok {
+			for _, p := range parts {
+				if sub, ok := p.(map[string]any); ok && schemaHolds(doc, sub, segs, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	var next map[string]any
+	switch segs[0] {
+	case "[]":
+		next, _ = schema["items"].(map[string]any)
+	case "*":
+		next, _ = schema["additionalProperties"].(map[string]any)
+	default:
+		next, _ = jsonAt(schema, "properties", segs[0]).(map[string]any)
+	}
+	return next != nil && schemaHolds(doc, next, segs[1:], depth+1)
+}
+
+// schemaComparison is the two builds' schemas as a schemaDiffers: a member one declares and the
+// other does not, both declaring the route's answer. With no schemas given it differs by nothing.
+func schemaComparison(deployed, base *openAPISchemas) schemaDiffers {
+	if deployed == nil || base == nil {
+		return nil
+	}
+	return func(route, path string) bool {
+		d, dKnown := deployed.has(route, path)
+		b, bKnown := base.has(route, path)
+		return dKnown && bKnown && d != b
+	}
+}
+
+// skeletonsFile is skeletons.json, the capture's skeletons: placeholders and skeletons alone.
+type skeletonsFile struct {
+	CapturedAt string          `json:"captured_at"`
+	RNGSeed    uint64          `json:"rng_seed"`
+	Sample     int             `json:"sample"`
+	Entries    []skeletonEntry `json:"entries"`
+}
+
+// skeletonEntry is one target of one variant read in one form, as the stack is to read it, and
+// production's skeleton of it. From says where the skeleton came from: production (its answer
+// of Query), production-without-key (the deployed build refused a key of Query, 400
+// QUERY_KEY_UNKNOWN: its answer of ProductionQuery with Dropped taken out, the part the key
+// leaves out), census (a session list, which needs a person's scope: its membership), or status
+// (a recorded miss: its status alone).
+type skeletonEntry struct {
+	Variant         string         `json:"variant"`
+	Route           string         `json:"route"`
+	Path            string         `json:"path"`
+	Query           string         `json:"query"`
+	TargetKind      string         `json:"target_kind"`
+	Credential      string         `json:"credential"`
+	Target          readTarget     `json:"target"`
+	ExpectedStatus  int            `json:"expected_status"`
+	From            string         `json:"from"`
+	ProductionQuery string         `json:"production_query,omitempty"`
+	Dropped         []string       `json:"dropped,omitempty"`
+	Skeleton        answerSkeleton `json:"skeleton"`
+}
+
+// readsText is whether a variant's route answers a v1 text read, whose answer names no newest.
+func readsText(route string) bool { return strings.HasSuffix(route, "/text") }
+
+// stackNewest is the newest version's number of the document a stack target reads, from
+// targets.json; 0 where it names none.
+func stackNewest(e skeletonEntry, targets issueReadsTargets) int {
+	if !readsText(e.Route) {
+		return 0
+	}
+	if e.Target.Artifact != "" {
+		return targets.Artifacts[e.Target.Artifact].Newest
+	}
+	for name, a := range targets.Artifacts {
+		if a.OwnerKind == e.Target.OwnerKind && a.Owner == e.Target.Owner && (name == e.Target.Ref || a.Filename == e.Target.Ref) {
+			return a.Newest
+		}
+	}
+	return 0
+}
+
+// stackGetter reads one path of the stack under a credential.
+type stackGetter func(ctx context.Context, path string, as who) (int, http.Header, []byte, error)
+
+// compareStackSkeletons reads each entry's target on the stack and compares its skeleton with
+// production's: each difference and each listed key, by variant, target and JSON path.
+func compareStackSkeletons(ctx context.Context, get stackGetter, entries []skeletonEntry, targets issueReadsTargets, differs schemaDiffers) (differences, listed []string, err error) {
+	for _, e := range entries {
+		name := e.Variant + " " + targetText(e.Target)
+		if e.Query != "" {
+			name += " ?" + e.Query
+		}
+		path, _, ferr := fillPath(e.Path, e.TargetKind, e.Target, targets)
+		if ferr != nil {
+			differences = append(differences, name+": the stack cannot be read for it: "+ferr.Error())
+			continue
+		}
+		if e.Query != "" {
+			path += "?" + e.Query
+		}
+		as := who{}
+		if e.Credential == credentialPerson {
+			as.person = issueReadsPerson
+		}
+		status, header, body, gerr := get(ctx, path, as)
+		if gerr != nil {
+			if ctx.Err() != nil {
+				return differences, listed, ctx.Err()
+			}
+			differences = append(differences, name+": the read failed: "+gerr.Error())
+			continue
+		}
+		stack, serr := skeletonOf(status, header.Get("Content-Type"), body, stackNewest(e, targets))
+		if serr != nil {
+			differences = append(differences, name+": "+serr.Error())
+			continue
+		}
+		stack.drop(e.Dropped)
+		d, l := compareSkeletons(e.Route, e.Skeleton, stack, differs)
+		for _, x := range d {
+			differences = append(differences, name+" "+x)
+		}
+		for _, x := range l {
+			listed = append(listed, name+" "+x)
+		}
+	}
+	return differences, listed, nil
+}
+
+// compareSkeletonsFile is the skeleton comparison of loadgen issue-reads-skeleton compare and of
+// the read-back: skeletons.json's every entry read on the stack, the two builds' schemas read
+// where given (both or neither).
+func compareSkeletonsFile(ctx context.Context, get stackGetter, skeletonsPath string, targets issueReadsTargets, schemas, baseSchemas []string) (differences, listed []string, entries int, err error) {
+	var file skeletonsFile
+	if err := readJSONFile(skeletonsPath, &file); err != nil {
+		return nil, nil, 0, err
+	}
+	if len(file.Entries) == 0 {
+		return nil, nil, 0, fmt.Errorf("%s holds no skeleton", skeletonsPath)
+	}
+	if (len(schemas) == 0) != (len(baseSchemas) == 0) {
+		return nil, nil, 0, errors.New("-schemas and -base-schemas are given both or neither")
+	}
+	var differs schemaDiffers
+	if len(schemas) > 0 {
+		deployed, err := readOpenAPISchemas(schemas)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		base, err := readOpenAPISchemas(baseSchemas)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		differs = schemaComparison(deployed, base)
+	}
+	differences, listed, err = compareStackSkeletons(ctx, get, file.Entries, targets, differs)
+	return differences, listed, len(file.Entries), err
+}
+
+// fileList is a flag given once for each file.
+type fileList []string
+
+func (c *fileList) String() string     { return strings.Join(*c, ",") }
+func (c *fileList) Set(v string) error { *c = append(*c, v); return nil }
+
+// runIssueReadsSkeleton is loadgen issue-reads-skeleton capture|compare.
+func runIssueReadsSkeleton(args []string) error {
+	if len(args) == 0 {
+		return errors.New("give capture or compare")
+	}
+	switch args[0] {
+	case "capture":
+		return runSkeletonCapture(args[1:])
+	case "compare":
+		return runSkeletonCompare(args[1:])
+	}
+	return fmt.Errorf("unknown subcommand %q: give capture or compare", args[0])
+}
+
+// runSkeletonCompare is loadgen issue-reads-skeleton compare: on the stack in stack.json.
+func runSkeletonCompare(args []string) error {
+	fs := flag.NewFlagSet("issue-reads-skeleton compare", flag.ExitOnError)
+	var ep endpointFlags
+	ep.register(fs)
+	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
+	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
+	var schemas, baseSchemas fileList
+	fs.Var(&schemas, "schemas", "an OpenAPI document of the release production ran at the capture (the v1 and the v2 document: give it once for each)")
+	fs.Var(&baseSchemas, "base-schemas", "an OpenAPI document of the build the stack runs (the v1 and the v2 document: give it once for each)")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *skeletons == "" || *targetsFile == "" {
+		return errors.New("-skeletons and -targets are required")
+	}
+	var targets issueReadsTargets
+	if err := readJSONFile(*targetsFile, &targets); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	e, err := ep.resolve()
+	if err != nil {
+		return err
+	}
+	if err := checkStack(ctx, e); err != nil {
+		return err
+	}
+	r := &readbackRun{api: newAPI(e.dispatch, e.token, 16)}
+	differences, listed, entries, err := compareSkeletonsFile(ctx, r.get, *skeletons, targets, schemas, baseSchemas)
+	if err != nil {
+		return err
+	}
+	printSkeletonComparison(entries, differences, listed)
+	if len(differences) > 0 {
+		return fmt.Errorf("%d skeleton differences", len(differences))
+	}
+	return nil
+}
+
+func printSkeletonComparison(entries int, differences, listed []string) {
+	for _, l := range listed {
+		fmt.Println("LISTED " + l)
+	}
+	for _, d := range differences {
+		fmt.Println("DIFFERENCE " + d)
+	}
+	fmt.Printf("skeletons: %d targets compared, %d differences, %d keys listed by which the two builds' schemas differ\n", entries, len(differences), len(listed))
+}
+
+// captureRefusal is the key a 400 QUERY_KEY_UNKNOWN refuses (its answer's key, decode_v2.go's
+// queryKeyUnknownBody), where the query gave it: the form the deployed build does not serve (the
+// boot and children reads' exclude=, on 2026-12-02).
+func captureRefusal(status int, body []byte, query string) (key string, refused bool) {
+	var answer struct {
+		Code string `json:"code"`
+		Key  string `json:"key"`
+	}
+	if status != http.StatusBadRequest || json.Unmarshal(body, &answer) != nil || answer.Code != "QUERY_KEY_UNKNOWN" || answer.Key == "" {
+		return "", false
+	}
+	values, err := url.ParseQuery(query)
+	if err != nil || !values.Has(answer.Key) {
+		return "", false
+	}
+	return answer.Key, true
+}
+
+// withoutKey is query with every value of key taken out, and the paths of the answer that key
+// leaves out: exclude=<members> leaves out each member ($.<member>).
+func withoutKey(query, key string) (string, []string) {
+	var kept, dropped []string
+	for _, part := range strings.Split(query, "&") {
+		if part == "" {
+			continue
+		}
+		k, v, _ := strings.Cut(part, "=")
+		if k != key {
+			kept = append(kept, part)
+			continue
+		}
+		if k == "exclude" {
+			for _, member := range strings.Split(v, ",") {
+				dropped = append(dropped, "$."+member)
+			}
+		}
+	}
+	return strings.Join(kept, "&"), dropped
+}
+
+// productionSkeleton is the skeleton of a production answer the capture read, refused unless its
+// status is the route's success: any other status is no skeleton.
+func productionSkeleton(expected, status int, contentType string, body []byte, newest int) (answerSkeleton, error) {
+	if status != expected {
+		return answerSkeleton{}, fmt.Errorf("production answered %d, not its route's %d: no skeleton", status, expected)
+	}
+	return skeletonOf(status, contentType, body, newest)
+}
+
+// captureNames resolves a workload's placeholders back to production's names through the map and
+// the census.
+type captureNames struct {
+	issues, projects, sessions map[string]string
+	// artifacts is each artifact placeholder's production artifact, by its name and by its
+	// filename placeholder.
+	artifacts map[string]*knownArtifact
+	census    *shapesCensus
+	ph        *placeholders
+}
+
+func newCaptureNames(ph *placeholders, census *shapesCensus) *captureNames {
+	n := &captureNames{issues: map[string]string{}, projects: map[string]string{}, sessions: map[string]string{},
+		artifacts: map[string]*knownArtifact{}, census: census, ph: ph}
+	for k, v := range ph.Issues {
+		n.issues[v] = k
+	}
+	for k, v := range ph.Projects {
+		n.projects[v] = k
+	}
+	for k, v := range ph.Sessions {
+		n.sessions[v] = k
+	}
+	for id, a := range ph.Artifacts {
+		if known := census.artifacts[id]; known != nil {
+			n.artifacts[a.Name], n.artifacts[a.Filename] = known, known
+		}
+	}
+	return n
+}
+
+func (n *captureNames) owner(kind, placeholder string) (string, bool) {
+	var name string
+	var ok bool
+	switch kind {
+	case "issue":
+		name, ok = n.issues[placeholder]
+	case "project":
+		name, ok = n.projects[placeholder]
+	case "session":
+		name, ok = n.sessions[placeholder]
+	}
+	return name, ok
+}
+
+// path is the production path of a variant's target, each value its production name, and the
+// newest version's number of the document it reads (0 where it reads none).
+func (n *captureNames) path(v workloadVariant, t readTarget) (string, int, error) {
+	values := map[string]string{}
+	var known *knownArtifact
+	switch v.TargetKind {
+	case targetIssue:
+		key, ok := n.issues[t.Issue]
+		if !ok {
+			return "", 0, errors.New("the map names no production issue for it")
+		}
+		values["key"] = key
+	case targetOwnerList, targetOwnerRef:
+		owner, ok := n.owner(t.OwnerKind, t.Owner)
+		if !ok {
+			return "", 0, errors.New("the map names no production owner for it")
+		}
+		values[map[string]string{"issue": "key", "project": "project", "session": "session"}[t.OwnerKind]] = owner
+		if v.TargetKind == targetOwnerRef {
+			if known = n.artifacts[t.Ref]; known == nil {
+				return "", 0, errors.New("the map and the census name no production document for its reference")
+			}
+			values["doc"] = known.row.Slug
+			if t.Spelling == "filename" {
+				values["doc"] = known.row.Filename
+			}
+		}
+	case targetArtifact:
+		if known = n.artifacts[t.Artifact]; known == nil {
+			return "", 0, errors.New("the map and the census name no production artifact for it")
+		}
+		values["id"] = known.row.ID
+	default:
+		return "", 0, fmt.Errorf("unknown target kind %q", v.TargetKind)
+	}
+	if t.Number != 0 {
+		values["number"] = strconv.Itoa(t.Number)
+	}
+	var b strings.Builder
+	for rest := v.Path; rest != ""; {
+		open := strings.IndexByte(rest, '{')
+		if open < 0 {
+			b.WriteString(rest)
+			break
+		}
+		end := strings.IndexByte(rest[open:], '}')
+		if end < 0 {
+			return "", 0, fmt.Errorf("path %s: an unclosed placeholder", v.Path)
+		}
+		value, ok := values[rest[open+1:open+end]]
+		if !ok {
+			return "", 0, fmt.Errorf("the target fills no %s", rest[open:open+end+1])
+		}
+		b.WriteString(rest[:open] + url.PathEscape(value))
+		rest = rest[open+end+1:]
+	}
+	newest := 0
+	if known != nil && readsText(v.Route) {
+		newest = known.row.Newest
+	}
+	return b.String(), newest, nil
+}
+
+// ownerIssue is the cohort issue a target belongs to: its issue, its owner, or its artifact's
+// owner, where that is an issue.
+func (n *captureNames) ownerIssue(t readTarget) string {
+	switch {
+	case t.Issue != "":
+		return t.Issue
+	case t.OwnerKind == "issue":
+		return t.Owner
+	case t.Artifact != "":
+		if known := n.artifacts[t.Artifact]; known != nil && known.row.OwnerKind == "issue" {
+			return n.ph.Issues[known.row.Owner]
+		}
+	}
+	return ""
+}
+
+// captureQueries are the forms a variant's targets are captured in: its query, or for a
+// hidden-query variant the plain form and the form that adds the text alone (include=text, a v2
+// row's text read), where it has one.
+func captureQueries(v workloadVariant) []string {
+	if !v.HiddenQuery {
+		return []string{v.Query}
+	}
+	queries := []string{""}
+	for _, f := range v.Forms {
+		values, err := url.ParseQuery(f)
+		if err == nil && values.Get("include") == "text" && !strings.Contains(f, cutPlaceholder) {
+			queries = append(queries, f)
+			break
+		}
+	}
+	return queries
+}
+
+// captureTargets are a variant's targets the capture reads: each of a cohort issue, then a sample
+// of sample others drawn by the seed's stream of the variant.
+func captureTargets(v workloadVariant, index int, cohort map[string]bool, names *captureNames, seed uint64, sample int) []readTarget {
+	var mine, others []readTarget
+	for _, w := range v.Weights {
+		if cohort[names.ownerIssue(w.Target)] {
+			mine = append(mine, w.Target)
+		} else {
+			others = append(others, w.Target)
+		}
+	}
+	r := rand.New(rand.NewPCG(seed, uint64(index+1)))
+	r.Shuffle(len(others), func(i, j int) { others[i], others[j] = others[j], others[i] })
+	return append(mine, others[:min(sample, len(others))]...)
+}
+
+// sessionListSkeleton is the skeleton of a session's list built from the census's membership of
+// the session: the v1 list answers its newest 100 (agentArtifactsListMax), each its kind where
+// it holds 100 or fewer; the v2 list's first page holds 50 (defaultListLimit) and its total is
+// the membership's count.
+func sessionListSkeleton(route string, members []*knownArtifact) answerSkeleton {
+	s := answerSkeleton{Status: http.StatusOK, Partial: true, Nodes: map[string]map[string]int{}}
+	n := len(members)
+	if strings.HasPrefix(route, "/api/v2/") {
+		addFact(s.Nodes, "$", "object")
+		addFact(s.Nodes, "$.items", "array["+strconv.Itoa(min(n, 50))+"]")
+		addFact(s.Nodes, "$.total", "count="+strconv.Itoa(n))
+		return s
+	}
+	addFact(s.Nodes, "$", "array["+strconv.Itoa(min(n, 100))+"]")
+	if n <= 100 {
+		for _, m := range members {
+			addFact(s.Nodes, "$[].kind", "enum="+skeletonEnum(m.row.Kind))
+		}
+	}
+	return s
+}
+
+// runSkeletonCapture is loadgen issue-reads-skeleton capture: production's answers of each
+// variant of the workload for each cohort issue's targets and a seeded sample of others, at most
+// -rate reads a second with the pod's own Dispatch credential (DISPATCH_URL,
+// DISPATCH_TOKEN_FILE), each reduced to its skeleton under its placeholders.
+func runSkeletonCapture(args []string) error {
+	fs := flag.NewFlagSet("issue-reads-skeleton capture", flag.ExitOnError)
+	workloadFile := fs.String("workload", "", "the workload file: its variants, their targets and the cohort")
+	var census fileList
+	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each")
+	mapFile := fs.String("map", "", "map.json: each production name and its placeholder")
+	out := fs.String("out", "", "skeletons.json")
+	sample := fs.Int("sample", 200, "targets of each variant read beside the cohort's")
+	rngSeed := fs.Uint64("rng-seed", 20261203, "the seed of each variant's sample")
+	rate := fs.Float64("rate", 5, "production reads a second at most")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *workloadFile == "" || len(census) == 0 || *mapFile == "" || *out == "" {
+		return errors.New("-workload, -census, -map and -out are required")
+	}
+	if *rate <= 0 || *rate > 5 {
+		return errors.New("-rate is at most 5 reads a second, the pace production's capture keeps")
+	}
+	base, tokenFile := os.Getenv("DISPATCH_URL"), os.Getenv("DISPATCH_TOKEN_FILE")
+	if base == "" || tokenFile == "" {
+		return errors.New("DISPATCH_URL and DISPATCH_TOKEN_FILE must be set: the pod's own Dispatch credential")
+	}
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return fmt.Errorf("read DISPATCH_TOKEN_FILE: %w", err)
+	}
+	var w issueReadsWorkload
+	if err := readJSONFile(*workloadFile, &w); err != nil {
+		return err
+	}
+	read, placeholderCensus, err := readShapesCensus(census)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(*mapFile); err != nil {
+		return fmt.Errorf("-map: %w", err)
+	}
+	ph, err := readPlaceholders(*mapFile, placeholderCensus)
+	if err != nil {
+		return err
+	}
+	names := newCaptureNames(ph, read)
+	cohort := map[string]bool{}
+	for _, key := range w.Cohort {
+		cohort[key] = true
+	}
+	c := &captureRun{base: strings.TrimRight(base, "/"), token: strings.TrimSpace(string(token)),
+		client: &http.Client{Timeout: 120 * time.Second}, pace: time.NewTicker(time.Duration(float64(time.Second) / *rate)),
+		ph: ph, skipped: map[string]int{}}
+	defer c.pace.Stop()
+	ctx := context.Background()
+	file := skeletonsFile{CapturedAt: time.Now().UTC().Format(time.RFC3339), RNGSeed: *rngSeed, Sample: *sample}
+	started := time.Now()
+	for index, v := range w.Variants {
+		entry := skeletonEntry{Variant: v.Name, Route: v.Route, Path: v.Path, TargetKind: v.TargetKind,
+			Credential: v.Credential, ExpectedStatus: v.ExpectedStatus}
+		targets := captureTargets(v, index, cohort, names, *rngSeed, *sample)
+		for _, query := range captureQueries(v) {
+			entry.Query, entry.ProductionQuery, entry.Dropped = query, query, nil
+			for _, t := range targets {
+				e := entry
+				e.Target = t
+				switch {
+				case v.ExpectedStatus != http.StatusOK:
+					e.From, e.Skeleton = "status", answerSkeleton{Status: v.ExpectedStatus}
+				case v.Credential == credentialPerson:
+					owner, ok := names.owner(t.OwnerKind, t.Owner)
+					if !ok || v.TargetKind != targetOwnerList || t.OwnerKind != "session" {
+						return fmt.Errorf("%s %s: a read under a person's scope the capture cannot make, and no session list the census answers", v.Name, targetText(t))
+					}
+					e.From, e.Skeleton = "census", sessionListSkeleton(v.Route, read.sessionMembers(owner))
+				default:
+					s, err := c.captureOne(ctx, v, &e, names)
+					if err != nil {
+						return fmt.Errorf("%s %s: %w", v.Name, targetText(t), err)
+					}
+					e.Skeleton = s
+					// A key the deployed build refused is refused for every target of the form.
+					entry.ProductionQuery, entry.Dropped = e.ProductionQuery, e.Dropped
+				}
+				file.Entries = append(file.Entries, e)
+			}
+		}
+		fmt.Printf("issue-reads-skeleton capture: %-34s %4d targets\n", v.Name, len(targets))
+	}
+	if err := writeJSONOut(*out, file, false); err != nil {
+		return err
+	}
+	fmt.Printf("issue-reads-skeleton capture: %d production reads in %s, %d skeletons\n", c.reads, time.Since(started).Round(time.Second), len(file.Entries))
+	return nil
+}
+
+// captureOne reads one target from production in its entry's query (or the form without a key
+// the deployed build refuses) and answers its skeleton.
+func (c *captureRun) captureOne(ctx context.Context, v workloadVariant, e *skeletonEntry, names *captureNames) (answerSkeleton, error) {
+	path, newest, err := names.path(v, e.Target)
+	if err != nil {
+		return answerSkeleton{}, err
+	}
+	for {
+		full := path
+		if e.ProductionQuery != "" {
+			full += "?" + e.ProductionQuery
+		}
+		status, contentType, body, err := c.getRaw(ctx, full)
+		if err != nil {
+			return answerSkeleton{}, err
+		}
+		if key, refused := captureRefusal(status, body, e.ProductionQuery); refused && status != e.ExpectedStatus {
+			query, dropped := withoutKey(e.ProductionQuery, key)
+			e.ProductionQuery, e.Dropped = query, append(e.Dropped, dropped...)
+			continue
+		}
+		s, err := productionSkeleton(e.ExpectedStatus, status, contentType, body, newest)
+		if err != nil {
+			return answerSkeleton{}, err
+		}
+		e.From = "production"
+		if len(e.Dropped) > 0 || e.ProductionQuery != e.Query {
+			e.From = "production-without-key"
+		}
+		s.drop(e.Dropped)
+		return s, nil
+	}
+}
+
+// getRaw reads path from production at the run's pace: its status, its Content-Type and its body.
+func (c *captureRun) getRaw(ctx context.Context, path string) (int, string, []byte, error) {
+	<-c.pace.C
+	c.reads++
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return 0, "", nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", "loadgen-issue-reads/skeleton-capture")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, "", nil, errors.New("the read failed")
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Content-Type"), body, err
+}
+
+// sessionMembers is every file and image of a production session the census pages, newest first
+// by creation, then by id.
+func (c *shapesCensus) sessionMembers(session string) []*knownArtifact {
+	var out []*knownArtifact
+	for _, id := range c.order {
+		if a := c.artifacts[id]; a.row.OwnerKind == "session" && a.row.Owner == session {
+			out = append(out, a)
+		}
+	}
+	slices.SortFunc(out, func(a, b *knownArtifact) int {
+		at, bt := time.Time{}, time.Time{}
+		if a.row.CreatedAt != nil {
+			at = *a.row.CreatedAt
+		}
+		if b.row.CreatedAt != nil {
+			bt = *b.row.CreatedAt
+		}
+		return cmp.Or(bt.Compare(at), cmp.Compare(a.row.ID, b.row.ID))
+	})
+	return out
+}

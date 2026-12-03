@@ -296,7 +296,7 @@ func TestTheFixturesHoldNoProductionIdentity(t *testing.T) {
 						for _, why := range lineRefusals(l) {
 							t.Errorf("%s line %d: %s", name, n+1, why)
 						}
-					case ".json":
+					case ".jsonl":
 						var v any
 						if err := json.Unmarshal([]byte(line), &v); err != nil {
 							t.Errorf("%s line %d: %v", name, n+1, err)
@@ -305,6 +305,16 @@ func TestTheFixturesHoldNoProductionIdentity(t *testing.T) {
 						for _, why := range jsonRefusals(v, "") {
 							t.Errorf("%s line %d: %s", name, n+1, why)
 						}
+					}
+				}
+				// A JSON fixture (an answer's fixture, formatted over many lines) is judged whole.
+				if filepath.Ext(name) == ".json" {
+					var v any
+					if err := json.Unmarshal(b, &v); err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					for _, why := range jsonRefusals(v, "") {
+						t.Errorf("%s: %s", name, why)
 					}
 				}
 			})
@@ -352,13 +362,29 @@ func withPath(l accessLine, path, status string) accessLine {
 	return c
 }
 
+// withRoute is a copy of a fixture line read on another route at path: a line of a route the
+// fixture holds no line of, made from a line of a route that reads the same target.
+func withRoute(l accessLine, route, path string) accessLine {
+	c := withPath(l, path, "")
+	c.set("route", route)
+	return c
+}
+
+// The newest window of TestTheRatesReachEachSeededTarget: one minute, so a few lines give a
+// route a rate over the floor or under it.
+var (
+	ratesRecentFrom = time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+	ratesRecentTo   = ratesRecentFrom.Add(time.Minute)
+)
+
 // buildRates builds the rates of lines over census, each line at the weight of the source it
-// came from, with no published count to hold a route to (the fixture is a few lines of the day).
-func buildRates(t *testing.T, census *issueCensus, lines []accessLine) (*placeholders, issueReadsWorkload, error) {
+// came from, with no published count to hold a route to (the fixture is a few lines of the day),
+// and, where recent holds any, the newest window's lines, each weighing 1.
+func buildRates(t *testing.T, census *issueCensus, shapes *shapesCensus, lines, recent []accessLine) (*placeholders, issueReadsWorkload, error) {
 	t.Helper()
 	ph := newPlaceholders(census)
 	b := newRatesBuild(census, ph)
-	b.published = nil
+	b.published, b.shapes = nil, shapes
 	for _, l := range lines {
 		source := sourceOf(t, l)
 		weight, err := lineWeight(l, source)
@@ -367,6 +393,18 @@ func buildRates(t *testing.T, census *issueCensus, lines []accessLine) (*placeho
 		}
 		if err := b.add(l, weight, source); err != nil {
 			return ph, issueReadsWorkload{}, err
+		}
+	}
+	if len(recent) > 0 {
+		b.withRecent(ratesRecentFrom, ratesRecentTo)
+		for _, l := range recent {
+			weight, err := lineWeight(l, sourceRecent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.recent.add(l, weight, sourceRecent); err != nil {
+				return ph, issueReadsWorkload{}, err
+			}
 		}
 	}
 	w, _, err := b.finish(10, time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC), cohortInput{})
@@ -386,8 +424,16 @@ func buildRates(t *testing.T, census *issueCensus, lines []accessLine) (*placeho
 // naming the target, rather than being dropped. The fixture holds no slug line of the project
 // document it holds filename lines of, no filename line of an issue's document and no session
 // line of a filename, so those rows read a fixture line at another path of its route (withPath).
+//
+// A route the baseline day holds no line of takes its count over the newest window, every line
+// weighing 1, at ten times its count over the window's length (the architect's decision,
+// dispatch://INFRA-7290/comment/c381be50-c52c-4d97-a92b-76077602e951): the v2 row, at a rate over
+// the floor of 600 requests in 30 minutes, keeps its rate; the v1 project text read, under it, is
+// raised to the floor; a newest line of a route the day holds lines of counts for nothing; and an
+// agent route neither window holds a line of, the v2 session list, takes the floor over every
+// session the census names.
 func TestTheRatesReachEachSeededTarget(t *testing.T) {
-	census, err := readIssueCensus(filepath.Join(issueReadsFixtures, "census-sample.jsonl"))
+	shapes, census, err := readShapesCensus([]string{filepath.Join(issueReadsFixtures, "census-sample.jsonl")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +456,14 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 		withPath(fixtureLine(t, lines, sessionRow, "/api/v1/agents/session-3/artifacts/file-1"), "/api/v1/agents/session-3/artifacts/file-1.png", "404"),
 		fixtureLine(t, production, "/api/v2/issues/{key}", "/api/v2/issues/PRJB-6"),
 	}
-	ph, w, err := buildRates(t, census, append(slices.Clone(lines), derived...))
+	artifactLine := fixtureLine(t, lines, "/api/v1/artifacts/{id}", "/api/v1/artifacts/"+fmt.Sprintf(placeholderUUIDForm, 2))
+	v2Row := withRoute(artifactLine, "/api/v2/artifacts/{id}", "/api/v2/artifacts/"+fmt.Sprintf(placeholderUUIDForm, 2))
+	recent := []accessLine{
+		v2Row, v2Row, v2Row,
+		withRoute(artifactLine, "/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v1/projects/PRJC/artifacts/doc-24/text"),
+		withPath(artifactLine, "/api/v1/artifacts/"+fmt.Sprintf(placeholderUUIDForm, 3), ""),
+	}
+	ph, w, err := buildRates(t, census, shapes, append(slices.Clone(lines), derived...), recent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,31 +489,47 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 		target readTarget
 		weight float64
 	}
+	// The newest window's rate is ten times its count over its minute; the floor's, 600 requests
+	// in 30 minutes.
+	recentRate := func(lines float64) float64 { return 10 * lines / ratesRecentTo.Sub(ratesRecentFrom).Seconds() }
+	floorRate := float64(routeFloorRequests) / cohortWindow.Seconds()
+	if recentRate(3) <= floorRate || recentRate(1) >= floorRate {
+		t.Fatalf("the newest window's rows need 3 lines over the floor and 1 under it: %g and %g against %g", recentRate(3), recentRate(1), floorRate)
+	}
 	rows := []struct {
 		variant string
 		status  int
 		hidden  bool
 		want    []want
+		// window is where the count was read, the baseline day where it is ""; rate the rate it
+		// gives, ten times the weights over the day where it is 0; floored whether it was raised.
+		window  string
+		rate    float64
+		floored bool
 	}{
-		{"v1-issue-artifacts", 200, true, []want{{owner("issue", "PRJA-1"), 180}, {owner("issue", "PRJA-2"), 180}}},
-		{"v1-project-artifacts", 200, true, []want{{owner("project", "PRJB"), 2}}},
-		{"v1-session-artifacts", 200, false, []want{{owner("session", "session-1"), 180}, {owner("session", "session-2"), 180}}},
-		{"v2-issue-artifacts", 200, true, []want{{owner("issue", "PRJB-1"), 360}}},
-		{"v2-project-artifacts", 200, true, []want{{owner("project", "PRJB"), 360}}},
-		{"v1-issue-artifact", 200, true, []want{{ref("issue", "PRJC-1", 17, "slug", 0), 180}, {ref("issue", "PRJC-2", 18, "slug", 0), 180}, {ref("issue", "PRJC-2", 18, "filename", 0), 180}}},
-		{"v1-project-artifact", 200, true, []want{{ref("project", "PRJC", 24, "filename", 0), 360}, {ref("project", "PRJB", 4, "slug", 0), 180}, {ref("project", "PRJC", 24, "slug", 0), 180}}},
-		{"v1-project-artifact-miss", 404, false, []want{{missed, 180}}},
-		{"v1-session-artifact", 200, true, []want{{ref("session", "session-3", 1, "slug", 0), 180}}},
-		{"v1-session-artifact-miss", 404, false, []want{{ref("session", "session-3", 1, "filename", 0), 180}}},
-		{"v1-session-artifact-version", 200, true, []want{{ref("session", "session-3", 1, "slug", 1), 180}}},
-		{"v1-issue-artifact-text", 200, true, []want{{ref("issue", "PRJE-1", 21, "slug", 0), 180}, {ref("issue", "PRJE-2", 22, "slug", 0), 180}}},
-		{"v1-issue-artifact-version", 200, true, []want{{ref("issue", "PRJC-1", 17, "slug", 1), 180}, {ref("issue", "PRJC-2", 23, "slug", 27), 180}}},
-		{"v1-artifact", 200, true, []want{{artifact(2, 0), 180}, {artifact(3, 0), 180}}},
-		{"v1-artifact-text", 200, true, []want{{artifact(2, 0), 180}, {artifact(11, 0), 180}}},
-		{"v1-artifact-version", 200, true, []want{{artifact(12, 6), 180}, {artifact(12, 7), 180}}},
-		{"v2-artifact-versions", 200, true, []want{{artifact(14, 0), 180}, {artifact(16, 0), 180}}},
-		{"v2-artifact-version", 200, true, []want{{artifact(14, 24), 180}, {artifact(16, 35), 180}}},
-		{"v2-issue-read", 200, true, []want{{issue("PRJB-6"), 180}}},
+		{variant: "v1-issue-artifacts", status: 200, hidden: true, want: []want{{owner("issue", "PRJA-1"), 180}, {owner("issue", "PRJA-2"), 180}}},
+		{variant: "v1-project-artifacts", status: 200, hidden: true, want: []want{{owner("project", "PRJB"), 2}}},
+		{variant: "v1-session-artifacts", status: 200, want: []want{{owner("session", "session-1"), 180}, {owner("session", "session-2"), 180}}},
+		{variant: "v2-issue-artifacts", status: 200, hidden: true, want: []want{{owner("issue", "PRJB-1"), 360}}},
+		{variant: "v2-project-artifacts", status: 200, hidden: true, want: []want{{owner("project", "PRJB"), 360}}},
+		{variant: "v1-issue-artifact", status: 200, hidden: true, want: []want{{ref("issue", "PRJC-1", 17, "slug", 0), 180}, {ref("issue", "PRJC-2", 18, "slug", 0), 180}, {ref("issue", "PRJC-2", 18, "filename", 0), 180}}},
+		{variant: "v1-project-artifact", status: 200, hidden: true, want: []want{{ref("project", "PRJC", 24, "filename", 0), 360}, {ref("project", "PRJB", 4, "slug", 0), 180}, {ref("project", "PRJC", 24, "slug", 0), 180}}},
+		{variant: "v1-project-artifact-miss", status: 404, want: []want{{missed, 180}}},
+		{variant: "v1-session-artifact", status: 200, hidden: true, want: []want{{ref("session", "session-3", 1, "slug", 0), 180}}},
+		{variant: "v1-session-artifact-miss", status: 404, want: []want{{ref("session", "session-3", 1, "filename", 0), 180}}},
+		{variant: "v1-session-artifact-version", status: 200, hidden: true, want: []want{{ref("session", "session-3", 1, "slug", 1), 180}}},
+		{variant: "v1-issue-artifact-text", status: 200, hidden: true, want: []want{{ref("issue", "PRJE-1", 21, "slug", 0), 180}, {ref("issue", "PRJE-2", 22, "slug", 0), 180}}},
+		{variant: "v1-issue-artifact-version", status: 200, hidden: true, want: []want{{ref("issue", "PRJC-1", 17, "slug", 1), 180}, {ref("issue", "PRJC-2", 23, "slug", 27), 180}}},
+		{variant: "v1-artifact", status: 200, hidden: true, want: []want{{artifact(2, 0), 180}, {artifact(3, 0), 180}}},
+		{variant: "v1-artifact-text", status: 200, hidden: true, want: []want{{artifact(2, 0), 180}, {artifact(11, 0), 180}}},
+		{variant: "v1-artifact-version", status: 200, hidden: true, want: []want{{artifact(12, 6), 180}, {artifact(12, 7), 180}}},
+		{variant: "v2-artifact-versions", status: 200, hidden: true, want: []want{{artifact(14, 0), 180}, {artifact(16, 0), 180}}},
+		{variant: "v2-artifact-version", status: 200, hidden: true, want: []want{{artifact(14, 24), 180}, {artifact(16, 35), 180}}},
+		{variant: "v2-issue-read", status: 200, hidden: true, want: []want{{issue("PRJB-6"), 180}}},
+		{variant: "v2-artifact", status: 200, hidden: true, want: []want{{artifact(2, 0), 3}}, window: windowRecent, rate: recentRate(3)},
+		{variant: "v1-project-artifact-text", status: 200, hidden: true, want: []want{{ref("project", "PRJC", 24, "slug", 0), 1}}, window: windowRecent, rate: floorRate, floored: true},
+		{variant: "v2-session-artifacts", status: 200, hidden: true, want: []want{{owner("session", "session-1"), 1}, {owner("session", "session-2"), 1}, {owner("session", "session-3"), 1}},
+			window: windowCensus, rate: floorRate, floored: true},
 	}
 	variants := map[string]workloadVariant{}
 	for _, v := range w.Variants {
@@ -490,8 +559,16 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 			if !maps.Equal(got, wanted) {
 				t.Errorf("weights by target:\n got %v\nwant %v", got, wanted)
 			}
-			if rate := 10 * total / 86400; math.Abs(v.RatePerSecond-rate) > 1e-9 {
-				t.Errorf("rate %g/s, want ten times %g a day, %g/s", v.RatePerSecond, total, rate)
+			rate := 10 * total / 86400
+			if row.rate != 0 {
+				rate = row.rate
+			}
+			if math.Abs(v.RatePerSecond-rate) > 1e-9 {
+				t.Errorf("rate %g/s of weights %g, want %g/s", v.RatePerSecond, total, rate)
+			}
+			window := cmpOrString(row.window, windowBaseline)
+			if v.Count == nil || v.Count.Window != window || v.Count.Floored != row.floored {
+				t.Errorf("count %+v, want the window %q, floored %t", v.Count, window, row.floored)
 			}
 			if row.hidden && len(v.Forms) < 2 {
 				t.Errorf("a hidden-query variant with forms %q: the dry pass has no form to choose between", v.Forms)
@@ -507,7 +584,7 @@ func TestTheRatesReachEachSeededTarget(t *testing.T) {
 	})
 	t.Run("a line whose target the census lacks stops the build", func(t *testing.T) {
 		lacking := withPath(fixtureLine(t, lines, "/api/v1/issues/{key}/artifacts", "/api/v1/issues/PRJA-1/artifacts"), "/api/v1/issues/PRJZ-1/artifacts", "")
-		_, _, err := buildRates(t, census, append(slices.Clone(lines), lacking))
+		_, _, err := buildRates(t, census, shapes, append(slices.Clone(lines), lacking), nil)
 		if err == nil || !strings.Contains(err.Error(), "the census holds no issue PRJZ-1") {
 			t.Fatalf("build = %v, want the refusal naming PRJZ-1", err)
 		}

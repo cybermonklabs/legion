@@ -1,0 +1,115 @@
+{
+  "issue": {
+    "status": 200,
+    "content_type": "application/json; charset=utf-8",
+    "body": {
+      "key": "PRJA-1",
+      "project": "PRJA",
+      "title": "A seeded issue of the census's counts",
+      "status": "in_progress",
+      "priority": 2,
+      "route_status": "live",
+      "created_at": "2026-12-03T08:00:00Z",
+      "updated_at": "2026-12-03T08:41:02.118Z",
+      "referenced_by_count": 38,
+      "claim": null,
+      "asks": [
+        {
+          "id": "00000000-0000-4000-8000-000000000301",
+          "state": "open",
+          "question": "Seeded question one?"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000302",
+          "state": "answered",
+          "question": "Seeded two?",
+          "answer": "Seeded."
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "00000000-0000-4000-8000-000000000201",
+          "slug": "doc-1",
+          "filename": "doc-1.md",
+          "kind": "doc",
+          "role": "plan",
+          "versions": [
+            {
+              "number": 1,
+              "created_at": "2026-12-03T08:00:01Z",
+              "size": 120,
+              "authors": [{ "kind": "session", "id": "session-7" }]
+            },
+            {
+              "number": 2,
+              "created_at": "2026-12-03T08:00:02Z",
+              "size": 240,
+              "authors": [{ "kind": "session", "id": "session-7" }]
+            },
+            {
+              "number": 3,
+              "created_at": "2026-12-03T08:00:03Z",
+              "size": 360,
+              "authors": [{ "kind": "session", "id": "session-8" }]
+            }
+          ]
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000202",
+          "slug": "file-2",
+          "filename": "file-2.pdf",
+          "kind": "file",
+          "versions": [
+            {
+              "number": 1,
+              "created_at": "2026-12-03T08:00:04Z",
+              "size": 2048,
+              "mime": "application/pdf",
+              "authors": [{ "kind": "session", "id": "session-7" }]
+            },
+            {
+              "number": 2,
+              "created_at": "2026-12-03T08:00:05Z",
+              "size": 4096,
+              "mime": "application/pdf",
+              "authors": [{ "kind": "session", "id": "session-7" }]
+            }
+          ]
+        }
+      ],
+      "children": [{ "key": "PRJA-3", "status": "done" }]
+    }
+  },
+  "text": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "asks": [{ "block_id": "block-9", "state": "open" }],
+      "markdown": "# Plan\n\nThe final version of the plan.\n",
+      "token": "token-9",
+      "unsettled": false,
+      "version": 3
+    }
+  },
+  "row_text": {
+    "status": 200,
+    "content_type": "application/json",
+    "body": {
+      "id": "00000000-0000-4000-8000-000000000201",
+      "issue_key": "PRJA-1",
+      "slug": "doc-1",
+      "kind": "doc",
+      "latest_version": 3,
+      "latest_version_at": "2026-12-03T08:00:03Z",
+      "version_count": 3,
+      "markdown": "# Plan\n\nThe final version of the plan.\n",
+      "version": 3,
+      "unsettled": false
+    }
+  },
+  "download": {
+    "status": 200,
+    "content_type": "application/pdf",
+    "length": 4096
+  }
+}

@@ -61,7 +61,29 @@ type workloadVariant struct {
 	ExpectedStatus   int            `json:"expected_status"`
 	TargetKind       string         `json:"target_kind"`
 	Weights          []targetWeight `json:"weights"`
+	// Count is the window the rate was counted over: the baseline day, the newest window for a
+	// route the day holds no line of, or the census's targets for a route neither window holds a
+	// line of, and whether the rate was raised to the floor.
+	Count *variantCount `json:"count,omitempty"`
 }
+
+// variantCount is the window of a variant's count (the architect's decision on a route with no
+// line of the baseline day, dispatch://INFRA-7290/comment/c381be50-c52c-4d97-a92b-76077602e951).
+type variantCount struct {
+	Window  string  `json:"window"`
+	From    string  `json:"from,omitempty"`
+	To      string  `json:"to,omitempty"`
+	Lines   float64 `json:"weighted_lines"`
+	Floored bool    `json:"floored,omitempty"`
+}
+
+// The windows a variant's count is read over.
+const (
+	windowBaseline = "the baseline day"
+	windowRecent   = "the newest window"
+	windowCensus   = "the census's targets, no line in either window"
+	windowNone     = "no line in either window"
+)
 
 // targetWeight is one target of a variant and its weighted count.
 type targetWeight struct {
@@ -208,21 +230,28 @@ const (
 	// one of them (issue-reads refuses a schedule that does not): P(Poisson(60) < 30) is 2e-5.
 	cohortFloorReads = 60
 	cohortWindow     = 30 * time.Minute
+	// routeFloorRequests is the floor of requests in cohortWindow of a route the baseline day holds
+	// no line of: its count over the newest window raised to it where it falls under, and every
+	// target the census names of an agent route neither window holds a line of at it.
+	routeFloorRequests = 600
 )
 
-// The capture's three sources of lines, each line <timestamp>\t<window index or ->\t<line> (or
-// <timestamp>\t<line>).
+// The capture's three sources of lines of the baseline day, each line <timestamp>\t<window index
+// or ->\t<line> (or <timestamp>\t<line>), and the newest window's lines (sourceRecent), each read
+// exactly.
 const (
 	sourceSample = "sample"
 	sourceSlow   = "slow"
 	source5xx    = "5xx"
+	sourceRecent = "recent"
 )
 
 var status5xx = regexp.MustCompile(`^5[0-9][0-9]$`)
 
 // lineWeight is what one line of source counts for: a sampled line under 1 s that is not 5xx
 // weighs 180 and every other sampled line 0; a slow-scan line that is not 5xx weighs 1 (its 5xx
-// lines are the 5xx scan's); a 5xx-scan line weighs 1 when it is 5xx.
+// lines are the 5xx scan's); a 5xx-scan line weighs 1 when it is 5xx; a line of the newest
+// window, an exact read of every line, weighs 1.
 func lineWeight(l accessLine, source string) (float64, error) {
 	is5xx := status5xx.MatchString(l.get("status"))
 	switch source {
@@ -245,6 +274,8 @@ func lineWeight(l accessLine, source string) (float64, error) {
 			return 0, nil
 		}
 		return 1, nil
+	case sourceRecent:
+		return 1, nil
 	}
 	return 0, fmt.Errorf("unknown source %q", source)
 }
@@ -265,14 +296,18 @@ func userAgentClass(userAgent, callerKind string) string {
 	return "(none)"
 }
 
-// routeCount is one route's weighted total, by source.
+// routeCount is one route's weighted total, by source, and the window it was counted over.
 type routeCount struct {
 	Method     string  `json:"method"`
 	Route      string  `json:"route"`
+	Window     string  `json:"window"`
+	From       string  `json:"from"`
+	To         string  `json:"to"`
 	Total      float64 `json:"weighted_total"`
 	FromSample float64 `json:"from_sample"`
 	FromSlow   float64 `json:"from_slow"`
 	From5xx    float64 `json:"from_5xx"`
+	FromRecent float64 `json:"from_recent,omitempty"`
 	Published  float64 `json:"published,omitempty"`
 	Ratio      float64 `json:"ratio,omitempty"`
 	Scale      float64 `json:"scale,omitempty"`
@@ -299,6 +334,16 @@ type ratesBuild struct {
 	skipped map[string]float64
 	// published are the counts each route's total is held to (publishedDayCounts).
 	published map[string]float64
+	// recent is the build of the newest window's lines (withRecent), read for a route the
+	// baseline day holds no line of; nil where no such window is given.
+	recent               *ratesBuild
+	recentFrom, recentTo time.Time
+	// floor is the requests in cohortWindow a route counted from the newest window, or from the
+	// census's targets, takes at least.
+	floor float64
+	// shapes is the census as the shapes read it, which gives each session file its newest
+	// version, for the agent routes' census targets; nil where none is given.
+	shapes *shapesCensus
 }
 
 type missVariant struct {
@@ -309,7 +354,7 @@ type missVariant struct {
 func newRatesBuild(census *issueCensus, ph *placeholders) *ratesBuild {
 	b := &ratesBuild{census: census, ph: ph, specs: map[string]variantSpec{}, routes: map[string]*routeCount{},
 		counts: map[rateKey]float64{}, misses: map[string]missVariant{}, skipped: map[string]float64{},
-		published: publishedDayCounts}
+		published: publishedDayCounts, floor: routeFloorRequests}
 	for _, s := range issueReadVariants {
 		if s.daemon {
 			b.daemon = append(b.daemon, s)
@@ -318,6 +363,14 @@ func newRatesBuild(census *issueCensus, ph *placeholders) *ratesBuild {
 		}
 	}
 	return b
+}
+
+// withRecent gives the build the newest window from to, whose lines (b.recent) count for a
+// route the baseline day holds no line of.
+func (b *ratesBuild) withRecent(from, to time.Time) {
+	b.recent = newRatesBuild(b.census, b.ph)
+	b.recent.published = nil
+	b.recentFrom, b.recentTo = from, to
 }
 
 // add counts one line of source at weight. A GET line of a route of the workload reaches its
@@ -341,6 +394,8 @@ func (b *ratesBuild) add(l accessLine, weight float64, source string) error {
 		rc.FromSlow += weight
 	case source5xx:
 		rc.From5xx += weight
+	case sourceRecent:
+		rc.FromRecent += weight
 	}
 	if method != "GET" {
 		return nil
@@ -532,22 +587,46 @@ func targetText(t readTarget) string {
 	return string(b)
 }
 
-// ratesFile is rates-2026-11-30.json: each route's weighted total beside the baseline's published
-// count and the scale that holds it there, and each variant's weighted counts by user-agent class
-// and target, every target a placeholder.
+// ratesFile is rates-2026-11-30.json: each route's weighted total and the window it was counted
+// over, beside the baseline's published count and the scale that holds it there; each variant's
+// window, count and rate; and each variant's weighted counts by user-agent class and target,
+// every target a placeholder.
 type ratesFile struct {
 	Day struct {
 		From string `json:"from"`
 		To   string `json:"to"`
 	} `json:"day"`
-	Method  string       `json:"method"`
-	Routes  []routeCount `json:"routes"`
-	Skipped []routeCount `json:"skipped_get_routes"`
-	Entries []rateEntry  `json:"entries"`
+	Recent *ratesWindow `json:"recent,omitempty"`
+	// Floor is the requests in 30 minutes a route counted from the newest window or from the
+	// census's targets takes at least.
+	Floor    float64       `json:"floor_requests_in_30_minutes"`
+	Method   string        `json:"method"`
+	Routes   []routeCount  `json:"routes"`
+	Skipped  []routeCount  `json:"skipped_get_routes"`
+	Variants []variantRate `json:"variants"`
+	Entries  []rateEntry   `json:"entries"`
+}
+
+type ratesWindow struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// variantRate is one variant's count, the window it was read over and the rate it gives.
+type variantRate struct {
+	Variant       string  `json:"variant"`
+	Window        string  `json:"window"`
+	From          string  `json:"from,omitempty"`
+	To            string  `json:"to,omitempty"`
+	Lines         float64 `json:"weighted_lines"`
+	RatePerSecond float64 `json:"rate_per_second"`
+	Floored       bool    `json:"floored,omitempty"`
+	Targets       int     `json:"targets"`
 }
 
 type rateEntry struct {
 	Variant string     `json:"variant"`
+	Window  string     `json:"window"`
 	UAClass string     `json:"ua_class"`
 	Target  readTarget `json:"target"`
 	Weight  float64    `json:"weight"`
@@ -562,22 +641,37 @@ type cohortInput struct {
 }
 
 // finish scales each published route, builds the cohort and the workload: each variant of
-// issueReadVariants in its order, each recorded miss after its parent, each rate the factor times
-// its day's count over the day's length.
+// issueReadVariants in its order, each recorded miss after its parent. A variant of a route the
+// baseline day holds a line of takes the factor times its day's count over the day's length; one
+// of a route the day holds no line of, the factor times its count over the newest window's
+// length, raised to the floor of b.floor requests in 30 minutes; an agent route neither window
+// holds a line of, the floor over every target the census names (censusSessionTargets). Any
+// other route neither holds a line of has no rate, and says so.
 func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInput) (issueReadsWorkload, ratesFile, error) {
 	var w issueReadsWorkload
 	var rates ratesFile
 	w.Baseline.From, w.Baseline.To = from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
 	rates.Day.From, rates.Day.To = w.Baseline.From, w.Baseline.To
-	rates.Method = "GET lines of the routes of R1 by variant, user-agent class and target: a sampled line under 1 s and not 5xx weighs 180, a slow-scan line not 5xx 1, a 5xx-scan line 1; each published route's total scaled to its published count"
+	rates.Floor = b.floor
+	rates.Method = "GET lines of the routes of R1 by variant, user-agent class and target: on the baseline day a sampled line under 1 s and not 5xx weighs 180, a slow-scan line not 5xx 1, a 5xx-scan line 1, and each published route's total is scaled to its published count; a route the day holds no line of is counted over the newest window, every line weighing 1, and takes the floor where its rate gives fewer requests in 30 minutes; an agent route neither window holds a line of takes the floor over the census's targets"
 	w.Factor = factor
 	day := to.Sub(from).Seconds()
 	if day <= 0 {
 		return w, rates, errors.New("the baseline day ends before it starts")
 	}
+	var recentFrom, recentTo string
+	recentSeconds := 0.0
+	if b.recent != nil {
+		recentFrom, recentTo = b.recentFrom.UTC().Format(time.RFC3339), b.recentTo.UTC().Format(time.RFC3339)
+		rates.Recent = &ratesWindow{From: recentFrom, To: recentTo}
+		if recentSeconds = b.recentTo.Sub(b.recentFrom).Seconds(); recentSeconds <= 0 {
+			return w, rates, errors.New("the newest window ends before it starts")
+		}
+	}
 	scale := map[string]float64{}
 	var findings []string
 	for _, rc := range sortedRoutes(b.routes) {
+		rc.Window, rc.From, rc.To = windowBaseline, w.Baseline.From, w.Baseline.To
 		if pub, ok := b.published[rc.Method+" "+rc.Route]; ok {
 			rc.Published, rc.Ratio = pub, rc.Total/pub
 			if rc.Ratio < publishedBand[0] || rc.Ratio > publishedBand[1] {
@@ -598,18 +692,20 @@ func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInp
 			findings = append(findings, pub+": no line of it, against a published count of "+strconv.FormatFloat(b.published[pub], 'f', 0, 64))
 		}
 	}
-	byVariant := map[string]map[readTarget]float64{}
-	for k, weight := range b.counts {
-		s := b.parentOf(k.variant)
-		weight *= cmp.Or(scale[linesRoute(s)], 1)
-		rates.Entries = append(rates.Entries, rateEntry{Variant: k.variant, UAClass: k.uaClass, Target: k.target, Weight: weight})
-		if byVariant[k.variant] == nil {
-			byVariant[k.variant] = map[readTarget]float64{}
+	byVariant := b.entries(&rates, windowBaseline, scale)
+	recentByVariant := map[string]map[readTarget]float64{}
+	if b.recent != nil {
+		for _, rc := range sortedRoutes(b.recent.routes) {
+			if b.routes[rc.Method+" "+rc.Route] != nil || b.recent.skipped[rc.Route] > 0 {
+				continue
+			}
+			rc.Window, rc.From, rc.To = windowRecent, recentFrom, recentTo
+			rates.Routes = append(rates.Routes, *rc)
 		}
-		byVariant[k.variant][k.target] += weight
+		recentByVariant = b.recent.entries(&rates, windowRecent, nil)
 	}
 	slices.SortFunc(rates.Entries, func(a, c rateEntry) int {
-		return cmp.Or(cmp.Compare(a.Variant, c.Variant), cmp.Compare(c.Weight, a.Weight), cmp.Compare(targetText(a.Target), targetText(c.Target)), cmp.Compare(a.UAClass, c.UAClass))
+		return cmp.Or(cmp.Compare(a.Variant, c.Variant), cmp.Compare(a.Window, c.Window), cmp.Compare(c.Weight, a.Weight), cmp.Compare(targetText(a.Target), targetText(c.Target)), cmp.Compare(a.UAClass, c.UAClass))
 	})
 	if len(findings) > 0 {
 		return w, rates, fmt.Errorf("findings for the architect before any run (P3):\n  %s", strings.Join(findings, "\n  "))
@@ -618,26 +714,121 @@ func (b *ratesBuild) finish(factor float64, from, to time.Time, cohort cohortInp
 	if w.Cohort, err = b.cohort(cohort); err != nil {
 		return w, rates, err
 	}
+	floorRate := b.floor / cohortWindow.Seconds()
 	for _, s := range issueReadVariants {
-		v := variantOf(s, byVariant[s.name], factor, day)
+		var v workloadVariant
+		misses, missWeights, seconds := b.misses, byVariant, day
+		count := &variantCount{Window: windowBaseline, From: w.Baseline.From, To: w.Baseline.To}
+		switch held := "GET " + linesRoute(s); {
+		case b.routes[held] != nil:
+			v = variantOf(s, byVariant[s.name], factor, day)
+		case b.recent != nil && b.recent.routes[held] != nil:
+			v = variantOf(s, recentByVariant[s.name], factor, recentSeconds)
+			count = &variantCount{Window: windowRecent, From: recentFrom, To: recentTo}
+			if len(v.Weights) > 0 && v.RatePerSecond < floorRate {
+				v.RatePerSecond, count.Floored = floorRate, true
+			}
+			misses, missWeights, seconds = b.recent.misses, recentByVariant, recentSeconds
+		case strings.Contains(s.path, "{session}"):
+			v = variantOf(s, b.censusSessionTargets(s), factor, day)
+			count = &variantCount{Window: windowCensus}
+			if len(v.Weights) > 0 {
+				v.RatePerSecond, count.Floored = floorRate, true
+			}
+		default:
+			v = variantOf(s, nil, factor, day)
+			count = &variantCount{Window: windowNone}
+		}
+		if count.Window != windowCensus {
+			for _, weight := range weightsIn(byVariant, recentByVariant, s.name, count.Window) {
+				count.Lines += weight
+			}
+		}
+		v.Count = count
 		if s.name == "v1-issue-read" {
 			if v.Weights, err = floorCohort(v.Weights, w.Cohort, v.RatePerSecond); err != nil {
 				return w, rates, err
 			}
 		}
 		w.Variants = append(w.Variants, v)
-		for _, name := range slices.Sorted(maps.Keys(b.misses)) {
-			if m := b.misses[name]; m.parent.name == s.name {
+		for _, name := range slices.Sorted(maps.Keys(misses)) {
+			if m := misses[name]; m.parent.name == s.name {
 				// A miss is no form (P10): it is sent as its parent's plain read.
 				miss := s
 				miss.name, miss.forms, miss.narrowing = name, nil, nil
-				v := variantOf(miss, byVariant[name], factor, day)
-				v.ExpectedStatus = m.status
-				w.Variants = append(w.Variants, v)
+				mv := variantOf(miss, missWeights[name], factor, seconds)
+				mv.ExpectedStatus = m.status
+				mv.Count = &variantCount{Window: count.Window, From: count.From, To: count.To}
+				for _, weight := range missWeights[name] {
+					mv.Count.Lines += weight
+				}
+				w.Variants = append(w.Variants, mv)
 			}
 		}
 	}
+	for _, v := range w.Variants {
+		rates.Variants = append(rates.Variants, variantRate{Variant: v.Name, Window: v.Count.Window, From: v.Count.From, To: v.Count.To,
+			Lines: v.Count.Lines, RatePerSecond: v.RatePerSecond, Floored: v.Count.Floored, Targets: len(v.Weights)})
+	}
 	return w, rates, nil
+}
+
+// weightsIn is a variant's weights by target in the window its count was read over.
+func weightsIn(baseline, recent map[string]map[readTarget]float64, name, window string) map[readTarget]float64 {
+	if window == windowRecent {
+		return recent[name]
+	}
+	return baseline[name]
+}
+
+// entries adds the build's counts to rates as entries of window, each route's scale applied, and
+// answers each variant's weights by target.
+func (b *ratesBuild) entries(rates *ratesFile, window string, scale map[string]float64) map[string]map[readTarget]float64 {
+	byVariant := map[string]map[readTarget]float64{}
+	for k, weight := range b.counts {
+		s := b.parentOf(k.variant)
+		weight *= cmp.Or(scale[linesRoute(s)], 1)
+		rates.Entries = append(rates.Entries, rateEntry{Variant: k.variant, Window: window, UAClass: k.uaClass, Target: k.target, Weight: weight})
+		if byVariant[k.variant] == nil {
+			byVariant[k.variant] = map[readTarget]float64{}
+		}
+		byVariant[k.variant][k.target] += weight
+	}
+	return byVariant
+}
+
+// censusSessionTargets are the targets the census names of an agent route, each at weight 1:
+// every session it pages for a session's list, and every file of those sessions by its slug for a
+// session's document read, at its newest version for a version read.
+func (b *ratesBuild) censusSessionTargets(s variantSpec) map[readTarget]float64 {
+	out := map[readTarget]float64{}
+	switch s.kind {
+	case targetOwnerList:
+		for _, id := range slices.Sorted(maps.Keys(b.census.sessions)) {
+			if b.census.sessions[id] {
+				out[readTarget{OwnerKind: "session", Owner: b.ph.session(id)}] = 1
+			}
+		}
+	case targetOwnerRef:
+		if b.shapes == nil {
+			return out
+		}
+		for _, id := range b.shapes.order {
+			row := b.shapes.artifacts[id].row
+			if row.OwnerKind != "session" || row.Slug == "" {
+				continue
+			}
+			t := readTarget{OwnerKind: "session", Owner: b.ph.session(row.Owner), Ref: b.ph.artifact(id).Name, Spelling: "slug"}
+			if strings.Contains(s.route, "{number}") {
+				if row.Newest == 0 {
+					continue
+				}
+				t.Number = row.Newest
+			}
+			out[t] = 1
+		}
+	}
+	return out
 }
 
 // parentOf is the spec a variant name of the counts belongs to: its own, or its miss's parent.
@@ -836,16 +1027,23 @@ func writeJSONOut(path string, v any, private bool) error {
 }
 
 // runIssueReadsRates is loadgen issue-reads-rates: the rates of P3, the population of P4 and the
-// cohort of P2 from the capture's three files and the census, written as the run's rates, its map
-// of placeholders and its workload file.
+// cohort of P2 from the capture's three files of the baseline day, the newest window's lines
+// (-recent) for a route the day holds no line of, and the census (one file or several, a target
+// two name read once), written as the run's rates, its map of placeholders (extended where
+// -map-out exists, never renumbering a name it holds) and its workload file.
 func runIssueReadsRates(args []string) error {
 	fs := flag.NewFlagSet("issue-reads-rates", flag.ExitOnError)
 	sample := fs.String("sample", "", "the sample's lines (sample.log.gz): every line of the 96 random 5 s windows of the baseline day")
 	slow := fs.String("slow", "", "the exact scan of every line of 1 s or more of the day (slow.log.gz)")
 	fivexx := fs.String("5xx", "", "the exact scan of every 5xx line of the day (5xx.log.gz)")
-	censusFile := fs.String("census", "", "the census's JSON lines (census.sh's census.jsonl)")
-	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder (never committed)")
-	ratesOut := fs.String("rates-out", "", "the rates: each route's total and each variant's counts by user-agent class and target")
+	recent := fs.String("recent", "", "every line of the newest window (the capture's line form), read for a route the baseline day holds no line of; each line weighs 1")
+	recentFrom := fs.String("recent-from", "", "the newest window's start (RFC 3339), with -recent")
+	recentTo := fs.String("recent-to", "", "the newest window's end (RFC 3339), with -recent")
+	floor := fs.Float64("floor", routeFloorRequests, "the requests in 30 minutes a route counted over the newest window, or over the census's targets, takes at least")
+	var censusFiles fileList
+	fs.Var(&censusFiles, "census", "a census file (census.sh's JSON lines); give it once for each, every target named twice read once")
+	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder, read where it exists and written back with the names this build adds (never committed)")
+	ratesOut := fs.String("rates-out", "", "the rates: each route's total and window and each variant's counts by user-agent class and target")
 	workloadOut := fs.String("workload-out", "", "the workload file (issue-reads-workload.json)")
 	ranking := fs.String("ranking", "", "ranking.json: the 20 issues of the most v1 issue-read server time (P2)")
 	named := fs.String("named", "", "comma-separated issue keys the cohort also takes (the issues the spec names)")
@@ -859,10 +1057,19 @@ func runIssueReadsRates(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	for flagName, v := range map[string]string{"-sample": *sample, "-slow": *slow, "-5xx": *fivexx, "-census": *censusFile, "-map-out": *mapOut, "-rates-out": *ratesOut, "-workload-out": *workloadOut, "-source": *source} {
+	for flagName, v := range map[string]string{"-sample": *sample, "-slow": *slow, "-5xx": *fivexx, "-map-out": *mapOut, "-rates-out": *ratesOut, "-workload-out": *workloadOut, "-source": *source} {
 		if v == "" {
 			return fmt.Errorf("%s is required", flagName)
 		}
+	}
+	if len(censusFiles) == 0 {
+		return errors.New("-census is required")
+	}
+	if (*recent == "") != (*recentFrom == "") || (*recent == "") != (*recentTo == "") {
+		return errors.New("-recent, -recent-from and -recent-to are given together")
+	}
+	if *floor < 0 {
+		return errors.New("-floor is not negative")
 	}
 	dayFrom, err := time.Parse(time.RFC3339, *from)
 	if err != nil {
@@ -872,12 +1079,12 @@ func runIssueReadsRates(args []string) error {
 	if err != nil {
 		return fmt.Errorf("-to: %w", err)
 	}
-	census, err := readIssueCensus(*censusFile)
+	shapes, census, err := readShapesCensus(censusFiles)
 	if err != nil {
 		return err
 	}
 	if census.failed > 0 {
-		return fmt.Errorf("%s: %d batches answered an error, so their targets have no answer", *censusFile, census.failed)
+		return fmt.Errorf("%s: %d batches answered an error, so their targets have no answer", censusFiles.String(), census.failed)
 	}
 	var in cohortInput
 	if *ranking != "" {
@@ -896,14 +1103,34 @@ func runIssueReadsRates(args []string) error {
 	if *named != "" {
 		in.named = strings.Split(*named, ",")
 	}
-	ph := newPlaceholders(census)
+	ph, err := readPlaceholders(*mapOut, census)
+	if err != nil {
+		return err
+	}
 	b := newRatesBuild(census, ph)
+	b.shapes, b.floor = shapes, *floor
 	for _, f := range []struct{ file, source string }{{*sample, sourceSample}, {*slow, sourceSlow}, {*fivexx, source5xx}} {
 		n, err := b.addCaptureFile(f.file, f.source)
 		if err != nil {
 			return err
 		}
 		fmt.Printf("%s: %d lines (%s)\n", f.file, n, f.source)
+	}
+	if *recent != "" {
+		start, err := time.Parse(time.RFC3339, *recentFrom)
+		if err != nil {
+			return fmt.Errorf("-recent-from: %w", err)
+		}
+		end, err := time.Parse(time.RFC3339, *recentTo)
+		if err != nil {
+			return fmt.Errorf("-recent-to: %w", err)
+		}
+		b.withRecent(start, end)
+		n, err := b.recent.addCaptureFile(*recent, sourceRecent)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s: %d lines (the newest window, %s to %s)\n", *recent, n, *recentFrom, *recentTo)
 	}
 	w, rates, err := b.finish(*factor, dayFrom, dayTo, in)
 	if werr := writeJSONOut(*ratesOut, rates, false); werr != nil {
@@ -920,10 +1147,7 @@ func runIssueReadsRates(args []string) error {
 		return err
 	}
 	for _, v := range w.Variants {
-		note := ""
-		if v.RatePerSecond == 0 {
-			note = "  (no line of the baseline day: no rate)"
-		}
+		note := "  (" + countWindow(v, w) + ")"
 		fmt.Printf("%-34s %9.4f/s  %5d targets%s\n", v.Name, v.RatePerSecond, len(v.Weights), note)
 	}
 	fmt.Printf("cohort: %d issues\n", len(w.Cohort))

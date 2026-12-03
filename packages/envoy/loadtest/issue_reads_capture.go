@@ -80,7 +80,7 @@ func (c *captureRun) getJSON(ctx context.Context, path, target string, v any) er
 // runIssueReadsCaptureWrites is loadgen issue-reads-capture-writes.
 func runIssueReadsCaptureWrites(args []string) error {
 	fs := flag.NewFlagSet("issue-reads-capture-writes", flag.ExitOnError)
-	var census censusFiles
+	var census fileList
 	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each")
 	mapFile := fs.String("map", "", "map.json: each production name and its placeholder (issue-reads-shapes' -map-out)")
 	out := fs.String("out", "", "writes.json")
@@ -233,9 +233,16 @@ func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus,
 			return fmt.Errorf("the map holds no placeholder of an artifact the census targets: run issue-reads-shapes with this census and -map-out first")
 		}
 		versions := "/api/v1/artifacts/" + url.PathEscape(id) + "/versions/"
-		textTarget := known.row.Kind == "doc" && known.reads[known.row.Newest].Representation == "markdown"
+		// The newest version is the one the shapes take (issue-reads-shapes' knownArtifact): the
+		// census row's newest, raised to its version count and to the highest version a line
+		// reads, which a second census read later can hold past the first's row.
+		newest := max(known.row.Newest, known.row.Versions)
+		for number := range known.reads {
+			newest = max(newest, number)
+		}
+		textTarget := known.row.Kind == "doc" && known.reads[newest].Representation == "markdown"
 		if textTarget {
-			document, err := c.captureDocument(ctx, id, name, ownerKind, owner, known.row.Newest)
+			document, err := c.captureDocument(ctx, id, name, ownerKind, owner, newest)
 			if err != nil {
 				return err
 			}
@@ -243,7 +250,7 @@ func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus,
 		}
 		for _, r := range served {
 			switch {
-			case r.Representation == "markdown" && (!textTarget || r.Number != known.row.Newest):
+			case r.Representation == "markdown" && (!textTarget || r.Number != newest):
 				var version struct {
 					Markdown string `json:"markdown"`
 				}

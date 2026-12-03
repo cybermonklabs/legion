@@ -779,16 +779,10 @@ func markTextTargets(shapes []seedShape, writes writesFile) (map[string]int, err
 	return adjustments, nil
 }
 
-// censusFiles is -census, given once for each census file.
-type censusFiles []string
-
-func (c *censusFiles) String() string     { return strings.Join(*c, ",") }
-func (c *censusFiles) Set(v string) error { *c = append(*c, v); return nil }
-
 // runIssueReadsShapes is loadgen issue-reads-shapes.
 func runIssueReadsShapes(args []string) error {
 	fs := flag.NewFlagSet("issue-reads-shapes", flag.ExitOnError)
-	var census censusFiles
+	var census fileList
 	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each, every target named twice read once")
 	mapOut := fs.String("map-out", "", "map.json: each production name and its placeholder, read where it exists (the rates' map) and written back; never committed")
 	shapesOut := fs.String("shapes-out", "", "the shape file seed-issue-shape seeds (ISSUE_SHAPE_FILE)")

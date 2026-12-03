@@ -1,0 +1,540 @@
+package main
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// rawField reads a logfmt line's fields with a pattern of its own, apart from parseAccessLine,
+// so the report's reading of a line is held to the values the line's text holds.
+var rawField = regexp.MustCompile(`(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
+
+func rawFields(t *testing.T, text string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, m := range rawField.FindAllStringSubmatch(text, -1) {
+		value := m[2]
+		if strings.HasPrefix(value, `"`) {
+			unquoted, err := strconv.Unquote(value)
+			if err != nil {
+				t.Fatalf("%q: %v", value, err)
+			}
+			value = unquoted
+		}
+		out[m[1]] = value
+	}
+	return out
+}
+
+// fixtureSections reads a fixture's lines by the section each stands under: a header line "# <name>"
+// opens a section; the lines before any are section "".
+func fixtureSections(t *testing.T, name string) map[string][]string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(issueReadsFixtures, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]string{}
+	section := ""
+	for _, line := range strings.Split(string(b), "\n") {
+		switch {
+		case strings.TrimSpace(line) == "":
+		case strings.HasPrefix(line, "# "):
+			if name, _, _ := strings.Cut(strings.TrimPrefix(line, "# "), ":"); !strings.Contains(name, " ") {
+				section = name
+			}
+		default:
+			out[section] = append(out[section], line)
+		}
+	}
+	return out
+}
+
+// checkReportReads holds reportLineOf to each line: it reads every line, and each field it
+// reads is the value the line's text holds.
+func checkReportReads(t *testing.T, lines []string) []reportLine {
+	t.Helper()
+	var out []reportLine
+	for n, text := range lines {
+		l, err := parseAccessLine(text)
+		if err != nil {
+			t.Fatalf("line %d: %v", n+1, err)
+		}
+		if !l.isRequest() {
+			t.Fatalf("line %d is no request line", n+1)
+		}
+		r, err := reportLineOf(l)
+		if err != nil {
+			t.Fatalf("line %d: the report cannot read it: %v", n+1, err)
+		}
+		raw := rawFields(t, text)
+		at, err := time.Parse(time.RFC3339Nano, raw["time"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, shaped := raw["read_shape"]
+		for _, c := range []struct {
+			field     string
+			got, want any
+		}{
+			{"time", r.at, at}, {"route", r.route, raw["route"]}, {"path", r.path, raw["path"]},
+			{"user_agent", r.userAgent, raw["user_agent"]}, {"status", strconv.Itoa(r.status), raw["status"]},
+			{"elapsed_ms", strconv.Itoa(r.elapsed), raw["elapsed_ms"]}, {"read_shape", r.readShape, raw["read_shape"]},
+			{"read_shape present", r.hasShape, shaped},
+		} {
+			if c.got != c.want {
+				t.Errorf("line %d %s: the report reads %v, the line holds %v", n+1, c.field, c.got, c.want)
+			}
+		}
+		if vals := lineValues(r); vals == nil {
+			t.Errorf("line %d: its path %s does not align with its route %s", n+1, r.path, r.route)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// TestTheAccessReportReadsProductionsLines holds the report's reading of an access line to
+// production's lines (access-production.log, redacted): every line parses into the fields the
+// report reads, with the values the line holds, its path aligned with its route.
+func TestTheAccessReportReadsProductionsLines(t *testing.T) {
+	var lines []string
+	for _, section := range fixtureSections(t, "access-production.log") {
+		lines = append(lines, section...)
+	}
+	if len(lines) == 0 {
+		t.Fatal("access-production.log holds no line")
+	}
+	checkReportReads(t, lines)
+}
+
+// TestTheAccessReportReadsTheStacksLines holds the report's reading to the stack's own lines
+// (access-stack.log: one request of each variant of the committed workload and of each of its
+// forms, at the base and at the head): every line parses into the fields the report reads, with
+// the values the line holds; each variant's lines name it by their user agent at both; and the
+// head's lines of a multi-form route name their read_shape (the boot read's exclude=artifacts
+// alone), where the base's lines name none.
+func TestTheAccessReportReadsTheStacksLines(t *testing.T) {
+	sections := fixtureSections(t, "access-stack.log")
+	var w issueReadsWorkload
+	if err := readJSONFile("issue-reads-workload.json", &w); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"base", "head"} {
+		t.Run(name, func(t *testing.T) {
+			read := checkReportReads(t, sections[name])
+			byVariant := map[string][]reportLine{}
+			for _, r := range read {
+				v := variantOfAgent(r.userAgent)
+				if v == "" {
+					t.Errorf("a line whose user agent %q names no variant", r.userAgent)
+				}
+				byVariant[v] = append(byVariant[v], r)
+			}
+			for _, v := range w.Variants {
+				lines := byVariant[v.Name]
+				if len(lines) == 0 {
+					t.Errorf("no line of variant %s", v.Name)
+					continue
+				}
+				for _, r := range lines {
+					if r.route != v.Route {
+						t.Errorf("a line of %s names route %s, not %s", v.Name, r.route, v.Route)
+					}
+				}
+				shaped := slices.ContainsFunc(lines, func(r reportLine) bool { return r.hasShape })
+				if name == "base" && shaped {
+					t.Errorf("a base line of %s names a read_shape, which the base's line has no field of", v.Name)
+				}
+				if name == "head" && v.Route == "/api/v2/issues/{key}" && !v.HiddenQuery {
+					want, err := readShapeOfQuery(v.Query)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, r := range lines {
+						if r.readShape != want || r.hasShape != (want != "") {
+							t.Errorf("a head line of %s names read_shape %q, and its query %q reads as %q", v.Name, r.readShape, v.Query, want)
+						}
+					}
+				}
+				if name == "head" && v.HiddenQuery && len(v.Forms) > 1 && v.Route != "/api/v2/artifacts/{id}/versions" && !shaped {
+					t.Errorf("no head line of %s, a route read in %d forms, names its read_shape", v.Name, len(v.Forms))
+				}
+			}
+		})
+	}
+}
+
+// reportTemplates are the stack's lines by variant and read_shape ("<variant>|<read_shape>"), and
+// each variant's first line by its name alone, at the base and at the head, which a row's lines
+// are made from.
+func reportTemplates(t *testing.T) (base, head map[string]accessLine) {
+	t.Helper()
+	sections := fixtureSections(t, "access-stack.log")
+	read := func(lines []string) map[string]accessLine {
+		out := map[string]accessLine{}
+		for _, text := range lines {
+			l, err := parseAccessLine(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{variantOfAgent(l.get("user_agent")) + "|" + l.get("read_shape"), variantOfAgent(l.get("user_agent"))} {
+				if _, held := out[key]; !held {
+					out[key] = l
+				}
+			}
+		}
+		return out
+	}
+	return read(sections["base"]), read(sections["head"])
+}
+
+// withField is l with key set to value, added at its end where l carries no such field.
+func withField(l accessLine, key, value string) accessLine {
+	c := l.clone()
+	if c.has(key) {
+		c.set(key, value)
+	} else {
+		c.fields = append(c.fields, accessField{key: key, value: value})
+	}
+	return c
+}
+
+// reportRowTargets is the targets.json of the report's rows: two issues, a document and a file
+// of the first.
+var reportRowTargets = issueReadsTargets{
+	Issues: map[string]seededIssue{"PRJA-1": {Project: "PRJA"}, "PRJA-2": {Project: "PRJA"}},
+	Artifacts: map[string]seededArtifact{
+		"doc-1":  {ID: "00000000-0000-4000-8000-000000000001", OwnerKind: "issue", Owner: "PRJA-1", Slug: "doc-1", Filename: "doc-1.md", Newest: 3, Kind: "doc"},
+		"file-2": {ID: "00000000-0000-4000-8000-000000000002", OwnerKind: "issue", Owner: "PRJA-1", Slug: "file-2", Filename: "file-2.pdf", Newest: 2, Kind: "file"},
+	},
+}
+
+// reportStep is one row's step directory: its lines, the variants the driver sent, the cohort
+// and, per variant, counts other than the lines' own (offered, sent and answered each the
+// variant's count of lines).
+type reportStep struct {
+	lines  []accessLine
+	cohort []string
+	counts map[string]requestCounts
+}
+
+// gen is n lines of variant from the template of its form, each at path with elapsed_ms ms and
+// the status.
+type gen struct {
+	variant, shape, path string
+	n, elapsed, status   int
+}
+
+var reportWindowStart = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+// add adds the lines of gens, made from the templates of one format, interleaved: the i-th line
+// of every gen before the (i+1)-th of any. A head line takes its gen's read_shape, or none.
+func (s *reportStep) add(t *testing.T, templates map[string]accessLine, head bool, gens ...gen) {
+	t.Helper()
+	most := 0
+	for _, g := range gens {
+		most = max(most, g.n)
+	}
+	for i := range most {
+		for _, g := range gens {
+			if i >= g.n {
+				continue
+			}
+			tmpl, ok := templates[g.variant+"|"+g.shape]
+			if !ok {
+				tmpl, ok = templates[g.variant]
+			}
+			if !ok {
+				t.Fatalf("access-stack.log holds no line of %s", g.variant)
+			}
+			at := reportWindowStart.Add(time.Duration(len(s.lines)+1) * time.Millisecond)
+			l := withField(tmpl, "time", at.Format("2006-01-02T15:04:05.000Z07:00"))
+			l = withField(l, "path", g.path)
+			l = withField(l, "elapsed_ms", strconv.Itoa(g.elapsed))
+			l = withField(l, "status", strconv.Itoa(cmpOrInt(g.status, 200)))
+			if head {
+				if g.shape != "" {
+					l = withField(l, "read_shape", g.shape)
+				} else {
+					l = withoutField(l, "read_shape")
+				}
+			}
+			s.lines = append(s.lines, l)
+		}
+	}
+}
+
+func cmpOrInt(v, fallback int) int {
+	if v != 0 {
+		return v
+	}
+	return fallback
+}
+
+func withoutField(l accessLine, key string) accessLine {
+	c := accessLine{}
+	for _, f := range l.fields {
+		if f.key != key {
+			c.fields = append(c.fields, f)
+		}
+	}
+	return c
+}
+
+// write writes the step directory: dispatch.log, meta.json, issue-reads-driver.json, and the
+// workload (the committed one's variants the lines name, its cohort the step's), targets.json and
+// forms.json the driver sent.
+func (s *reportStep) write(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	var committed issueReadsWorkload
+	if err := readJSONFile("issue-reads-workload.json", &committed); err != nil {
+		t.Fatal(err)
+	}
+	lines := map[string]int64{}
+	var log strings.Builder
+	log.WriteString(`time=2026-12-03T11:59:59.000Z level=INFO msg="dispatch: listening" addr=127.0.0.1:0` + "\n")
+	for _, l := range s.lines {
+		lines[variantOfAgent(l.get("user_agent"))]++
+		log.WriteString(l.String() + "\n")
+	}
+	w := issueReadsWorkload{Baseline: committed.Baseline, Factor: committed.Factor, Cohort: s.cohort}
+	if w.Cohort == nil {
+		w.Cohort = []string{}
+	}
+	driver := driverFile{WindowStart: reportWindowStart.Format(time.RFC3339Nano), WindowEnd: reportWindowStart.Add(30 * time.Minute).Format(time.RFC3339Nano),
+		DrainedAt: reportWindowStart.Add(30*time.Minute + time.Second).Format(time.RFC3339Nano)}
+	for _, v := range committed.Variants {
+		n, sent := lines[v.Name]
+		counts, given := s.counts[v.Name]
+		if !sent && !given {
+			continue
+		}
+		w.Variants = append(w.Variants, v)
+		if !given {
+			counts = requestCounts{Offered: n, Sent: n, Answered: n}
+		}
+		driver.Variants = append(driver.Variants, driverRecord{Name: v.Name, Route: v.Route, UserAgent: v.UserAgent,
+			RatePerSecond: float64(max(counts.Offered, 1)) / 1800, ExpectedStatus: v.ExpectedStatus, requestCounts: counts})
+	}
+	meta := map[string]string{"window_start": driver.WindowStart, "window_end": driver.WindowEnd}
+	forms := issueReadsForms{Choices: []formChoice{}}
+	for name, v := range map[string]any{"meta.json": meta, "issue-reads-driver.json": driver, "workload.json": w, "targets.json": reportRowTargets, "forms.json": forms} {
+		if err := writeJSONOut(filepath.Join(dir, name), v, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dispatch.log"), []byte(log.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// reportOf is the report the run wrote into the step directory.
+func reportOf(t *testing.T, dir string) issueReadsReportFile {
+	t.Helper()
+	var rep issueReadsReportFile
+	if err := readJSONFile(filepath.Join(dir, "issue-reads-report.json"), &rep); err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+func reportRowNamed(rep issueReadsReportFile, kind, name string) (reportRow, bool) {
+	for _, r := range rep.Rows {
+		if r.Kind == kind && r.Name == name {
+			return r, true
+		}
+	}
+	return reportRow{}, false
+}
+
+// TestTheAccessReportJudgesEachLimit holds the report (plan task 6 step 4) to each limit, each row
+// judged by the report's exit verdict over a step directory of the stack's own lines
+// (access-stack.log's lines of each variant, at the base's line format or the head's): p95 300 ms
+// passes and 301 fails; p99 1,000 passes and 1,001 fails; 1 5xx in 1,000 requests of a route
+// passes and 2 fail; a 404, or any status below 500 other than the variant's expected one,
+// fails; an achieved rate more than 5% under the offered rate fails and 5% under passes; a sent
+// request with no access line fails; a cohort issue's p99 of 1,001 fails among a variant whose own
+// p99 passes, and one with fewer than 30 v1 issue reads fails; the boot read's p99 of 51 fails
+// and 50 passes; interleaved boot and children lines of one route, of different times, are judged
+// apart in the base's format, by user agent, and in the head's, by user agent with the read_shape
+// cross-check, and pass; a head line whose user agent names the boot read with another read_shape
+// fails; many fast plain v2 artifact rows beside include=text rows whose p99 is 1,001 ms fail on
+// the head's lines, judged by read_shape apart, while the path's whole p99 passes, and pass on the
+// base's, which cannot tell the two apart; and download lines are a row of their own beside the
+// file store's sentence. A failing row's report names the check it fails.
+func TestTheAccessReportJudgesEachLimit(t *testing.T) {
+	base, head := reportTemplates(t)
+	const (
+		summary  = "/api/v1/issues/PRJA-1/summary"
+		issue1   = "/api/v1/issues/PRJA-1"
+		issue2   = "/api/v1/issues/PRJA-2"
+		v2issue  = "/api/v2/issues/PRJA-1"
+		v2row    = "/api/v2/artifacts/00000000-0000-4000-8000-000000000001"
+		download = "/api/v1/artifacts/00000000-0000-4000-8000-000000000002/versions/2"
+		boot     = "exclude=artifacts"
+		children = "exclude=artifacts;include=children"
+	)
+	type row struct {
+		name string
+		head bool
+		gens []gen
+		// cohort and counts, where the row sets them.
+		cohort []string
+		counts map[string]requestCounts
+		// fails is the check and the subject the report fails, "" for a row that passes.
+		fails, subject string
+		check          func(t *testing.T, rep issueReadsReportFile)
+	}
+	rows := []row{
+		{name: "p95 of 300 ms passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 51, elapsed: 300}}},
+		{name: "p95 of 301 ms fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 51, elapsed: 301}},
+			fails: "p95", subject: "variant v1-issue-summary"},
+		{name: "p99 of 1,000 ms passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 989, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 11, elapsed: 1000}}},
+		{name: "p99 of 1,001 ms fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 989, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 11, elapsed: 1001}},
+			fails: "p99", subject: "route GET /api/v1/issues/{key}/summary"},
+		{name: "1 5xx in 1,000 requests of a route passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 999, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 1, elapsed: 10, status: 500}}},
+		{name: "2 5xx in 1,000 requests of a route fail", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 998, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 2, elapsed: 10, status: 503}},
+			fails: "5xx", subject: "route GET /api/v1/issues/{key}/summary"},
+		{name: "a 404 fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 999, elapsed: 10}, {variant: "v1-issue-summary", path: summary, n: 1, elapsed: 10, status: 404}},
+			fails: "status", subject: "variant v1-issue-summary"},
+		{name: "a status below 500 other than a recorded miss's expected 404 fails", gens: []gen{
+			{variant: "v1-session-artifact-miss", path: "/api/v1/agents/session-1/artifacts/file-9.pdf", n: 99, elapsed: 2, status: 404},
+			{variant: "v1-session-artifact-miss", path: "/api/v1/agents/session-1/artifacts/file-9.pdf", n: 1, elapsed: 2, status: 200}},
+			fails: "status", subject: "variant v1-session-artifact-miss"},
+		{name: "a recorded miss answering its expected 404 passes", gens: []gen{
+			{variant: "v1-session-artifact-miss", path: "/api/v1/agents/session-1/artifacts/file-9.pdf", n: 100, elapsed: 2, status: 404}}},
+		{name: "an achieved rate 5% under the offered passes", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 950, elapsed: 10}},
+			counts: map[string]requestCounts{"v1-issue-summary": {Offered: 1000, Sent: 950, Answered: 950, Dropped: 50}}},
+		{name: "an achieved rate more than 5% under the offered fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 949, elapsed: 10}},
+			counts: map[string]requestCounts{"v1-issue-summary": {Offered: 1000, Sent: 949, Answered: 949, Dropped: 51}},
+			fails:  "rate", subject: "variant v1-issue-summary"},
+		{name: "a sent request with no access line fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 999, elapsed: 10}},
+			counts: map[string]requestCounts{"v1-issue-summary": {Offered: 1000, Sent: 1000, Answered: 1000}},
+			fails:  "lines", subject: "variant v1-issue-summary"},
+		{name: "a variant with a rate and no request offered fails", gens: []gen{{variant: "v1-issue-summary", path: summary, n: 10, elapsed: 10}},
+			counts: map[string]requestCounts{"v1-issue-steps": {}},
+			fails:  "rate", subject: "variant v1-issue-steps"},
+		{name: "a cohort issue's p99 of 1,001 ms fails though its variant's passes", cohort: []string{"PRJA-1"}, gens: []gen{
+			{variant: "v1-issue-read", path: issue2, n: 1000, elapsed: 10},
+			{variant: "v1-issue-read", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", path: issue1, n: 2, elapsed: 1001}},
+			fails: "cohort-p99", subject: "cohort PRJA-1",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				if r, _ := reportRowNamed(rep, "variant", "v1-issue-read"); r.P99 != 10 {
+					t.Errorf("the variant's own p99 is %d ms, want 10: the row must fail on the cohort issue alone", r.P99)
+				}
+			}},
+		{name: "a cohort issue's p99 of 1,000 ms passes", cohort: []string{"PRJA-1"}, gens: []gen{
+			{variant: "v1-issue-read", path: issue2, n: 1000, elapsed: 10},
+			{variant: "v1-issue-read", path: issue1, n: 98, elapsed: 10}, {variant: "v1-issue-read", path: issue1, n: 2, elapsed: 1000}}},
+		{name: "a cohort issue of 29 v1 issue reads fails", cohort: []string{"PRJA-1"}, gens: []gen{{variant: "v1-issue-read", path: issue1, n: 29, elapsed: 10}},
+			fails: "cohort-reads", subject: "cohort PRJA-1"},
+		{name: "a cohort issue of 30 v1 issue reads passes", cohort: []string{"PRJA-1"}, gens: []gen{{variant: "v1-issue-read", path: issue1, n: 30, elapsed: 10}}},
+		{name: "the boot read's p99 of 51 ms fails", gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 98, elapsed: 5}, {variant: "v2-boot-read", path: v2issue, n: 2, elapsed: 51}},
+			fails: "p99", subject: "variant v2-boot-read"},
+		{name: "the boot read's p99 of 50 ms passes", gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 98, elapsed: 5}, {variant: "v2-boot-read", path: v2issue, n: 2, elapsed: 50}}},
+		{name: "interleaved boot and children lines are judged apart by user agent at the base",
+			gens: []gen{{variant: "v2-boot-read", path: v2issue, n: 200, elapsed: 5}, {variant: "v2-children-read", path: v2issue, n: 200, elapsed: 200}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				b, _ := reportRowNamed(rep, "variant", "v2-boot-read")
+				c, _ := reportRowNamed(rep, "variant", "v2-children-read")
+				r, _ := reportRowNamed(rep, "route", "GET /api/v2/issues/{key}")
+				if b.Count != 200 || b.P99 != 5 || c.Count != 200 || c.P99 != 200 || r.P99 != 200 {
+					t.Errorf("boot %d lines p99 %d, children %d p99 %d, route p99 %d: want 200 at 5 ms and 200 at 200 ms, apart, the route's 200", b.Count, b.P99, c.Count, c.P99, r.P99)
+				}
+			}},
+		{name: "interleaved boot and children lines are judged apart by user agent and read_shape at the head", head: true,
+			gens: []gen{{variant: "v2-boot-read", shape: boot, path: v2issue, n: 200, elapsed: 5}, {variant: "v2-children-read", shape: children, path: v2issue, n: 200, elapsed: 200}},
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				b, _ := reportRowNamed(rep, "variant", "v2-boot-read")
+				c, _ := reportRowNamed(rep, "variant", "v2-children-read")
+				if !rep.HeadFormat || b.P99 != 5 || c.P99 != 200 {
+					t.Errorf("head format %t, boot p99 %d, children p99 %d: want the head's lines judged apart, 5 and 200", rep.HeadFormat, b.P99, c.P99)
+				}
+			}},
+		{name: "a head line whose user agent names the boot read with another read_shape fails", head: true,
+			gens:  []gen{{variant: "v2-boot-read", shape: boot, path: v2issue, n: 199, elapsed: 5}, {variant: "v2-boot-read", shape: children, path: v2issue, n: 1, elapsed: 5}},
+			fails: "read_shape", subject: "variant v2-boot-read"},
+		{name: "a slow include=text form among fast plain rows of one path fails on the head's lines", head: true,
+			gens:  []gen{{variant: "v2-artifact", path: v2row, n: 1000, elapsed: 5}, {variant: "v2-artifact", shape: "include=text", path: v2row, n: 98, elapsed: 5}, {variant: "v2-artifact", shape: "include=text", path: v2row, n: 2, elapsed: 1001}},
+			fails: "p99", subject: "form v2-artifact include=text",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				r, _ := reportRowNamed(rep, "route", "GET /api/v2/artifacts/{id}")
+				v, _ := reportRowNamed(rep, "variant", "v2-artifact")
+				if r.Count != 1100 || r.P99 > limitP99Ms || v.P99 > limitP99Ms {
+					t.Errorf("the path's %d lines p99 %d, the variant's p99 %d: want the whole path's p99 to pass", r.Count, r.P99, v.P99)
+				}
+				for _, verdict := range rep.Verdicts {
+					if !verdict.Pass && verdict.Subject != "form v2-artifact include=text" {
+						t.Errorf("a verdict other than the slow form's fails: %s", verdict)
+					}
+				}
+			}},
+		{name: "the same lines at the base, which names no form, pass", gens: []gen{{variant: "v2-artifact", path: v2row, n: 1098, elapsed: 5}, {variant: "v2-artifact", path: v2row, n: 2, elapsed: 1001}}},
+		{name: "download lines are a row of their own", head: true,
+			gens:  []gen{{variant: "v1-artifact-version", path: download, n: 100, elapsed: 900}, {variant: "v1-artifact-version", shape: "blocks=true", path: "/api/v1/artifacts/00000000-0000-4000-8000-000000000001/versions/2", n: 100, elapsed: 5}},
+			fails: "p95", subject: "downloads",
+			check: func(t *testing.T, rep issueReadsReportFile) {
+				d, _ := reportRowNamed(rep, "download", "downloads")
+				v, _ := reportRowNamed(rep, "variant", "v1-artifact-version")
+				if d.Count != 100 || v.Count != 100 || v.P99 != 5 {
+					t.Errorf("downloads %d lines, the variant's other lines %d at p99 %d: want the file's 100 versions apart from the document's 100", d.Count, v.Count, v.P99)
+				}
+				if !strings.Contains(rep.FileStore, "local S3-compatible server") {
+					t.Errorf("the report's file store sentence is %q", rep.FileStore)
+				}
+			}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			step := reportStep{cohort: r.cohort, counts: r.counts}
+			templates := base
+			if r.head {
+				templates = head
+			}
+			step.add(t, templates, r.head, r.gens...)
+			dir := step.write(t)
+			err := issueReadsReport([]string{dir}, io.Discard)
+			rep := reportOf(t, dir)
+			var failed []string
+			for _, v := range rep.Verdicts {
+				if !v.Pass {
+					failed = append(failed, v.String())
+				}
+			}
+			switch {
+			case r.fails == "" && err != nil:
+				t.Fatalf("the report exits %v, want a pass: %s", err, strings.Join(failed, "; "))
+			case r.fails != "" && err == nil:
+				t.Fatalf("the report passes, want it to fail %s of %s", r.fails, r.subject)
+			case r.fails != "":
+				named := slices.ContainsFunc(rep.Verdicts, func(v reportVerdict) bool { return !v.Pass && v.Check == r.fails && v.Subject == r.subject })
+				if !named {
+					t.Errorf("the report fails, but not %s of %s: %s", r.fails, r.subject, strings.Join(failed, "; "))
+				}
+			}
+			if r.check != nil {
+				r.check(t, rep)
+			}
+			md, rerr := os.ReadFile(filepath.Join(dir, "ISSUE-READS.md"))
+			if rerr != nil || !strings.Contains(string(md), fileStoreNote) {
+				t.Errorf("ISSUE-READS.md holds no file store sentence (%v)", rerr)
+			}
+		})
+	}
+	t.Run("a step with no meta.json is refused", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := issueReadsReport([]string{dir}, io.Discard); err == nil || !strings.Contains(err.Error(), "meta.json") {
+			t.Fatalf("the report of an empty directory = %v, want a refusal naming meta.json", err)
+		}
+	})
+}

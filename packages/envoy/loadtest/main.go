@@ -80,10 +80,25 @@ commands:
                    session, document reference, artifact id, caller, credential, host, address and
                    person's user agent replaced by its placeholder (-map keeps one placeholder a name)
   issue-reads-rates
-                   the issue-read run's rates, cohort and placeholder map from the capture's sample,
-                   slow and 5xx lines and the census; writes the workload file
+                   the issue-read run's rates, cohort and placeholder map (extended where it exists)
+                   from the capture's sample, slow and 5xx lines of the baseline day, the newest
+                   window's lines (-recent) for a route the day holds none of, and the census (one
+                   file or several); writes the workload file
   issue-reads      the issue-read run's driver: every variant of the workload file open-loop at its
                    rate on the stack in stack.json; writes issue-reads-driver.json and meta.json
+  issue-reads-forms
+                   the dry pass of P10 on the stack in stack.json: each candidate form of each
+                   hidden-query target measured by its access lines, the slowest chosen; checks each
+                   recorded miss's status; writes forms.json; exit 1 on a refused form
+  issue-reads-report
+                   one step directory of the driver judged against R1's limits by the access lines'
+                   elapsed_ms; writes issue-reads-report.json and ISSUE-READS.md; exit 1 on a miss
+  issue-reads-skeleton
+                   capture: production's answers of the workload's targets, at 5 reads a second at
+                   most (DISPATCH_URL, DISPATCH_TOKEN_FILE), as skeletons.json; compare: the same
+                   targets on the stack in stack.json; exit 1 on a difference
+  issue-reads-v1same
+                   compare: c-v1-same's two captures, byte for byte; exit 1 on a difference
   issue-reads-shapes
                    the seed-issue-shape shape file from one or more census files: one shape per issue
                    line, and per artifact line and project or session page no issue shape holds;
@@ -97,7 +112,8 @@ commands:
                    on the seeded stack in stack.json, the writes of writes.json through the API (and
                    the live states no route leaves, in Postgres); writes targets.json
   issue-reads-readback
-                   every count of the shapes read back from the stack's API; exit 1 on a difference
+                   every count of the shapes read back from the stack's API, then the skeleton
+                   comparison; exit 1 on a difference
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -185,6 +201,14 @@ func main() {
 		err = runIssueReadsRates(os.Args[2:])
 	case "issue-reads":
 		err = runIssueReads(os.Args[2:])
+	case "issue-reads-forms":
+		err = runIssueReadsForms(os.Args[2:])
+	case "issue-reads-report":
+		err = runIssueReadsReport(os.Args[2:])
+	case "issue-reads-skeleton":
+		err = runIssueReadsSkeleton(os.Args[2:])
+	case "issue-reads-v1same":
+		err = runIssueReadsV1Same(os.Args[2:])
 	case "issue-reads-shapes":
 		err = runIssueReadsShapes(os.Args[2:])
 	case "issue-reads-capture-writes":

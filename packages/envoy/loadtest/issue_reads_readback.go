@@ -35,9 +35,9 @@ import (
 // them (and what the writes added); and each session's v1 list, its newest 100, and its v2 list's
 // total, under a person's credential.
 //
-// The skeleton comparison (loadgen issue-reads-skeleton compare, with the schema flags passed to
-// it) is another tool's, and this build holds none: until it does, the read-back holds the counts
-// alone and says so on its last line, and -skeletons is read for its presence only.
+// Then the skeleton comparison (compareSkeletonsFile, as loadgen issue-reads-skeleton compare
+// runs it, with the schema flags passed to it): every target of skeletons.json read on the stack
+// and its skeleton held to production's, the coverage and steps targets' answers among them.
 
 // readbackRun is one read-back: the stack, the shapes, the targets and the differences found.
 type readbackRun struct {
@@ -102,8 +102,9 @@ func runIssueReadsReadback(args []string) error {
 	shapesFile := fs.String("shapes", "", "the shape file the SQL seed wrote")
 	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
 	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
-	schemas := fs.String("schemas", "", "the deployed release's OpenAPI document, for the skeleton comparison")
-	baseSchemas := fs.String("base-schemas", "", "the base's OpenAPI document, for the skeleton comparison")
+	var schemas, baseSchemas fileList
+	fs.Var(&schemas, "schemas", "an OpenAPI document of the release production ran at the capture, for the skeleton comparison (the v1 and the v2 document: give it once for each)")
+	fs.Var(&baseSchemas, "base-schemas", "an OpenAPI document of the build the stack runs, for the skeleton comparison (the v1 and the v2 document: give it once for each)")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -139,13 +140,20 @@ func runIssueReadsReadback(args []string) error {
 			return err
 		}
 	}
+	counted := len(r.differences)
+	skeletonDifferences, listed, entries, err := compareSkeletonsFile(ctx, r.get, *skeletons, r.targets, schemas, baseSchemas)
+	if err != nil {
+		return err
+	}
+	r.differences = append(r.differences, skeletonDifferences...)
 	for _, difference := range r.differences {
 		fmt.Println("DIFFERENCE " + difference)
 	}
-	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts\n", r.reads,
-		time.Since(started).Round(time.Second), len(r.differences))
-	fmt.Printf("issue-reads-readback: the skeleton comparison did not run: this build holds no skeleton code (loadgen issue-reads-skeleton compare), so %s, %s and %s were not compared; the counts alone were read back\n",
-		*skeletons, cmpOrString(*schemas, "-schemas"), cmpOrString(*baseSchemas, "-base-schemas"))
+	for _, l := range listed {
+		fmt.Println("LISTED " + l)
+	}
+	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts, %d in the skeletons of %d targets, %d keys listed by which the two builds' schemas differ\n",
+		r.reads, time.Since(started).Round(time.Second), counted, len(skeletonDifferences), entries, len(listed))
 	if len(r.differences) > 0 {
 		return fmt.Errorf("%d differences", len(r.differences))
 	}

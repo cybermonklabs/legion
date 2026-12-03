@@ -1,0 +1,704 @@
+package main
+
+import (
+	"bufio"
+	"cmp"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// loadgen issue-reads-report is the issue-read run's report (dispatch://INFRA-7290, plan task 6
+// step 4). It reads one step directory: the stack's dispatch.log, the driver's
+// issue-reads-driver.json and meta.json, and the workload, targets.json and forms.json the driver
+// sent (copies in the step directory, or -workload, -targets, -forms). It judges every request
+// line of the driver's user agents (P5: loadgen-issue-reads/<variant>) inside the window by the
+// server's own time, elapsed_ms, and writes issue-reads-report.json and ISSUE-READS.md beside them.
+//
+// Its rows, each with its count and its p50, p95 and p99 by nearest rank:
+//   - each route, all its lines: p95 at most 300 ms, p99 at most 1,000 ms, and its 5xx at most
+//     1 in 1,000 of its requests (R1);
+//   - each variant, its lines but its downloads, at the same limits; the boot read's p99 also at
+//     most 50 ms (R3); every status below 500 other than the variant's expected one fails;
+//   - on the head's lines, which name the form each read was read in (read_shape), each form of a
+//     variant that was read in more than one, at the same limits, so a slow form hidden among fast
+//     lines of its path fails though the path's whole p99 passes; and each variant whose query is
+//     fixed held to the read_shape its query reads as (the boot read's exclude=artifacts alone);
+//   - the downloads (a version read in its download=true form, and every version of a file or an
+//     image) in a row of their own, at the same limits: the copy's file store is a local
+//     S3-compatible server in the Job's pod (dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4);
+//   - each cohort issue: at least 30 v1 issue reads, and the p99 of its v1 issue reads and of all
+//     its reads at most 1,000 ms (P2);
+//   - each variant's requests: an achieved rate more than 5% under the offered one fails, as does a
+//     sent request with no access line, and a variant with a rate that received no request.
+//
+// The exit status is non-zero on any limit missed.
+
+// The limits the report holds the run to.
+const (
+	limitP95Ms      = 300
+	limitP99Ms      = 1000
+	limitBootP99Ms  = 50
+	limit5xxPer1000 = 1
+	limitRateShort  = 0.05
+	bootVariant     = "v2-boot-read"
+	v1IssueVariant  = "v1-issue-read"
+)
+
+// fileStoreNote is the report's sentence on the downloads' times (the architect's decision on the
+// copy's bytes).
+const fileStoreNote = "The copy's file store is a local S3-compatible server in the Job's pod, which the stack's Dispatch opens as its bucket, so the download row holds no time of Cloud Storage's (dispatch://INFRA-7290/comment/929d3773-10d8-4a7b-b42a-ecbd5970eaa4)."
+
+// reportLine is an access line as the report reads it.
+type reportLine struct {
+	at                     time.Time
+	route, path, userAgent string
+	status, elapsed        int
+	readShape              string
+	hasShape               bool
+}
+
+// reportLineOf reads the fields the report judges from one request line.
+func reportLineOf(l accessLine) (reportLine, error) {
+	at, err := time.Parse(time.RFC3339Nano, l.get("time"))
+	if err != nil {
+		return reportLine{}, fmt.Errorf("field time: %w", err)
+	}
+	status, err := l.intField("status")
+	if err != nil {
+		return reportLine{}, err
+	}
+	elapsed, err := l.intField("elapsed_ms")
+	if err != nil {
+		return reportLine{}, err
+	}
+	return reportLine{at: at, route: l.get("route"), path: l.get("path"), userAgent: l.get("user_agent"),
+		status: status, elapsed: elapsed, readShape: l.get("read_shape"), hasShape: l.has("read_shape")}, nil
+}
+
+// variantOfAgent is the variant a driver's user agent names, "" for another user agent.
+func variantOfAgent(ua string) string {
+	name, ok := strings.CutPrefix(ua, issueReadsAgentProduct+"/")
+	if !ok {
+		return ""
+	}
+	return name
+}
+
+// readShapeOfQuery is the read_shape a query reads as (api/read_shape.go's rule for the v2 issue
+// read's members): each member name=value, joined by ; in the order of their names, a list's
+// values sorted and each once, joined by ,; an empty query notes none.
+func readShapeOfQuery(query string) (string, error) {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return "", err
+	}
+	var members []string
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		var list []string
+		for _, v := range values[name] {
+			for _, item := range strings.Split(v, ",") {
+				if item != "" && !slices.Contains(list, item) {
+					list = append(list, item)
+				}
+			}
+		}
+		slices.Sort(list)
+		if len(list) > 0 {
+			members = append(members, name+"="+strings.Join(list, ","))
+		}
+	}
+	return strings.Join(members, ";"), nil
+}
+
+// latency is one row's elapsed_ms.
+type latency struct {
+	times    []int
+	statuses map[int]int
+}
+
+func (l *latency) add(r reportLine) {
+	l.times = append(l.times, r.elapsed)
+	if l.statuses == nil {
+		l.statuses = map[int]int{}
+	}
+	l.statuses[r.status]++
+}
+
+// nearestRank is the p-th percentile of sorted by nearest rank.
+func nearestRank(sorted []int, p float64) int {
+	if len(sorted) == 0 {
+		return 0
+	}
+	rank := int(math.Ceil(p / 100 * float64(len(sorted))))
+	return sorted[min(max(rank, 1), len(sorted))-1]
+}
+
+// reportRow is one row of the report.
+type reportRow struct {
+	Kind     string         `json:"kind"`
+	Name     string         `json:"name"`
+	Count    int            `json:"count"`
+	P50      int            `json:"p50_ms"`
+	P95      int            `json:"p95_ms"`
+	P99      int            `json:"p99_ms"`
+	Count5xx int            `json:"count_5xx"`
+	Statuses map[string]int `json:"statuses"`
+	Window   string         `json:"window,omitempty"`
+}
+
+func newReportRow(kind, name string, l *latency) reportRow {
+	sorted := slices.Clone(l.times)
+	slices.Sort(sorted)
+	row := reportRow{Kind: kind, Name: name, Count: len(sorted), P50: nearestRank(sorted, 50), P95: nearestRank(sorted, 95),
+		P99: nearestRank(sorted, 99), Statuses: map[string]int{}}
+	for status, n := range l.statuses {
+		row.Statuses[strconv.Itoa(status)] = n
+		if status >= 500 {
+			row.Count5xx += n
+		}
+	}
+	return row
+}
+
+// reportVerdict is one limit judged.
+type reportVerdict struct {
+	Pass    bool   `json:"pass"`
+	Check   string `json:"check"`
+	Subject string `json:"subject"`
+	Detail  string `json:"detail"`
+}
+
+func (v reportVerdict) String() string {
+	word := "PASS"
+	if !v.Pass {
+		word = "FAIL"
+	}
+	return word + " " + v.Check + " " + v.Subject + ": " + v.Detail
+}
+
+// rateRow is one variant's requests: the driver's counts, the lines found and its rate's count.
+type rateRow struct {
+	Variant       string  `json:"variant"`
+	RatePerSecond float64 `json:"rate_per_second"`
+	Offered       int64   `json:"offered"`
+	Sent          int64   `json:"sent"`
+	Answered      int64   `json:"answered"`
+	Dropped       int64   `json:"dropped_at_in_flight_cap"`
+	Transport     int64   `json:"failed_on_transport"`
+	Lines         int     `json:"lines"`
+	Window        string  `json:"count_window"`
+}
+
+// issueReadsReportFile is issue-reads-report.json.
+type issueReadsReportFile struct {
+	WindowStart string          `json:"window_start"`
+	WindowEnd   string          `json:"window_end"`
+	LinesUntil  string          `json:"lines_until"`
+	HeadFormat  bool            `json:"head_format"`
+	Rows        []reportRow     `json:"rows"`
+	Rates       []rateRow       `json:"rates"`
+	Verdicts    []reportVerdict `json:"verdicts"`
+	Missed      int             `json:"missed"`
+	FileStore   string          `json:"file_store"`
+	Skipped     int             `json:"unreadable_log_lines"`
+}
+
+// reportInputs is a step directory read.
+type reportInputs struct {
+	driver   driverFile
+	workload issueReadsWorkload
+	targets  issueReadsTargets
+	forms    issueReadsForms
+	from, to time.Time
+	// until is the last instant a line of the window may carry: the driver's drain, with a
+	// margin for the line the server writes after the last answer.
+	until time.Time
+}
+
+// readReportInputs reads the step's files.
+func readReportInputs(step, workloadFile, targetsFile, formsFile string) (reportInputs, error) {
+	var in reportInputs
+	var meta struct {
+		WindowStart string `json:"window_start"`
+		WindowEnd   string `json:"window_end"`
+	}
+	for _, f := range []struct {
+		path string
+		v    any
+	}{
+		{filepath.Join(step, "meta.json"), &meta}, {filepath.Join(step, "issue-reads-driver.json"), &in.driver},
+		{workloadFile, &in.workload}, {targetsFile, &in.targets}, {formsFile, &in.forms},
+	} {
+		if err := readJSONFile(f.path, f.v); err != nil {
+			return in, fmt.Errorf("%w (the report reads the step's meta.json and issue-reads-driver.json, and the workload, targets.json and forms.json the driver sent)", err)
+		}
+	}
+	var err error
+	if in.from, err = time.Parse(time.RFC3339Nano, meta.WindowStart); err != nil {
+		return in, fmt.Errorf("meta.json window_start: %w", err)
+	}
+	if in.to, err = time.Parse(time.RFC3339Nano, meta.WindowEnd); err != nil {
+		return in, fmt.Errorf("meta.json window_end: %w", err)
+	}
+	in.until = in.to
+	if drained, err := time.Parse(time.RFC3339Nano, in.driver.DrainedAt); err == nil && drained.After(in.until) {
+		in.until = drained
+	}
+	in.until = in.until.Add(30 * time.Second)
+	return in, nil
+}
+
+// readReportLines reads dispatch.log: every request line of a driver's user agent inside the
+// window. A line of the log that is no access line (a panic's trace, a line of another writer) is
+// counted and passed over.
+func readReportLines(file string, in reportInputs) (lines []reportLine, skipped int, err error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<24)
+	for n := 1; sc.Scan(); n++ {
+		text := sc.Text()
+		if !strings.Contains(text, accessRequestMessage) {
+			continue
+		}
+		l, perr := parseAccessLine(text)
+		if perr != nil || !l.isRequest() {
+			skipped++
+			continue
+		}
+		if variantOfAgent(l.get("user_agent")) == "" {
+			continue
+		}
+		r, rerr := reportLineOf(l)
+		if rerr != nil {
+			return nil, skipped, fmt.Errorf("%s line %d: %w", file, n, rerr)
+		}
+		if r.at.Before(in.from) || r.at.After(in.until) {
+			continue
+		}
+		lines = append(lines, r)
+	}
+	return lines, skipped, sc.Err()
+}
+
+// reportIndex resolves a line's path to what it read: the artifact (by id, or by owner and
+// reference) and the issue it belongs to, and, for a hidden-query variant, the form the dry pass
+// chose for the target the path names.
+type reportIndex struct {
+	byID    map[string]seededArtifact
+	byOwner map[ownerRef]seededArtifact
+	chosen  map[string]map[string]string
+}
+
+func newReportIndex(in reportInputs) (*reportIndex, error) {
+	x := &reportIndex{byID: map[string]seededArtifact{}, byOwner: map[ownerRef]seededArtifact{}, chosen: map[string]map[string]string{}}
+	for name, a := range in.targets.Artifacts {
+		x.byID[a.ID] = a
+		x.byOwner[ownerRef{a.OwnerKind, a.Owner, name}] = a
+		if a.Filename != "" {
+			x.byOwner[ownerRef{a.OwnerKind, a.Owner, a.Filename}] = a
+		}
+	}
+	variants := map[string]workloadVariant{}
+	for _, v := range in.workload.Variants {
+		variants[v.Name] = v
+	}
+	for _, c := range in.forms.Choices {
+		v, ok := variants[c.Variant]
+		if !ok {
+			continue
+		}
+		path, _, err := fillPath(v.Path, v.TargetKind, c.Target, in.targets)
+		if err != nil {
+			return nil, fmt.Errorf("forms.json: %s %s: %w", c.Variant, targetText(c.Target), err)
+		}
+		if x.chosen[c.Variant] == nil {
+			x.chosen[c.Variant] = map[string]string{}
+		}
+		x.chosen[c.Variant][path] = c.Query
+	}
+	return x, nil
+}
+
+// values are a line's path values by its route's wildcards, decoded.
+func lineValues(r reportLine) map[string]string {
+	vals, ok := routeValues(r.route, r.path)
+	if !ok {
+		return nil
+	}
+	for k, v := range vals {
+		if raw, err := url.PathUnescape(v); err == nil {
+			vals[k] = raw
+		}
+	}
+	return vals
+}
+
+// artifactOf is the seeded artifact a line read, where its path names one.
+func (x *reportIndex) artifactOf(r reportLine, vals map[string]string) (seededArtifact, bool) {
+	if id, ok := vals["id"]; ok {
+		a, held := x.byID[id]
+		return a, held
+	}
+	if ref, ok := vals["slug"]; ok {
+		o := ownerOf(r.route, vals)
+		a, held := x.byOwner[ownerRef{o.ownerKind, o.owner, ref}]
+		return a, held
+	}
+	return seededArtifact{}, false
+}
+
+// issueOf is the issue a line reads: its path's issue, or its artifact's owner where that is one.
+func (x *reportIndex) issueOf(r reportLine, vals map[string]string) string {
+	if key, ok := vals["key"]; ok && strings.Contains(r.route, "/issues/{key}") {
+		return key
+	}
+	if a, ok := x.artifactOf(r, vals); ok && a.OwnerKind == "issue" {
+		return a.Owner
+	}
+	return ""
+}
+
+// isDownload is whether a line of a version route served a download: its download=true form (the
+// head's read_shape names it; the base's lines take the form the dry pass chose for the target),
+// or a version of a file or an image, which every form serves as its bytes.
+func (x *reportIndex) isDownload(variant string, r reportLine, vals map[string]string) bool {
+	if !strings.Contains(r.route, "/versions/{number}") {
+		return false
+	}
+	if r.hasShape {
+		if slices.Contains(strings.Split(r.readShape, ";"), "download=true") {
+			return true
+		}
+	} else if q, err := url.ParseQuery(x.chosen[variant][r.path]); err == nil && q.Get("download") == "true" {
+		return true
+	}
+	a, ok := x.artifactOf(r, vals)
+	return ok && (a.Kind == "file" || a.Kind == "image")
+}
+
+// countWindow names the window a variant's rate was counted over.
+func countWindow(v workloadVariant, w issueReadsWorkload) string {
+	if v.Count == nil {
+		return "the baseline day " + w.Baseline.From + " to " + w.Baseline.To
+	}
+	text := v.Count.Window
+	if v.Count.From != "" {
+		text += " " + v.Count.From + " to " + v.Count.To
+	}
+	if v.Count.Floored {
+		text += ", raised to the floor"
+	}
+	return text
+}
+
+// buildIssueReadsReport judges the lines of a step.
+func buildIssueReadsReport(in reportInputs, lines []reportLine) (issueReadsReportFile, error) {
+	out := issueReadsReportFile{WindowStart: in.from.UTC().Format(time.RFC3339Nano), WindowEnd: in.to.UTC().Format(time.RFC3339Nano),
+		LinesUntil: in.until.UTC().Format(time.RFC3339Nano), FileStore: fileStoreNote, Rows: []reportRow{}, Rates: []rateRow{}, Verdicts: []reportVerdict{}}
+	x, err := newReportIndex(in)
+	if err != nil {
+		return out, err
+	}
+	variants := map[string]workloadVariant{}
+	for _, v := range in.workload.Variants {
+		variants[v.Name] = v
+	}
+	expected := map[string]int{}
+	for _, d := range in.driver.Variants {
+		expected[d.Name] = d.ExpectedStatus
+		if _, ok := variants[d.Name]; !ok {
+			return out, fmt.Errorf("the driver sent variant %s, which the workload does not hold", d.Name)
+		}
+	}
+	for _, r := range lines {
+		if r.hasShape {
+			out.HeadFormat = true
+		}
+	}
+	verdict := func(pass bool, check, subject, format string, args ...any) {
+		out.Verdicts = append(out.Verdicts, reportVerdict{Pass: pass, Check: check, Subject: subject, Detail: fmt.Sprintf(format, args...)})
+		if !pass {
+			out.Missed++
+		}
+	}
+	judge := func(row reportRow, subject string, p99Limit int) {
+		if row.Count == 0 {
+			return
+		}
+		verdict(row.P95 <= limitP95Ms, "p95", subject, "%d ms over %d requests, limit %d ms", row.P95, row.Count, limitP95Ms)
+		verdict(row.P99 <= p99Limit, "p99", subject, "%d ms over %d requests, limit %d ms", row.P99, row.Count, p99Limit)
+	}
+
+	routes := map[string]*latency{}
+	byVariant := map[string]*latency{}
+	forms := map[string]map[string]*latency{}
+	downloads := &latency{}
+	cohortV1, cohortAll := map[string]*latency{}, map[string]*latency{}
+	cohort := map[string]bool{}
+	for _, key := range in.workload.Cohort {
+		cohort[key] = true
+		cohortV1[key], cohortAll[key] = &latency{}, &latency{}
+	}
+	lineCount := map[string]int{}
+	statuses := map[string]map[int]int{}
+	otherShape := map[string]map[string]int{}
+	for _, r := range lines {
+		name := variantOfAgent(r.userAgent)
+		v, ok := variants[name]
+		if _, sent := expected[name]; !ok || !sent {
+			continue
+		}
+		lineCount[name]++
+		if statuses[name] == nil {
+			statuses[name] = map[int]int{}
+		}
+		statuses[name][r.status]++
+		route := "GET " + r.route
+		if routes[route] == nil {
+			routes[route] = &latency{}
+		}
+		routes[route].add(r)
+		vals := lineValues(r)
+		if key := x.issueOf(r, vals); cohort[key] {
+			cohortAll[key].add(r)
+			if name == v1IssueVariant {
+				cohortV1[key].add(r)
+			}
+		}
+		if out.HeadFormat && !v.HiddenQuery && v.Route == "/api/v2/issues/{key}" {
+			want, err := readShapeOfQuery(v.Query)
+			if err != nil {
+				return out, fmt.Errorf("variant %s: its query: %w", name, err)
+			}
+			if r.readShape != want {
+				if otherShape[name] == nil {
+					otherShape[name] = map[string]int{}
+				}
+				otherShape[name][cmpOrString(r.readShape, "(none)")]++
+			}
+		}
+		if x.isDownload(name, r, vals) {
+			downloads.add(r)
+			continue
+		}
+		if byVariant[name] == nil {
+			byVariant[name] = &latency{}
+		}
+		byVariant[name].add(r)
+		if out.HeadFormat {
+			if forms[name] == nil {
+				forms[name] = map[string]*latency{}
+			}
+			shape := cmpOrString(r.readShape, "(none)")
+			if forms[name][shape] == nil {
+				forms[name][shape] = &latency{}
+			}
+			forms[name][shape].add(r)
+		}
+	}
+
+	for _, route := range slices.Sorted(maps.Keys(routes)) {
+		row := newReportRow("route", route, routes[route])
+		out.Rows = append(out.Rows, row)
+		subject := "route " + route
+		judge(row, subject, limitP99Ms)
+		verdict(row.Count5xx*1000 <= limit5xxPer1000*row.Count, "5xx", subject, "%d of %d requests, at most %d in 1,000", row.Count5xx, row.Count, limit5xxPer1000)
+	}
+	for _, d := range in.driver.Variants {
+		v := variants[d.Name]
+		subject := "variant " + d.Name
+		window := countWindow(v, in.workload)
+		if l := byVariant[d.Name]; l != nil {
+			row := newReportRow("variant", d.Name, l)
+			row.Window = window
+			out.Rows = append(out.Rows, row)
+			limit := limitP99Ms
+			if d.Name == bootVariant {
+				limit = limitBootP99Ms
+			}
+			judge(row, subject, limit)
+		}
+		var others []string
+		for status, n := range statuses[d.Name] {
+			if status < 500 && status != d.ExpectedStatus {
+				others = append(others, fmt.Sprintf("%d×%d", status, n))
+			}
+		}
+		slices.Sort(others)
+		verdict(len(others) == 0, "status", subject, "expected %d; other statuses below 500: %s", d.ExpectedStatus, cmpOrString(strings.Join(others, ", "), "none"))
+		if shapes := otherShape[d.Name]; len(shapes) > 0 {
+			want, _ := readShapeOfQuery(v.Query)
+			var parts []string
+			for _, s := range slices.Sorted(maps.Keys(shapes)) {
+				parts = append(parts, fmt.Sprintf("%s×%d", s, shapes[s]))
+			}
+			verdict(false, "read_shape", subject, "its user agent's lines must read as %q, and these read otherwise: %s", cmpOrString(want, "(none)"), strings.Join(parts, ", "))
+		}
+		if len(forms[d.Name]) > 1 {
+			for _, shape := range slices.Sorted(maps.Keys(forms[d.Name])) {
+				row := newReportRow("form", d.Name+" "+shape, forms[d.Name][shape])
+				out.Rows = append(out.Rows, row)
+				limit := limitP99Ms
+				if d.Name == bootVariant {
+					limit = limitBootP99Ms
+				}
+				judge(row, "form "+d.Name+" "+shape, limit)
+			}
+		}
+		rr := rateRow{Variant: d.Name, RatePerSecond: d.RatePerSecond, Offered: d.Offered, Sent: d.Sent, Answered: d.Answered,
+			Dropped: d.Dropped, Transport: d.TransportFailed, Lines: lineCount[d.Name], Window: window}
+		out.Rates = append(out.Rates, rr)
+		switch {
+		case d.RatePerSecond > 0 && d.Offered == 0:
+			verdict(false, "rate", subject, "a rate of %g/s and no request offered in the window", d.RatePerSecond)
+		case d.Offered > 0:
+			verdict(float64(d.Answered) >= (1-limitRateShort)*float64(d.Offered), "rate", subject,
+				"%d answered of %d offered (%d dropped at the in-flight cap, %d failed on transport): at most %.0f%% under", d.Answered, d.Offered, d.Dropped, d.TransportFailed, limitRateShort*100)
+		}
+		if d.Sent > 0 || lineCount[d.Name] > 0 {
+			missing := d.Sent - int64(lineCount[d.Name])
+			verdict(missing <= 0, "lines", subject, "%d sent, %d access lines in the window: %d sent requests have no line", d.Sent, lineCount[d.Name], max(missing, 0))
+		}
+	}
+	if downloads.times != nil {
+		row := newReportRow("download", "downloads", downloads)
+		out.Rows = append(out.Rows, row)
+		judge(row, "downloads", limitP99Ms)
+	}
+	for _, key := range in.workload.Cohort {
+		v1, all := newReportRow("cohort-v1", key, cohortV1[key]), newReportRow("cohort-all", key, cohortAll[key])
+		out.Rows = append(out.Rows, v1, all)
+		subject := "cohort " + key
+		verdict(v1.Count >= cohortMinReads, "cohort-reads", subject, "%d v1 issue reads, at least %d", v1.Count, cohortMinReads)
+		if v1.Count > 0 {
+			verdict(v1.P99 <= limitP99Ms, "cohort-p99", subject, "v1 issue reads p99 %d ms over %d, limit %d ms", v1.P99, v1.Count, limitP99Ms)
+		}
+		if all.Count > 0 {
+			verdict(all.P99 <= limitP99Ms, "cohort-p99", subject, "all its reads p99 %d ms over %d, limit %d ms", all.P99, all.Count, limitP99Ms)
+		}
+	}
+	return out, nil
+}
+
+// issueReadsMarkdown is ISSUE-READS.md.
+func issueReadsMarkdown(rep issueReadsReportFile) string {
+	var b strings.Builder
+	format := "base (no line names its read_shape: each variant is told apart by its user agent)"
+	if rep.HeadFormat {
+		format = "head (each line of a multi-form route names its read_shape)"
+	}
+	fmt.Fprintf(&b, "# The issue-read run's report\n\nWindow %s to %s (lines until %s); the lines' form: %s.\n\n", rep.WindowStart, rep.WindowEnd, rep.LinesUntil, format)
+	if rep.Missed == 0 {
+		b.WriteString("Every limit holds.\n\n")
+	} else {
+		fmt.Fprintf(&b, "%d limits missed:\n\n", rep.Missed)
+		for _, v := range rep.Verdicts {
+			if !v.Pass {
+				fmt.Fprintf(&b, "- %s\n", v)
+			}
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString(rep.FileStore + "\n\n")
+	for _, kind := range []struct{ kind, title string }{
+		{"route", "Routes"}, {"variant", "Variants (their downloads in the download row)"}, {"form", "Forms of a variant (the head's read_shape)"},
+		{"download", "Downloads"}, {"cohort-v1", "Cohort issues: their v1 issue reads"}, {"cohort-all", "Cohort issues: all their reads"},
+	} {
+		var rows []reportRow
+		for _, r := range rep.Rows {
+			if r.Kind == kind.kind {
+				rows = append(rows, r)
+			}
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "## %s\n\n| Name | Count | p50 ms | p95 ms | p99 ms | 5xx | Statuses |\n| --- | --- | --- | --- | --- | --- | --- |\n", kind.title)
+		for _, r := range rows {
+			var statuses []string
+			for _, s := range slices.Sorted(maps.Keys(r.Statuses)) {
+				statuses = append(statuses, s+"×"+strconv.Itoa(r.Statuses[s]))
+			}
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %s |\n", strings.ReplaceAll(r.Name, "|", "\\|"), r.Count, r.P50, r.P95, r.P99, r.Count5xx, strings.Join(statuses, " "))
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("## Requests\n\n| Variant | Rate /s | Its count's window | Offered | Sent | Answered | Dropped | Transport | Lines |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	for _, r := range rep.Rates {
+		fmt.Fprintf(&b, "| %s | %.4f | %s | %d | %d | %d | %d | %d | %d |\n", r.Variant, r.RatePerSecond, r.Window, r.Offered, r.Sent, r.Answered, r.Dropped, r.Transport, r.Lines)
+	}
+	return b.String()
+}
+
+// issueReadsReport is loadgen issue-reads-report, its verdict lines to out.
+func issueReadsReport(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("issue-reads-report", flag.ContinueOnError)
+	workloadFile := fs.String("workload", "", "the workload the driver sent (default <step dir>/workload.json)")
+	targetsFile := fs.String("targets", "", "targets.json the driver sent (default <step dir>/targets.json)")
+	formsFile := fs.String("forms", "", "forms.json the driver sent (default <step dir>/forms.json)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: loadgen issue-reads-report [-workload f] [-targets f] [-forms f] <step dir>")
+	}
+	step := fs.Arg(0)
+	in, err := readReportInputs(step, cmpOrString(*workloadFile, filepath.Join(step, "workload.json")),
+		cmpOrString(*targetsFile, filepath.Join(step, "targets.json")), cmpOrString(*formsFile, filepath.Join(step, "forms.json")))
+	if err != nil {
+		return err
+	}
+	lines, skipped, err := readReportLines(filepath.Join(step, "dispatch.log"), in)
+	if err != nil {
+		return err
+	}
+	rep, err := buildIssueReadsReport(in, lines)
+	if err != nil {
+		return err
+	}
+	rep.Skipped = skipped
+	if err := writeJSONOut(filepath.Join(step, "issue-reads-report.json"), rep, false); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(step, "ISSUE-READS.md"), []byte(issueReadsMarkdown(rep)), 0o644); err != nil {
+		return err
+	}
+	verdicts := slices.Clone(rep.Verdicts)
+	slices.SortStableFunc(verdicts, func(a, b reportVerdict) int { return cmp.Compare(boolRank(a.Pass), boolRank(b.Pass)) })
+	for _, v := range verdicts {
+		fmt.Fprintln(out, v)
+	}
+	fmt.Fprintf(out, "issue-reads-report: %d lines of %d variants in the window, %d verdicts, %d missed; %s\n", len(lines), len(in.driver.Variants), len(rep.Verdicts), rep.Missed, fileStoreNote)
+	if skipped > 0 {
+		fmt.Fprintf(out, "issue-reads-report: %d lines of dispatch.log that name a request are no access line, and were passed over\n", skipped)
+	}
+	if rep.Missed > 0 {
+		return fmt.Errorf("%d limits missed", rep.Missed)
+	}
+	return nil
+}
+
+func boolRank(pass bool) int {
+	if pass {
+		return 1
+	}
+	return 0
+}
+
+// runIssueReadsReport is loadgen issue-reads-report.
+func runIssueReadsReport(args []string) error { return issueReadsReport(args, os.Stdout) }
