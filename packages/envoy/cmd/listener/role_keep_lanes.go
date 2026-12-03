@@ -222,9 +222,9 @@ type keptRoleHandover struct {
 // the record decides, since a copy whose keep window ended needs no holder to end; that walk ends the
 // handover only where it drained the lane, and there it writes a WARN line naming the resolution
 // that failed, since no read of the record follows to say why the walk had no holder. That record
-// is read under roleHolderReadTimeout and not under ctx, since a handover whose window ended inside
-// a read still decides by the record whether that read's failure is carried out; the listener's
-// shutdown, which cancels ctx, is asked before the read and after it.
+// is read under listenerClaimReadTimeout and not under ctx, since a handover whose window
+// ended inside a read still decides by the record whether that read's failure is carried out; the
+// listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
 // not confirm, that this handover's own cancellation ended: the listener is shutting the sweep's
