@@ -437,9 +437,8 @@ type launch struct {
 	// of the kind its labels name (podKindOf), and for an issue pod each agent name of its plan
 	// beside them (Runtime.issueSlots).
 	roles []claim.Role
-	// agentRoles are each agent of the issue's plan whose name is no role of the kind and whose
-	// first step's role names an App (Runtime.agentSlots), by name, with that role: the App its slot
-	// holds until a claim of it runs there (gitHubBundles).
+	// agentRoles holds the role of each plan agent that gets a slot (Runtime.agentSlots), by its
+	// name: the App its slot holds until a claim of it runs there (gitHubBundles).
 	agentRoles map[claim.Agent]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
@@ -2015,8 +2014,8 @@ func (r *Runtime) ProvisionBound() time.Duration {
 // LaunchBound satisfies runtime.Runtime: the runtime's launchBound, the bound of a try of a pod of
 // its roles alone once it holds its pod's launch turn (relaunch), whose formula launchBound states.
 // The wait for the launch turn itself (lockPod) is outside it, bounded by the launch whose turn it
-// is. A pod with a slot for a plan agent beyond its roles runs to tryBound, which adds that slot's
-// calls at apiTimeout. A test shortens it (launchBound).
+// is. A pod with more slots than its roles runs to tryBound instead. A test shortens it
+// (launchBound).
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
 }

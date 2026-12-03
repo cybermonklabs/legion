@@ -762,13 +762,11 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded for one call no client of the runtime bounds whole: a GitHub App token mint;
-// a pod log Stream, which client-go bounds by the client's timeout per attempt and not across its
-// Retry-After retries (rest/request.go, Request.Stream), so a log read fails fast rather than hold
-// its caller; an issue pod's read of its plan's agents (issueSlots); and a failed launch's
-// suspension of its Sandbox (suspendFailedLaunch), whose one request is the suspension patch, which
-// waits an overloaded server out for no longer than this: its record of the daemon's end reads the
-// pod store alone, so no read of the pod shares the bound.
+// call is ctx bounded (apiTimeout) for one request the runtime makes that no client of it bounds
+// whole and that waits on nothing else: a single cluster or GitHub request, or a pod log Stream,
+// which client-go bounds by the client's timeout per attempt and not across its Retry-After retries
+// (rest/request.go, Request.Stream), so the call fails fast rather than hold its caller. What runs
+// under it is one request, which shares the bound with no other read.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }

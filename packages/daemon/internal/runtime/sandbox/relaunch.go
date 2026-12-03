@@ -185,9 +185,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // this creates. Every Kubernetes request of the launch is sent again while the API server answers
 // it overloaded, up to the launch's own deadline for it (launching, resend), so a server under load
 // slows the launch rather than failing it.
-// The try is bounded on the runtime's own account from the moment it holds the pod's launch turn
-// (tryBound, the runtime's launchBound plus one slot's calls for each plan slot its pod has beyond
-// its roles): a try that never answers ends at the bound with an error naming it,
+// Once the launch holds the pod's turn it reads the plan under the read's own deadline (issueSlots,
+// call), then bounds the try that follows on the runtime's own account (tryBound): a try that never
+// answers ends at the bound with an error naming it,
 // which the supervisor charges as a launch failure and tries again; one the caller's own context
 // ends is not the bound's, and the supervisor charges it nothing. The cleanups of a failed try
 // (suspendFailedLaunch, stopIssuedChild) run on the caller's context with bounds of their own,
@@ -541,8 +541,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := l.kind.provision(bounded, r, &l, s); err != nil {
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
-		// The role Secret of each role the old pod was built with that the new pod is not, a role
-		// the deployment dropped since, goes before the template that names it does: once the new
+		// The role Secret of each slot the old pod's template names that the new pod's roles lack,
+		// whatever added it (sandboxRoles), goes before the template that names it does: once the new
 		// template is written, no read of the Sandbox names that role again, and a kept volume's
 		// Sandbox outlives its pod (deleteRoleSecrets).
 		dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
@@ -1095,9 +1095,8 @@ const (
 	cacheEnsureCalls = 15
 )
 
-// launchBound is the base of a try's bound (tryBound, which adds a slot's calls for each plan slot
-// the pod has beyond its roles): the longest one launch try of a pod of its roles alone may run
-// once it holds its pod's launch turn, from the
+// launchBound is the base of a try's bound (tryBound): the longest one launch try of a pod of its
+// roles alone may run once it holds its pod's launch turn, from the
 // runtime's boot timeout, the longest start bound any of its pods gets (startBound),
 // ProvisionBound and termination grace (LaunchBound): the sum of a replacing try's waits —
 // ensureSandbox's wait for a Sandbox being deleted, awaitPodGone and awaitNewPod, the boot timeout
@@ -1112,7 +1111,7 @@ func launchBound(bootTimeout, startBound, provisionBound, terminationGrace time.
 // tryBound is the bound of one launch try of l once it holds its pod's launch turn (relaunch): the
 // runtime's launchBound, which counts the calls of every role of its issue pods, and the calls of
 // one more slot (relaunchRoleCalls) at apiTimeout for each slot of l's pod that is no role of its
-// kind, an agent name of the issue's plan (issueSlots).
+// kind — an agent name of the issue's plan, or l's own claim's slot (issueSlots).
 func (r *Runtime) tryBound(l launch) time.Duration {
 	roles := l.kind.roles(r.issueRoles)
 	extra := 0
@@ -1850,8 +1849,8 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// A slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the role of
-// the starting claim. One memo shares a bundle between slots that use
+// An issue pod's slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the
+// role of the starting claim. One memo shares a bundle between slots that use
 // the same App and repository.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""

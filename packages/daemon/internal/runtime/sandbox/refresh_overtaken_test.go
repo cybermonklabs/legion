@@ -199,3 +199,36 @@ func TestForgettingASandboxDuringASlotLaunchDropsTheFenceAtRelease(t *testing.T)
 		t.Fatal("the deleted Sandbox still has a slot fence after the launch released it")
 	}
 }
+
+// deleteRoleSecrets, which a replacement calls for each slot the new pod drops (relaunch), forgets
+// the slot's launch fence as well as its credential. A slot launched in a kept pod keeps a fence
+// once its launch ends, since its version is no longer zero (dropIdleSlotFence); a replacement that
+// leaves the slot out of its template deletes the slot's Secret, and with it the fence. Without the
+// forget the fence would outlive the dropped slot until the daemon restarts.
+func TestAReplacementThatDropsASlotForgetsItsLaunchFence(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	name := g.spawn(rootSpec(t)).Sandbox.Name
+	role := claim.RoleTester
+	key := slotKey{sandbox: name, slot: slotOf(role)}
+	release, err := g.r.markSlotLaunch(g.ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	g.r.launchedMu.Lock()
+	_, launched := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if !launched {
+		t.Fatal("the launched slot kept no fence for the replacement to drop")
+	}
+	if err := g.r.deleteRoleSecrets(g.ctx, g.sandbox(name), []claim.Role{role}); err != nil {
+		t.Fatal(err)
+	}
+	g.r.launchedMu.Lock()
+	_, kept := g.r.slotFences[key]
+	g.r.launchedMu.Unlock()
+	if kept {
+		t.Fatal("the dropped slot still has a launch fence after the replacement deleted its Secret")
+	}
+}

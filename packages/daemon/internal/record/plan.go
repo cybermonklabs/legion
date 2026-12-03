@@ -238,9 +238,8 @@ func (s PlanStep) PlanAgent() plan.Agent {
 	return plan.AgentOf(s.Task, s.Position, plan.Step{Role: s.Role, Key: s.AgentKey})
 }
 
-// AgentName is the agent plan.StoredAgentName names from the step's key and stored name: its stored
-// name, or none for the owner step, whose agent is the tree's architect and holds no name on the
-// issue.
+// AgentName is the step's agent as plan.StoredAgentName names it from the step's key and stored
+// name: its stored name, or none for the owner step.
 func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }

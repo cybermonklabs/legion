@@ -117,7 +117,7 @@ type Runtime interface {
 	// LaunchBound is the bound of one launch try — one Spawn or Resume call — of a pod the runtime
 	// builds from the configuration's roles alone, on the runtime's own account, before the runtime
 	// ends it with an error; a runtime may bound a try of a pod with more slots longer, counting
-	// each (the Sandbox runtime's tryBound). A try that never answers ends at its bound, is charged
+	// each. A try that never answers ends at its bound, is charged
 	// to the claim's launch budget, and the next try runs. It is no shorter than a provisioning
 	// pod's rightful wait (BootTimeout, ProvisionBound and the Sandbox runtime's own calls), and
 	// zero for a runtime that states no bound: a tmux pane start is a local command with no cluster

@@ -183,11 +183,11 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 }
 
 // issueSlots adds to the slots of the pod l launches into (l.roles, the kind's roles) where that
-// pod is an issue's: each agent name of its plan in force that no role has, whose first step's role
-// names an App (namesApp over Store.PlanAgents), then the slot of l's own claim where no role or
-// plan agent has its name and its launch's role names an App, so no launch waits for a launcher its
-// own pod lacks. A slot is never shared: each agent runs in the slot of its own name, so no start
-// ends another agent's process. l.agentRoles holds the role of each plan agent's first step by its
+// pod is an issue's: a slot for each agent of its plan in force that gets one (agentSlots), then
+// the slot of l's own claim where no role or plan agent has its name and its launch's role names an
+// App (the reason for that App check is at the slot's own line below). A slot is never shared: each
+// agent runs in the slot of its own name, so no start ends another agent's process. l.agentRoles
+// holds the role of each plan agent's first step by its
 // name, the App its slot holds until a claim of it runs there (gitHubBundles). The controller's pod
 // keeps its one slot, and reads no plan.
 //
@@ -225,9 +225,7 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 // name that no role of roles has, in the order of names, whose first step's role names an App
 // (namesApp over Store.PlanAgents). An agent whose first step's role names no App gets no slot: no
 // App is there to write into it before a claim of the agent runs (gitHubBundles), and a build that
-// asked for one would fail the whole launch. A plan whose agents are all roles has none. A launch
-// builds its pod's slots from it (issueSlots), and the deployment's drift reads the same slots so a
-// pod does not drift for one.
+// asked for one would fail the whole launch. A plan whose agents are all roles has none.
 func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Role) []claim.Agent {
 	var slots []claim.Agent
 	for _, agent := range slices.Sorted(maps.Keys(agents)) {
@@ -538,8 +536,9 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 
 // sandboxRoles are every role whose launcher token and role Secret the Sandbox read as s may hold:
 // the roles a pod of its kind is built with now (podKind.roles over the runtime's issue roles),
-// then each other role its stored template names (templateRoles): a role the deployment dropped
-// since the pod was built, or an agent of the issue's plan whose name is no role of the kind.
+// then every other slot its stored template names (templateRoles), whatever added it: a role the
+// deployment dropped since the pod was built, an agent of the issue's plan whose name is no role of
+// the kind, or the launching claim's own slot where no plan named it.
 // A Sandbox of no kind this runtime knows holds its template's roles alone. A launcher's hello is
 // accepted for these roles (LauncherResolver), and the release of a kept volume and the forget of a
 // deleted Sandbox's credentials cover them (deleteIssueSecrets, forgetLauncherCredentials).

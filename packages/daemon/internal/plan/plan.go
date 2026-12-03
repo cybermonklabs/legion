@@ -71,8 +71,9 @@ func AgentOf(task string, place int, s Step) Agent {
 func (a Agent) Owner() bool { return a.Key == "owner" }
 
 // StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
-// is stored. A step of the key owner names no agent, since its agent is the tree's architect,
-// whose token names the tree and no name on the issue; every other step holds its stored name.
+// is stored. A step of the key owner names no agent, since its agent is the issue's own architect,
+// whatever architect runs now (record.OwnerClaim), named by the issue's key and no name on the
+// issue; every other step holds its stored name.
 func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 	if (Agent{Key: key}).Owner() {
 		return ""
