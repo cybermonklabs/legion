@@ -199,31 +199,23 @@ const itemBlockCurrent = `b.position is not null`
 // to_kind and to_id (a reply by replies_to_block), each with the view's own rule for a current
 // block (migration 20261105014808): a block's pointer while block_ref_listed lists it, a link an
 // item's block holds while that block is current (itemBlockLinks), and a reply to an ask's part
-// told from one to a comment's block by its prefix. Each projection table the view reads is read
-// twice by the row's target, as the view answers it: its rows the store does not answer, by the
-// marker the view's arm over the table tests (rowNamesNoNode, a refs row with no row of
-// ref_tuples_stored, repliesNotStored), and its rows the store does answer, through the newest
-// tuple each stands for
-// (keyedTupleArm, keyedCitationArm, keyedItemBlockTupleArm, keyedReplyTupleArm), which are the
-// view's store arms that can end at a block. Each edge comes once: a node's block ids are
-// distinct, document_blocks being keyed by document and block and an item's blocks table holding
-// one row for each item and block id.
+// told from one to a comment's block by its prefix. Each projection table whose marker lives on
+// its own row (block_refs, replies) is read twice by target - unmarked rows and marked rows -
+// while each table whose marker lives in a side table (refs via ref_tuples_stored, item block
+// links via *_block_ref_nodes) is read once by target with a left join to its side table
+// (keyedRefsArm, keyedItemBlockArm) so its target index is scanned once rather than twice per
+// block. Each edge comes once: a node's block ids are distinct, document_blocks being keyed by
+// document and block and an item's blocks table holding one row for each item and block id.
 func keyedBlockArm(blockKind, ids, source string) string {
 	arms := []string{
-		`select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
-				from refs r where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and ` + refNotStored(`r`),
+		keyedRefsArm(blockKind),
 		`select 'block', b.from_node, b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq
 				from block_refs b where b.to_kind = '` + blockKind + `' and b.to_id = k.node_id
 				and (b.to_types is null or block_ref_listed(b.to_types, b.to_id)) and ` + rowNamesNoNode(`b.node_kind`),
 		keyedTupleArm(blockKind),
-		keyedCitationArm(blockKind),
 	}
 	for _, item := range itemKinds {
-		tables, _ := item.tables()
-		arms = append(arms, `select '`+item.BlockKind()+`', r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
-				from `+itemBlockLinks(item)+`
-				where r.to_kind = '`+blockKind+`' and r.to_id = k.node_id and `+itemBlockCurrent+` and `+itemLinkHasNoNode(tables, "r"),
-			keyedItemBlockTupleArm(item, blockKind))
+		arms = append(arms, keyedItemBlockArm(item, blockKind))
 	}
 	// A reply names a block of an item, never a document's block.
 	for _, item := range itemKinds {
@@ -280,48 +272,59 @@ func keyedTupleArm(blockKind string) string {
 				and ` + storeNodeStands(`b.node_kind`, `b.node_address`)
 }
 
-// keyedCitationArm is the store's own arm of graph_edges (its citation, migration 20261126045005)
-// for an item's mention that ends at the block k.node_id: the refs rows of an
-// ask, a comment or a message that have a row of ref_tuples_stored, read by target through refs_to
-// as the refs arm beside it reads the rows that have none. Such a row is the projection of the
-// mention its item's node states (citationCarries), and the view answers the edge from that node
-// while the newest tuple of the relation asserts (newestTuple) and the node is not gone
-// (storeNodeStands), at that tuple's time and sequence. A row of any other source or kind that
-// has a row of ref_tuples_stored is no edge of the view, and none of this arm.
-func keyedCitationArm(blockKind string) string {
+// keyedRefsArm combines the unstored refs arm and graph_edges' citation store arm (migration
+// 20261126045005) for edges ending at the block k.node_id into one scan of refs_to. A row with no
+// row of ref_tuples_stored answers from refs alone and never probes graph_tuples; a row with a
+// row of ref_tuples_stored answers from the store's newest tuple while its source is an item
+// mention, the tuple asserts and the source node is not gone, and any other refs row carrying
+// ref_tuples_stored is dropped.
+func keyedRefsArm(blockKind string) string {
 	sources := make([]string, len(itemKinds))
 	for index, item := range itemKinds {
 		sources[index] = `'` + string(item) + `'`
 	}
-	return `select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id, newest.at, newest.legacy_source_seq
+	inSources := `r.from_kind in (` + strings.Join(sources, ", ") + `) and r.kind = '` + graphstore.TupleMentions + `'`
+	return `select r.from_kind, r.from_id, r.kind, r.to_kind, r.to_id,
+					case when rts.from_kind is null then r.created_at else newest.at end,
+					case when rts.from_kind is null then r.source_seq else newest.legacy_source_seq end
 				from refs r
-				join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
+				left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
 					and rts.to_kind = r.to_kind and rts.to_id = r.to_id
-				` + newestTuple(`r.from_kind`, `r.from_id`, `r.kind`, `r.to_kind`, `r.to_id`) + `
+				left join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
+		`t.at, t.legacy_source_seq, t.asserted`,
+		`rts.from_kind is not null and `+inSources+`
+					and t.from_kind = r.from_kind and t.from_id = r.from_id and t.kind = r.kind
+					and t.to_kind = r.to_kind and t.to_id = r.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+				) newest on true
 				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id
-				and r.from_kind in (` + strings.Join(sources, ", ") + `) and r.kind = '` + graphstore.TupleMentions + `' and newest.asserted
-				and ` + storeNodeStands(`r.from_kind`, `r.from_id`)
+				and (rts.from_kind is null or (` + inSources + ` and newest.asserted and ` + storeNodeStands(`r.from_kind`, `r.from_id`) + `))`
 }
 
-// keyedItemBlockTupleArm is the view's store arm of every item's blocks (migration
-// 20261126045003, restated by 20261126045005) for the links a block of an item of kind holds
-// that end at the block k.node_id: the rows of the kind's link table that name their block's node, read by target as
-// the arm over the rows that name none reads them, while the block holding the link stands at a
-// position (itemBlockLinks, itemBlockCurrent). Such a row is the projection of the link its
-// block's node states (itemLinkCarries), whose address the item kind's prefix names, and the view
-// answers the edge from that block, under the item's block kind, while the newest tuple of the
-// relation asserts (newestTuple) and the node is not gone (storeNodeStands), at that tuple's time
-// and sequence.
-func keyedItemBlockTupleArm(item ItemKind, blockKind string) string {
+// keyedItemBlockArm combines the unstored item-block-links arm and graph_edges' item-block store
+// arm (migration 20261126045003, restated by 20261126045005) for links ending at the block
+// k.node_id into one scan of the kind's target index. A row with no row in tables.refNodes
+// answers from the link row alone and never probes graph_tuples; a row with one answers from the
+// store's newest tuple while the side row carries a block node of this item kind, the tuple
+// asserts and the block node is not gone.
+func keyedItemBlockArm(item ItemKind, blockKind string) string {
 	tables, _ := item.tables()
-	return `select '` + item.BlockKind() + `', rn.node_address, r.kind, r.to_kind, r.to_id, newest.at, newest.legacy_source_seq
+	carried := `rn.node_kind = '` + BlockNodeKind + `' and rn.node_address like '` + string(item) + `/%'`
+	return `select '` + item.BlockKind() + `',
+					case when rn.block_id is null then r.from_node else rn.node_address end,
+					r.kind, r.to_kind, r.to_id,
+					case when rn.block_id is null then r.created_at else newest.at end,
+					case when rn.block_id is null then r.source_seq else newest.legacy_source_seq end
 				from ` + itemBlockLinks(item) + `
-				join ` + tables.refNodes + ` rn on rn.` + tables.item + ` = r.` + tables.item + ` and rn.block_id = r.block_id
+				left join ` + tables.refNodes + ` rn on rn.` + tables.item + ` = r.` + tables.item + ` and rn.block_id = r.block_id
 					and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
-				` + newestTuple(`rn.node_kind`, `rn.node_address`, `r.kind`, `r.to_kind`, `r.to_id`) + `
+				left join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
+		`t.at, t.legacy_source_seq, t.asserted`,
+		`rn.block_id is not null and `+carried+`
+					and t.from_kind = rn.node_kind and t.from_id = rn.node_address and t.kind = r.kind
+					and t.to_kind = r.to_kind and t.to_id = r.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+				) newest on true
 				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and ` + itemBlockCurrent + `
-				and rn.node_kind = '` + BlockNodeKind + `' and rn.node_address like '` + string(item) + `/%' and newest.asserted
-				and ` + storeNodeStands(`rn.node_kind`, `rn.node_address`)
+				and (rn.block_id is null or (` + carried + ` and newest.asserted and ` + storeNodeStands(`rn.node_kind`, `rn.node_address`) + `))`
 }
 
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed

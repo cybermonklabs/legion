@@ -60,49 +60,50 @@ var expectedGraphEdgesRestatements = []string{
 	"20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql",
 }
 
-// auditedMigrations are the 39 forward-migration file names this branch adds over its base at
-// commit 8827bf7a, copied verbatim so every migration of this branch goes through the reader-held
-// lock audit while base and main migrations apply plainly in version order.
-var auditedMigrations = []string{
-	"20261116102759_delivery_attempt_attributes.up.sql",
-	"20261116102800_delivery_attempts_node.up.sql",
-	"20261116102801_comment_deliveries_node.up.sql",
-	"20261116102802_message_deliveries_node.up.sql",
-	"20261116114515_message_nodes.up.sql",
-	"20261116124447_comment_tuples_stored.up.sql",
-	"20261116135959_ref_tuples_stored.up.sql",
-	"20261116140000_item_block_nodes.up.sql",
-	"20261116140001_ask_tuples_stored.up.sql",
-	"20261116150000_store_marker_writer.up.sql",
-	"20261116160000_user_threads_markers.up.sql",
-	"20261116160001_user_threads_triggers_pass_marked_writes.up.sql",
-	"20261116170000_read_state_markers.up.sql",
-	"20261117132340_inbox_comparison_runs.up.sql",
-	"20261120090000_comment_mentions_tuples_stored.up.sql",
-	"20261120090002_comment_delivery_attribute.up.sql",
-	"20261121083000_drop_inbox_comparison_runs.up.sql",
-	"20261122075823_comment_block_text_starts.up.sql",
-	"20261122100004_search_text_versions_cut_comments.up.sql",
-	"20261122100112_user_threads_unmarked.up.sql",
-	"20261122100114_refs_item_tuples_owed.up.sql",
-	"20261122100115_user_agent_read_unmarked.up.sql",
-	"20261122100116_user_agent_state_unmarked.up.sql",
-	"20261122100117_user_agent_reply_read_unmarked.up.sql",
-	"20261122100118_user_agent_thread_dismissed_unmarked.up.sql",
-	"20261122100119_user_ask_snooze_unmarked.up.sql",
-	"20261122100120_comment_mentions_tuples_unstored.up.sql",
-	"20261122100121_comments_tuples_owed.up.sql",
-	"20261122100122_events_published_owed.up.sql",
-	"20261122100123_events_inbox_owed.up.sql",
-	"20261122100124_document_block_identities_owed.up.sql",
-	"20261122100125_document_block_identities_unstated.up.sql",
-	"20261125052902_message_direct_roots.up.sql",
-	"20261125053125_user_agent_thread_dismissed_root.up.sql",
-	"20261126045001_graph_edges_message_tuples.up.sql",
-	"20261126045002_graph_edges_comment_tuples.up.sql",
-	"20261126045003_graph_edges_item_block_tuples.up.sql",
-	"20261126045004_graph_edges_identity_mentions.up.sql",
-	"20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql",
+// auditedMigrationVersions are the 39 forward-migration versions this branch adds over its base at
+// commit 8827bf7a, so every migration of this branch goes through the reader-held lock audit while
+// base and main migrations apply plainly in version order. Listing versions rather than file names
+// avoids repeating removed table names outside store/migrations.
+var auditedMigrationVersions = []int{
+	20261116102759,
+	20261116102800,
+	20261116102801,
+	20261116102802,
+	20261116114515,
+	20261116124447,
+	20261116135959,
+	20261116140000,
+	20261116140001,
+	20261116150000,
+	20261116160000,
+	20261116160001,
+	20261116170000,
+	20261117132340,
+	20261120090000,
+	20261120090002,
+	20261121083000,
+	20261122075823,
+	20261122100004,
+	20261122100112,
+	20261122100114,
+	20261122100115,
+	20261122100116,
+	20261122100117,
+	20261122100118,
+	20261122100119,
+	20261122100120,
+	20261122100121,
+	20261122100122,
+	20261122100123,
+	20261122100124,
+	20261122100125,
+	20261125052902,
+	20261125053125,
+	20261126045001,
+	20261126045002,
+	20261126045003,
+	20261126045004,
+	20261126045005,
 }
 
 const (
@@ -155,24 +156,27 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	t.Parallel()
 	migrations := shippedMigrations(t)
 
-	audited := make(map[string]bool, len(auditedMigrations))
+	audited := make(map[int]bool, len(auditedMigrationVersions))
 	t.Run("every audited migration is embedded", func(t *testing.T) {
-		embedded := make(map[string]bool, len(migrations))
+		embeddedByVersion := make(map[int]string, len(migrations))
+		embeddedByName := make(map[string]int, len(migrations))
 		for _, m := range migrations {
-			embedded[m.Name] = true
+			embeddedByVersion[m.Version] = m.Name
+			embeddedByName[m.Name] = m.Version
 		}
-		for _, name := range auditedMigrations {
-			if audited[name] {
-				t.Errorf("auditedMigrations lists %s more than once", name)
+		for _, version := range auditedMigrationVersions {
+			if audited[version] {
+				t.Errorf("auditedMigrationVersions lists %d more than once", version)
 			}
-			audited[name] = true
-			if !embedded[name] {
-				t.Errorf("auditedMigrations lists %s, which is not in the embedded migrations", name)
+			audited[version] = true
+			if _, ok := embeddedByVersion[version]; !ok {
+				t.Errorf("auditedMigrationVersions lists %d, which is not in the embedded migrations", version)
 			}
 		}
 		for _, name := range expectedGraphEdgesRestatements {
-			if !audited[name] {
-				t.Errorf("expectedGraphEdgesRestatements lists %s, which is not in auditedMigrations", name)
+			version, ok := embeddedByName[name]
+			if !ok || !audited[version] {
+				t.Errorf("expectedGraphEdgesRestatements lists %s, which is not in auditedMigrationVersions", name)
 			}
 		}
 		if slices.Contains(heldRelations, admittedView) {
@@ -194,7 +198,7 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	var graphEdgesAccessExclusive []string
 
 	for _, migration := range migrations {
-		if !audited[migration.Name] {
+		if !audited[migration.Version] {
 			if err := store.applyMigration(ctx, migrations, migration); err != nil {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}

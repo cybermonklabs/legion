@@ -1559,8 +1559,11 @@ var edgesFixtureTables = []copyTable{
 	{name: "message_nodes", columns: []string{"message_id", "node_kind", "node_address"}},
 	{name: "document_blocks", columns: []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at", "created_at"}},
 	{name: "ask_blocks", columns: []string{"ask_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
+	{name: "ask_block_nodes", columns: []string{"ask_id", "block_id", "node_kind", "node_address"}},
 	{name: "comment_blocks", columns: []string{"comment_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_revision", "changed_at", "removed_at", "created_at"}},
+	{name: "comment_block_nodes", columns: []string{"comment_id", "block_id", "node_kind", "node_address"}},
 	{name: "message_blocks", columns: []string{"message_id", "block_id", "node_id", "position", "type", "text_sha256", "excerpt", "made_at", "changed_at", "removed_at", "created_at"}},
+	{name: "message_block_nodes", columns: []string{"message_id", "block_id", "node_kind", "node_address"}},
 	{name: "refs", columns: []string{"from_kind", "from_id", "to_kind", "to_id", "kind", "created_at"}},
 	{name: "ref_tuples_stored", columns: []string{"from_kind", "from_id", "to_kind", "to_id"}},
 	{name: "block_refs", columns: []string{"artifact_id", "block_id", "from_node", "to_kind", "to_id", "kind", "to_types", "created_version", "created_at", "node_kind", "node_address"}},
@@ -1890,7 +1893,9 @@ func (w *edgesFixtureWriter) outsideGraph() {
 		documents[index] = w.document(new(key), "OUT", "outside-md")
 		w.documentBlock(documents[index], "b1", "paragraph")
 		asks[index], _ = w.item(ItemAsk, edgesItem{issue: new(key)})
-		w.itemBlock(ItemAsk, asks[index], "b1", new(0))
+		askBlock, _ := w.itemBlock(ItemAsk, asks[index], "b1", new(0))
+		w.storeNode(BlockNodeKind, askBlock, BlockSupertag, graphstore.StateLive)
+		w.add("ask_block_nodes", asks[index], "b1", BlockNodeKind, askBlock)
 		comment := edgesItem{issue: new(key)}
 		switch index % 3 {
 		case 1:
@@ -1899,13 +1904,20 @@ func (w *edgesFixtureWriter) outsideGraph() {
 			comment.ask, comment.repliesToBlock = new(asks[index]), new("ask/"+asks[index]+"#b1")
 		}
 		comments[index], _ = w.item(ItemComment, comment)
-		w.itemBlock(ItemComment, comments[index], "b1", new(0))
+		w.add("comment_tuples_stored", comments[index], "true")
+		commentBlock, _ := w.itemBlock(ItemComment, comments[index], "b1", new(0))
+		w.storeNode(BlockNodeKind, commentBlock, BlockSupertag, graphstore.StateLive)
+		w.add("comment_block_nodes", comments[index], "b1", BlockNodeKind, commentBlock)
 		message := edgesItem{issue: new(key)}
 		if index%2 == 1 {
 			message.inReplyTo, message.repliesToBlock = new(messages[index-1]), new("message/"+messages[index-1]+"#b1")
 		}
 		messages[index], _ = w.item(ItemMessage, message)
-		w.itemBlock(ItemMessage, messages[index], "b1", new(0))
+		w.storeNode(string(ItemMessage), messages[index], string(ItemMessage), graphstore.StateLive)
+		w.add("message_nodes", messages[index], string(ItemMessage), messages[index])
+		messageBlock, _ := w.itemBlock(ItemMessage, messages[index], "b1", new(0))
+		w.storeNode(BlockNodeKind, messageBlock, BlockSupertag, graphstore.StateLive)
+		w.add("message_block_nodes", messages[index], "b1", BlockNodeKind, messageBlock)
 	}
 	w.add("architecture_sources", 1, "OUT", "sjawhar/out", "main", 1, edgesFixtureActor, w.at())
 	for index := range n {
@@ -1938,20 +1950,30 @@ func (w *edgesFixtureWriter) outsideGraph() {
 		return Target{Kind: "issue", ID: "OUT-" + strconv.Itoa(other+1)}
 	}
 	for index := range n {
+		t0 := target(index)
+		var fromKind, fromID string
 		switch index % 4 {
 		case 0:
-			w.ref("artifact", documents[index].id, target(index))
+			fromKind, fromID = "artifact", documents[index].id
 		case 1:
-			w.ref("comment", comments[index], target(index))
+			fromKind, fromID = "comment", comments[index]
 		case 2:
-			w.ref("message", messages[index], target(index))
+			fromKind, fromID = "message", messages[index]
 		case 3:
-			w.ref("ask", asks[index], target(index))
+			fromKind, fromID = "ask", asks[index]
 		}
+		w.ref(fromKind, fromID, t0)
+		w.add("ref_tuples_stored", fromKind, fromID, t0.Kind, t0.ID)
 		w.tupleLink(documents[index], "b1", target(index+1), graphstore.StateLive, false)
-		w.itemBlockRef(ItemAsk, asks[index], "b1", target(index+2))
-		w.itemBlockRef(ItemComment, comments[index], "b1", target(index+3))
-		w.itemBlockRef(ItemMessage, messages[index], "b1", target(index+4))
+		t2 := target(index + 2)
+		askBlockNode, _ := w.itemBlockRef(ItemAsk, asks[index], "b1", t2)
+		w.add("ask_block_ref_nodes", asks[index], "b1", t2.Kind, t2.ID, "mentions", BlockNodeKind, askBlockNode)
+		t3 := target(index + 3)
+		commentBlockNode, _ := w.itemBlockRef(ItemComment, comments[index], "b1", t3)
+		w.add("comment_block_ref_nodes", comments[index], "b1", t3.Kind, t3.ID, "mentions", BlockNodeKind, commentBlockNode)
+		t4 := target(index + 4)
+		messageBlockNode, _ := w.itemBlockRef(ItemMessage, messages[index], "b1", t4)
+		w.add("message_block_ref_nodes", messages[index], "b1", t4.Kind, t4.ID, "mentions", BlockNodeKind, messageBlockNode)
 	}
 }
 
