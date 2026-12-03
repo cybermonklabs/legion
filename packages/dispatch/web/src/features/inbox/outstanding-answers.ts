@@ -72,10 +72,9 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
-  /** Whether a press takes its ask's row out of the Inbox and holds the ask: false for one that
-   *  leaves both alone. Read as each press goes - for its hold on the Inbox's reads, then for the
-   *  removal, in the one step - so a refusal restores exactly what that press took out. Every
-   *  press does by default. */
+  /** False skips optimistic Inbox removal, the rollback snapshot, and the Inbox read hold.
+   *  By default each press does all three. Pending or refused writes still register their ask
+   *  with `useLiveRegistration`. */
   readonly removesRow?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
@@ -117,10 +116,11 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   InboxRowsBefore
 > {
   const queryClient = useQueryClient();
+  const inboxKey = inboxQuery().queryKey;
   const mutation = useKeyedWrite<TData, TVariables, InboxRowsBefore>({
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [],
+      keys: removesRow === undefined || removesRow(press) ? [inboxKey] : [],
     }),
     inline: true,
     label,
@@ -129,17 +129,17 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
     onMutate: async (press) => {
       if (removesRow !== undefined && !removesRow(press)) return undefined;
       markAnswerOutstanding(press.ask.id, true);
-      await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
-      const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-      queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
+      await queryClient.cancelQueries({ queryKey: inboxKey });
+      const rows = queryClient.getQueryData<InboxRow[]>(inboxKey);
+      queryClient.setQueryData<InboxRow[]>(inboxKey, (current) =>
         current?.filter((row) => row.id !== press.ask.id)
       );
       return { rows };
     },
     onError: (error, variables, before) => {
       if (before !== undefined) {
-        queryClient.setQueryData(inboxQuery().queryKey, before.rows);
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+        queryClient.setQueryData(inboxKey, before.rows);
+        void queryClient.invalidateQueries({ queryKey: inboxKey });
       }
       onError?.(error, variables, before);
     },

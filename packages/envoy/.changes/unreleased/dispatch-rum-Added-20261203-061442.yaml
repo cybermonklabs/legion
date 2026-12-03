@@ -9,7 +9,9 @@ body: |-
   It reports the draw when the response confirms the result and supplies the exact request timing ID.
   The report ranks press-to-draw time separately from the browser request and server handler.
   First-screen timing prefers the browser's actual paint timestamp; the report keeps animation-frame bounds separate.
-  Margin answers keep the fixed Issue answer RUM action, without a named timing mark.
+  Only clicks on answer buttons use the fixed Issue answer RUM action name. Interaction to Next Paint (INP) is a view metric.
+  No margin submission produces a named timing mark.
+  In the issue margin, an unanchored issue-level ask leaves Needs you when the answer goes out, before the response.
   Original direct Send logs name the message ID and the first attempt's Envoy envelope ID when available.
   Keyed replays return the original message but log neither ID.
   Fresh accept logs name the message ID and both timing fields when the plugin supplies a valid pair.

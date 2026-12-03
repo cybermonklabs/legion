@@ -267,8 +267,9 @@ export function AskBody({
     [markRecord]
   );
   useLayoutEffect(() => {
+    if (answerTiming === undefined || completed?.answer == null) return;
     const result = answerResult.current?.querySelector("[data-ask-answer-result]");
-    if (completed?.answer == null || result == null) return;
+    if (result == null) return;
     const draw = { at: completed.answer.at, element: result, id: completed.id };
     answerTiming.current = draw;
     return () => {
@@ -536,7 +537,7 @@ export function AskBody({
           documentLink={documentLink}
           edits={edits}
           frame={frame}
-          markRef={markCompletion}
+          markRef={answerTiming === undefined ? markRecord : markCompletion}
           onChangeAnswer={canChangeAnswer ? startChanging : undefined}
           owner={askOwner}
           palette={palette}
@@ -684,19 +685,27 @@ export function AskBody({
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
         className="mt-3 space-y-3"
-        onClickCapture={(event) => {
-          if (
-            event.target instanceof Element &&
-            event.target.closest('button[data-dd-action-name="Issue answer"]') !== null
-          ) {
-            rememberTrustedPress(answerPress, event.nativeEvent);
-          }
-        }}
-        onKeyDownCapture={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-            rememberTrustedPress(answerPress, event.nativeEvent);
-          }
-        }}
+        onClickCapture={
+          answerTiming === undefined
+            ? undefined
+            : (event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest('button[data-dd-action-name="Issue answer"]') !== null
+                ) {
+                  rememberTrustedPress(answerPress, event.nativeEvent);
+                }
+              }
+        }
+        onKeyDownCapture={
+          answerTiming === undefined
+            ? undefined
+            : (event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  rememberTrustedPress(answerPress, event.nativeEvent);
+                }
+              }
+        }
         // While the body refuses a submit sends nothing: inside `NoTooltips` a press of Answer,
         // or Enter in an option, still reaches it then (`refusing`).
         onSubmit={(event) => {

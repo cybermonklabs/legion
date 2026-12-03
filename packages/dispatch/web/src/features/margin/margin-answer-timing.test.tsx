@@ -31,7 +31,7 @@ function trustedClick(target: Element): void {
   target.dispatchEvent(event);
 }
 
-const tabs = ["spec", "conversation"] as const;
+const tabs = [["spec"], ["conversation"]] as const;
 test.each(tabs)("the %s margin uses a fixed action without a named mark", async (tab) => {
   const ask: Ask = {
     ...anchoredAsk,

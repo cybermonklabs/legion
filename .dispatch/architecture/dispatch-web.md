@@ -33,8 +33,10 @@ Four named presses measure from the trusted click or key's native timestamp to t
 - `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
 
 All named results draw in `#main-content`.
-Margin answers use the fixed `Issue answer` RUM action and Interaction to Next Paint, not a named mark.
-An unanchored ask leaves **Needs you** when the answer goes out, before the response.
+Only clicks on answer buttons use the fixed `Issue answer` RUM action name.
+Datadog reports Interaction to Next Paint (INP) for the view, not for each answer.
+No margin submission produces a named timing mark.
+In the issue margin, an unanchored issue-level ask leaves **Needs you** when the answer goes out, before the response.
 Named presses and reply display use the two-frame estimate immediately if Element Timing has not supplied a paint.
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.

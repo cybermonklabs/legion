@@ -1137,10 +1137,12 @@ Create separate asks for the signed-in user, then answer one in the issue's Conv
 Require one `dispatch.issue.answer` for the returned completion record.
 Match the action's `request_id` to the response's `Dispatch-Timing-Id` and the access log line.
 
-Answer an unanchored ask from **Needs you** in `[data-testid=desktop-margin-shell]` on the spec tab.
-Hold the answer POST response and check that the row leaves before you release it.
+Hold the outgoing answer POST before it reaches Dispatch.
+Click **Answer** for an unanchored issue-level ask in **Needs you** in `[data-testid=desktop-margin-shell]` on the spec tab.
+Check that the row leaves before you forward the request.
 Check the `Issue answer` RUM action and confirm that no `dispatch.issue.answer` appears.
-Check for the same action and no named mark for an anchored margin ask and for answers from the margin on the Conversation tab.
+Click **Answer** for an anchored margin ask and for an ask in the margin on the Conversation tab.
+Check for the same action and no named mark in both cases.
 The request log records `POST /api/v1/asks/{id}/answer` for both surfaces.
 
 #### Save and validate a report

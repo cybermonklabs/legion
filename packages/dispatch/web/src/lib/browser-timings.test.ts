@@ -5,6 +5,7 @@ import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constant
 import { realClock } from "../__tests__/fake-clock";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
+import { buildIssuePath } from "../features/refs/page-routes";
 import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
@@ -555,7 +556,7 @@ test("only an issue Conversation answer marks its own visible completion", async
   margin.dataset.testid = "desktop-margin-shell";
   document.body.append(main, margin);
   const issueKey = "EXAMPLE-1";
-  const path = `/issues/${issueKey}/conversation`;
+  const path = buildIssuePath({ key: issueKey, kind: "conversation" });
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
   const pressIn = (host: HTMLElement) => {
     const button = document.createElement("button");

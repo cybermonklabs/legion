@@ -89,6 +89,7 @@ interface UseAskAnswerFormOptions {
    *  thread and sends no such read turns it off, and the form then draws from the ask it is
    *  handed and the answers it records. */
   readThread?: boolean;
+  timeAnswer?: boolean;
 }
 
 /** A failed answer, as the card shows it. */
@@ -152,7 +153,8 @@ interface ClarificationPress extends AskPress {
  *  Every state of the form lives as long as the form does, so a body drawn again for it - its
  *  form after its record, or its record after its form - draws what the one before it drew. */
 export interface AskAnswerForm {
-  readonly answerTiming: { current: NamedAnswerDraw | undefined };
+  /** The completion to watch for a named answer. Only Conversation cards supply this ref. */
+  readonly answerTiming: { current: NamedAnswerDraw | undefined } | undefined;
   readonly answerFailure: AskAnswerFailure | null;
   readonly answerPlaceholder: string;
   /** Every real answer, oldest first, from the thread read. */
@@ -300,6 +302,7 @@ export function useAskAnswerForm({
   onAnswered,
   readThread = true,
   takeInitialChangeFocus,
+  timeAnswer = false,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const viewer = useQuery(whoAmIQuery()).data?.login;
@@ -309,7 +312,8 @@ export function useAskAnswerForm({
   const [justAnswered, setJustAnswered] = useState<Ask | null>(null);
   const [askChanged, setAskChanged] = useState(false);
   const [changing, setChanging] = useState(false);
-  const answerTiming = useRef<NamedAnswerDraw | undefined>(undefined);
+  const answerDraw = useRef<NamedAnswerDraw | undefined>(undefined);
+  const answerTiming = timeAnswer ? answerDraw : undefined;
   // The form lives across the record being replaced by a new body, so it keeps the press's
   // focus until the new body has its controls.
   const changeFocus = useRef<(() => boolean) | undefined>(undefined);
@@ -389,8 +393,10 @@ export function useAskAnswerForm({
     label: (press: AnswerPress) => `Answer to “${press.questionWords}”`,
     method: "POST",
     write: (press: AnswerPress, bounds) => {
-      registerNamedWrite(bounds.key, press.timing);
-      delete press.timing;
+      if (press.timing !== undefined) {
+        registerNamedWrite(bounds.key, press.timing);
+        delete press.timing;
+      }
       return answer(press.ask.id, press.input, bounds);
     },
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
@@ -600,9 +606,12 @@ export function useAskAnswerForm({
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
-      const timing = beginNamedPress("dispatch.issue.answer", event, displayedAsk.issue_key);
-      if (timing !== undefined) {
-        captureNamedAnswer(timing, ask.id, displayedAsk.answer?.at, answerTiming);
+      let timing: NamedPress | undefined;
+      if (answerTiming !== undefined) {
+        timing = beginNamedPress("dispatch.issue.answer", event, displayedAsk.issue_key);
+        if (timing !== undefined) {
+          captureNamedAnswer(timing, ask.id, displayedAsk.answer?.at, answerTiming);
+        }
       }
       mutation.mutate({
         ask,

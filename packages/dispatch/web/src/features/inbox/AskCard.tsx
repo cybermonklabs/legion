@@ -86,6 +86,8 @@ export interface AskCardProps {
    *  screen. Set only on the ask's own pages - its Conversation turn, its margin card, its
    *  decision block - so the Inbox, its drawer and the Answers page start no unread-set reads. */
   markRead?: boolean;
+  /** Only the issue's Conversation card measures the named answer press. */
+  timeAnswer?: boolean;
   /** The ids of the ask's replies the reader has not read, from a host that holds the fact
    *  itself: the Inbox, whose row carries the thread's read mark. Without it the card reads the
    *  set from the mark it makes under `markRead`, and a card that does neither folds by count
@@ -155,6 +157,7 @@ export function AskCard({
   mode = "answer",
   takeInitialChangeFocus,
   markRead = false,
+  timeAnswer = false,
   unread,
   currentReplyId,
   threadOn,
@@ -169,6 +172,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     takeInitialChangeFocus,
+    timeAnswer,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
   const [handlesOpen, setHandlesOpen] = useState(false);

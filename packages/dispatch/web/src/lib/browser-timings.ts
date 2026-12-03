@@ -224,7 +224,7 @@ function waitForDraw(
   route: RouteVisit,
   since: number,
   root: ParentNode & Node,
-  targetOf: string | Element,
+  selector: string,
   done: (draw: Draw) => void,
   {
     firstScreen = false,
@@ -260,9 +260,7 @@ function waitForDraw(
       entry.renderTime <= since ||
       entry.element === null ||
       !root.contains(entry.element) ||
-      (typeof targetOf === "string"
-        ? !entry.element.matches(targetOf)
-        : entry.element !== targetOf) ||
+      !entry.element.matches(selector) ||
       !visible(entry.element)
     )
       return;
@@ -281,14 +279,10 @@ function waitForDraw(
       return;
     }
     let result: Element | undefined;
-    if (typeof targetOf === "string") {
-      for (const found of root.querySelectorAll(targetOf)) {
-        if (!visible(found)) continue;
-        result = found;
-        break;
-      }
-    } else if (root.contains(targetOf) && visible(targetOf)) {
-      result = targetOf;
+    for (const found of root.querySelectorAll(selector)) {
+      if (!visible(found)) continue;
+      result = found;
+      break;
     }
     if (result === undefined) {
       target = undefined;
@@ -514,7 +508,7 @@ export function finishNamedRequest(
 /** Redisplay from a different cache entry, route, or already painted row is not this result. */
 export function drawNamedResult(
   press: NamedPress,
-  target: string | Element,
+  selector: string,
   isCurrent?: () => boolean
 ): (() => void) | undefined {
   const root = document.getElementById("main-content");
@@ -526,7 +520,7 @@ export function drawNamedResult(
     route,
     request.at,
     root,
-    target,
+    selector,
     (draw) => {
       if (press.request === request && recent(press) && isCurrent?.() !== false) {
         emitNamedResult(press, draw);
