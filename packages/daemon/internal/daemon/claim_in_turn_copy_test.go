@@ -90,7 +90,7 @@ func (r *issueRig) wantHeldUntilTheTurnEnds(conn *fake.Conn, task string, adopti
 // from a role in a turn in the issue's shared working copy: the implementer's fix's task is adopted
 // and sent at once while the reviewer works, as a failed CI check starts the fix at once. The
 // control is two tasks on the shared copy, the reviewer working and a tester's task pending: the
-// tester's task waits for the reviewer's turn, as it always has, and goes when that turn ends.
+// tester's task waits for the reviewer's turn on the shared copy and goes when that turn ends.
 func TestAFixTaskWaitsForNoReviewerTurn(t *testing.T) {
 	t.Parallel()
 
@@ -132,7 +132,7 @@ func TestAFixTaskWaitsForNoReviewerTurn(t *testing.T) {
 // task on the shared copy is adopted and sent at once while the implementer works its fix. The
 // controls are the implementer in a turn of a task of no fix, which works the shared copy, and the
 // implementer in a turn of no task at all, an Envoy message's, which counts as the shared copy's:
-// in each the tester's task waits for that turn, as it always has, and goes when it ends.
+// in each the tester's task waits for that turn on the shared copy and goes when it ends.
 func TestATesterTaskWaitsForNoFixTurn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -1863,9 +1863,29 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	if err != nil || !owed {
 		return err
 	}
+	hasFix, err := e.issueHasTaskFix(ctx, tx, pr.Issue)
+	if err != nil {
+		return err
+	}
 	key := pr.Issue
-	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(key) })
+	store.OnCommit(ctx, func() { e.cfg.ReadMergeState(key, hasFix) })
 	return nil
+}
+
+// issueHasTaskFix says whether key's task has a fix at its current generation
+// (record.Store.LatestFix): true while a fix of the task reads its job, runs, or has ended, and
+// false for an issue with no plan rows or no fix of its task.
+func (e *Engine) issueHasTaskFix(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return false, err
+	}
+	w, err := e.walk(ctx, tx, *issue)
+	if err != nil || !w.Stored {
+		return false, err
+	}
+	fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
+	return fix != nil, err
 }
 
 // mergeStateOwed asks for a read when the head or base of an active issue's pull request moves.

@@ -129,14 +129,15 @@ type Config struct {
 	// itself.
 	FollowIssue func(key string)
 	// ReadMergeState is asked, on the commit of a fact of one pull request that owes a read of
-	// GitHub's merge state (askMergeState, by mergeStateOwed), to read it for the pull
-	// request's head: a fact that leaves a review round waiting on GitHub's answer, which is what
-	// moves an approved issue on to its task's next step; a technical review recorded on a
-	// confirmed conflicting head; or a head move of an issue still in the workflow. The daemon
-	// answers it
-	// with a ladder of reads (workflowRuntime.queueMergeState); nil asks for none, which is the
-	// API-only daemon and a test that drives the reads itself.
-	ReadMergeState func(issue string)
+	// GitHub's merge state (askMergeState, by mergeStateOwed; mergeForwardAfterFix), to read it
+	// for the pull request's head: a fact that leaves a review round waiting on GitHub's answer,
+	// which is what moves an approved issue on to its task's next step; a technical review
+	// recorded on a confirmed conflicting head; or a head move of an issue still in the workflow.
+	// hasFix says whether the issue's task has a fix (record.Store.LatestFix), which scopes a
+	// climb's bounded retries after a failed read of the record (daemon's climbMergeState). The
+	// daemon answers it with a ladder of reads (workflowRuntime.queueMergeState); nil asks for
+	// none, which is the API-only daemon and a test that drives the reads itself.
+	ReadMergeState func(issue string, hasFix bool)
 	// ReadBaseMergeStates is asked, on the commit of a push to base of repo (basePush), to read
 	// GitHub's merge state for the open pull requests of active issues on that base, by issue.
 	// The issues are named

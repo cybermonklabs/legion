@@ -47,7 +47,7 @@ const ciDaemonWait = 3 * time.Minute
 // ciPublish is one publish the CI news listener took: its topic, its message and the key it was
 // published under (notify's dedupe key).
 type ciPublish struct {
-	topic, message, key string
+	topic, message, payload, key string
 }
 
 // ciGate holds the next publish to its topic: before the listener takes it (the publish is never
@@ -100,6 +100,7 @@ func (l *ciListener) serve(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Topic     string `json:"topic"`
 			Message   string `json:"message"`
+			Payload   string `json:"payload"`
 			DedupeKey string `json:"dedupe_key"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -117,7 +118,7 @@ func (l *ciListener) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		gate := l.gates[body.Topic]
 		delete(l.gates, body.Topic)
-		published := ciPublish{topic: body.Topic, message: body.Message, key: body.DedupeKey}
+		published := ciPublish{topic: body.Topic, message: body.Message, payload: body.Payload, key: body.DedupeKey}
 		if gate == nil || gate.afterTake {
 			l.taken = append(l.taken, published)
 		}

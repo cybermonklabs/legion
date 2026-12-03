@@ -111,7 +111,7 @@ func ciPrompt(t *testing.T, role claim.Role, generation uint64, head string, rea
 // staleLine is the line a row for work no longer current finishes with.
 const staleLine = "outbox CI news finished undelivered: the work it is for is no longer current"
 
-// releasedLine is main's line of a role message to a role whose pod is released.
+// releasedLine is the line of a role message to a role whose pod is released.
 const releasedLine = "outbox role message finished undelivered: its role's pod is released, and the message is not worth a wake"
 
 // wokenThenDelivered holds that row id, a row of CI news for role's released reader, wakes the
@@ -422,8 +422,8 @@ func TestAPauseKeepsAnOwedCIRow(t *testing.T) {
 }
 
 // A row of CI news with no reader is a role message: to a released claim it finishes undelivered
-// with main's line and wakes nothing, and to a claim whose session holds its topic it is published
-// once.
+// with the line of a role message to a released pod and wakes nothing, and to a claim whose
+// session holds its topic it is published once.
 func TestAnInformationalRowIsDeliveredAsARoleMessage(t *testing.T) {
 	t.Parallel()
 	news := func(d *ciDaemon) record.CINews {
@@ -443,7 +443,7 @@ func TestAnInformationalRowIsDeliveredAsARoleMessage(t *testing.T) {
 			t.Fatalf("the informational row to a released claim: %d wakes, %d refused, %d taken; want it finished undelivered with no wake", wakes, refused, taken)
 		}
 		if lines := d.ciLines(releasedLine, id); len(lines) != 1 {
-			t.Fatalf("the role message's lines = %v, want main's one", lines)
+			t.Fatalf("the role message's lines = %v, want one released-pod line", lines)
 		}
 	})
 	t.Run("to a holder", func(t *testing.T) {

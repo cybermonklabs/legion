@@ -231,10 +231,10 @@ func (r *fixLineRig) sends(role claim.Role, row record.OutboxRow) runtime.Adopti
 // the line of starts that wait for a slot, so the admission's pass in the same fact, which finishes
 // each owed start of a phase the issue does not stand in, leaves it standing when the fact commits,
 // and its task reaches the implementer's agent after an adoption of the fix's own working copy at
-// the head its check failed at. The controls, kept: a start of the implementer written in the line
-// of starts, as the fix's start was written before, is finished by the admission's pass of the next
-// fact; and the fix's start with its working copy's head cleared before the executor runs it adopts
-// no copy of its own, which the adoption check names.
+// the head its check failed at. The controls, kept: a phase start of the implementer written in
+// the line of starts is finished by the admission's pass of the next fact; and the fix's start
+// with its working copy's head cleared before the executor runs it adopts no copy of its own,
+// which the adoption check names.
 func TestAFixStartSurvivesAdmissionInItsOwnFact(t *testing.T) {
 	t.Parallel()
 	r := newFixLineRig(t)
