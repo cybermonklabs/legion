@@ -8,6 +8,7 @@ import { labelsControlName } from "../../issue/IssueLabels";
 import { stateForIssue } from "../../issue/pins";
 import { useMargin } from "../../margin/margin-context";
 import { useKeymap } from "../../shell/keymap";
+import { useDetailsCardKeeper } from "../details-card-keeper";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
 import { IssueMarginCards, IssueMarginPanel } from "../IssueMargin";
@@ -57,6 +58,9 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
   // of the panel and which Add watches (`IssueMarginPanel`): read as the host takes the stage,
   // since the panel is drawn before any host holds it.
   const [drawerBox, setDrawerBox] = useState<HTMLElement | null>(null);
+  // The card that holds the focus in that drawer stays where it stands on the screen while its
+  // place moves under it (`keepTheFocusedCard`).
+  useDetailsCardKeeper(drawerBox);
   // The host takes the stage as it is drawn, and lets go of it only while it still holds it.
   const holdPanel = useCallback(
     (host: HTMLElement | null) => {
