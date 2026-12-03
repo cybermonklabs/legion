@@ -27,6 +27,7 @@ import (
 // before every other (record.RankLess), and it would take the slot the test says its neighbour
 // takes.
 func TestRankOnlyEventTakesTheFreeSlot(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	// Two slots against one running root: one slot is free when the rank event lands, and the
 	// line's first candidate is the one that takes it (promoteHolds).

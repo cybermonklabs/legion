@@ -405,6 +405,7 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 // set back. The child's implementer is in a turn, and its claim closes all the same, since a done
 // ends the turn and the pod at once (supervise's issue_close).
 func TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow(t *testing.T) {
+	t.Parallel()
 	rig := seedOwnerTree(t, nil)
 	rig.write(ownerChild, record.DoneStatus, rootArchitect)
 	rig.assertLeft(ownerChild, record.DoneStatus)
@@ -417,6 +418,7 @@ func TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow(t *testing.T) {
 // person's does: each claim of the child is suspended with its session, for a later todo to
 // resume, its pod goes, and the architect above it hears child-status.
 func TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backlog", "icebox", "triage"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
@@ -431,6 +433,7 @@ func TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims(t *te
 // sub-architect whose own claim is suspended still writes as the owner, since the session in
 // Dispatch is the session of that claim.
 func TestASubArchitectsDoneOnAnIssueUnderItsOwnStands(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
@@ -451,6 +454,7 @@ func TestASubArchitectsDoneOnAnIssueUnderItsOwnStands(t *testing.T) {
 // included: the owner is the static rule of the tree's parents, not the architect that hears the
 // grandchild's notices now.
 func TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectStands(t *testing.T) {
+	t.Parallel()
 	rig := seedOwnerTree(t, nil)
 	if owner := rig.noticeOwner(ownerGrandchild, "phase-finished"); owner != ownerChild {
 		t.Fatalf("the notices of %s go to the architect of %s, want its running sub-architect, of %s: this test proves nothing", ownerGrandchild, owner, ownerChild)
@@ -463,6 +467,7 @@ func TestTheRootArchitectsDoneOnAGrandchildUnderARunningSubArchitectStands(t *te
 // todo, are the daemon's to write whoever owns the issue, so the owning architect's write of one is
 // set back as any other session's of the tree.
 func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"in_progress", "testing", "needs_review", "retro", "todo"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
@@ -482,6 +487,7 @@ func TestAStatusThatMovesTheWorkflowOrTodoIsSetBackFromTheOwningArchitect(t *tes
 // A phase worker owns no issue, so any status it writes on a child is set back: the child's own
 // worker, a sibling's and the root's alike.
 func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
+	t.Parallel()
 	for _, writer := range []struct{ name, session string }{
 		{"the child's own implementer", childImplementer},
 		{"a sibling's implementer", siblingImplementer},
@@ -501,6 +507,7 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 // A child's own architect does not own its own issue: an architect above it ends the child, as one
 // released it. So the child's architect's done or backlog on its own issue is set back.
 func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
@@ -514,6 +521,7 @@ func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
 // A sub-architect owns nothing outside its own issue's subtree: its done on its sibling, on the
 // root and on an issue under its sibling is set back.
 func TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack(t *testing.T) {
+	t.Parallel()
 	for _, target := range []struct{ name, key string }{
 		{"its sibling", ownerSibling},
 		{"the root", ownerRoot},
@@ -532,6 +540,7 @@ func TestAnArchitectsStatusOnAnIssueItDoesNotOwnIsSetBack(t *testing.T) {
 // that sequence that the consumer delivers late, here a person's todo that would run the child
 // again, teaches the record nothing and changes nothing (the sequence fence of dispatchIssue).
 func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		behind int64
@@ -562,6 +571,7 @@ func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *tes
 // check, since the child has no merged pull request. No issue stands under the child, so the
 // child-closed names nothing after its first sentence and is compared whole.
 func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
+	t.Parallel()
 	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) { delete(issues, ownerGrandchild) })
 	rig.write(ownerChild, "backlog", rootArchitect)
 	rig.assertLeft(ownerChild, "backlog")
@@ -595,6 +605,7 @@ func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
 // last of them leaves. The owner's move of that last issue is such a departure, so the merged
 // issue above it closes on it, as on a person's move.
 func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
@@ -650,6 +661,7 @@ func (r *ownerRig) assertCheckOpened(key string, number int, added []effect) {
 // its merge would: whether the child still runs, or the owner already took it out of the workflow
 // and the pull request merged after that move.
 func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedOpensItsCheck(t *testing.T) {
+	t.Parallel()
 	t.Run("running", func(t *testing.T) {
 		rig := seedOwnerTree(t, nil)
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
@@ -681,6 +693,7 @@ func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedOpensItsCheck(t *t
 // of the workflow stay out. The notice to the architect above names each one that is not done,
 // with its status, so that architect can write a status on each one the move also ends.
 func TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone(t *testing.T) {
+	t.Parallel()
 	const atBacklog, done = "LEGION-6", "LEGION-7"
 	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 		issues[atBacklog] = ownedMember(atBacklog, ownerChild, "F", phase.Done, "backlog")
@@ -721,6 +734,7 @@ func TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone(t *testing.T) {
 // child, so a root that waits on nothing else is admitted on that event. A backlog does not finish
 // it, so that root waits on.
 func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testing.T) {
+	t.Parallel()
 	const dependent = "LEGION-9"
 	for _, tc := range []struct {
 		status string
@@ -775,6 +789,7 @@ func (r *ownerRig) outcome() moveOutcome {
 // architect's move of a child there gets what a person's move of that child gets on the same
 // record.
 func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
+	t.Parallel()
 	until := fixedNow.Add(time.Hour)
 	for _, status := range []string{record.DoneStatus, "backlog"} {
 		t.Run(status, func(t *testing.T) {
@@ -801,6 +816,7 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 // architect's texts tell it not to write, gets what a person's backlog on the same record gets: the
 // checking role's claim is suspended with the rest and the check's pod goes.
 func TestTheOwningArchitectsMoveOfAChildItsMergeClosedIsAPersonsMove(t *testing.T) {
+	t.Parallel()
 	type outcome struct {
 		child record.Issue
 		check *record.ProductionCheck

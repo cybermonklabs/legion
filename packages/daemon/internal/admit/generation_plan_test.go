@@ -356,6 +356,7 @@ func carriedPlan(stored *record.StoredPlan) *record.StoredPlan {
 // plan rows, and each path goes on as today: a new run starts planning, and a carried orphan
 // carries no plan rows and goes on at its phase.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
+	t.Parallel()
 	childPaths := []struct {
 		name string
 		open func(*testing.T, *pgxpool.Pool, *Admission)
@@ -499,6 +500,7 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 // a plan not taken. The control: the same release of an issue its owner gave no plan starts
 // planning on the default steps.
 func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given bool

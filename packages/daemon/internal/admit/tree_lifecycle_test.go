@@ -17,6 +17,7 @@ import (
 // promotion leaves it waiting, writes no start, and a later tick admits it once the cleanup is
 // confirmed, opening the tree's next lifecycle epoch under the normalized project the claims use.
 func TestPromotionWaitsForAReservedTreeCleanupThenAdmitsTheNextEpoch(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	ctx := context.Background()

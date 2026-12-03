@@ -135,6 +135,7 @@ func committedLines() []committedLine {
 // reaches PostgreSQL: the transaction rolls back, the branch's write is not there, and no line
 // is. The same fact applied again commits: the write is there, and the line once.
 func TestAnAdmissionLineOfACommittedWriteIsWrittenOnlyOnceItsTransactionCommits(t *testing.T) {
+	t.Parallel()
 	for _, tc := range committedLines() {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

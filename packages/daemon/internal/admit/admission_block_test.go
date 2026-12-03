@@ -122,6 +122,7 @@ func decodedBlock(t *testing.T, encoded []byte) any {
 // pass that moves nothing — a tick that promotes nothing, the entry sweep, a boot reconcile — writes
 // none.
 func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
+	t.Parallel()
 	// changed applies change and asserts it wrote one admission event, the block the state route
 	// serves of the store after it, different from the block before it.
 	changed := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, change func()) {
@@ -240,6 +241,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 // push, most of what GitHub sends, pays no read of the whole project under the lock every fact
 // takes.
 func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
+	t.Parallel()
 	const root, unrecorded = "LEGION-101", "LEGION-102"
 	pool := migratedPool(t)
 	// The pass's reads are counted (passCounted) over a store with the state events on
@@ -274,6 +276,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 // field for field, so it never lags the pass's own writes. Each pass here is a tick, which reads
 // the same final judgement for the controller's lists.
 func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
+	t.Parallel()
 	const run, first, blocker = "LEGION-100", "LEGION-101", "LEGION-199"
 	// published applies the tick, and holds its one new event's block to the served block and
 	// its active list to active.
