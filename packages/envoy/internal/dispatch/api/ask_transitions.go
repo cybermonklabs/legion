@@ -676,11 +676,11 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
 // caller's transaction, leaving in held what it states on the ask's node; it appends no event.
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, error) {
-	unlockedAsk, err := s.loadAsk(ctx, tx, id)
+	own, err := s.loadAskOwner(ctx, tx, id, true)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if err := s.requireOpenOwner(ctx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
+	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, err
 	}
 	ask, err := s.readAskForTransition(ctx, tx, id)

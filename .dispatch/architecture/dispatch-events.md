@@ -15,6 +15,12 @@ the appended event (id, sequence, time, project) reaches the caller through a ca
 `LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
+
+The canonical identity of an ask is the lowest id among its opening, answer, resolution and edit events.
+That is the opening event unless it no longer exists, as on legacy asks whose opening event was pruned.
+`OpenedEventIDs`, `QueueOpenedEventIDs` and `AskOpenedEventIDSQL` share that rule for list reads, anchor refresh and single-ask reads.
+The single-ask expression uses an unqualified `events` table so a read at a cut sees only events at that cut.
+
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.
 

@@ -13,20 +13,12 @@ type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// OpenedEventIDs resolves each ask's identity-establishing event id: its
-// ask.opened event, falling back to the earliest ask.answered/ask.resolved/
-// ask.edited event for a legacy row whose opening event has since been
-// pruned. This is the one place an ask's identity event is resolved, shared
-// by the read API (api.attachOpenedEventIDs, and api.queueAskDetails through
-// QueueOpenedEventIDs) and the anchor-refresh cascade
-// (docs.refreshAnchors) — a second, stricter fallback ladder here would make
-// a legacy ask readable but unrefreshable, aborting an unrelated document
-// write for reasons the read API already tolerates.
+// OpenedEventIDs resolves each ask's identity to the lowest id among its
+// ask.opened, ask.answered, ask.resolved and ask.edited events. The opening event
+// comes first unless it was pruned from a legacy ask.
 //
-// It is the sequential half of the one read: QueueOpenedEventIDs queues the same statement and
-// reads it with the same scan, for a caller that resolves the ids beside its other reads
-// (api.queueAskDetails, for the issue read's batch and every list of asks), so the two paths
-// cannot drift.
+// The lists and anchor refresh use this read (or QueueOpenedEventIDs in a batch).
+// AskOpenedEventIDSQL uses the same selection when reading one ask with its row.
 func OpenedEventIDs(ctx context.Context, q Queryer, askIDs []string) (map[string]int64, error) {
 	result := make(map[string]int64, len(askIDs))
 	if len(askIDs) == 0 {
@@ -55,16 +47,23 @@ func QueueOpenedEventIDs(b *pgx.Batch, askIDs []string, into map[string]int64) {
 	})
 }
 
-// openedEventIDsStatement is the query both halves run, $1 the ask ids. The partial index
-// events_ask_payload_id (migration 0030) serves it, and that index's `type in (...)` list
-// mirrors this one.
+// Keep the type list aligned with the partial index events_ask_payload_id (migration 0030).
+const openedEventIDSelect = `min(e.id)
+		from events e
+		where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
+		  and e.payload->>'id'`
+
+const openedEventIDGroup = `group by e.payload->>'id'`
+
+// AskOpenedEventIDSQL is the identity of the ask aliased a, or SQL NULL when
+// no matching event exists. Keep the grouping even for one ask so that the planner
+// can aggregate the matching rows by ask id instead of walking the events primary key for min.
+const AskOpenedEventIDSQL = `(select ` + openedEventIDSelect + ` = a.id::text
+		` + openedEventIDGroup + `)`
+
 const openedEventIDsStatement = `
-		select payload->>'id', min(id)
-		from events
-		where type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
-		  and payload->>'id' = any($1)
-		group by payload->>'id'
-	`
+		select e.payload->>'id', ` + openedEventIDSelect + ` = any($1)
+		` + openedEventIDGroup
 
 // scanOpenedEventIDs reads the rows openedEventIDsStatement returns into result, keyed by ask id.
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {
