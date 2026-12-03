@@ -1035,7 +1035,7 @@ func foldQuestions(t *testing.T, steps []foldStep) []foldQuestion {
 // foldOracle is the writer's path's answer to each question, by its String. In one transaction,
 // rolled back once the reads have run, each answer of the request is stored on the rows the
 // writers left, in the order the request read them, as a writer's read-through stores it: through
-// lockPullRequestHeadForWrite and upsertHeadRow, dropping rows under an old name as
+// lockHeadLinkRead, headIssueBefore and upsertHeadRow, dropping rows under an old name as
 // upsertHeadUnderCanonicalName does. Then the writer's read runs in the transaction, through
 // attributor as the read-only read's does.
 func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor *Attributor, steps []foldStep, questions []foldQuestion) map[string]string {
@@ -1050,9 +1050,12 @@ func foldOracle(t *testing.T, ctx context.Context, pool *store.Pool, attributor 
 			continue
 		}
 		for _, head := range step.pulls.Heads {
-			repo, _, err := lockPullRequestHeadForWrite(ctx, tx, head.Repo, head.Number)
-			if err != nil {
+			if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
 				t.Fatalf("the oracle's step %d, lock %s#%d: %v", index, head.Repo, head.Number, err)
+			}
+			repo, _, _, err := headIssueBefore(ctx, tx, head.Repo, head.Number)
+			if err != nil {
+				t.Fatalf("the oracle's step %d, read %s#%d: %v", index, head.Repo, head.Number, err)
 			}
 			head.Repo = repo
 			if _, err := upsertHeadRow(ctx, tx, head); err != nil {
