@@ -2508,6 +2508,110 @@ replace "$root/.github/scripts/ci_filter_coverage.py" 'a diff that failed)")
 run_generate "$root" CI_FILTERS_BASE=0000000000000000000000000000000000000000
 check "with the unknown created files skipped the generate mode writes its filters all the same" "$(is "$status" 0)"
 
+# The generate mode can decide the fast path before the parse is handed any file, wherever a sound
+# early decision exists (ci_filter_coverage.generate_early_fast_path): the change creates no file,
+# or every created file matches a glob the ci-filters gate declares that the computed ci_filters
+# filter is certain to hold (ci_filters_certain_globs: the gate's wildcard reads, which
+# compute_filters carries into the filter as written) and no `!` pattern of that filter can cut.
+# Then the parse is never submitted and its process is ended at once, and the fast-path line says
+# it was decided before the go commands.
+echo "case: the generate mode decides the fast path early when every created file matches a certain pattern of the ci-filters gate"
+root=$(fixture early-decision-certain)
+with_ci_filters "$root"
+# A declared glob the gate reads, which the computed ci_filters filter holds as written: a created
+# file under it is certainly selected, so the fast path can be decided before the go commands.
+replace "$root/.github/ci-gates/app.py" 'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition")]' \
+  'reads=[Read(".github/workflows/ci.yaml", "a job reads its own definition"), Read("docs/**", "the app reads the docs tree")]'
+base_commit=$(commit_all "$root" base)
+# head: create a changelog fragment under the declared docs tree.
+echo 'a new page' > "$root/docs/added.md"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+check "leaves the read check to the ci-filters job, decided before the go commands" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) all match a pattern the ci_filters filter is certain to hold, decided before the go commands$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+early=$(cat "$root.generated.yaml")
+# A run that decides at the end, the early rule disabled: the same change still takes the fast path
+# (docs/added.md is under the filter), so it writes the same filters, by the end line instead.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'early_fast = mode == "generate" and generate_early_fast_path(data, files)' 'early_fast = False'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the end decision exits 0" "$(is "$status" 0)"
+check "  decides the fast path at the end, by the end line" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the 1 created file(s) are all under its filter$')"
+check "  and not before the go commands" "$(is "$(contains "$out" 'decided before the go commands')" false)"
+check "and writes the filters the early decision writes" "$(is "$(cat "$root.generated.yaml")" "$early")"
+
+# The control the early decision must survive: a copy whose early rule also takes a pattern the
+# final filter does not hold decides the fast path early for a created file that falls outside the
+# filter, and so never runs the read check the correct engine runs - the assertions fail on it.
+echo "case: an early rule that takes a pattern the ci_filters filter does not hold misses a created file outside it"
+root=$(fixture early-decision-control)
+with_ci_filters "$root"
+# base: a lib test that reads nothing outside its package, and no docs/added.md yet. The gate
+# declares no docs read here, so the ci_filters filter does not hold docs/**.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import "testing"
+
+func TestData(t *testing.T) {}
+GO
+base_commit=$(commit_all "$root" base)
+# head: a created file outside the ci_filters filter, which a test reads through .. with no //ci:
+# line, so running the read check falls open on it.
+cat > "$root/mod/lib/lib_test.go" <<'GO'
+package lib
+
+import (
+	"os"
+	"testing"
+)
+
+func TestDocs(t *testing.T) {
+	if _, err := os.ReadFile("../../docs/added.md"); err != nil {
+		t.Fatal(err)
+	}
+}
+GO
+echo 'a new page' > "$root/docs/added.md"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the correct engine runs the read check: the created file is outside the filter" \
+  "$(contains "$out" '^the read check of rules 28 and 29 ran: docs/added.md is created outside the ci_filters filter$')"
+check "  and falls open on the undeclared read" \
+  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+check "  naming the test file and the path it reads" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads docs/added.md through "../../docs/added.md", outside its module mod, and no //ci:reads')"
+# Control: a copy whose certain patterns also take docs/**, a pattern the ci_filters filter does
+# not hold here, so it decides the fast path early for docs/added.md and never runs the read check.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'return [r for r in gate.reads if r.glob in verbatim]' \
+  'return [r for r in gate.reads if r.glob in verbatim] + [Read("docs/**", "a pattern the filter does not hold")]'
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the control decides the fast path early and misses the file" \
+  "$(contains "$out" 'decided before the go commands')"
+check "  so it never runs the read check" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+check "  and writes its filters instead of falling open" "$(is "$status" 0)"
+
+echo "case: the generate mode decides the fast path early when the change creates no file"
+root=$(fixture early-decision-no-created)
+with_ci_filters "$root"
+base_commit=$(commit_all "$root" base)
+# head: modify an existing file, creating none.
+echo '{"changed":true}' > "$root/fixtures/data.json"
+commit_all "$root" head >/dev/null
+run_generate "$root" CI_FILTERS_BASE="$base_commit"
+check "the generate mode exits 0" "$(is "$status" 0)"
+check "  and does not fall open" "$(is "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')" false)"
+check "leaves the read check to the ci-filters job, decided before the go commands" \
+  "$(contains "$out" '^the read check of rules 28 and 29 was left to the ci-filters job: the change creates no file, decided before the go commands$')"
+check "and does not run it" "$(is "$(contains "$out" 'the read check of rules 28 and 29 ran')" false)"
+
 # Rule 22: a gate that reads a harness under .github/scripts reads every script that harness links
 # into its fixtures (through every `for linked in ...` loop of the harness, not the last one only),
 # runs or sources, every module it imports in any form, and what each script it reaches sources or
