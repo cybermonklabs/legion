@@ -31,3 +31,21 @@ between
       more
 
 after
+
+between
+
+-
+
+      code
+      more
+
+100. a
+
+between
+
+-
+
+      code
+      more
+
+-
