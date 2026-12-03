@@ -1,0 +1,220 @@
+import { mkdir, mkdtemp, readFile, realpath, stat } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { parseArgs } from "node:util";
+import type { Report } from "./lib/live-conversation-check";
+import { type Rig, waitFor } from "./lib/live-conversation-runtime";
+
+const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
+
+async function drive(): Promise<number> {
+  const { values } = parseArgs({
+    options: {
+      baseline: { type: "boolean" },
+      chromium: { type: "string" },
+      help: { short: "h", type: "boolean" },
+      "plugins-from": { type: "string" },
+      "web-dist": { type: "string" },
+    },
+  });
+  if (values.help) {
+    console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
+Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
+Exit 0: head passes. Exit 1: baseline omissions and misattribution proved. Exit 2: invalid proof.`);
+    return 0;
+  }
+  const scratch = process.env.TMPDIR;
+  if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
+  const label = values.baseline ? "baseline" : "head";
+  const temp = await realpath(scratch);
+  const rev = values["plugins-from"] ?? (values.baseline ? mainRevision : undefined);
+  const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
+  if (web !== undefined && !web.startsWith(`${temp}/`))
+    throw new Error("Keep --web-dist under TMPDIR");
+  const [{ withBrowser }, { scenarios }] = await Promise.all([
+    import("./lib/live-conversation-browser"),
+    import("./lib/live-conversation-scenarios"),
+  ]);
+  // Keep the real Claude bridge's nested Unix socket path within sockaddr_un.
+  const evidence = await mkdtemp(join(temp, "live-conv."));
+  const work = join(evidence, "stack");
+  await mkdir(work, { mode: 0o700 });
+  console.log(`Evidence: ${evidence}`);
+  const stack = Bun.spawn(
+    [
+      "bash",
+      join(import.meta.dir, "envoy-session-delivery.sh"),
+      "--serve",
+      "--conversation-fixtures",
+      ...(process.env.ANTHROPIC_BASE_URL ? ["--log-model-requests"] : []),
+      ...(rev === undefined ? [] : ["--plugins-from", rev]),
+      ...(web === undefined ? [] : ["--web-dist", web]),
+    ],
+    {
+      cwd: resolve(import.meta.dir, "../.."),
+      env: {
+        ...process.env,
+        SESSION_DELIVERY_EVIDENCE_DIR: work,
+        SESSION_DELIVERY_OMP: process.env.SESSION_DELIVERY_OMP ?? process.env.LEGION_OMP_PATH,
+      },
+      stderr: "inherit",
+      stdin: "ignore",
+      stdout: "inherit",
+    }
+  );
+  const cancel = new AbortController();
+  const { signal } = cancel;
+  let stopping = false;
+  const exited = stack.exited.then((status) => {
+    if (!stopping) cancel.abort(new Error(`Loopback stack exited ${status}; see ${work}/logs`));
+    return status;
+  });
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    if (stack.exitCode === null) stack.kill("SIGTERM");
+  };
+  const interrupt = () => {
+    cancel.abort(new Error("Conversation proof interrupted"));
+    stop();
+  };
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+
+  let rig: Rig | undefined;
+  let webDigest: string | undefined;
+  let cases: Report[] = [];
+  let browserErrors: string[] = [];
+  const failures: string[] = [];
+  try {
+    const manifest = join(work, "conversation.json");
+    rig = await waitFor(
+      "the loopback stack manifest",
+      async ({ signal }) => {
+        try {
+          return JSON.parse(await readFile(manifest, { encoding: "utf8", signal })) as Rig;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          return undefined;
+        }
+      },
+      900000,
+      signal
+    );
+    for (const url of [rig.url, rig.listener]) {
+      const parsed = new URL(url);
+      if (parsed.protocol !== "http:" || parsed.hostname !== "127.0.0.1" || parsed.origin !== url)
+        throw new Error("The fixture endpoints must be HTTP loopback origins");
+    }
+    for (const session of [rig.pi, rig.cc]) {
+      // Pi can register before it creates its journal. Its parent already belongs to the rig.
+      const paths = [
+        session.home,
+        dirname(session.transcript),
+        session.fifo,
+        session.rpcLog,
+        session.stderr,
+      ];
+      for (const path of paths) {
+        if (!(await realpath(path)).startsWith(`${work}/`))
+          throw new Error("The fixture sessions must belong to this run");
+      }
+      if (!(await stat(session.fifo)).isFIFO()) throw new Error("The fixture input is not a FIFO");
+    }
+    const inbox = await realpath(rig.ccInbox);
+    if (
+      !inbox.startsWith(`${await realpath(rig.cc.home)}/tmp/`) ||
+      !(await stat(inbox)).isSocket()
+    ) {
+      throw new Error("The Claude Code inbox is not a Unix socket in this run's scratch directory");
+    }
+    const checkedRig = { ...rig, ccInbox: inbox };
+    ({ cases, browserErrors } = await withBrowser(
+      rig.url,
+      rig.person,
+      values.chromium ?? process.env.SESSION_SETTINGS_CHROMIUM,
+      join(evidence, `${label}-trace.zip`),
+      signal,
+      async (view) => ({
+        cases: await scenarios(view, checkedRig, values.baseline === true),
+        browserErrors: view.errors,
+      })
+    ));
+    signal.throwIfAborted();
+    webDigest = new Bun.CryptoHasher("sha256")
+      .update(await Bun.file(join(rig.web, "index.html")).arrayBuffer())
+      .digest("hex");
+    signal.throwIfAborted();
+  } catch (error) {
+    const reason = signal.aborted ? signal.reason : error;
+    failures.push(
+      reason instanceof Error ? reason.message.split("\n", 1).join("") : "The driver stopped"
+    );
+  } finally {
+    stop();
+    try {
+      const status = await Promise.race([exited, sleep(95000, "timeout", { ref: false })]);
+      if (status === "timeout") {
+        stack.unref();
+        failures.push("The loopback stack did not finish cleanup within 95 seconds");
+      } else if (status !== 143 && status !== 0) {
+        failures.push(`The loopback stack exited ${status}; see ${work}/logs`);
+      }
+    } finally {
+      process.removeListener("SIGINT", interrupt);
+      process.removeListener("SIGTERM", interrupt);
+    }
+  }
+  if (signal.aborted && failures.length === 0) failures.push("Conversation proof interrupted");
+  if (
+    values.baseline &&
+    !cases.some(
+      (item) => item.verdict === "omission witnessed" || item.verdict === "misattribution witnessed"
+    )
+  ) {
+    failures.push("No baseline omission or misattribution was proved");
+  }
+  const valid =
+    cases.length > 0 &&
+    cases.every((item) => item.failures.length === 0) &&
+    browserErrors.length === 0 &&
+    failures.length === 0;
+  const verdict = !valid
+    ? "invalid proof"
+    : values.baseline
+      ? "negative control proved"
+      : "head passed";
+  await Bun.write(
+    join(evidence, "report.json"),
+    `${JSON.stringify(
+      {
+        browserErrors,
+        cases,
+        failures,
+        label,
+        plugins: rig?.plugins,
+        verdict,
+        web: rig?.web,
+        webDigest,
+      },
+      null,
+      2
+    )}\n`,
+    { mode: 0o600 }
+  );
+  for (const item of cases) {
+    const expectation = values.baseline ? `; baseline expects ${item.baseline}` : "";
+    console.log(`${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`);
+    for (const failure of item.failures) console.log(`  ${failure}`);
+  }
+  for (const failure of [...browserErrors, ...failures]) console.error(failure);
+  console.log(`Conversation proof: ${verdict}`);
+  return verdict === "invalid proof" ? 2 : values.baseline ? 1 : 0;
+}
+
+try {
+  process.exitCode = await drive();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Conversation proof failed to start");
+  process.exitCode = 2;
+}

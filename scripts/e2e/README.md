@@ -232,6 +232,10 @@ Each item below names a script, then what it proves.
   A session on the released pi-envoy shows the restart notice.
   A switch is stored under the person who sent it
 
+- [`live-conversation.ts`](#live-conversationts)
+
+  Drives the live conversation event inventory through real Oh My Pi and Claude Code on the loopback delivery stack. One Chromium browser checks source, transcript order, duplicates, live frames, and replay after reload. Run the same driver against the pinned baseline for the negative control.
+
 - `envoy-session-states.sh`
 
   a session is live, unresponsive or gone by its registration record's age alone (INFRA-392), run in a Legion pod against a listener and a NATS of its own and real sessions of both plugin hosts
@@ -7331,6 +7335,63 @@ Envoy is an address nothing listens on, so no role topic, message or notice reac
 and `skill://legion-worker` resolves to the `skills/legion-worker/SKILL.md` installed on the box, never this checkout's, so a change to that file is read by this drive rather than driven by it.
 With `--tasks 2`, a run whose two files name the same design does not say whether the session read the plan again, only that the second file carries no newer design.
 Two arms over a few runs are a reproduction and a control, not a rate.
+
+## live-conversation.ts
+
+This checks that the live view shows native conversation events in transcript order, live and after reload.
+It uses [`envoy-session-delivery.sh --serve`](#envoy-session-deliverysh), a local database, the pinned runtimes, and the same Playwright package as the Dispatch browser tests.
+Set `LEGION_TEST_PG_DSN`, `SESSION_DELIVERY_OMP` (or the pod's `LEGION_OMP_PATH`), and the delivery stack's model settings.
+Pass a Chromium executable with `--chromium` or use Playwright's installed Chromium.
+Put `TMPDIR` on a volume with room for the evidence and build outputs. Go and Bun have separate caches.
+
+From the head checkout, install the locked dependencies first. The driver loads the Dispatch Playwright package before it starts the stack.
+
+```sh
+export GOCACHE="$TMPDIR/go-build" GOMODCACHE="$TMPDIR/go-mod"
+export BUN_INSTALL_CACHE_DIR="$TMPDIR/bun-cache"
+mkdir -p "$GOCACHE" "$GOMODCACHE" "$BUN_INSTALL_CACHE_DIR"
+bun install --frozen-lockfile
+```
+
+Reuse the same caches and run the two commands in sequence, not at the same time:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM"             # expect exit 0
+```
+
+The baseline builds both plugins and the web app from [the pinned main revision](https://github.com/cybermonklabs/legion/commit/ea1a15a6dd7ff40fe98228008d979e5071fe235e).
+It uses the same driver, fixtures, and loopback services as the head run.
+`--plugins-from REV` selects another revision.
+`--web-dist DIR` accepts a prebuilt dashboard under `TMPDIR`.
+For the baseline, build that dashboard from the same revision as the plugins.
+Neither command switches branches or replaces the checkout's `web/dist`.
+
+One Chromium page sends in Dispatch's Send mode and observes its own live subscription. The driver opens no second subscription.
+The other inputs use Envoy's delivery API and the runtimes' native input and extension APIs.
+The Claude picture case sends a synthetic image through the fresh bridge's private Unix socket. It checks the native user image block, the wire's `[image]` part, and the rendered placeholder.
+It checks Claude's startup attachments in the opening replay because the bridge needs a first prompt to start Claude's channel.
+The only seeded journal is an invented Oh My Pi version-2 session with a `hookMessage` entry.
+The driver opens the view before it resumes that session and does not edit the journal after resume.
+
+The Oh My Pi roster case uses `anthropic/claude-fable-5-1` for two turns.
+This model keeps the original prompt when the tool roster changes, so the runtime sends a roster notice.
+The Claude Code fixture enables the runtime's token-count reminder.
+
+Set `ANTHROPIC_BASE_URL` to the model gateway for the continued-turn reminder case.
+The loopback proxy forwards real model output, then closes the marked response after its first text delta.
+It records the interruption but not the model output.
+Without a gateway URL, the driver tries an abort and `/retry`.
+The case fails if the transcript contains no reminder.
+
+Read `report.json` for the native journal line and ID, the settled wire IDs, the rendered row count and content digest, the source, and the order.
+Dispatch-first has no journal row. Its entry names the runtime session, the native input turn, and the request on which the real context hook saw the instructions.
+For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
+Exit 1 proves the baseline: every expected omission and the old task notification attribution was observed both before and after reload, and every ordinary check passed.
+Exit 2 means the proof failed. A missing witness, a correctly labeled task notification on the baseline, a browser or stack error, and a failed head assertion all produce exit 2.
+The driver saves `head-trace.zip` or `baseline-trace.zip` in the directory it prints, even when an assertion fails.
+The trace contains synthetic session data, not production data.
+Do not attach the raw stack directory or its credentials.
 
 ## envoy-session-delivery.sh
 

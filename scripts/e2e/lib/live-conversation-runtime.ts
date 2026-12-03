@@ -1,0 +1,277 @@
+import { open } from "node:fs/promises";
+import { createConnection } from "node:net";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export type Fields = Record<string, unknown>;
+export type TranscriptRow = Fields & { line: number };
+export type Runtime = {
+  id: string;
+  transcript: string;
+  home: string;
+  fifo: string;
+  rpcLog: string;
+  stderr: string;
+};
+export type Rig = {
+  url: string;
+  person: string;
+  listener: string;
+  issue: string;
+  plugins: string;
+  web: string;
+  ccInbox: string;
+  pi: Runtime;
+  cc: Runtime;
+};
+
+export function fields(value: unknown): Fields {
+  return typeof value === "object" && value !== null ? (value as Fields) : {};
+}
+
+export function blocks(value: unknown): Fields[] {
+  return Array.isArray(value) ? value.map(fields) : [];
+}
+
+export function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+export function render(value: unknown): string {
+  return typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+}
+
+export function readObject(line: string): Fields {
+  try {
+    return fields(JSON.parse(line));
+  } catch {
+    // A process can be midway through appending its next line.
+    return {};
+  }
+}
+
+/** Read only complete appends, retaining their original one-based line numbers. */
+export class Journal {
+  private offset = 0;
+  private partial = "";
+  private readonly decoder = new TextDecoder();
+  private readonly rows: TranscriptRow[] = [];
+
+  constructor(private readonly path: string) {}
+
+  async read(): Promise<TranscriptRow[]> {
+    const file = await open(this.path, "r").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" && this.offset === 0) return undefined;
+      throw error;
+    });
+    if (!file) return this.rows;
+    let chunk: string;
+    try {
+      const { size } = await file.stat();
+      if (size < this.offset) throw new Error("The native journal shrank while being read");
+      if (size === this.offset) return this.rows;
+      const bytes = Buffer.alloc(size - this.offset);
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, this.offset);
+      this.offset += bytesRead;
+      chunk = this.decoder.decode(bytes.subarray(0, bytesRead), { stream: true });
+    } finally {
+      await file.close();
+    }
+    const lines = (this.partial + chunk).split("\n");
+    this.partial = lines.pop() ?? "";
+    for (const line of lines) this.rows.push({ ...readObject(line), line: this.rows.length + 1 });
+    return this.rows;
+  }
+}
+
+export function transcript(path: string): Promise<TranscriptRow[]> {
+  return new Journal(path).read();
+}
+
+export class WaitTimeout extends Error {}
+
+export type Budget = { signal: AbortSignal; remaining: () => number };
+
+export async function within<T>(
+  what: string,
+  run: (budget: Budget) => Promise<T>,
+  ms: number,
+  parent?: AbortSignal
+): Promise<T> {
+  const deadline = performance.now() + ms;
+  const timer = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, timer.signal]) : timer.signal;
+  const timeout = new WaitTimeout(`Timed out waiting for ${what}`);
+  const alarm = setTimeout(() => timer.abort(timeout), ms);
+  const remaining = () => {
+    signal.throwIfAborted();
+    const left = Math.ceil(deadline - performance.now());
+    if (left <= 0) throw timeout;
+    return left;
+  };
+  try {
+    remaining();
+    const value = await run({ remaining, signal });
+    remaining();
+    return value;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(alarm);
+  }
+}
+
+export function waitFor<T>(
+  what: string,
+  read: (budget: Budget) => Promise<T | undefined>,
+  ms = 60000,
+  parent?: AbortSignal
+): Promise<T> {
+  return within(
+    what,
+    async (budget) => {
+      for (;;) {
+        budget.remaining();
+        const found = await read(budget);
+        if (found !== undefined) return found;
+        await sleep(Math.min(150, budget.remaining()), undefined, { signal: budget.signal });
+      }
+    },
+    ms,
+    parent
+  );
+}
+
+/** The rig already holds the other end of the FIFO open. No runtime or plugin is emulated. */
+export function rpc(
+  runtime: Runtime,
+  command: Fields,
+  completion = "response",
+  signal?: AbortSignal
+): Promise<Fields> {
+  const kind = text(command.type);
+  const id = crypto.randomUUID();
+  const log = new Journal(runtime.rpcLog);
+  return within(
+    `${kind} ${completion}`,
+    async (budget) => {
+      const fifo = await open(runtime.fifo, "r+");
+      try {
+        budget.signal.throwIfAborted();
+        await fifo.writeFile(`${JSON.stringify({ ...command, id })}\n`, { signal: budget.signal });
+      } finally {
+        await fifo.close();
+      }
+      const response = await waitFor(
+        `${kind} ${completion}`,
+        async () =>
+          (await log.read()).find(
+            (row) =>
+              row.id === id &&
+              (row.type === completion ||
+                (row.type === "response" &&
+                  (row.success === false ||
+                    (kind === "prompt" && fields(row.data).agentInvoked === false))))
+          ),
+        budget.remaining(),
+        budget.signal
+      );
+      const data = fields(response.data);
+      if (
+        response.success === false ||
+        response.status === "error" ||
+        (response.type === "prompt_result" && response.error != null) ||
+        data.cancelled ||
+        data.aborted
+      ) {
+        const code = text(response.code);
+        const status = /^[a-zA-Z0-9_-]{1,48}$/.test(code) ? code : "runtime refused";
+        throw new Error(`${kind} refused (${status})`);
+      }
+      return data;
+    },
+    120000,
+    signal
+  );
+}
+
+export async function idle(runtime: Runtime, signal: AbortSignal): Promise<void> {
+  await waitFor(
+    "the session to settle",
+    async (budget) => {
+      const state = await rpc(runtime, { type: "get_state" }, "response", budget.signal);
+      return state.isSettled === true ||
+        (state.isSettled === undefined && state.isStreaming === false)
+        ? true
+        : undefined;
+    },
+    120000,
+    signal
+  );
+}
+
+/** Send native input blocks to the fresh Claude bridge and wait for its own receipt. */
+export function claudeInput(
+  socketPath: string,
+  content: string,
+  parts: Fields[],
+  signal: AbortSignal
+): Promise<void> {
+  const id = crypto.randomUUID();
+  return within(
+    "Claude Code to take the inbox input",
+    async ({ signal }) => {
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const socket = createConnection({ path: socketPath, signal }, () =>
+        socket.write(`${JSON.stringify({ blocks: parts, content, id })}\n`)
+      );
+      let pending = "";
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        pending += chunk;
+        const end = pending.indexOf("\n");
+        if (end === -1) return;
+        const reply = readObject(pending.slice(0, end));
+        socket.destroy();
+        if (reply.id === id && reply.ok === true) resolve();
+        else reject(new Error("Claude Code's inbox refused the fixture input"));
+      });
+      socket.once("error", () => reject(new Error("Claude Code's inbox connection failed")));
+      socket.once("close", () => reject(new Error("Claude Code's inbox closed without a receipt")));
+      return promise;
+    },
+    30000,
+    signal
+  );
+}
+
+/** A version-2 journal containing the one historical role the current host no longer writes. */
+export async function legacySession(runtime: Runtime): Promise<Runtime> {
+  const id = crypto.randomUUID();
+  const date = new Date();
+  const timestamp = date.toISOString();
+  const cwd = join(runtime.home, "cwd");
+  const path = join(runtime.home, "sessions", `${timestamp.replace(/[:.]/g, "-")}_${id}.jsonl`);
+  const lines = [
+    { cwd, id, timestamp, type: "session", version: 2 },
+    {
+      id: "5eed0001",
+      parentId: null,
+      timestamp,
+      type: "message",
+      message: {
+        content: [{ type: "text", text: "CONVERSATION-LEGACY-HOOK-PRIVATE" }],
+        customType: "conversation-legacy-hook",
+        display: false,
+        hookId: "conversation-legacy-hook",
+        role: "hookMessage",
+        timestamp: date.getTime(),
+      },
+    },
+  ];
+  await Bun.write(path, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`, {
+    mode: 0o600,
+  });
+  return { ...runtime, id, transcript: path };
+}
