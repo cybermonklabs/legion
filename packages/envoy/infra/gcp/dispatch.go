@@ -416,9 +416,11 @@ type DispatchArgs struct {
 	// an oidcIssuer with no oidcAudience is refused.
 	//
 	// Turning this on opens Dispatch to every workload that can get a token for that audience
-	// under that issuer: such a caller reaches every one of Dispatch's authAny routes, the
-	// writes among them (an issue's create and status, a message), as a service actor, and a
-	// service actor holds no scope and no subject list, so Dispatch admits whatever subject
+	// under that issuer: such a caller reaches, as a service actor, every one of Dispatch's routes
+	// whose caller rule a bearer token with no scope passes (callerSignedIn, callerBearer,
+	// callerAuthor, callerOwnSession for any session, and callerLegionDaemon where the body names an
+	// issue's daemon session), the writes among them (an issue's create and status, a message), and
+	// a service actor holds no scope and no subject list, so Dispatch admits whatever subject
 	// the token names (serviceTokenActor, internal/dispatch/api/server.go). Only the
 	// audience bounds it. Pick one no other workload of the cluster asks the kubelet for, and
 	// leave it unset where no caller needs it.

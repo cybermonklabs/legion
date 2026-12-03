@@ -406,10 +406,10 @@ func callerOnlyWrites() map[string]sessionActorWrite {
 		}}
 	}
 	// personScope is a route of the caller's own person or of a credential its person holds,
-	// which needs the person scope the shared token does not hold (gateRouteScopes).
+	// which needs the person scope the shared token does not hold (gateCallerRule).
 	personScope := func(write sessionActorWrite) sessionActorWrite {
 		write.refused = http.StatusForbidden
-		write.why = "the route needs the person scope, which the shared token does not hold: gateRouteScopes refuses it 403 OAUTH_SCOPE_REQUIRED before the handler"
+		write.why = "the route needs the person scope, which the shared token does not hold: gateCallerRule refuses it 403 OAUTH_SCOPE_REQUIRED before the handler"
 		return write
 	}
 	onSetup := func(setup func(t *testing.T, sweep *actorSweep, who string) actorRequest) sessionActorWrite {
