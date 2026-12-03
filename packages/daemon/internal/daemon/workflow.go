@@ -661,13 +661,23 @@ func (s *startWaits) register(begin, until time.Time) (time.Time, time.Duration)
 // after GitHub's rate limit, waited out on the start's waits (appAttempt); any other failure is
 // refused at once. An attempt after one App's login was read reads only the other's, as the key
 // proof skips an App it proved (proveAppKeys): in token mode each read of an App is a run of its
-// token_command, which may wait on a person's approval of a grant. It returns the review App's
-// login: the engine tells the review App's reviews from every other account's by the login that
-// authored them, and the reviewer's own among those by the session their Legion footer names,
-// which must be the one the reviewer's claim records (workflow's byReviewer), so one App
-// configured for both roles would submit every role's review under the one login, and is
-// refused, as is a review App that names no login.
-func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits, log *slog.Logger) (string, error) {
+// token_command, which may wait on a person's approval of a grant.
+//
+// It returns the review App's login, which the engine reads every push and review against
+// (workflow's byReviewApp): a review by that login decides a round only when its Legion footer
+// names the session the reviewer's claim records (byReviewer) and the pull request's current head
+// (RefusesRound), a push by it is recorded as the review App's, and the daemon reads such a
+// review's whole body and never asks GitHub for its author's write access (reviewBody,
+// reviewerCanWrite). Two Apps keep a review from coming from the account that wrote the change
+// (config.GitHubApps), so one login for both roles is refused, unless the file sets
+// github_apps.one_app_for_both_roles (oneAppForBothRoles). That is a test deployment's setting,
+// for the Claude Code test deployment in a Legion pod whose secrets broker serves no review App:
+// under it the one login is taken for both roles, every push and review of the one App is then
+// read as the review App's, and two different logins are refused, naming the setting, since the
+// loader took the file only for one App id. A review App that names no login is refused with or
+// without the setting: an empty login is no one's (byReviewApp), so no review would ever be the
+// reviewer's own.
+func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneAppForBothRoles bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
@@ -686,10 +696,16 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, waits *startWaits
 	if err != nil {
 		return "", err
 	}
-	if logins[appauth.Review] == "" || logins[appauth.Review] == logins[appauth.Implement] {
-		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps", logins[appauth.Review], logins[appauth.Implement])
+	review, implement := logins[appauth.Review], logins[appauth.Implement]
+	switch {
+	case !oneAppForBothRoles && (review == "" || review == implement):
+		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps", review, implement)
+	case oneAppForBothRoles && review == "":
+		return "", fmt.Errorf("the review App names no bot login (the implement App names %q): github_apps.one_app_for_both_roles takes one login for both roles, never none, since the engine tells the reviewer's reviews by it", implement)
+	case oneAppForBothRoles && review != implement:
+		return "", fmt.Errorf("github_apps.one_app_for_both_roles is true, but the review App names bot login %q and the implement App %q: the setting runs one App in both roles", review, implement)
 	}
-	return logins[appauth.Review], nil
+	return review, nil
 }
 
 // proveAppKeys proves each role App's key with GitHub's App-level read of its installations
@@ -858,7 +874,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// One policy and one clock for every wait of the start for GitHub's rate limit: the App logins
 	// read, then the key proof (appCallBounds.rateLimits).
 	waits := newStartWaits(w.callBounds())
-	reviewAppLogin, err := appLoginsAtBoot(ctx, logins, waits, log)
+	reviewAppLogin, err := appLoginsAtBoot(ctx, logins, cfg.GitHubApps.OneAppForBothRoles, waits, log)
 	if err != nil {
 		return nil, err
 	}
@@ -903,18 +919,26 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ExperimentSource = source
 	w.engine = workflow.New(w.records, engineCfg, log)
 	w.admission = workflowAdmission(w.records, w.engine, cfg, clock, log)
+	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
+	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
+	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).
+	releaseToken, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
+		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
+	})
 	// Every admission pass that judges the block reports the next linger deadline it reads, and
 	// the daemon's one timer for it runs a pass then (wakeAtLingerDeadlines, which run starts). A
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
-	// The mirror runs before both deciders, and that order is load-bearing. The engine decides
-	// whether to start a child and admission whether to admit a root inside this same
-	// transaction, from the mirror's rows, so the row an event carries must already be written
-	// when they look. Neither could write it itself: the engine returns early on an event whose
-	// sequence or status it has already seen (Engine.dispatchIssue), which is exactly the
-	// blocked-by-only edit this mirror exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = []intake.Handler{blockers.NewMirror(w.records, cfg.Project), w.engine, w.admission}, reviewAppLogin
+	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
+	// the mirror row itself: the engine returns early on an event whose sequence or status it has
+	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
+	// exists for, and admission runs second in any case.
+	w.handlers, w.reviewAppLogin = admit.Handlers(w.records, cfg.Project, w.engine, w.admission), reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot, before its first
 	// write of a record and before any fact (recordBoot). A step after it that fails stamps the row
@@ -1746,13 +1770,15 @@ func (w *workflowRuntime) retroAfterCloseHolds(ctx context.Context, key string, 
 	return open, nil
 }
 
-// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's open
-// phase (workflow.OpenRoleOf, read with the issue), which the pod start gate puts first among the
-// starts no request raised — deaths, a roles container's restart, a pod an update round replaced
+// phaseRole answers supervise's Deps.PhaseRole from the issue record: the worker of key's first
+// step that takes work (record.Issue.FirstOpenStep, which reads the running steps with the issue),
+// which the pod start gate puts first among the starts no request
+// raised — deaths, a roles container's restart, a pod an update round replaced
 // (dispatch://INFRA-5297/spec R3). An issue in a phase the architect works (admitted, accepting)
 // has no phase worker, so the order falls back to claim.Roles there, and so does an issue the
-// daemon does not record, which has no phase: the answer is "" for both, as it is for a phase no
-// role works.
+// daemon does not record, which has no phase: the answer is "" for both, as it is for an issue no
+// step of which takes work. The gate orders one role first, so of several running steps the first
+// in task id order is its.
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)
 	if err != nil {
@@ -1761,7 +1787,10 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 	if issue == nil {
 		return "", nil
 	}
-	return workflow.OpenRoleOf(*issue), nil
+	if open, ok := issue.FirstOpenStep(); ok {
+		return open.Role, nil
+	}
+	return "", nil
 }
 
 // rootHears answers supervise's Deps.RootHears from the issue record: a root architect's task of a

@@ -87,7 +87,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-			if got := issueOf(t, pool, engine, root.Key).StepRole; got != tc.role {
+			if got := issueOf(t, pool, engine, root.Key).WorkerAt(phase.Step); got != tc.role {
 				t.Fatalf("the running role = %q, want %s", got, tc.role)
 			}
 			if starts := roleStartsOf(t, pool, root.Key, tc.role); len(starts) != 1 || starts[0].Phase != phase.Step {
@@ -169,7 +169,7 @@ func TestADeploymentRoleBeforeTheImplementerNeedsNoPullRequest(t *testing.T) {
 }
 
 // The start of a step of a role the deployment defines names that role's claim as its agent: the
-// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.RoleAt).
+// checker's at step 2 of `implementer checker`, the role read with the issue (record.Issue.WorkerAt).
 func TestTheStartOfADeploymentStepNamesItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

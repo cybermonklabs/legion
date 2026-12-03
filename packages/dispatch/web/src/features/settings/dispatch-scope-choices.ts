@@ -26,6 +26,14 @@ export const APPROVE: DispatchScopeChoice<"approve"> = {
   label: "Approve and control credentials",
 };
 
+/** A box sign-in may act on approvals, but its token cannot create or approve credentials. */
+export const BOX_SIGN_IN_APPROVE: DispatchScopeChoice<"approve"> = {
+  allows:
+    "Reviews documents, answers approval asks, settles decision blocks and keeps blocks for you. Revokes your credential grants, machine logins, sign-ins and personal tokens. Creates and approves no credential.",
+  id: "approve",
+  label: "Approve as you",
+};
+
 export const READ_ONLY: DispatchScopeChoice<"read"> = {
   allows: "Only reads: Dispatch refuses it every write, whatever else it holds.",
   id: "read",

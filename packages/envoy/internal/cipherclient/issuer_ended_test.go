@@ -11,7 +11,7 @@
 // (TestOnlyTheIssuersRefusalEndsASignIn), and the broker answering that Dispatch holds the person
 // (membership_held).
 //
-// The named reverts: drop ErrSignInEnded from finalRefusal (brokerclient.go), and Token answers
+// The named reverts: drop ErrSignInEnded from IsFinalRefusal (brokerclient.go), and Token answers
 // the live token in hand, Current the person's credential with nothing remembered, and Run waits
 // to trade again, so each of the three tests below fails on its first row; read invalid_grant at
 // any status as the end of the sign-in (device.go), and each fails on its third; keep the token

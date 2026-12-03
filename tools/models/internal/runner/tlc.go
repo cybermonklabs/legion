@@ -25,7 +25,7 @@ import (
 // (quint/src/cliHelpers.ts:143), which lets each run's wrapper module define the operator its
 // config names, as quint would have transpiled it.
 const (
-	tlcStackSize  = "-Xss515m" // quint/src/tlc.ts:25
+	tlcStackSize  = "-Xss515m"
 	tlaProperties = "INIT q_init\nNEXT q_step\n"
 )
 
@@ -50,9 +50,9 @@ func (s *session) transpiles() *tlaCache {
 }
 
 type tlaModule struct {
-	mu   sync.Mutex // Held while the entry transpiles, so another check of it waits.
+	mu   sync.Mutex
 	done bool
-	dir  string // Holds <module>.tla and the wrapper module of each run.
+	dir  string
 	err  error
 
 	runsMu sync.Mutex
@@ -67,7 +67,7 @@ type tlcCheck struct {
 
 // check is one search run, as each stage states it.
 type check struct {
-	flags []string // Simulation flags for `quint run`.
+	flags []string
 	tlc   tlcCheck
 }
 
@@ -177,7 +177,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 		}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
-	if !time.Now().Before(deadline) { // The wait for the server took the whole bound.
+	if !time.Now().Before(deadline) {
 		out := checker.Output{Code: -1, Problem: checker.TimedOutAfter(limit), Timeout: limit}
 		return "", out, fmt.Errorf("quint compile --target=tlaplus %s: %s", module, out.Problem)
 	}
@@ -199,7 +199,7 @@ func (q *search) transpile(ctx context.Context, dir, file, module string, limit 
 			gone, err := server.gone(ctx, deadline, port, proc)
 			if err != nil {
 				gone = limitDetail(ctx, "interrupted")
-				if ctx.Err() == nil { // The bound ended before the server could be checked.
+				if ctx.Err() == nil {
 					gone, out.Timeout = fmt.Sprintf("%s waiting to check %s", checker.TimedOutAfter(limit), serverName(port, proc)), limit
 				}
 			}

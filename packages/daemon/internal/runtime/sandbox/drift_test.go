@@ -812,8 +812,8 @@ func TestPodDriftNamesTheServiceAccountThePodRunsAs(t *testing.T) {
 	// account.
 	const says = "account default, now legion-worker"
 	for name, tc := range map[string]struct {
-		account string            // what the restarted daemon is configured with
-		stored  func(*corev1.Pod) // what the pod is edited to run as before the reading
+		account string
+		stored  func(*corev1.Pod)
 		says    string
 	}{
 		"a pod on default under a configuration naming another account": {otherAccount, nil, says},
