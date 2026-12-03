@@ -157,24 +157,18 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		if owner == nil {
 			continue
 		}
-		// Read the pod's own repository once, for its boot Secret's two tokens and for every
-		// slot's bundle (refreshGitHubCredential). It is the pod's repository, not the slot's. The
-		// slots are the ones the pod was built with (builtRoles), and of those a slot in which no
-		// stored claim runs is refreshed only where its role is still configured: a newly added
-		// role has no Secret in an old pod, and a dropped role's GitHub lease should expire without
-		// another mint. So the slot of an agent of the plan whose name is no role (`implementer-2`)
-		// is passed over while no stored claim runs in it: its name names no App, and nothing in it
-		// reads its files before a claim's launch writes them. A slot in which a stored claim runs
-		// is refreshed whatever its name, and only where the role it would be refreshed for names an
-		// App (refreshGitHubCredential).
+		// The pod's own repository, read once for its boot Secret's two tokens and every slot's
+		// bundle (refreshGitHubCredential), is the pod's, not the slot's.
 		repo, named := fetchRepository(pod)
 		configuredRoles := kind.roles(r.issueRoles)
 		for _, role := range builtRoles(pod.Spec) {
 			if holdersErr != nil && role != claim.RoleController {
 				continue
 			}
-			// The pod's launcher of each role serves the slot of that role's name.
-			slot := claim.Agent(role)
+			// A slot no stored claim runs in is refreshed only where its role is still configured:
+			// a newly added role has no Secret in an old pod, and a dropped role's or a plan agent's
+			// lease expires without another mint until a claim of it runs in the slot.
+			slot := slotOf(role)
 			if _, runs := holders[slotKey{sandbox: pod.Name, slot: slot}]; !runs && !slices.Contains(configuredRoles, role) {
 				continue
 			}

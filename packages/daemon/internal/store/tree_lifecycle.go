@@ -390,34 +390,28 @@ func (s *Store) IssueSandboxHome(ctx context.Context, project, issue string) (st
 func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
 	what := fmt.Sprintf("read the agents of the plan of %s", issue)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
-		agents, err := planAgentsIn(ctx, tx, project, issue)
+		rows, err := tx.Query(ctx, `select s.role, s.agent_key, s.agent
+			from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
+			where i.key = $2 and lower(i.project) = $1
+			order by s.task, s.position`, project, issue)
 		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		defer rows.Close()
+		agents := map[claim.Agent]claim.Role{}
+		for rows.Next() {
+			var role, key, stored string
+			if err := rows.Scan(&role, &key, &stored); err != nil {
+				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			name := plan.StoredAgentName(key, claim.Agent(stored))
+			if _, named := agents[name]; name != "" && !named {
+				agents[name] = claim.Role(role)
+			}
+		}
+		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		return agents, nil
 	})
-}
-
-// planAgentsIn is PlanAgents' read in tx.
-func planAgentsIn(ctx context.Context, tx pgx.Tx, project, issue string) (map[claim.Agent]claim.Role, error) {
-	rows, err := tx.Query(ctx, `select s.role, s.agent_key, s.agent
-		from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
-		where i.key = $2 and lower(i.project) = $1
-		order by s.task, s.position`, project, issue)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	agents := map[claim.Agent]claim.Role{}
-	for rows.Next() {
-		var role, key, stored string
-		if err := rows.Scan(&role, &key, &stored); err != nil {
-			return nil, err
-		}
-		name := plan.StoredAgentName(key, claim.Agent(stored))
-		if _, named := agents[name]; name != "" && !named {
-			agents[name] = claim.Role(role)
-		}
-	}
-	return agents, rows.Err()
 }

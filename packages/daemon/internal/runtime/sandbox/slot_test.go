@@ -245,32 +245,18 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 }
 
 // The gh refresh passes over the slot of an agent of the plan in which no stored claim runs yet: its
-// name is no role's, so no App names it, and nothing in it reads its files. The slot keeps the App
-// the pod's build wrote into it, that of the agent's first step, through a tick that re-mints every
-// other slot's lease. Once a claim of that agent is stored, the refresh renders its slot for that
-// claim's role as it does every other slot. The daemon's own function refuses a role that names no
-// App (appauth.AppRoleFor), so a refresh that asked for the slot's own name would write nothing
-// there and log a failure at each tick; the stand-in here renders a bundle for any role it is asked
-// for, named by that role, so such a refresh would show in the slot's files.
+// name is no role's, so no App names it (appauth.AppRoleFor), and nothing in it reads its files. The
+// slot keeps the App the pod's build wrote into it, that of the agent's first step, through a tick
+// that re-mints every other slot's lease, because the refresh never reads that slot's Secret. Once a
+// claim of that agent is stored, the refresh renders its slot for that claim's role as every other.
 func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	t.Parallel()
 	var lease atomic.Pointer[string]
 	first, second := "first", "second"
 	lease.Store(&first)
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}), withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.BundlesOf(func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app := string(role)
-			if acting, err := appauth.AppRoleFor(role, nil); err == nil {
-				app = string(acting)
-			}
-			owner := strings.ToLower(repo.Owner())
-			if owner == "" {
-				owner = "example-org"
-			}
-			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-				"acme": ghconfig.Render("ghs_"+app+"_"+*lease.Load()+"_read", app, staticCredentialExpiry),
-				owner:  ghconfig.Render("ghs_"+app+"_"+*lease.Load(), app, staticCredentialExpiry),
-			}}, nil
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			return namedAppBundle(*lease.Load())(ctx, role, repo)
 		})
 	}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -332,31 +318,34 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	}
 }
 
-// The launcher credential a runtime holds for the slot of an agent of the plan goes with its
-// Sandbox, as each role's does, and the Secret of another Sandbox whose name begins with the
-// forgotten one's stays held.
-func TestTheLauncherCredentialOfAPlanSlotIsForgottenWithItsSandbox(t *testing.T) {
+// forgetLauncherCredentials, the daemon's forget of a deleted Sandbox, drops the launcher
+// credential of every slot of that Sandbox, a plan agent's among them, since its built role is in
+// the stored template and so in sandboxRoles. A neighbour Sandbox whose name begins with the
+// forgotten one's keeps its own.
+func TestForgetLauncherCredentialsDropsEverySlotOfTheSandbox(t *testing.T) {
 	t.Parallel()
-	r, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	name := loc.Sandbox.Name
+	s, _ := g.r.storedSandbox(name)
+	if s == nil {
+		t.Fatalf("no stored Sandbox %s", name)
 	}
-	name := SandboxName(secondImplementer)
-	s := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, UID: "uid-sandbox"}}
+	slots := []claim.Role{claim.RoleImplementer, "implementer-2"}
+	for _, slot := range slots {
+		g.r.cacheLauncherCredential(s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, slot)}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}})
+	}
 	other := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name + "1", UID: "uid-other"}}
-	held := map[*sandbox]*corev1.Secret{
-		s:     {ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, "implementer-2")}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}},
-		other: {ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(other.Name, claim.RoleTester)}, Data: map[string][]byte{LauncherTokenFile: []byte("other")}},
+	g.r.cacheLauncherCredential(other, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(other.Name, claim.RoleTester)}, Data: map[string][]byte{LauncherTokenFile: []byte("other")}})
+
+	g.r.forgetLauncherCredentials(s)
+	for _, slot := range slots {
+		if _, kept := g.r.launcherAuth.lookup(roleSecretName(name, slot), s.UID); kept {
+			t.Errorf("the %s slot's credential is still held after its Sandbox %s was forgotten", slot, name)
+		}
 	}
-	for sandbox, secret := range held {
-		r.cacheLauncherCredential(sandbox, secret)
-	}
-	r.launcherAuth.forgetSandbox(name)
-	if _, kept := r.launcherAuth.lookup(held[s].Name, s.UID); kept {
-		t.Errorf("the implementer-2 launcher credential is still held after its Sandbox %s was forgotten", name)
-	}
-	if _, kept := r.launcherAuth.lookup(held[other].Name, other.UID); !kept {
-		t.Errorf("the credential of %s was dropped with the Sandbox %s", held[other].Name, name)
+	if _, kept := g.r.launcherAuth.lookup(roleSecretName(other.Name, claim.RoleTester), other.UID); !kept {
+		t.Errorf("a neighbour Sandbox's credential was dropped with %s", name)
 	}
 }
 

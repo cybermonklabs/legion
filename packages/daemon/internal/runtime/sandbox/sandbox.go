@@ -1041,6 +1041,9 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 // launcherOf is the launcher that serves slot, named as a role in the pod template.
 func launcherOf(slot claim.Agent) claim.Role { return claim.Role(slot) }
 
+// slotOf is the slot a launcher of role serves, the inverse of launcherOf.
+func slotOf(role claim.Role) claim.Agent { return claim.Agent(role) }
+
 // podContainer is the one container of the pod role runs in: the controller's pod's, named for its
 // role, or an issue pod's, `roles`, which every workflow role shares.
 func podContainer(role claim.Role) string {

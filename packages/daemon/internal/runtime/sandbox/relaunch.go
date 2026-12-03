@@ -186,7 +186,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // it overloaded, up to the launch's own deadline for it (launching, resend), so a server under load
 // slows the launch rather than failing it.
 // The try is bounded on the runtime's own account from the moment it holds the pod's launch turn
-// (launchBound, LaunchBound): a try that never answers ends at the bound with an error naming it,
+// (tryBound, the runtime's launchBound plus one slot's calls for each plan slot its pod has beyond
+// its roles): a try that never answers ends at the bound with an error naming it,
 // which the supervisor charges as a launch failure and tries again; one the caller's own context
 // ends is not the bound's, and the supervisor charges it nothing. The cleanups of a failed try
 // (suspendFailedLaunch, stopIssuedChild) run on the caller's context with bounds of their own,
@@ -641,7 +642,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		credential, release, err := r.writeLaunchCredential(starting, pod, l, session.credentialWait, deadline)
 		defer release()
 		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, r.launchBound, err))
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, boundRanOut(ctx, bounded, tryBound, err))
 		}
 		l.gitHubCredential = credential
 	}
@@ -1092,7 +1093,9 @@ const (
 	cacheEnsureCalls = 15
 )
 
-// launchBound is the longest one launch try may run once it holds its pod's launch turn, from the
+// launchBound is the base of a try's bound (tryBound, which adds a slot's calls for each plan slot
+// the pod has beyond its roles): the longest one launch try of a pod of its roles alone may run
+// once it holds its pod's launch turn, from the
 // runtime's boot timeout, the longest start bound any of its pods gets (startBound),
 // ProvisionBound and termination grace (LaunchBound): the sum of a replacing try's waits —
 // ensureSandbox's wait for a Sandbox being deleted, awaitPodGone and awaitNewPod, the boot timeout
@@ -1845,8 +1848,9 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// A slot's bundle follows its stored claim, or its own name when no claim holds it. The launch
-// spec supplies the role of the starting claim. One memo shares a bundle between slots that use
+// A slot's bundle follows the stored claim that runs in it (builtSlotApp), the App of a plan
+// agent's first step where none does, else its own name's. The launch spec supplies the role of
+// the starting claim. One memo shares a bundle between slots that use
 // the same App and repository.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = nil, ""
@@ -1909,28 +1913,18 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 	return bundles, nil
 }
 
-// builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: where no
-// stored claim of holders runs in the slot and it is the slot of an agent of the plan (l.agentRoles),
-// the App of that agent's first step; else the App of the claim that runs in it (slotAppRole), or of
-// its own name where none does. A claim of another slot than launching, the launching claim's own,
-// whose role names no App (namesApp) does not hold its slot: the slot holds the App of its agent's
-// first step, else that of its own name. A claim of a dropped role cannot start, so it must not
-// prevent another slot from building this pod.
+// builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
+// the stored claim that runs in it where that claim's role names an App or the slot is the launching
+// claim's own, else the App of a plan agent's first step (l.agentRoles), else its own name's.
 func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
-	// The pod's launcher of role serves the slot of role's name.
-	slot := claim.Agent(role)
-	first, planned := l.agentRoles[role]
-	if _, runs := holders[slotKey{sandbox: l.name, slot: slot}]; !runs && planned {
+	slot := slotOf(role)
+	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held && (slot == launching || r.namesApp(h.role)) {
+		return h.role
+	}
+	if first, planned := l.agentRoles[slot]; planned {
 		return first
 	}
-	app := r.slotAppRole(holders, l.name, slot, "")
-	if slot == launching || r.namesApp(app) {
-		return app
-	}
-	if planned {
-		return first
-	}
-	return launcherOf(slot)
+	return role
 }
 
 // ghDirsShared is the directories every role's bundle holds, sorted — what a pod of those roles

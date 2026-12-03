@@ -119,9 +119,10 @@ type Runtime interface {
 	// ends at the bound, is charged to the claim's launch budget, and the next try runs. It is no
 	// shorter than a provisioning pod's rightful wait (BootTimeout, ProvisionBound and the Sandbox
 	// runtime's own calls), and zero for a runtime that states no bound: a tmux pane start is a
-	// local command with no cluster wait, as ProvisionBound zero means no init phase. A try the
-	// caller's own context ends is not the bound's: the supervisor reads its context's error to
-	// tell the daemon's stop from a refusal, and charges that try nothing.
+	// local command with no cluster wait, as ProvisionBound zero means no init phase. A runtime may
+	// run a try a bounded amount longer for per-pod work it counts, such as the Sandbox runtime's
+	// extra slots. A try the caller's own context ends is not the bound's: the supervisor reads its
+	// context's error to tell the daemon's stop from a refusal, and charges that try nothing.
 	LaunchBound() time.Duration
 	// PodDrift is why the place k's process runs in no longer matches the configuration the
 	// runtime would build it from now, one reason per facet, each with its kind (DriftKind) and a

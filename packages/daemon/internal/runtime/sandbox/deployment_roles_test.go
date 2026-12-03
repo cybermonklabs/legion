@@ -463,3 +463,22 @@ func TestAReplacementDeletesTheSecretOfARoleTheDeploymentDropped(t *testing.T) {
 		t.Errorf("the replacement deleted the Secret of the critic, a role the new pod runs")
 	}
 }
+
+// A launch whose role the deployment does not define — a role dropped since its claim was made —
+// builds the pod with the slots of the roles the deployment does define, not a slot of its own
+// dropped role: a build that minted that slot would fail (its role names no App), and the issue
+// would keep no pod for its other roles. The launch still finds no launcher of its own and times
+// out, which is B7's to carry; the pod stands.
+func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
+	t.Parallel()
+	g := deploymentRig(t)
+	dropped := claim.Token("legion-legion-legion-208-auditor")
+	loc := g.spawn(testSpec(t, dropped, "auditor", testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch of a dropped role built no pod %s", loc.Sandbox.Name)
+	}
+	if got := builtRoles(pod.Spec); slices.Contains(got, "auditor") {
+		t.Errorf("the pod's slots = %v, want no auditor slot: its role names no App", got)
+	}
+}

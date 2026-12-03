@@ -183,54 +183,48 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 }
 
 // issueSlots adds to the slots of the pod l launches into (l.roles, the kind's roles) where that
-// pod is an issue's: each agent name of its plan in force that no role has, whose first step's
-// role names an App (agentSlots over Store.PlanAgents), then the slot of l's own claim where they
-// lack it, so no launch waits for a launcher its own pod lacks. A slot is never shared: each agent
-// runs in the slot of its own name, so no start ends another agent's process. l.agentRoles holds
-// the role of each plan agent's first step, the App its slot holds until a claim of it runs there
-// (gitHubBundles). The controller's pod keeps its one slot, and reads no plan.
+// pod is an issue's: each agent name of its plan in force that no role has, whose first step's role
+// names an App (namesApp over Store.PlanAgents), then the slot of l's own claim where no role or
+// plan agent has its name and its launch's role names an App, so no launch waits for a launcher its
+// own pod lacks. A slot is never shared: each agent runs in the slot of its own name, so no start
+// ends another agent's process. l.agentRoles holds the role of each plan agent's first step by its
+// name, the App its slot holds until a claim of it runs there (gitHubBundles). The controller's pod
+// keeps its one slot, and reads no plan.
 //
-// A plan that cannot be read fails nothing, as the stored claims' failed read fails nothing in
-// gitHubBundles: the pod gets the slots of the kind's roles and of l's own claim, and the launch
-// is not charged to the claim's launch budget for an outage of the store.
+// The plan read is bounded (call). A plan that cannot be read fails nothing, as the stored claims'
+// failed read fails nothing in gitHubBundles: the pod gets the slots of the kind's roles and of l's
+// own claim, the launch is not charged to the claim's launch budget for an outage of the store, and
+// nothing adds another slot until the pod is built again.
 func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
 	}
-	agents, err := r.store.PlanAgents(ctx, r.project, l.spec.Issue)
+	reading, cancel := call(ctx)
+	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
+	cancel()
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
+		r.log.Warn("sandbox runtime: a launch cannot read the agents of its issue's plan; its pod gets the slots of its roles and of its own claim, and nothing adds another slot until the pod is built again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	// The kind's roles are the runtime's own slice (issuePod.roles), so the pod's slots are a copy.
 	l.roles = slices.Clone(l.roles)
-	l.agentRoles = map[claim.Role]claim.Role{}
-	for _, slot := range r.agentSlots(l.roles, agents) {
-		l.roles = append(l.roles, slot)
-		l.agentRoles[slot] = agents[claim.Agent(slot)]
-	}
-	if own, ok := l.spec.Claim.Slot(); ok && !slices.Contains(l.roles, launcherOf(own)) {
-		l.roles = append(l.roles, launcherOf(own))
-	}
-}
-
-// agentSlots are the slots an issue pod has beyond its runtime's roles, roles, for a plan in force
-// that names agents (Store.PlanAgents): each agent's name that no role has, in the order of names,
-// where the role of the agent's first step names an App (namesApp). A plan whose agents are all
-// roles has none, so its pod is the pod of an issue with no plan.
-//
-// An agent whose first step's role names no App gets no slot: no App is there to write into it
-// before a claim of the agent runs (gitHubBundles), and a build that asked for one would fail the
-// whole launch, whichever claim it was for. A claim of the agent launched in a role that names an
-// App gets its own slot all the same (issueSlots).
-func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Role) []claim.Role {
-	var slots []claim.Role
+	l.agentRoles = map[claim.Agent]claim.Role{}
+	// An agent whose first step's role names no App gets no slot: no App is there to write into it
+	// before a claim of the agent runs (gitHubBundles), and a build that asked for one would fail
+	// the whole launch. A claim of such an agent launched in a role that names an App gets its own
+	// slot below all the same.
 	for _, agent := range slices.Sorted(maps.Keys(agents)) {
-		if slot := claim.Role(agent); !slices.Contains(roles, slot) && r.namesApp(agents[agent]) {
-			slots = append(slots, slot)
+		if slot := launcherOf(agent); !slices.Contains(l.roles, slot) && r.namesApp(agents[agent]) {
+			l.roles = append(l.roles, slot)
+			l.agentRoles[agent] = agents[agent]
 		}
 	}
-	return slots
+	// l's own slot, only where its launch's role names an App: a claim of a role the deployment
+	// dropped builds no slot of its own, so its mint does not fail the pod its other roles keep
+	// (numbered names and dropped roles are B7's to carry).
+	if own, ok := l.spec.Claim.Slot(); ok && !slices.Contains(l.roles, launcherOf(own)) && r.namesApp(l.spec.Role) {
+		l.roles = append(l.roles, launcherOf(own))
+	}
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves

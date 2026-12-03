@@ -347,13 +347,6 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 // directory where the pod enrolls with the secrets broker.
 var slotVolumePrefixes = []string{"launcher", "private", stateVolume, ghVolume, agentSecretsKeyVolume}
 
-// isSlotName reports whether name can be the name of a slot of a pod: a role's, the controller's,
-// or an agent's of an issue's plan, so any name of the agent grammar. It is the one rule that reads
-// a slot back out of the name of a Secret Legion gives a slot (launcherCredentials.forgetSandbox).
-func isSlotName(name claim.Role) bool {
-	return claim.IsRole(name) || name == claim.RoleController
-}
-
 // agentSlotVolumeForm is the prefix of slotVolumePrefixes whose form name has, `<prefix>-<agent>`
 // for the name of an agent an issue's plan can name beside its role's own: a numbered agent of one
 // of roles (claim.NumberedAgentRole), such as `implementer-2`. It answers that agent too, and ""
@@ -445,10 +438,10 @@ type launch struct {
 	// of the kind its labels name (podKindOf), and for an issue pod each agent name of its plan
 	// beside them (Runtime.issueSlots).
 	roles []claim.Role
-	// agentRoles are the role of the first step of each agent of the issue's plan whose name is no
-	// role of the kind (Runtime.issueSlots), by its slot: the App its slot holds where no claim of
-	// it has run yet (gitHubBundles).
-	agentRoles map[claim.Role]claim.Role
+	// agentRoles are each agent of the issue's plan whose name is no role of the kind
+	// (Runtime.issueSlots), by name, with the role of its first step: the App its slot holds until a
+	// claim of it runs there (gitHubBundles).
+	agentRoles map[claim.Agent]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
 	// the controller's own volume, TreeRoot.
@@ -2037,7 +2030,9 @@ func (r *Runtime) ProvisionBound() time.Duration {
 // by that launch's own try, and counting it here would end a try that had not yet begun. Generous
 // by design — a try that runs every call to its budget is still legitimate, and the one thing the
 // bound must never be is shorter than a provisioning pod's rightful wait; a hung try ends at the
-// bound either way, charged to the launch budget, and the next try runs. A test shortens it
+// bound either way, charged to the launch budget, and the next try runs. This is the base: a pod
+// with a slot for a plan agent beyond its roles runs to tryBound, which adds that slot's calls at
+// apiTimeout. A test shortens it
 // (launchBound).
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound

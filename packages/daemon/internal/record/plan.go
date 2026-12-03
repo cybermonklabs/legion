@@ -243,10 +243,7 @@ func (s PlanStep) PlanAgent() plan.Agent {
 // acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
 // no name of the plan.
 func (s PlanStep) AgentName() claim.Agent {
-	if s.PlanAgent().Owner() {
-		return ""
-	}
-	return s.Agent
+	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
 
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
