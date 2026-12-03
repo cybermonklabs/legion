@@ -137,10 +137,12 @@ jobs:
     # 1,020 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 2,349 s, 39 min 9 s, rounded up to the 40 minutes
     # below, which R7 of dispatch://INFRA-4858's spec holds; the slowest leg of run 47006401693 took 15.97 min.
     timeout-minutes: 40
-    # One unit for each job of ci.yaml that calls this file: its lane's six leg targets. They hold
-    # the same data, so ci.yaml's first job lists all six legs of a unit or none, and leg <n> runs
-    # //packages/dispatch:e2e_<lane>_shard_<n>, whose Playwright --shard=<n>/6 splits the lane's
-    # rows, so a spec added later lands in some leg with no edit here.
+    # One unit for each job of ci.yaml that calls this file: its lane's six leg targets. Within a
+    # unit all six legs hold the same data (:e2e_data for full and pull-request;
+    # :e2e_references_data for references, so dispatch-references starts only on changes to the
+    # reference rows and what they exercise), so ci.yaml's first job lists all six legs of a unit
+    # or none, and leg <n> runs //packages/dispatch:e2e_<lane>_shard_<n>, whose Playwright
+    # --shard=<n>/6 splits the lane's rows, so a spec added later lands in some leg with no edit.
     env:
       BAZEL_UNIT: dispatch-browser/shard[6]
       BAZEL_TARGETS: >-
@@ -237,10 +239,16 @@ jobs:
         with:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step so that step's budget is the rows' alone:
-      # this package's files, the web app's target, the install, and the sources of the Go
-      # binaries the binaries job built and this job placed.
+      # :e2e_references_data for the references lane, and :e2e_data for full and pull-request.
       - name: Build the legs' data with Bazel
-        run: bazel build //packages/dispatch:e2e_data
+        env:
+          LANE: ${{ inputs.lane }}
+        run: |
+          if [ "$LANE" = references ]; then
+            bazel build //packages/dispatch:e2e_references_data
+          else
+            bazel build //packages/dispatch:e2e_data
+          fi
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 4

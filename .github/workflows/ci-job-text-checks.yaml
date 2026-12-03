@@ -2,8 +2,8 @@ name: CI job text-checks
 
 # The steps of `.github/workflows/ci.yaml#text-checks` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
-#
+# whole `if:` that decides whether these steps run, so each sub-job's `if:` reads only its unit's
+# presence in `bazel_units`.
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap, and on a pull
 # request a change to this file runs this job alone while a change to ci.yaml runs every job whole.
 #
@@ -16,10 +16,11 @@ name: CI job text-checks
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
-# three packages, those checks' tests and those two pins; the three product lanes leave
-# exactly those out of their own runs (each package's targets skip the text-check tests the
-# text-check targets run), so each of these tests runs
-# once per run of the router.
+# three packages, those checks' tests, those two pins, the daemon plan-route code census
+# (`api_census_test`), and — in a second sub-job beside it that starts Postgres — the Dispatch
+# API's repository-walk tests (`api_repository_walk_test`), so the whole-tree (`//:tree`) tests
+# start cheap runners here rather than the multi-leg daemon-go and envoy-go-race-api jobs; the
+# product lanes leave those out of their own runs, so each test runs once per run of the router.
 #
 # packages/envoy/infra is a module of its own, with a go.work of its own binding it and
 # packages/envoy, so its text checks run from inside that directory rather than through the
@@ -72,6 +73,7 @@ env:
 
 jobs:
   text-checks:
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['text-checks'] != null
     runs-on: ubuntu-24.04-arm
     # About three times the cold measurement in the header, which is what a runner that restores
     # no build cache does on every run - the supervise pins' call, a quarter more cold time on
@@ -88,6 +90,7 @@ jobs:
         //tools/...
         //packages/envoy/internal/dispatch/api:api_source_guards_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
+        //packages/daemon/internal/api:api_census_test
         //.github/ci/jobs:text-checks_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,6 +123,80 @@ jobs:
           job: text-checks
           unit: text-checks
           flags: --test_timeout=900
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: text-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # The Dispatch API's repository-walk tests (`REPOSITORY_WALKS`, `data = ["//:tree"]`):
+  # TestEveryGateNameACommentNamesExists scans every tracked .go/.ts/.tsx file, while
+  # TestNoProjectionRowIsWrittenWithoutTheStore and TestTheStoreAddsNoReachAndNoReadChangesShape
+  # also drive Postgres under the race detector. Running them on one arm64 runner here keeps a
+  # change outside packages/envoy from starting envoy-go-race-api's three legs and skip counter.
+  text-checks-repository-walks:
+    name: text-checks (repository walks)
+    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['text-checks']['repository-walks'] != null
+    runs-on: ubuntu-24.04-arm
+    # Single-target race build and three tests (well under the 45-minute R3 cap for added jobs).
+    timeout-minutes: 15
+    services:
+      postgres:
+        # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BAZEL_UNIT: text-checks/repository-walks
+      BAZEL_TARGETS: //packages/envoy/internal/dispatch/api:api_repository_walk_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: text-checks
+      - name: Export Go toolchain paths for Bazel no-sandbox tests
+        run: |
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+      - name: Race-test the Dispatch API repository walks with Bazel
+        uses: ./.github/actions/bazel-test
+        with:
+          job: text-checks
+          unit: repository-walks
+          startup-flags: --host_jvm_args=-Xmx1g
+          flags: --config=race --test_timeout=900
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

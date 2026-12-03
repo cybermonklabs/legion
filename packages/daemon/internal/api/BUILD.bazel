@@ -363,7 +363,7 @@ go_test_part(
 )
 
 # The census (PLAN_ROUTE_CENSUS), outside the sandbox with the host go, and the whole tree in its
-# data; daemon-go's legs run it with the package's other targets.
+# data; text-checks runs it, keeping a change outside packages/daemon from starting daemon-go.
 # keep
 go_test_part(
     name = "api_census_test",

@@ -57,6 +57,8 @@ def package(label):
     return label[2:].split(":", 1)[0]
 
 def pattern(word):
+    if word == "//...":
+        return set(universe)
     if word.endswith("/..."):
         root = word[2:-4]
         return {l for l in universe if package(l) == root or package(l).startswith(root + "/")}
@@ -703,5 +705,27 @@ units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_statu
 check "a unit that names no job of ci.yaml: exit 1" "$(is "$units_status" 1)"
 check "  naming the unit and why" \
   "$(contains "$units_err" "::error::bazel-select units: the units cannot be read: .github/workflows/ci-job-daemon-go.yaml job no-such-job BAZEL_UNIT names no-such-job, which is no job of .github/workflows/ci.yaml that runs .github/workflows/ci-job-daemon-go.yaml")"
+
+echo "case: batched answer: one tests(//...) query for all test units, plus //... only when a build unit needs it"
+root=$(repo batched)
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+check "exits 0" "$(is "$status" 0)"
+check "runs two whole-graph queries for all twelve units (tests + build unit)" "$(is "$queries" 2)"
+check "the two queries are tests(//...) and //..." \
+  "$(is "$(tr '\n' '|' < "$root.run/queries.log")" 'tests("//...")|"//..."|')"
+# When the build unit's job runs whole (workflow changed on a PR), only the single tests(//...) query runs.
+change "$root" .github/workflows/ci-job-envoy-go-build.yaml
+run_select "$root" pull_request "$PULL_REQUEST" go-leaf
+check "exits 0 with only test units to answer" "$(is "$status" 0)"
+check "runs a single tests(//...) query when no build unit is queried" "$(is "$queries" 1)"
+check "the one query is tests(//...)" "$(is "$(cat "$root.run/queries.log")" 'tests("//...")')"
+# A unit whose positive pattern matches nothing in the whole-graph sets falls back to a per-unit query.
+called "$root" ci-job-pi-shared.yaml pi-shared/pi-shared "//packages/pi-shared:no_such_target"
+git -C "$root" commit -qam 'unmatched target' && git -C "$root" tag -f base >/dev/null
+change "$root" packages/daemon/internal/lookpath/lookpath.go
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+check "fallback runs after the two whole-graph queries for an unmatched pattern" \
+  "$(is "$(grep -c 'no_such_target' "$root.run/queries.log")" 2)"
 
 summary "bazel/bazel-select.sh"

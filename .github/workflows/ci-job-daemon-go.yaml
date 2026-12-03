@@ -161,6 +161,7 @@ jobs:
         -//packages/daemon/internal/launcher:launcher_test
         -//packages/daemon/internal/textcheck:all
         -//packages/daemon/internal/supervise:supervise_table_pins_test
+        -//packages/daemon/internal/api:api_census_test
         -//packages/daemon/internal/api:api_merge_order_test
         -//packages/daemon:all
         //.github/ci/jobs:daemon-go_steps

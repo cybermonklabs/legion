@@ -9,16 +9,15 @@ Read it before you run a build or tests in your pod, reach for a tool the image 
 - In the pod: compile what you touched, run the tests you added or changed by name (`go test -run '<TestName>' ./internal/<package>/`, `bun test <files>`), build the program a check drives, and `go vet -tags e2e ./...`.
   For the race detector prefix `CGO_ENABLED=1`; the image sets it to 0.
 
-- Bazel in the pod: run one small target at a time with bounded resources, and shut the server down when you finish so its memory is freed:
+- Bazel in the pod: run one small target at a time with bounded resources, then shut the server down to free its memory:
 
   ```sh
   bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m test --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 //path/to:target
-  bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m run //:gazelle
   bazel --output_user_root="$TMPDIR/bazel" shutdown
   ```
 
-  Run `bazel run //:gazelle` after adding, removing, or changing Go files or imports, and `bazel/affected.sh <base> <head>` (which runs bazel-diff over both commits and stores nothing between runs) when you need the targets a diff reaches.
-  Never run `bazel test //...`, a whole-module Go compile through Bazel, or a second Bazel output root in the pod: keep `--output_user_root` under `$TMPDIR` and never under `/tmp` or `$HOME`.
+  Run `bazel run //:gazelle` after you add, remove or change Go files or imports, and `bazel/affected.sh <base> <head>` for the targets a diff reaches.
+  Never run `bazel test //...` or a whole-module Go compile in the pod, and keep the output root under `$TMPDIR`.
 
 - A whole module's test run (`go test ./...`), `bazel test //...`, a whole Postgres-backed package, a browser suite run whole, and `make -j` or `lake build` go to CI on the pull request.
   Every other heavy run goes where your deployment's instructions say.

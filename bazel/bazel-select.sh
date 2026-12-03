@@ -305,6 +305,58 @@ def query(text):
     return sorted({canonical(line) for line in done.stdout.splitlines() if line.strip()})
 
 
+class Graph:
+    """Labels of the main repository, indexed by package, so every unit's patterns are answered
+    from one whole-graph query rather than one `bazel query` per unit."""
+
+    def __init__(self, labels):
+        self.labels = set(labels)
+        self.packages = {}
+        for label in self.labels:
+            if label.startswith("//"):
+                self.packages.setdefault(label[2:].partition(":")[0], set()).add(label)
+
+    def names(self, pattern):
+        """The labels a target pattern names, read as a command line reads it: //p/... and //...
+        (with :all, :* or :all-targets or without), //p:all, //p:*, //p:all-targets, //p:name and
+        //p, which is //p:<its last part>. None for a pattern of another shape."""
+        if not pattern.startswith("//"):
+            return None
+        path, colon, target = pattern[2:].partition(":")
+        if path == "..." or path.endswith("/..."):
+            if target not in ("", "all", "*", "all-targets"):
+                return None
+            root = path[:-len("...")].rstrip("/")
+            return {
+                label
+                for package, labels in self.packages.items()
+                if not root or package == root or package.startswith(root + "/")
+                for label in labels
+            }
+        if "..." in path:
+            return None
+        if not colon:
+            target = path.rsplit("/", 1)[-1]
+        if target in ("all", "*", "all-targets"):
+            return set(self.packages.get(path, ()))
+        label = f"//{path}:{target}"
+        return {label} & self.labels
+
+
+def unit_labels(patterns, graph):
+    """The labels of graph that patterns name, read left to right (- subtracts). None where a
+    pattern is outside Graph.names or a positive pattern names nothing in graph, so the caller
+    falls back to bazel query (for test_suites, files, external targets or bad patterns)."""
+    held = set()
+    for pattern in patterns:
+        neg = pattern.startswith("-")
+        named = graph.names(pattern[1:] if neg else pattern)
+        if named is None or (not neg and not named):
+            return None
+        held = held - named if neg else held | named
+    return held
+
+
 def share(labels, legs, leg):
     """Leg <leg> (from 1) of <legs> contiguous runs of equal count, the first ones one longer."""
     used = min(legs, len(labels))
@@ -426,6 +478,7 @@ def answer():
         try:
             reached = labels_in(AFFECTED_DIR / "reached.txt")
             raw = labels_in(AFFECTED_DIR / "target-determinator.txt")
+            todo = []
             for job, job_units in units.items():
                 steps_target = f"//.github/ci/jobs:{job}_steps"
                 if job in record["whole_jobs"]:
@@ -434,11 +487,33 @@ def answer():
                     whole[job] = f"{steps_target}, this job's own step files, is reached"
                 if job in whole or not reached:
                     continue
-                for unit, entry in job_units.items():
-                    tests = query(f"tests({expression(entry['patterns'])})")
-                    hit = sorted(set(tests) & reached) if tests else sorted(set(query(expression(entry["patterns"]))) & raw)
-                    if hit:
-                        ran.setdefault(job, {})[unit] = hit
+                todo.append((job, job_units))
+            if todo:
+                # One whole-graph query for every test unit; a second (//...) only if some unit
+                # holds no tests (a build unit); per-unit query only as a fallback for patterns
+                # Graph.names cannot read or that match nothing in the whole-graph sets.
+                every_test = Graph(query('tests("//...")'))
+                every_rule = None
+                for job, job_units in todo:
+                    for unit, entry in job_units.items():
+                        tests = unit_labels(entry["patterns"], every_test)
+                        if tests:
+                            hit = sorted(tests & reached)
+                        else:
+                            if every_rule is None:
+                                every_rule = Graph(query('"//..."'))
+                            rules = unit_labels(entry["patterns"], every_rule)
+                            if rules is not None and not (rules & every_test.labels):
+                                hit = sorted(rules & raw)
+                            else:
+                                fallback = query(f"tests({expression(entry['patterns'])})")
+                                hit = (
+                                    sorted(set(fallback) & reached)
+                                    if fallback
+                                    else sorted(set(query(expression(entry["patterns"]))) & raw)
+                                )
+                        if hit:
+                            ran.setdefault(job, {})[unit] = hit
         except Failed as error:
             failure = str(error)
     elif failure is None and mode == "two-builds":

@@ -121,6 +121,16 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_dispatch_references",
+    srcs = glob(["src/dispatch-text-references*.ts"]) + [
+        "src/dispatch-reading-surfaces.ts",
+        "src/dispatch-writing-boxes.ts",
+        "src/reference-spans.ts",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
     name = "reads_envoy_client",
     srcs = [
         "fixtures/ask-reply-recipients.json",

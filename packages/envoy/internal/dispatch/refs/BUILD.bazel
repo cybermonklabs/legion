@@ -133,3 +133,14 @@ go_test(
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
+
+# Server-side reference sources read by //packages/dispatch:e2e_references_data.
+# keep
+filegroup(
+    name = "reads_dispatch_references",
+    srcs = glob(
+        ["**"],
+        exclude = ["**/*_test.go"],
+    ),
+    visibility = ["//packages/dispatch:__pkg__"],
+)

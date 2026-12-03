@@ -2871,34 +2871,54 @@ function block(source: string, opening: RegExp, close: string): string {
 }
 
 /**
- * The directory whose every file the reference rows' targets hold in their `data`, read from
- * `REFERENCE_BUILD`: the shard legs' list runs the `references` lane and holds `:e2e_data`, which
- * holds `:all_files`, a `glob(["**"])` of the package. A chain the reading cannot follow reads
- * as no directory at all, so the guard row below fails rather than this passing over nothing.
+ * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
+ * the shard legs' list runs the `references` lane and holds `:e2e_references_data`, whose `srcs`
+ * list the package's explicit files and `glob([...])` patterns. A chain the reading cannot follow
+ * reads as empty, so the guard row below fails rather than this passing over nothing.
  */
-function referenceData(): string | undefined {
+function referenceData(): {
+  readonly files: ReadonlySet<string>;
+  readonly globs: readonly RegExp[];
+} {
   let source = "";
   try {
     source = readFileSync(join(REPO_ROOT, REFERENCE_BUILD), "utf8");
   } catch {
-    return undefined;
+    return { files: new Set(), globs: [] };
   }
   const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
-  const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
-  const all = block(source, /^ {4}name = "all_files",$/mu, "\n)");
-  const holds =
-    legs.includes('"references",') &&
-    legs.includes('":e2e_data",') &&
-    data.includes('":all_files",') &&
-    all.includes('srcs = glob(["**"]),');
-  return holds ? "packages/dispatch/" : undefined;
+  const data = block(source, /^ {4}name = "e2e_references_data",$/mu, "\n)");
+  if (!legs.includes('"references",') || !legs.includes('":e2e_references_data"')) {
+    return { files: new Set(), globs: [] };
+  }
+  const files = new Set<string>();
+  const globs: RegExp[] = [];
+  const globStart = data.indexOf("glob([");
+  const literalPart = globStart === -1 ? data : data.slice(0, globStart);
+  const globPart = globStart === -1 ? "" : data.slice(globStart);
+  for (const match of literalPart.matchAll(/"([^"]+)"/gu)) {
+    const entry = match[1];
+    if (entry === "e2e_references_data" || entry.startsWith("//") || entry.startsWith(":")) {
+      continue;
+    }
+    files.add(`packages/dispatch/${entry}`);
+  }
+  for (const match of globPart.matchAll(/"([^"]+)"/gu)) {
+    const pattern = `packages/dispatch/${match[1]}`
+      .replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&")
+      .replaceAll(/\*\*|\*/gu, (star) => (star === "**" ? ".*" : "[^/]*"));
+    globs.push(new RegExp(`^${pattern}$`, "u"));
+  }
+  return { files, globs };
 }
 
 const REFERENCE_DATA = referenceData();
 
 /** Whether a pull request that changes `file` starts the reference rows. */
 function inReferenceData(file: string): boolean {
-  return REFERENCE_DATA !== undefined && file.startsWith(REFERENCE_DATA);
+  return (
+    REFERENCE_DATA.files.has(file) || REFERENCE_DATA.globs.some((pattern) => pattern.test(file))
+  );
 }
 
 /** The file, or the file and the list it is missing from: a failure a person can act on
@@ -2999,7 +3019,8 @@ describe("the walk reads the dashboard's source", () => {
     // A guard on the reading of the BUILD file: were it to find no data, no covered row's file
     // would be in it, and every covered row below would fail for a reason none of them has. The
     // data the reading found holds every spec file the reference rows' lane runs.
-    expect(REFERENCE_DATA).toBe("packages/dispatch/");
+    expect(REFERENCE_DATA.files.size).toBeGreaterThan(10);
+    expect(REFERENCE_DATA.globs.length).toBeGreaterThan(0);
     const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
     expect(lane.length).toBeGreaterThan(10);
     expect(lane.filter((file) => !inReferenceData(file))).toEqual([]);

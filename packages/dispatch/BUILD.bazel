@@ -156,6 +156,69 @@ filegroup(
     ],
 )
 
+# What the references lane's shard legs (dispatch-references, outside ci-ok) select on: the 21
+# reference spec files, the helpers only they share, the web reference features and covered writing
+# boxes, the reference contract files, and the server-side reference packages and routes — less
+# than the job reads on purpose, while the merge queue's full lane (:e2e_data) holds every read of
+# those rows. surface-lists.test.ts reads this filegroup to hold every covered writing box and
+# every references-lane spec file to it.
+filegroup(
+    name = "e2e_references_data",
+    srcs = [
+        "e2e/bare-references.e2e.ts",
+        "e2e/btw.e2e.ts",
+        "e2e/mention-composer.e2e.ts",
+        "e2e/mention-reference.e2e.ts",
+        "e2e/parse-count.e2e.ts",
+        "e2e/reading-rows.ts",
+        "e2e/reference-kinds.e2e.ts",
+        "e2e/reference-naming.e2e.ts",
+        "e2e/reference-picker.e2e.ts",
+        "e2e/reference-surfaces.ts",
+        "e2e/reference-titles.e2e.ts",
+        "e2e/refetch-budget.e2e.ts",
+        "e2e/search.e2e.ts",
+        "e2e/search.ts",
+        "e2e/writing-boxes.ts",
+        "e2e/writing-drivers.ts",
+        "e2e/writing-surfaces.e2e.ts",
+        "web/src/features/agent-view/AgentThread.tsx",
+        "web/src/features/agent-view/ReferenceTriggers.tsx",
+        "web/src/features/agents/AgentMessageComposer.tsx",
+        "web/src/features/agents/AgentsPage.tsx",
+        "web/src/features/architecture/AttachmentLists.tsx",
+        "web/src/features/ask-body/AskBody.tsx",
+        "web/src/features/ask-body/DeclineControl.tsx",
+        "web/src/features/conversation/ConversationTab.tsx",
+        "web/src/features/conversation/MentionComposer.tsx",
+        "web/src/features/conversation/MentionField.tsx",
+        "web/src/features/dashboard/ThreadItem.tsx",
+        "web/src/features/decision-card/DecisionCard.tsx",
+        "web/src/features/doc/ApprovalChip.tsx",
+        "web/src/features/doc/DocumentRefPicker.tsx",
+        "web/src/features/doc/editor.ts",
+        "web/src/features/inbox/AskThread.tsx",
+        "web/src/features/inbox/ThreadBody.tsx",
+        "web/src/features/issue-page/DecisionActions.tsx",
+        "web/src/features/issue-page/IssueComposer.tsx",
+        "web/src/features/issue-page/threads/CommentBox.tsx",
+        "web/src/features/issue/CreateIssueDialog.tsx",
+        "web/src/features/margin/CommentsTab.tsx",
+        "web/src/features/margin/ThreadCard.tsx",
+        "web/src/features/priorities/PriorityDescription.tsx",
+        "//packages/contracts:reads_dispatch_references",
+        "//packages/envoy/internal/dispatch/api:reads_dispatch_references",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch_references",
+        "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch_references",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes:reads_dispatch_references",
+        "//packages/envoy/internal/dispatch/refs:reads_dispatch_references",
+        "//packages/envoy/internal/dispatch/text:reads_dispatch_references",
+    ] + glob([
+        "e2e/reading-*.e2e.ts",
+        "web/src/features/refs/**",
+    ]),
+)
+
 # The shard job's legs: six a lane (its matrix, `shard: [1, 2, 3, 4, 5, 6]`), each running
 # .github/scripts/dispatch-browser-shard-suite.sh <shard> <lane> <connections> <legs> with four
 # Playwright workers, whose own --shard=<shard>/<legs> splits the lane's rows, so a spec added
@@ -177,7 +240,7 @@ _SHARDS = 6
             str(_SHARDS),
         ],
         data = [
-            ":e2e_data",
+            ":e2e_references_data" if lane == "references" else ":e2e_data",
             "//.github/scripts:dispatch-browser-samples.sh",
             "//.github/scripts:dispatch-browser-shard-suite.sh",
         ],

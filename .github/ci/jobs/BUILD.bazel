@@ -1038,6 +1038,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        "//.github/scripts:postgres-service-settings.sh",
         "//packages/envoy:go.mod",
     ],
 )

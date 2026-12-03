@@ -1688,8 +1688,8 @@ go_test_part(
     ],
 )
 
-# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; the race legs run
-# them beside the groups.
+# The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks'
+# repository-walks unit runs them under --config=race, keeping unrelated changes out of envoy-go-race-api.
 # keep
 go_test_part(
     name = "api_repository_walk_test",
@@ -1832,4 +1832,22 @@ filegroup(
     name = "reads_envoy_client",
     srcs = glob(["testdata/**"]),
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+# Server-side reference route sources read by //packages/dispatch:e2e_references_data.
+# keep
+filegroup(
+    name = "reads_dispatch_references",
+    srcs = glob(
+        [
+            "agents_known*.go",
+            "comment*.go",
+            "references*.go",
+            "replies*.go",
+            "reply*.go",
+            "search*.go",
+        ],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//packages/dispatch:__pkg__"],
 )

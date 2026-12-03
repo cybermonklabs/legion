@@ -82,7 +82,6 @@ jobs:
       BAZEL_TARGETS: >-
         //packages/envoy/internal/dispatch/api:api_group1_test
         //packages/envoy/internal/dispatch/api:api_group2_test
-        //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/envoy/internal/dispatch/api:api_test
         //.github/ci/jobs:envoy-go-race-api_steps
     steps:

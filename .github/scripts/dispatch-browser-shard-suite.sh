@@ -158,8 +158,8 @@ case "$lane" in
     # Chromium row of them, `@pr` or not, so no grep. Each is a Playwright file
     # filter, a regular expression matched against a spec's absolute path, and each
     # matches the one file of that name under e2e/ and no other. A file added to this
-    # list is a file of the reference rows' targets' data (packages/dispatch's :e2e_data, which
-    # holds the whole package), so a change to it runs them on a pull request. A reading spec this list does not
+    # list must be in the reference rows' targets' data (packages/dispatch's :e2e_references_data),
+    # which surface-lists.test.ts holds it to, so a change to it runs them on a pull request. A reading spec this list does not
     # name runs on no pull request, so the walk's gate reads this arm the same way and
     # fails naming it (packages/dispatch/e2e/__tests__/reading-walk.test.ts).
     projects="--project=chromium"
