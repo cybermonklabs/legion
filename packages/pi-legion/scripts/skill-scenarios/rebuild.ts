@@ -3,9 +3,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
 import { credentialDeadline } from "@legion/envoy-client/bearer";
 import type { DispatchEnvironment } from "@legion/envoy-client/dispatch-config";
+import { AsOfNotAnswered } from "@legion/envoy-client/dispatch-http";
 import type { Server } from "bun";
 import { z } from "zod";
 import { parseInstant, resolveDispatch } from "./production-dispatch";
@@ -20,7 +22,9 @@ const ReadPath = z
   .regex(DISPATCH_READ)
   .refine((value) => {
     const url = new URL(value, "http://localhost");
-    return `${url.pathname}${url.search}` === value && url.hash === "";
+    return (
+      `${url.pathname}${url.search}` === value && url.hash === "" && !url.searchParams.has("as_of")
+    );
   });
 
 export const CASE_ROLES = ["implementer", "merger", "architect", "reviewer"] as const;
@@ -125,7 +129,11 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
-  dispatch: (env: DispatchEnvironment, paths: readonly string[]) => Promise<RecordedRead[]>;
+  dispatch: (
+    env: DispatchEnvironment,
+    paths: readonly string[],
+    at: string
+  ) => Promise<RecordedRead[]>;
   transcript: (sessionPath: string) => Promise<string>;
   scan: (file: string) => Promise<ScanResult>;
   staging: Staging;
@@ -134,6 +142,7 @@ type RebuildDependencies = {
 };
 
 type CaseEvent =
+  | { event: "dispatch"; result: "refused"; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable" }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
 
@@ -236,18 +245,21 @@ export async function rebuild(
     const commits = baseCommit === input.commit ? [input.commit] : [input.commit, baseCommit];
     await deps.fetchCommits(commits, path.join(scratch, "repository"));
     const issue = `/api/v1/issues/${input.issue.key}`;
-    let dispatch = await deps.dispatch(
-      {
-        ...env,
-        AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
-        DISPATCH_BROKER_TOKEN_FILE: undefined,
-        DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
-        DISPATCH_TOKEN_BROKER_READ: "1",
-        DISPATCH_TOKEN_BROKER_AS_OF: input.at,
-        PERSON_SIGNIN_TRADE: "off",
-      },
-      [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])]
-    );
+    let dispatch: RecordedRead[];
+    try {
+      dispatch = await deps.dispatch(
+        env,
+        [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
+        input.at
+      );
+    } catch (error) {
+      await record({
+        event: "dispatch",
+        result: "refused",
+        reason: error instanceof Error ? error.message : "Dispatch capture failed",
+      });
+      throw error;
+    }
     const issueRead = dispatch.find((read) => read.path === issue);
     if (issueRead?.status !== 200)
       throw new Error("Dispatch did not serve the issue at the case's time");
@@ -336,14 +348,22 @@ export async function scanWithLeakGuard(file: string, legion = "legion"): Promis
 
 export async function captureDispatch(
   env: DispatchEnvironment,
-  paths: readonly string[]
+  paths: readonly string[],
+  at: string
 ): Promise<RecordedRead[]> {
+  const instant = parseInstant(at);
+  if (instant === undefined) throw new Error("the case's time is not an RFC 3339 instant");
+  // Dispatch rounds the requested cut down to PostgreSQL's microsecond precision.
+  const cut = instant - (((instant % 1_000n) + 1_000n) % 1_000n);
   const { url, credential } = await resolveDispatch(env, process.cwd());
   const answers: RecordedRead[] = [];
   for (const route of paths) {
-    const address = `${url}${route}`;
+    const target = new URL(`${url}${route}`);
+    target.searchParams.set("as_of", at);
+    const address = target.href;
     const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const response = await fetch(address, {
+      method: "GET",
       headers: await credential.headers(
         "GET",
         address,
@@ -353,7 +373,6 @@ export async function captureDispatch(
       redirect: "error",
       signal,
     });
-    const body = await response.text();
     if (
       (!response.ok && route === paths[0]) ||
       outage(response.status) ||
@@ -361,12 +380,17 @@ export async function captureDispatch(
     ) {
       throw new Error(`Dispatch GET ${route} answered ${response.status}`);
     }
+    const answeredAt = response.headers.get(DISPATCH_AS_OF_HEADER);
+    if (answeredAt === null) throw new AsOfNotAnswered(`GET ${route}`, at);
+    if (parseInstant(answeredAt) !== cut) {
+      throw new Error(`GET ${route}: ${DISPATCH_AS_OF_HEADER} does not name the cut at ${at}`);
+    }
     answers.push(
       RecordedRead.parse({
         path: route,
         status: response.status,
         contentType: response.headers.get("content-type") ?? "text/plain",
-        body,
+        body: await response.text(),
       })
     );
   }

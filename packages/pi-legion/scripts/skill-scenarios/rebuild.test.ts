@@ -1,6 +1,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -124,42 +125,36 @@ test("rebuild refuses a case of another repository", async () => {
 
 test("rebuild reads Dispatch as of the case's time", async () => {
   const { dir, deps, objects, fetches } = fixture();
-  const trades: URLSearchParams[] = [];
+  const requests: { method: string; route: string; asOf: string | null }[] = [];
+  const noCutPath = `${commentsPath}?limit=10`;
   const access = "fixture-access";
-  const broker = listen(async (request) => {
-    const trade = new URLSearchParams(await request.text());
-    trades.push(trade);
-    return Response.json({
-      access_token: access,
-      token_type: "DPoP",
-      expires_in: 60,
-      scope: trade.get("scope"),
-      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-    });
-  });
   const dispatch = listen((request) => {
-    if (request.method !== "GET" || request.headers.get("Authorization") !== `DPoP ${access}`) {
+    const url = new URL(request.url);
+    const asOf = url.searchParams.get("as_of");
+    url.searchParams.delete("as_of");
+    const route = `${url.pathname}${url.search}`;
+    requests.push({ method: request.method, route, asOf });
+    if (request.headers.get("Authorization") !== `Bearer ${access}`) {
       return new Response(null, { status: 401 });
     }
-    const route = new URL(request.url).pathname;
-    if (route === issuePath) return Response.json(issue);
-    if (route === commentsPath) {
-      const cut = trades.at(-1)?.get("as_of");
-      return Response.json([before, later].filter((comment) => !cut || comment.created_at <= cut));
+    if (route === noCutPath) return Response.json([before, later]);
+    // Hold the header fixed separately from the filter so the missing-query control
+    // exposes the later comment, and the no-cut route exercises the header check alone.
+    const headers = { [DISPATCH_AS_OF_HEADER]: "2026-01-01T00:00:00.000000Z" };
+    if (route === issuePath) return Response.json(issue, { headers });
+    if (url.pathname === commentsPath) {
+      return Response.json(
+        [before, later].filter((row) => asOf === null || row.created_at <= asOf),
+        {
+          headers,
+        }
+      );
     }
     return new Response(null, { status: 404 });
   });
-  const projected = path.join(dir, "machine-token");
-  await writeFile(projected, "stand-in-machine-token\n", { mode: 0o600 });
-  const env = {
-    HOME: dir,
-    DISPATCH_URL: dispatch,
-    DISPATCH_TOKEN: "not-the-read-trade",
-    AGENT_SECRETS_URL: broker,
-    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-    AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
-    AGENT_SECRETS_SESSION: "demo-rebuild",
-  };
+  const tokenFile = path.join(dir, "dispatch-token");
+  await writeFile(tokenFile, `${access}\n`, { mode: 0o600 });
+  const env = { HOME: dir, DISPATCH_URL: dispatch, DISPATCH_TOKEN_FILE: tokenFile };
   // Keep an unmodified comments read alongside the overridden one to exercise the cut.
   const overridePath = `${commentsPath}?limit=20`;
   const overrideBody = JSON.stringify([{ id: "replacement", created_at: kase.at }]);
@@ -183,6 +178,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     },
   });
   let comments: unknown;
+  let stagedComments: unknown;
   let overriddenComments: string | undefined;
   let stagedOverrides: unknown;
   await rebuild(input, dir, env, {
@@ -190,8 +186,13 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     dispatch: captureDispatch,
     async runJobs(object) {
       const bundle = stagedObject(objects, object);
-      const staged = JSON.parse(bundle) as { world: unknown; dispatch: { path: string }[] };
+      const staged = JSON.parse(bundle) as {
+        world: unknown;
+        dispatch: { path: string; body: string }[];
+      };
       expect(staged.world).toEqual(input.world);
+      const body = staged.dispatch.find((read) => read.path === commentsPath)?.body;
+      stagedComments = body === undefined ? undefined : JSON.parse(body);
       stagedOverrides = staged.dispatch.filter((read) => read.path === overridePath);
       await runStagedCase(
         bundle,
@@ -209,16 +210,37 @@ test("rebuild reads Dispatch as of the case's time", async () => {
       );
     },
   });
-  expect(comments).not.toContainEqual(later);
+  expect(stagedComments).not.toContainEqual(later);
+  expect(stagedComments).toEqual([before]);
   expect(overriddenComments).toBe(overrideBody);
   expect(stagedOverrides).toEqual([
     { path: overridePath, status: 200, contentType: "application/json", body: overrideBody },
   ]);
   expect(fetches).toEqual([[kase.commit, kase.world.pull.baseCommit]]);
   expect(comments).toEqual([before]);
-  expect(trades.map((trade) => [trade.get("scope"), trade.get("as_of")])).toEqual([
-    ["read", kase.at],
+  expect(requests.map(({ method }) => method)).toEqual(["GET", "GET", "GET"]);
+  expect(requests.splice(0).map(({ route, asOf }) => ({ route, asOf }))).toEqual(
+    [issuePath, commentsPath, overridePath].map((route) => ({ route, asOf: kase.at }))
+  );
+
+  const refused = fixture();
+  const noCut = { ...kase, dispatchReads: [noCutPath] };
+  const missingHeader = `${noCutPath} was asked as of ${kase.at}, and its answer has no ${DISPATCH_AS_OF_HEADER} header`;
+  await expect(
+    rebuild(noCut, refused.dir, env, { ...refused.deps, dispatch: captureDispatch })
+  ).rejects.toThrow(missingHeader);
+  expect(refused.uploads).toEqual([]);
+  expect(await jsonl(path.join(refused.dir, "rebuild.jsonl"))).toEqual([
+    {
+      case: kase.id,
+      event: "dispatch",
+      result: "refused",
+      reason: expect.stringContaining(missingHeader),
+    },
   ]);
+  expect(requests).toEqual(
+    [issuePath, commentsPath, noCutPath].map((route) => ({ method: "GET", route, asOf: kase.at }))
+  );
 });
 
 test("rebuild keeps each write of the agent in the run's record", async () => {
