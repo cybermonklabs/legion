@@ -552,8 +552,10 @@ func awaitTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 
 // A search at a cut names its key and its shape on its request line as a search of the present
 // does (TestASearchsRequestLineNamesItsKeyAndShape): keyword and keyword-degraded for the keyword
-// statement at the cut, meaning-as-of for the one meaning statement a search at a cut runs, whatever
-// project or filter it names, and none for a query of stop words alone. The line holds no query
+// statement at the cut, meaning-as-of for the meaning statement a search at a cut runs while the
+// embeddings project_key fill is not done, as here, whatever project or filter it names
+// (meaning-as-of-scoped names the one a search of one project runs once that fill is done,
+// meaningStatementAtACut), and none for a query of stop words alone. The line holds no query
 // text and no hash of it a reader could make without the key, the cut among the request's members
 // (unkeyedHashes). Each search is answered at the cut (sendSearch reads Dispatch-As-Of).
 //

@@ -247,6 +247,35 @@ func commentsShadow(cut string) string {
 	cross join lateral (select ` + postBodyAtCut("c", "comment_id", "p", "f", commentRewriteList, cut) + ` as body) b`
 }
 
+// CommentUnchangedAfter is the SQL test that nothing the comments shadow reads from the events of
+// the comment whose present row the alias comment names changed after the cut cut (a timestamptz
+// literal): every state event of the comment (commentStateTypes) began at or before the cut, and
+// one of them creates it (commentCreatedTypes), which the shadow requires of a comment at the cut.
+// It is false for a comment with no state event, which the shadow holds at no cut.
+//
+// Those are all the inputs the shadow reads of one comment beside its row. With no state event
+// after the cut, the newest state event at the cut (p) is the comment's newest of all, so each
+// column the shadow takes from a payload is that event's; no edit or delete is after the cut (f,
+// commentRewriteTypes being state types), so the body at the cut is the row's (postBodyAtCut) and
+// neither post_body_history, the history's start in schema_migrations nor the count of earlier
+// edits is read; and every other column is the row's own. That newest payload is not the whole
+// present row: two writes change a comment's anchor with no event
+// (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
+// that takes columns of the present row in place of the shadow's where this holds says why each
+// column it takes is the newest payload's (api's searchAsOfRowThen).
+//
+// It reads the comment's state events through events_comment_state alone, one probe of the
+// comment's id, where the shadow reads that index three times and, for the edit after the cut, a
+// bitmap of events_post_text_changes. It tests each event's time with bool_and, never as
+// max(created_at) against the cut: PostgreSQL answers a max alone from events_created_at, read
+// from the newest event of the whole log down until one of the post's, which for the asks of
+// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327 blocks for each ask.
+func CommentUnchangedAfter(comment, cut string) string {
+	return `coalesce((select bool_and(e.created_at <= ` + cut + `) and bool_or(e.type in ` + commentCreatedList + `)
+		from public.events e
+		where e.payload->>'id' = ` + comment + `.id::text and e.type in ` + commentStateList + `), false)`
+}
+
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or
 // message.answered for a reply) began at or before the cut. A message's created_at is the
 // creating transaction's now(), read before its insert (api/messages.go, message_delivery.go) or
@@ -294,6 +323,25 @@ func messagesShadow(cut string) string {
 	) f on true
 	cross join lateral (select ` + postBodyAtCut("m", "message_id", "p", "f", messageRewriteList, cut) + ` as body) b
 	where m.created_at <= ` + cut
+}
+
+// MessageUnchangedAfter is the SQL test that the message whose present row the alias message
+// names read the same at the cut cut (a timestamptz literal) as the messages shadow reads it then:
+// its row was made at or before the cut, the shadow's own test of a message at the cut, and no
+// state event of it (messageStateTypes) began after the cut. A message with no state event
+// passes as the shadow gives it, from its row.
+//
+// Those are all the inputs the shadow reads of one message beside its row. With no state event
+// after the cut, the newest state event at the cut (p) is the message's newest of all, so
+// edited_at is that event's; no edit or delete is after the cut (f, messageRewriteTypes being
+// state types), so the body at the cut is the row's (postBodyAtCut) and post_body_history is not
+// read; and every other column is the row's own. It reads the message's state events through
+// events_message_state alone, one probe of the message's id, and tests their times with bool_and
+// (CommentUnchangedAfter says why).
+func MessageUnchangedAfter(message, cut string) string {
+	return `(` + message + `.created_at <= ` + cut + ` and coalesce((select bool_and(e.created_at <= ` + cut + `)
+		from public.events e
+		where e.payload->>'id' = ` + message + `.id::text and e.type in ` + messageStateList + `), true))`
 }
 
 // commentDeliveriesShadow is decision 2's comment_deliveries: each attempt of a mention whose
