@@ -57,8 +57,9 @@ type roleForReader struct {
 // architect's phase, where the stop ends no process (Engine.taskStopped, at admitted as at
 // accepting), or answers the issue's own phase for the architect's completion there, as its reader
 // took the issue's phase while RoleFor named no role (phase.Of), or reads only the phases of a
-// plan's steps, which admitted never is (reportsBefore, and Engine.startAtFirstStep, which reads its
-// task's first step: a planner's or an implementer's, as plan.Supported holds every task to an
+// plan's steps, which admitted never is (reportsBefore, and Engine.startAtFirstStep and
+// Engine.startReady, which read their task's first step: a planner's or an implementer's, as
+// plan.Supported holds every task to an
 // implementer step with each tester, reviewer and acceptance step after it, and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
 // task stands at, and answers an error for a task that stands at no act), or reads the retro's
@@ -118,9 +119,13 @@ var roleForReaders = map[readerSite]roleForReader{
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
 	// of admitted names no role (noticeFor), and the role a return out of awaiting_children starts
 	// (Engine.goBack), which is never admitted's.
-	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}:                         {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
-	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:                       {calls: 1, test: "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:                 {calls: 1, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
+	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
+	// The role of the held step at the phase the hold is from, a held task's own step there first
+	// (RunningAt); a held phase is never admitted.
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}:       {calls: 2, test: "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"},
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, test: "TestStopTaskHoldsTheIssueAndStopsTheStep"},
+	// The role of a task's first step, which a stopped task starts again at, and the role of the
+	// first step of each task whose needs are done (startReady): a step is never admitted.
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.startAtFirstStep"}:            {calls: 1, test: "TestATodoOnAStoppedRootStartsItsTaskAtStepOne"},
 	{file: "internal/workflow/conflict_notice.go", fn: "Engine.tellConfirmedConflict"}: {calls: 1, test: "TestConfirmedConflictTellsTheCurrentRoleOncePerHead"},
 	{file: "internal/workflow/retro.go", fn: "Engine.retroAgentRole"}:                  {calls: 1, test: "TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro"},
@@ -130,6 +135,7 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, test: "TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}:                      {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 2, test: "TestAnIssueAtAdmittedRunsNoStep"},
+	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}:                      {calls: 1, test: "TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone"},
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, test: "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"},
