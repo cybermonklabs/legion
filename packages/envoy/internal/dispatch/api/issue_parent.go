@@ -655,6 +655,16 @@ func assertParentLeavesNoDependencyCycle(ctx context.Context, tx pgx.Tx, child, 
 // about each target of another project here, under the locks, and this is the final check.
 // lockIssueDependencyWrite asks the same before any lock is taken, and refuses in the same words.
 func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
+	if err := checkBlockedBy(ctx, tx, issue, project, caller, targets); err != nil {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueBlockedBy(b, issue, targets)
+		return nil
+	})
+}
+
+func checkBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller string, targets []string) error {
 	if slices.Contains(targets, issue) {
 		return errorf(apicode.BlockedByInput, "%s cannot be blocked by itself", issue)
 	}
@@ -675,20 +685,18 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	for index, target := range targets {
 		from[index] = waitNode{key: target, done: true}
 	}
-	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
-		return err
-	}
+	return assertNoWaitPath(ctx, tx, from, waitNode{key: issue})
+}
+
+func queueBlockedBy(b *store.WriteBatch, issue string, targets []string) {
+	b.Queue("", `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue)
 	if len(targets) == 0 {
-		return nil
+		return
 	}
-	_, err := tx.Exec(ctx, `
+	b.Queue("", `
 		insert into issue_links (issue_key, kind, target_key)
 		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
 	`, issue, targets)
-	return err
 }
 
 // assertNoWaitPath refuses a wait whose head reaches its tail, stopping at parentDepthCap.

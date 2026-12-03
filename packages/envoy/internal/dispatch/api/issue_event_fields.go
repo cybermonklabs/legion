@@ -85,10 +85,14 @@ func newIssueEventPayload(ctx context.Context, tx pgx.Tx, issue model.Issue, cha
 	if err != nil {
 		return model.IssueEventPayload{}, err
 	}
+	return issueEventPayload(issue, changes, changed, ancestors), nil
+}
+
+func issueEventPayload(issue model.Issue, changes model.ReferenceChanges, changed, ancestors []string) model.IssueEventPayload {
 	payload := model.NewIssueEventPayload(issue, changes)
 	payload.Changed = changed
 	payload.Ancestors = ancestors
-	return payload, nil
+	return payload
 }
 
 // issueEdgeChanges names the issues whose reads an issue write moves through the issue's own

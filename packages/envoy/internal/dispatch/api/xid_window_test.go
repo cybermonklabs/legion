@@ -579,9 +579,9 @@ func xidWindowPlanReview(t *testing.T, f *xidFixture) {
 
 func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	spec, _ := xidSpec(2)
-	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(10,
-		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the issue row, its blocked_by links and its artifact row - "+
-			"the two reads that load the issue it answers with, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(6,
+		"the project's next number, the rank lock, the rank read, the batch writing the rows and reading the issue, "+
+			"the ledger's batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Second large spec for the reviewers", "spec": spec, "force": true,
 			"actor": sessionActor(),
@@ -611,9 +611,9 @@ func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(31,
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(27,
 		"the owner-lock and number-read batch, the document-time read, the seed and index reads, "+
-			"the session advice and its savepoints, then the create's 10 write-phase statements through COMMIT"))
+			"the session advice and its savepoints, then the create's six write-phase trips through COMMIT"))
 	if len(report.Windows) != 1 {
 		t.Fatalf("project owner lock windows = %d, want one", len(report.Windows))
 	}
@@ -716,10 +716,9 @@ func TestXidWindowsUnderTheParentStatusRule(t *testing.T) {
 	})
 }
 
-// A create with a spec under a parent, with the rule on: the create's window of
-// xidWindowIssueCreateWithSpec, the read of the parent's row `for share` before the insert, and
-// the walk of the new issue's ancestors that its issue.created event names, which a create under
-// a parent runs whatever the setting.
+// A create with a spec under a parent, with the rule on: the same trips as
+// xidWindowIssueCreateWithSpec. The parent's FOR SHARE read rides the rank read's batch,
+// and the event's ancestor walk rides the batch that reads back the issue.
 func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	parent := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": xidProject, "title": "Parent of the measured create", "force": true, "actor": sessionActor(),
@@ -730,9 +729,9 @@ func xidWindowIssueCreateUnderAParent(t *testing.T, f *xidFixture) {
 	parentKey := decodeBody[model.Issue](t, parent).Key
 	awaitQuietDatabase(t, f.database, true)
 	spec, _ := xidSpec(3)
-	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(12,
-		"the create's inline steering writes - the project's next number, the rank lock, the rank read, the parent's row read for share, the issue row, its blocked_by links and its artifact row - "+
-			"the two reads that load the issue it answers with, the walk of its ancestors for its event, the queued batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
+	f.measureAdvised(t, http.StatusCreated, storetest.XidWindowOf(6,
+		"the project's next number, the rank lock, the batch reading the rank and the parent for share, "+
+			"the batch writing the rows and reading the issue and its ancestors, the ledger's batch and its COMMIT"), func(h http.Handler) *httptest.ResponseRecorder {
 		return sessionRequest(t, h, http.MethodPost, "/api/v1/issues", map[string]any{
 			"project": xidProject, "title": "Large spec filed under a parent", "spec": spec, "parent": parentKey, "force": true,
 			"actor": sessionActor(),

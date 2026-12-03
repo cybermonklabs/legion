@@ -555,72 +555,67 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 
-	issueRank, err := s.newIssueRank(r.Context(), tx, heldRank, boardParent)
+	issueRank, err := s.newIssueRank(r.Context(), tx, heldRank, boardParent, parentKey)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// R24 with the rule on: a new issue is in triage, so only a done parent holds the rule
-	// against it (createParentConflict). A create holds no owner lock of its parent, so the
-	// parent's row is read `for share`, as the statement just before the insert. A close of the
-	// parent whose update ran first makes this read wait for its commit and read done. A close
-	// whose update comes after this read waits for this create to commit, and its second read
-	// sees the new child (openChildrenOfAClose). With the rule off the create reads nothing here.
-	if parentKey != "" && s.deps.ParentStatusRule.On() {
-		var parentTitle, parentStatus string
-		if err := tx.QueryRow(r.Context(), `
-			select title, status from issues where key = $1 for share
-		`, parentKey).Scan(&parentTitle, &parentStatus); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if conflict := createParentConflict(parentKey, parentTitle, parentStatus); conflict != nil {
-			s.writeHandlerError(w, r, conflict)
-			return
-		}
-	}
 
-	// The issue's node and its spec's node go in before the two rows, in one write that takes
-	// them in the store's order, each in the issue's project; what that write states waits for
-	// the issue.created event below (graphstore.QueueCaused). It is one of the create's inline
-	// writes, before the ledger's: the spec's version and block index run at Commit, and the
-	// index's projection rows name the spec's node. The node write and the issue's row go to the
-	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
-	// a message's node and row: the node write adds no round trip while the create holds its
-	// transaction id (INFRA-636).
+	// The issue and spec nodes precede their projection rows. At ledger commit, the spec's
+	// version and block index precede issue.created, whose id then supplies the nodes' cause
+	// (graphstore.QueueCaused). Send the inline statements together unless a check needs their results.
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.IssueNode(key, input.Project, actor, createdAt),
 		graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt),
 	}, nil)
-	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, issueNodes)
-		b.Queue("", `
+	var batch store.WriteBatch
+	graphstore.QueueNodes(&batch, issueNodes)
+	batch.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if len(blockers) > 0 {
+		// The cycle check must see the new row: the walk follows its parent link.
+		if err := batch.Send(r.Context(), tx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := checkBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
-	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	queueBlockedBy(&batch, key, blockers)
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {
-		if err := writeIssueAdvances(r.Context(), tx, key, nil, advances, actor, time.Now().UTC()); err != nil {
+		if err := batch.Send(r.Context(), tx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if err := queueNewIssueAdvances(r.Context(), tx, &batch, key, advances, actor, time.Now().UTC()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	if componentsProvided {
-		if err := writeIssueComponents(r.Context(), tx, key, input.Project, *components); err != nil {
+		if components.Mode == "explicit" {
+			if err := batch.Send(r.Context(), tx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if err := checkIssueComponents(r.Context(), tx, input.Project, *components); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+		queueIssueComponents(&batch, key, input.Project, *components)
+	}
+	if input.External != "" {
+		// Only a unique violation from this insert switches to the existing issue's answer.
+		if err := batch.Send(r.Context(), tx); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	if input.External != "" {
 		// The link is stored under the repository's new name where a rename pair renames it
 		// away, as every write of a stored URL is (refs.Renames.CanonicalURL).
 		if _, err := tx.Exec(r.Context(), `
@@ -644,31 +639,26 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 
-	if _, err := tx.Exec(r.Context(), `
+	batch.Queue("", `
 		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
-	`, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	`, artifactID, key, input.Project, actorJSON, createdAt)
+	var issue model.Issue
+	queueLoadIssue(r.Context(), &batch, key, &issue)
+	// The blocker keys are those just inserted. Publish them in the order the issue read
+	// returns, not request order. The ancestor read needs only the key and a non-null parent.
+	var blockerChanges model.ReferenceChanges
+	refs.QueueCountedIssueChanges(r.Context(), &batch, blockers, &issue.BlockedBy, &blockerChanges)
+	ancestors := []string{}
+	if parentRef != nil {
+		refs.QueueIssueAncestors(&batch, key, &ancestors)
 	}
-	issue, err := s.loadIssue(r.Context(), tx, key)
-	if err != nil {
+	if err := batch.Send(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	issue.LastSeq++
-	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
-	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// A new issue changed every field it holds a value in, measured from an issue with none.
-	payload, err := newIssueEventPayload(r.Context(), tx, issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	payload := issueEventPayload(issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue), ancestors)
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
 	// The issue.created event and its stamp of the spec's new edges follow the spec's queued

@@ -477,6 +477,10 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 		issuesNamed[owner] = struct{}{}
 		references = append(references, model.ChangedReference{Kind: "issue", ID: owner})
 	}
+	return limitCountedChanges(references), nil
+}
+
+func limitCountedChanges(references []model.ChangedReference) model.ReferenceChanges {
 	named := make(map[string]int, len(countedKinds))
 	for _, reference := range references {
 		named[reference.Kind]++
@@ -492,7 +496,7 @@ func CountedChanges(ctx context.Context, q Queryer, changed []Target) (model.Ref
 			changes.Targets = append(changes.Targets, reference)
 		}
 	}
-	return changes, nil
+	return changes
 }
 
 // resolvedTarget is a changed target as its resolver answers it for CountedChanges: reference,
@@ -557,19 +561,49 @@ func MergeChanges(first, second model.ReferenceChanges) model.ReferenceChanges {
 	return merged
 }
 
+const issueTargetsStatement = `select key from issues where key = any($1)`
+
+// QueueCountedIssueChanges resolves changed issue targets in a batch. keys is their known
+// set; orderedKeys gives the same set in the order to publish, which an earlier queued
+// statement can read. Like CountedChanges, it does not name a target that does not resolve.
+func QueueCountedIssueChanges(ctx context.Context, b *store.WriteBatch, keys []string, orderedKeys *[]string, changes *model.ReferenceChanges) {
+	if len(keys) == 0 {
+		return
+	}
+	b.Queue("resolve changed issue references", issueTargetsStatement, keys).Query(func(rows pgx.Rows) error {
+		found, err := scanIssueTargets(ctx, rows, keys)
+		if err != nil {
+			return err
+		}
+		references := make([]model.ChangedReference, 0, len(found))
+		for _, key := range *orderedKeys {
+			if _, ok := found[key]; ok {
+				references = append(references, model.ChangedReference{Kind: "issue", ID: key})
+				delete(found, key)
+			}
+		}
+		*changes = limitCountedChanges(references)
+		return nil
+	})
+}
+
 // resolveIssueTargets is which of keys names an issue: one whose row is stored, and one whose
 // row the reading transaction has queued and not written yet (Pending), which a new issue's
 // spec writing its own key bare names.
 func resolveIssueTargets(ctx context.Context, q Queryer, keys []string) (map[string]struct{}, error) {
-	found := map[string]struct{}{}
 	if len(keys) == 0 {
-		return found, nil
+		return map[string]struct{}{}, nil
 	}
-	rows, err := q.Query(ctx, `select key from issues where key = any($1)`, keys)
+	rows, err := q.Query(ctx, issueTargetsStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed issue references: %w", err)
 	}
 	defer rows.Close()
+	return scanIssueTargets(ctx, rows, keys)
+}
+
+func scanIssueTargets(ctx context.Context, rows pgx.Rows, keys []string) (map[string]struct{}, error) {
+	found := make(map[string]struct{}, len(keys))
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {

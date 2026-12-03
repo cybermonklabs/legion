@@ -505,7 +505,7 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 	}
 	for _, writer := range slices.Sorted(maps.Keys(coveredWriters)) {
 		if !foundWriters[writer] {
-			t.Errorf("%s: no such caller of rankorder.Lock or rankorder.Allocate", writer)
+			t.Errorf("%s: no such caller of rankorder.Lock, rankorder.Allocate or rankorder.AllocateNewIssue", writer)
 		}
 	}
 	for _, writer := range slices.Sorted(maps.Keys(foundWriters)) {
@@ -622,7 +622,7 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 						return true
 					}
 					callee.name = f.Name
-					if f.Obj == nil && imports["."] == rankAllocatorPackage && (f.Name == "Lock" || f.Name == "Allocate") {
+					if f.Obj == nil && imports["."] == rankAllocatorPackage && rankAllocatorEntry(f.Name) {
 						callee.pkg = rankAllocatorPackage
 					}
 				case *ast.SelectorExpr:
@@ -636,7 +636,7 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 					return true
 				}
 				if pkg != rankAllocatorPackage && callee.pkg == rankAllocatorPackage && !callee.method &&
-					(callee.name == "Lock" || callee.name == "Allocate") {
+					rankAllocatorEntry(callee.name) {
 					writers[caller] = true
 				}
 				if strings.HasPrefix(callee.pkg, rankModule) {
@@ -647,6 +647,10 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 		}
 	}
 	return writers, calls
+}
+
+func rankAllocatorEntry(name string) bool {
+	return name == "Lock" || name == "Allocate" || name == "AllocateNewIssue"
 }
 
 func TestAChildCreateAndARankMoveOfItsParentBothCommit(t *testing.T) {

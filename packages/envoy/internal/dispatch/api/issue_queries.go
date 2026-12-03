@@ -1648,6 +1648,21 @@ func (s *server) loadIssue(ctx context.Context, q queryer, key string) (model.Is
 	return issue, err
 }
 
+// queueLoadIssue reads the same issue and links as loadIssue. Neither read needs the other
+// statement's result, and a write can queue both after it writes the rows they read.
+func queueLoadIssue(ctx context.Context, b *store.WriteBatch, key string, issue *model.Issue) {
+	b.Queue("", issueRowStatementAt(ctx), key).QueryRow(func(row pgx.Row) error {
+		var err error
+		*issue, _, err = scanIssueRow(row)
+		return err
+	})
+	b.Queue("", issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
+		var err error
+		issue.ExternalLinks, err = scanExternalLinks(rows)
+		return err
+	})
+}
+
 // loadIssues reads every issue of keys, which names each key once, as loadIssue reads one, in one
 // statement (issueRowsStatement) rather than one loadIssue per key, and answers them by key. A key
 // no issue carries has no entry.

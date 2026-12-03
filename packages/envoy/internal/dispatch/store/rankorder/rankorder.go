@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // PriorityRankKey is a priority's order key as every read that orders or compares one takes it:
@@ -243,15 +244,42 @@ func neighbour(ctx context.Context, q Queryer, c Collection, self, id string) (s
 	}
 }
 
-// AllocateBelowParent puts a new issue below the subtree of a parent on its board.
-// Keep the rank read to one statement: it runs inside create's xid window, which
-// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
-func AllocateBelowParent(ctx context.Context, q Queryer, held Held, parent string) (string, error) {
-	if held.tx == nil || q != held.tx || held.collection.source != &boardSource {
-		return "", errors.New("a child rank requires the transaction holding the board lock")
+// AllocateNewIssue puts a new issue last on its board or below its parent's subtree. Once
+// the board lock is held, the caller can queue independent reads after the rank read.
+func AllocateNewIssue(ctx context.Context, tx pgx.Tx, held Held, parent string, queueReads func(*store.WriteBatch)) (string, error) {
+	if held.tx == nil || tx != held.tx || held.collection.source != &boardSource {
+		return "", errors.New("a new issue rank requires the transaction holding the board lock")
 	}
-	var after, next string
-	if err := q.QueryRow(ctx, `
+	var key string
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		if parent == "" {
+			b.Queue("", held.collection.source.last, "", held.collection.project).QueryRow(func(row pgx.Row) error {
+				after, err := gapKey(row, "")
+				if err != nil {
+					return err
+				}
+				key = rank.Between(after, "")
+				return nil
+			})
+		} else {
+			b.Queue("", belowParentStatement, parent, held.collection.project).QueryRow(func(row pgx.Row) error {
+				var after, next string
+				if err := row.Scan(&after, &next); err != nil {
+					return fmt.Errorf("read the rank under parent %s and of the issue after it: %w", parent, err)
+				}
+				key = rank.Between(after, next)
+				return nil
+			})
+		}
+		if queueReads != nil {
+			queueReads(b)
+		}
+		return nil
+	})
+	return key, err
+}
+
+const belowParentStatement = `
 		with recursive under (key, project_key, rank) as (
 			select key, project_key, rank from issues where parent_key = $1
 			union
@@ -267,8 +295,4 @@ func AllocateBelowParent(ctx context.Context, q Queryer, held Held, parent strin
 			order by n.rank
 			limit 1
 		), '')
-	`, parent, held.collection.project).Scan(&after, &next); err != nil {
-		return "", fmt.Errorf("read the rank under parent %s and of the issue after it: %w", parent, err)
-	}
-	return rank.Between(after, next), nil
-}
+	`
