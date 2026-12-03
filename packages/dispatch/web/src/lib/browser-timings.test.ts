@@ -1,10 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum";
+import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constants";
 
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import {
   beginNamedPress,
+  DISPATCH_TIMING,
   DISPATCH_TIMING_ID,
   displayTiming,
   identifyBrowserUser,
@@ -200,7 +202,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
   }
 });
 
-test("named Send waits for its saved visible turn and drops failed or replayed sends", async () => {
+test("named Send waits for its saved visible turn and needs a fresh server timing ID", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
@@ -218,6 +220,8 @@ test("named Send waits for its saved visible turn and drops failed or replayed s
   const path = `/agents/${session}/live`;
   const body = { body: "Not telemetry", delivery: "steer" } as const;
   const id = "00000000-0000-4000-8000-000000000001";
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  const timingHeaders = { [DISPATCH_TIMING_ID]: timingId };
   const send = (key: string, response: Promise<Response>) => {
     registerNamedWrite(
       key,
@@ -229,13 +233,14 @@ test("named Send waits for its saved visible turn and drops failed or replayed s
       })
     );
     return createApiClient((_input, init) => {
-      const requestId = new Headers(init?.headers).get(DISPATCH_TIMING_ID);
-      expect(requestId).toMatch(/^[0-9a-f-]{36}$/);
-      requestIds.push(requestId);
+      const headers = new Headers(init?.headers);
+      expect(headers.get(DISPATCH_TIMING)).toBe("1");
+      expect(headers.has(DISPATCH_TIMING_ID)).toBe(false);
       return response;
     }).createAgentMessage(session, body, { key });
   };
-  const requestIds: (string | null)[] = [];
+  const saved = (id: string, headers: HeadersInit = timingHeaders) =>
+    Response.json({ id }, { headers, status: 201 });
   const draw = (turn: string, testId = "agent-message-user") => {
     const row = document.createElement("div");
     row.dataset.messageId = turn;
@@ -255,7 +260,7 @@ test("named Send waits for its saved visible turn and drops failed or replayed s
     draw("pending:fresh", "agent-send-held");
     await nextFrame();
     expect(mark).not.toHaveBeenCalled();
-    answer.resolve(Response.json({ id }, { status: 201 }));
+    answer.resolve(saved(id));
     await pending;
     draw(`dispatch:${id}`, "agent-message-assistant");
     await nextFrame();
@@ -270,31 +275,35 @@ test("named Send waits for its saved visible turn and drops failed or replayed s
       duration_ms: expect.any(Number),
       render_bound_ms: expect.any(Number),
       render_source: "frame_bound",
-      request_id: requestIds[0],
+      request_id: timingId,
       request_ms: expect.any(Number),
       request_route: "/api/v1/agents/{session_id}/messages",
     });
 
-    const replay = "00000000-0000-4000-8000-000000000002";
-    await send(
-      "replay",
-      Promise.resolve(
-        Response.json(
-          { id: replay },
-          {
-            headers: { "Idempotency-Replayed": "?1" },
-            status: 201,
-          }
-        )
-      )
-    );
-    draw(`dispatch:${replay}`);
-    const failed = "00000000-0000-4000-8000-000000000003";
+    const notFresh: [key: string, headers: HeadersInit][] = [
+      ["replay", { ...timingHeaders, "Idempotency-Replayed": "?1" }],
+      ["old-server", {}],
+      ["invalid-id", { [DISPATCH_TIMING_ID]: "not a UUID" }],
+      ["upper-case-id", { [DISPATCH_TIMING_ID]: timingId.toUpperCase() }],
+      ["multiple-ids", { [DISPATCH_TIMING_ID]: `${timingId}, ${timingId}` }],
+      ["redirect", timingHeaders],
+    ];
+    for (const [index, [key, headers]] of notFresh.entries()) {
+      const turn = `00000000-0000-4000-8000-${String(index + 2).padStart(12, "0")}`;
+      const response = saved(turn, headers);
+      if (key === "redirect") Object.defineProperty(response, "redirected", { value: true });
+      await send(key, Promise.resolve(response));
+      draw(`dispatch:${turn}`);
+    }
+    const failed = "00000000-0000-4000-8000-000000000010";
     await expect(
       send(
         "failed",
         Promise.resolve(
-          Response.json({ code: "UNAVAILABLE", error: "down", id: failed }, { status: 503 })
+          Response.json(
+            { code: "UNAVAILABLE", error: "down", id: failed },
+            { headers: timingHeaders, status: 503 }
+          )
         )
       )
     ).rejects.toThrow();
@@ -304,14 +313,13 @@ test("named Send waits for its saved visible turn and drops failed or replayed s
     const sending = send("left", left.promise);
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", undefined, undefined, null);
-    const afterLeaving = "00000000-0000-4000-8000-000000000004";
-    left.resolve(Response.json({ id: afterLeaving }, { status: 201 }));
+    const afterLeaving = "00000000-0000-4000-8000-000000000011";
+    left.resolve(saved(afterLeaving));
     await sending;
     draw(`dispatch:${afterLeaving}`);
     await nextFrame();
     await nextFrame();
     expect(mark).toHaveBeenCalledTimes(1);
-    expect(new Set(requestIds).size).toBe(4);
   } finally {
     identifyBrowserUser(undefined);
     main.remove();
@@ -321,6 +329,68 @@ test("named Send waits for its saved visible turn and drops failed or replayed s
     startView.mockRestore();
     reset.mockRestore();
     mark.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
+test("an Inbox read opts in only on its first attempt and joins the response timing ID", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const originalURL = location.href;
+  const press = () =>
+    beginNamedPress("dispatch.inbox.open", {
+      isTrusted: true,
+      target: null,
+      timeStamp: performance.now() - 1,
+      type: "click",
+    });
+  const path = "/api/v1/asks/fixture";
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  const requests: Headers[] = [];
+  const answer = { ask: { id: "fixture" } };
+  const client = createApiClient(
+    async (input, init) => {
+      expect(input).toBe(path);
+      requests.push(new Headers(init?.headers));
+      await nextFrame();
+      if (requests.length === 3) {
+        return Response.json(
+          { code: "NOT_FOUND", error: `${NO_ROUTE_MESSAGE_PREFIX} ${path}` },
+          { status: 404 }
+        );
+      }
+      return Response.json(answer, { headers: { [DISPATCH_TIMING_ID]: timingId } });
+    },
+    undefined,
+    async () => {}
+  );
+  try {
+    history.replaceState(null, "", "/");
+    startBrowserVisit("/", "/", "inbox", undefined, null);
+    await expect(client.getAsk("fixture")).resolves.toEqual(answer);
+    const fresh = press();
+    await expect(client.getAsk("fixture", fresh)).resolves.toEqual(answer);
+    expect(fresh?.request).toMatchObject({
+      id: timingId,
+      ms: expect.any(Number),
+      route: "/api/v1/asks/{id}",
+    });
+    const retried = press();
+    await expect(client.getAsk("fixture", retried)).resolves.toEqual(answer);
+    expect(retried?.attempted).toBe(true);
+    expect(retried?.request).toBeUndefined();
+    expect(requests.map((headers) => headers.get(DISPATCH_TIMING))).toEqual([null, "1", "1", null]);
+    expect(requests.some((headers) => headers.has(DISPATCH_TIMING_ID))).toBe(false);
+  } finally {
+    identifyBrowserUser(undefined);
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
     tracking.mockRestore();
   }
 });

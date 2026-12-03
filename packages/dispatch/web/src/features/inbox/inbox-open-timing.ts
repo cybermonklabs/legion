@@ -3,12 +3,42 @@ import { createContext, use, useLayoutEffect } from "react";
 
 import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
-import { drawNamedResult, type NamedPress } from "../../lib/browser-timings";
+import { beginNamedPress, drawNamedResult, type NamedPress } from "../../lib/browser-timings";
+import { type BlockAsk, isDecisionAsk } from "./ask-decision";
 
 export interface InboxOpenTiming {
   readonly press: NamedPress;
   readonly isCurrent: () => boolean;
   result?: object;
+}
+
+export interface InboxOpenSelection {
+  readonly id: string;
+  readonly timing: InboxOpenTiming;
+}
+
+type InboxOpenSlot = { current: InboxOpenSelection | undefined };
+
+/** A timed open cannot follow the selection to another row. */
+export function retainInboxOpenTiming(slot: InboxOpenSlot, selectedId: string | undefined): void {
+  if (slot.current?.id !== selectedId) slot.current = undefined;
+}
+
+/** Pressing the already selected row does not start a read or replace its pending timing. */
+export function startInboxOpenTiming(
+  slot: InboxOpenSlot,
+  selectedId: string | undefined,
+  id: string,
+  event: Event | undefined
+): void {
+  if (id === selectedId) return;
+  const press = beginNamedPress("dispatch.inbox.open", event);
+  if (press === undefined) {
+    slot.current = undefined;
+    return;
+  }
+  const timing: InboxOpenTiming = { isCurrent: () => slot.current?.timing === timing, press };
+  slot.current = { id, timing };
 }
 
 export const InboxOpenContext = createContext<InboxOpenTiming | undefined>(undefined);
@@ -50,6 +80,11 @@ export function useInboxAskRead(threadId: string) {
       read((press) => (press === undefined ? api.getAsk(threadId) : api.getAsk(threadId, press))),
   });
   return { open, thread };
+}
+
+/** The document's card draws only a decision result; ordinary asks are timed by ThreadBody. */
+export function inboxDecisionResult(data: { ask: BlockAsk } | undefined): object | undefined {
+  return data !== undefined && isDecisionAsk(data.ask) ? data : undefined;
 }
 
 export function useInboxOpenResult(

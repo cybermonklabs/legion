@@ -25,7 +25,9 @@ type PressName = WritePressName | "dispatch.inbox.open";
 export type PressRoute = InboxPressRoute | (typeof WRITE_PRESS_ROUTES)[WritePressName];
 const PRESS_LIMIT_MS = 15_000;
 const PRESS_LIMIT = 32;
+export const DISPATCH_TIMING = "Dispatch-Timing";
 export const DISPATCH_TIMING_ID = "Dispatch-Timing-Id";
+const TIMING_UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 type Screen = keyof typeof FIRST_SCREEN_TARGETS;
 
@@ -365,27 +367,22 @@ export function rememberTrustedPress(slot: { current: Event | undefined }, event
   }, 0);
 }
 
-export interface NamedRequest {
-  readonly id: string;
-  readonly at: number;
-}
-
 /** Called immediately before the first transport attempt, not when the UI queues it. */
-export function startNamedRequest(press: NamedPress): NamedRequest | undefined {
+export function startNamedRequest(press: NamedPress): number | undefined {
   if (press.attempted) return;
   press.attempted = true;
-  if (!recent(press) || typeof crypto.randomUUID !== "function") return;
-  return { at: performance.now(), id: crypto.randomUUID() };
+  if (recent(press)) return performance.now();
 }
 
 export function finishNamedRequest(
   press: NamedPress,
   route: PressRoute,
-  request: NamedRequest
+  startedAt: number,
+  id: string | null
 ): void {
   const at = performance.now();
-  if (recent(press) && at > request.at) {
-    press.request = { at, id: request.id, ms: at - request.at, route };
+  if (id !== null && TIMING_UUID.test(id) && recent(press) && at > startedAt) {
+    press.request = { at, id, ms: at - startedAt, route };
   }
 }
 

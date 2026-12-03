@@ -25,10 +25,13 @@ Four named presses measure from the trusted click or key's native timestamp to t
 - `dispatch.issue.comment`: the issue shows the saved comment with the ID returned by its own submission.
 - `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
 
-The API transport gives the first watched request a fresh `Dispatch-Timing-Id`. The mark contains that `request_id`, the fixed `request_route`, and the browser's `request_ms` through reading the response body.
+The API transport sends `Dispatch-Timing: 1` on the first watched request.
+The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route` and the browser's `request_ms` through reading the response body.
 `duration_ms` includes the wait for the result to draw. Where Element Timing does not measure its paint, `render_bound_ms` gives the width of the two-frame bound.
 The mark includes Event Timing's parts when the browser observed them for that same press. Issue marks may include the route's `issue_key`.
-Failed or replayed requests, ambiguous retries and results that never appear produce no named mark. Signing out or changing the view drops pending named presses.
+A response with no valid timing ID, including one from an older server, produces no named mark.
+Failed, redirected or replayed requests, ambiguous retries and results that never appear also produce no named mark.
+Signing out or changing the view drops pending named presses.
 The report counts these app marks, not automatic clicks. Filter, Details and Help remain ordinary RUM interactions.
 The Inbox includes the `/credentials/*` alias.
 

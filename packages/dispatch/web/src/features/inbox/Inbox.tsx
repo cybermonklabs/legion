@@ -20,7 +20,6 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill, pillClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
-import { beginNamedPress } from "../../lib/browser-timings";
 import { capSearchQuery } from "../../lib/query-param";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -77,7 +76,11 @@ import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import type { InboxOpenTiming } from "./inbox-open-timing";
+import {
+  type InboxOpenSelection,
+  retainInboxOpenTiming,
+  startInboxOpenTiming,
+} from "./inbox-open-timing";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
@@ -1192,19 +1195,12 @@ export function Inbox({
     reach,
     viewRef: paneRef,
   });
-  const openTiming = useRef<{ id: string; timing: InboxOpenTiming } | undefined>(undefined);
+  const openTiming = useRef<InboxOpenSelection | undefined>(undefined);
   useLayoutEffect(() => {
-    if (openTiming.current?.id !== paneSelection.id) openTiming.current = undefined;
+    retainInboxOpenTiming(openTiming, paneSelection.id);
   }, [paneSelection.id]);
   const openRow = (id: string, event?: Event, target?: ReadingViewTarget) => {
-    if (id !== paneSelection.id) {
-      const press = beginNamedPress("dispatch.inbox.open", event);
-      const timing: InboxOpenTiming | undefined =
-        press === undefined
-          ? undefined
-          : { isCurrent: () => openTiming.current?.timing === timing, press };
-      openTiming.current = timing === undefined ? undefined : { id, timing };
-    }
+    startInboxOpenTiming(openTiming, paneSelection.id, id, event);
     landOnRow(id, target);
   };
   /** Below 1280 px with no row open, the pick of the focused row, landing on `target` in its

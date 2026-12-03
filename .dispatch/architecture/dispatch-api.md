@@ -19,9 +19,10 @@ The v2 state body stays unchanged, and a v2 no-op does not log another accept.
 `envoy_dispatch_agent_frame_relay_seconds` measures from a live output frame's publication to the socket writer's relay.
 Both histograms have no labels and use the existing `/metrics` endpoint.
 
-Dispatch logs an optional `request_id` from `Dispatch-Timing-Id` for the browser's named presses.
-`accesslog` accepts one canonical lower-case UUID only on a successful request from a signed-in person. It excludes keyed replays.
-The header neither changes authentication nor becomes an idempotency key. It is not echoed or stored.
+For the browser's named presses, `accesslog` accepts exactly one `Dispatch-Timing: 1` request header.
+On an eligible final 2xx response to a signed-in person, Dispatch generates a UUID and sends it in `Dispatch-Timing-Id`.
+The completed, non-aborted request's log carries the same UUID as `request_id`. No caller-supplied header value becomes the ID.
+The opt-in changes neither authentication nor idempotency. The response writer adds the ID outside the keyed answer, so Dispatch neither stores it with the key nor sends it on a replay.
 The only eligible route templates are:
 
 - GET `/api/v1/asks/{id}`, `/api/v1/issues/{key}/comments`, `/api/v1/issues/{key}/messages`, `/api/v1/artifacts/{id}/comments` and `/api/v1/agents/{session_id}/messages`.

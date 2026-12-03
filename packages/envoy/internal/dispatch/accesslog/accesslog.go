@@ -92,6 +92,11 @@ const fieldBytes = 256
 // still reads.
 const StatusClientClosed = 499
 
+const (
+	browserTimingHeader   = "Dispatch-Timing"
+	browserTimingIDHeader = "Dispatch-Timing-Id"
+)
+
 // callerKey carries the request's recorder, which the authentication layer names the caller on.
 // A nil *recorder under it masks the request's recorder (Detached).
 type callerKey struct{}
@@ -122,6 +127,10 @@ type recorder struct {
 	searchFallback string
 	status         int
 	written        int64
+	// Browser timing is opt-in. Only the final writer assigns the ID, outside the keyed answer
+	// whose headers a replay keeps.
+	browserTiming   bool
+	browserTimingID string
 	// request is the request's own context as net/http gave it, which net/http cancels when the
 	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
 	// cancels.
@@ -185,18 +194,42 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	if rec.status == 0 {
-		rec.status = status
+	if rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) {
+		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
 }
 
+// startResponse records the first final status just before the response headers go out.
+func (rec *recorder) startResponse(status int) {
+	rec.status = status
+	if !rec.browserTiming || status < http.StatusOK || status >= http.StatusMultipleChoices ||
+		rec.closedByClient || rec.request.Err() != nil {
+		return
+	}
+	rec.mu.Lock()
+	person := rec.kind == KindUser
+	rec.mu.Unlock()
+	if !person {
+		return
+	}
+	header := rec.Header()
+	if len(header.Values(contracts.IdempotencyReplayedHeader)) > 0 {
+		return
+	}
+	rec.browserTimingID = uuid.NewString()
+	header.Set(browserTimingIDHeader, rec.browserTimingID)
+}
+
 func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
-		rec.status = http.StatusOK
+		rec.startResponse(http.StatusOK)
 	}
 	written, err := rec.ResponseWriter.Write(body)
 	rec.written += int64(written)
+	if err != nil {
+		rec.browserTimingID = ""
+	}
 	return written, err
 }
 
@@ -204,15 +237,22 @@ func (rec *recorder) Write(body []byte) (int, error) {
 // streams a body with io.Copy, such as an artifact download.
 func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 	from, ok := rec.ResponseWriter.(io.ReaderFrom)
-	if !ok {
-		// Copy through Write, which counts, without handing io.Copy this ReadFrom again.
-		return io.Copy(writerOnly{rec}, body)
+	var written int64
+	var err error
+	if !ok || (rec.browserTiming && rec.status == 0) {
+		// An implicit timed response starts at the first Write, not on an empty or failed
+		// read. Other responses can still use the server's own copy.
+		written, err = io.Copy(writerOnly{rec}, body)
+	} else {
+		if rec.status == 0 {
+			rec.status = http.StatusOK
+		}
+		written, err = from.ReadFrom(body)
+		rec.written += written
 	}
-	if rec.status == 0 {
-		rec.status = http.StatusOK
+	if err != nil {
+		rec.browserTimingID = ""
 	}
-	written, err := from.ReadFrom(body)
-	rec.written += written
 	return written, err
 }
 
@@ -221,6 +261,9 @@ type writerOnly struct{ io.Writer }
 
 func (rec *recorder) Flush() {
 	if flusher, ok := rec.ResponseWriter.(http.Flusher); ok {
+		if rec.status == 0 {
+			rec.startResponse(http.StatusOK)
+		}
 		flusher.Flush()
 	}
 }
@@ -289,10 +332,19 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 // address reads from r and the time next took on clk.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
 	start := clk.Now()
-	rec := &recorder{ResponseWriter: w, kind: KindAnonymous, request: r.Context()}
+	rec := &recorder{
+		ResponseWriter: w,
+		kind:           KindAnonymous,
+		request:        r.Context(),
+		browserTiming:  wantsBrowserTiming(r, route),
+	}
 	completed := false
 	defer func() { rec.write(route, r, address(r), clk.Now().Sub(start), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
+	if rec.browserTiming && rec.status == 0 {
+		// net/http will write an implicit 200 for a handler that returned without an answer.
+		rec.startResponse(http.StatusOK)
+	}
 	completed = true
 }
 
@@ -542,11 +594,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
-	if kind == KindUser && status >= 200 && status < 300 && !aborted {
-		if timingID := browserTimingID(r, route); timingID != "" &&
-			rec.Header().Get(contracts.IdempotencyReplayedHeader) == "" {
-			attrs = append(attrs, "request_id", timingID)
-		}
+	if rec.browserTimingID != "" && kind == KindUser && status >= http.StatusOK &&
+		status < http.StatusMultipleChoices && !aborted && rec.request.Err() == nil {
+		attrs = append(attrs, "request_id", rec.browserTimingID)
 	}
 	if aborted {
 		attrs = append(attrs, "aborted", true)
@@ -554,16 +604,12 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	slog.Info(Message, attrs...)
 }
 
-// browserTimingID admits only one canonical UUID on the routes the dashboard can time.
-// It is a log join, not part of authentication or idempotency.
-func browserTimingID(r *http.Request, route string) string {
-	values := r.Header.Values("Dispatch-Timing-Id")
-	if len(values) != 1 {
-		return ""
-	}
-	id := values[0]
-	if len(id) != 36 || strings.ContainsAny(id, "ABCDEF") || uuid.Validate(id) != nil {
-		return ""
+// wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.
+// No caller-supplied value becomes part of the ID.
+func wantsBrowserTiming(r *http.Request, route string) bool {
+	values := r.Header.Values(browserTimingHeader)
+	if len(values) != 1 || values[0] != "1" {
+		return false
 	}
 	switch r.Method {
 	case http.MethodGet:
@@ -571,16 +617,16 @@ func browserTimingID(r *http.Request, route string) string {
 		case "/api/v1/asks/{id}", "/api/v1/artifacts/{id}/comments",
 			"/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages",
 			"/api/v1/agents/{session_id}/messages":
-			return id
+			return true
 		}
 	case http.MethodPost:
 		switch route {
 		case "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments",
 			"/api/v1/agents/{session_id}/messages":
-			return id
+			return true
 		}
 	}
-	return ""
+	return false
 }
 
 // peerAddress is the connection's own address without its port: the hop that reached Dispatch,

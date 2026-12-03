@@ -1059,6 +1059,8 @@ Only custom RUM actions contribute timing rows. The Inbox includes `/credentials
 the separate `/credentials/machine` page. The four named presses are opening an Inbox row,
 answering an issue ask, posting an issue comment and sending a message in the live view.
 The report requires one RUM mark and one successful request log line with the same timing ID.
+The browser opts in with `Dispatch-Timing: 1` and uses the UUID Dispatch sends back in
+`Dispatch-Timing-Id`. Older servers and keyed replays return no timing ID and produce no named mark.
 The route, method, login and exact browser asset must agree. Issue presses must use a selected
 issue. The comment's request must name that same issue. The server interval must fit the
 browser request duration. The timestamp check allows up to five seconds of clock skew.

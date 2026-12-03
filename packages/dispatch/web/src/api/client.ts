@@ -30,11 +30,11 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  DISPATCH_TIMING,
   DISPATCH_TIMING_ID,
   finishNamedRequest,
   type InboxPressRoute,
   type NamedPress,
-  type NamedRequest,
   type PressRoute,
   recordNamedWriteAnswer,
   recordSendAnswer,
@@ -353,7 +353,7 @@ export interface WriteBounds extends RequestBounds {
 interface TimedExchange {
   readonly press: NamedPress;
   readonly route: PressRoute;
-  attempt?: NamedRequest | undefined;
+  attemptAt?: number | undefined;
 }
 
 /** A write Dispatch had already made, with no answer it can give for it (`code`): Dispatch gives
@@ -1009,10 +1009,15 @@ export class DispatchApiClient {
         : async (response: Response) => {
             const result = await read(response);
             if (
-              timing.attempt !== undefined &&
+              timing.attemptAt !== undefined &&
               !response.headers.has(IDEMPOTENCY_REPLAYED_HEADER)
             ) {
-              finishNamedRequest(timing.press, timing.route, timing.attempt);
+              finishNamedRequest(
+                timing.press,
+                timing.route,
+                timing.attemptAt,
+                response.headers.get(DISPATCH_TIMING_ID)
+              );
               if (sendKey !== undefined) recordNamedWriteAnswer(timing.press, result);
             }
             return result;
@@ -1092,12 +1097,12 @@ export class DispatchApiClient {
       let answer: Response;
       try {
         if (sendKey !== undefined) recordSendRequest(sendKey);
-        const request = timing === undefined ? undefined : startNamedRequest(timing.press);
-        if (timing !== undefined) timing.attempt = request;
+        const attemptAt = timing === undefined ? undefined : startNamedRequest(timing.press);
+        if (timing !== undefined) timing.attemptAt = attemptAt;
         const outgoing: RequestInit =
-          request === undefined
+          attemptAt === undefined
             ? sent
-            : { ...sent, headers: [...sent.headers, [DISPATCH_TIMING_ID, request.id]] };
+            : { ...sent, headers: [...sent.headers, [DISPATCH_TIMING, "1"]] };
         answer =
           outgoing.body instanceof FormData && this.upload !== undefined
             ? await this.upload(path, outgoing, progress)
@@ -1108,7 +1113,7 @@ export class DispatchApiClient {
         unreachable(routeOf(init.method, path));
         throw new NetworkError(path, error);
       }
-      if (timing !== undefined && answer.redirected) timing.attempt = undefined;
+      if (timing !== undefined && answer.redirected) timing.attemptAt = undefined;
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
       const response = arrived === undefined ? answer : watchBody(answer, arrived);
@@ -1236,7 +1241,7 @@ export class DispatchApiClient {
   }
 
   /** The reading pane opts in only for a cold read it started in response to a row press. */
-  private inboxRead<P extends InboxPressRoute>(
+  #inboxRead<P extends InboxPressRoute>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
@@ -1667,7 +1672,7 @@ export class DispatchApiClient {
   }
 
   getAsk(id: string, press?: NamedPress) {
-    return this.inboxRead("/api/v1/asks/{id}", { id }, undefined, press);
+    return this.#inboxRead("/api/v1/asks/{id}", { id }, undefined, press);
   }
 
   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
@@ -1723,7 +1728,7 @@ export class DispatchApiClient {
     artifact?: string,
     press?: NamedPress
   ): Promise<CommentWithTrees[]> {
-    const answer = await this.inboxRead(
+    const answer = await this.#inboxRead(
       "/api/v1/issues/{key}/comments",
       { key },
       { artifact },
@@ -1830,7 +1835,7 @@ export class DispatchApiClient {
   }
 
   listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.inboxRead(
+    return this.#inboxRead(
       "/api/v1/agents/{session_id}/messages",
       { session_id: sessionID },
       undefined,
@@ -1869,7 +1874,7 @@ export class DispatchApiClient {
   /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each
    *  with its deliveries and its replies. */
   async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.inboxRead("/api/v1/issues/{key}/messages", { key }, undefined, press);
+    const answer = await this.#inboxRead("/api/v1/issues/{key}/messages", { key }, undefined, press);
     // The route pages only under `order=activity`, never sent here; a page reads as its rows.
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }
@@ -2102,7 +2107,7 @@ export class DispatchApiClient {
   }
 
   listArtifactComments(id: string, press?: NamedPress) {
-    return this.inboxRead("/api/v1/artifacts/{id}/comments", { id }, undefined, press);
+    return this.#inboxRead("/api/v1/artifacts/{id}/comments", { id }, undefined, press);
   }
 
   createArtifactComment(
