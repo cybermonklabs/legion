@@ -67,12 +67,16 @@ const (
 //     the target, a ratio held >= 0.95; null when no reading is that early or the target is below
 //     1, and null and not_judged without a drive.
 //   - open_docs.documents.min_share: the lowest count judged among the readings the measured window
-//     holds, over the target, a ratio held >= 0.95, and fail too when a reading the documents
-//     cadence wants in the window is absent; null when the window holds no reading or the target is
+//     holds, over the target, a ratio held >= 0.95; null when the window holds no reading or the
+//     target is below 1.
+//   - open_docs.documents.absent: how many readings the documents cadence wants in the measured
+//     window are absent, a count held == 0; null when the window holds no reading or the target is
 //     below 1.
 //
 // State is fail exactly where the clause's line says FAIL (for open_docs.memory.<process>, where it
-// names the process), not_judged where the clause has nothing to judge, and pass elsewhere.
+// names the process; for open_docs.documents.*, where it names that measure's miss: a reading
+// below 95%, or an absent reading), not_judged where the clause has nothing to judge, and pass
+// elsewhere.
 type openDocsJudgeMeasure struct {
 	ID         string   `json:"id"`
 	Value      *float64 `json:"value"`
@@ -674,14 +678,18 @@ func (in *openDocsJudgeSeries) reachedClause() openDocsJudgeClause {
 // wants one at first − cadence, which is not before from), between two readings more than one
 // cadence apart, and after the window's last reading when to is one cadence or more after it (the
 // cadence wants one at last + cadence, which is not after to), as in the series of a drive that a
-// signal ends inside its window. A FAIL names the first absent time and counts the other absent
+// signal ends inside its window; a day's readings stop one cadence before its own end, so a window
+// that ends there wants no reading at that end. A FAIL names the first absent time and counts the other absent
 // readings, then names the first reading below 95% and counts the others below, so a window that
-// has both names both, the absent reading first; a window with no reading fails as such. The
-// measure is the lowest of the readings the window holds, over the target.
+// has both names both, the absent reading first; a window with no reading fails as such. Its two
+// measures each take the state of their own miss: open_docs.documents.min_share, the lowest of the
+// readings the window holds over the target, and open_docs.documents.absent, the count of absent
+// readings.
 func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 	m := openDocsJudgeRatioMeasure("open_docs.documents.min_share", float64(openDocsJudgeTargetNum)/openDocsJudgeTargetDen, ">=")
+	a := openDocsJudgeCountMeasure("open_docs.documents.absent", nil)
 	if in.target < 1 {
-		return openDocsJudgeClauseOf("documents", fmt.Sprintf("the target is %d, which no reading can be judged against", in.target), true, m)
+		return openDocsJudgeClauseOf("documents", fmt.Sprintf("the target is %d, which no reading can be judged against", in.target), true, m, a)
 	}
 	cadence := time.Duration(in.cadence.Documents) * time.Second
 	window := fmt.Sprintf("from %s to %s", openDocsJudgeStamp(in.from), openDocsJudgeStamp(in.to))
@@ -719,12 +727,22 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 		}
 	}
 	if readings == 0 {
-		return openDocsJudgeClauseOf("documents", "no documents reading in the measured window "+strings.TrimPrefix(window, "from "), true, m)
+		return openDocsJudgeClauseOf("documents", "no documents reading in the measured window "+strings.TrimPrefix(window, "from "), true, m, a)
 	}
-	if n := int(in.to.Sub(last.at) / cadence); n > 0 {
+	n := int(in.to.Sub(last.at) / cadence)
+	// A day's readings run from its -from to one cadence before its -to (open-docs-day), so a window
+	// that ends at the day's own end, one cadence after the series' last reading, wants none there.
+	if dayEnd := in.docs[len(in.docs)-1].at.Add(cadence); n > 0 && in.kind == openDocsKindDay &&
+		in.to.Equal(dayEnd) && last.at.Add(time.Duration(n)*cadence).Equal(in.to) {
+		n--
+	}
+	if n > 0 {
 		note(last.at.Add(cadence), n)
 	}
 	m.Value = new(float64(low.n) / float64(in.target))
+	m.State = openDocsJudgeState(below > 0)
+	a.Value = new(float64(absent))
+	a.State = openDocsJudgeState(absent > 0)
 	of := openDocsJudgeN(readings, "reading", "readings") + " " + window
 	var named []string
 	if absent > 0 {
@@ -742,10 +760,10 @@ func (in *openDocsJudgeSeries) documentsClause() openDocsJudgeClause {
 		named = append(named, reading)
 	}
 	if len(named) > 0 {
-		return openDocsJudgeClauseOf("documents", strings.Join(named, "; "), true, m)
+		return openDocsJudgeClause{name: "documents", reading: strings.Join(named, "; "), fail: true, measures: []openDocsJudgeMeasure{m, a}}
 	}
 	return openDocsJudgeClauseOf("documents", fmt.Sprintf("%s: lowest %s at %s, of the %s",
-		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), false, m)
+		in.countName(), in.ofTarget(low.n), openDocsJudgeStamp(low.at), of), false, m, a)
 }
 
 // peakLines are the lines after the clauses: the peak of documents (the highest reading of the

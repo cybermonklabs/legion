@@ -91,8 +91,11 @@
 #       loadgen open-docs in the drive's Job at M × the reading's documents in project LGD, a
 #       second snapshot and the crash check, then on this pod loadgen open-docs-series and
 #       open-docs-judge with the target M × the reading's rows: open-docs.json, open-docs.log,
-#       drive-cgroup.jsonl, series.json, judge.txt, open-docs-judge.json and REPORT.md. Its exit
-#       status is the judge's, once every file is written: 0 on a pass, 1 on a miss. Refuses,
+#       drive-cgroup.jsonl, series.json, judge.txt, open-docs-judge.json and REPORT.md. A drive
+#       exit status other than 0, and a drive that needed the SIGTERM fallback, are open_docs
+#       reasons of step-failed.json. Its exit status is the judge's, once every file is written: 0
+#       on a pass, 1 on a miss; a SIGTERM that cut the hold short is a miss, since the window then
+#       lacks its last readings. Refuses,
 #       before it touches the copy, an M that is not a whole number from 1 to 100, a --warmup
 #       that is not 0 or a whole number of s, m or h, a --duration that is not a whole number of
 #       them, an --updates-per-minute not above 0, a step directory that exists, and a pod whose

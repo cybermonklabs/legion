@@ -535,12 +535,20 @@ func TestOpenDocsJudgeNamesADocumentsReadingAbsentFromTheWindow(t *testing.T) {
 		if err := json.Unmarshal(raw, &doc); err != nil {
 			t.Fatalf("decode open-docs-judge.json: %v\n%s", err, raw)
 		}
-		i := slices.IndexFunc(doc.Clauses, func(m openDocsJudgeMeasure) bool { return m.ID == "open_docs.documents.min_share" })
-		if i < 0 {
-			t.Fatalf("open-docs-judge.json has no open_docs.documents.min_share:\n%s", raw)
+		measure := func(id string) openDocsJudgeMeasure {
+			i := slices.IndexFunc(doc.Clauses, func(m openDocsJudgeMeasure) bool { return m.ID == id })
+			if i < 0 {
+				t.Fatalf("open-docs-judge.json has no %s:\n%s", id, raw)
+			}
+			return doc.Clauses[i]
 		}
-		if m := doc.Clauses[i]; m.State != "fail" || m.Value == nil || *m.Value != 1 || m.Limit == nil || *m.Limit != 0.95 || m.Comparison != ">=" {
-			t.Errorf("open_docs.documents.min_share %s, want state fail, the lowest reading held (1) and >= 0.95:\n%s", openDocsJudgeTestNum(m.Value), raw)
+		// Each measure takes the state its own value and limit give: every reading held reaches the
+		// target, and three readings are absent.
+		if m := measure("open_docs.documents.min_share"); m.State != "pass" || m.Value == nil || *m.Value != 1 || m.Limit == nil || *m.Limit != 0.95 || m.Comparison != ">=" {
+			t.Errorf("open_docs.documents.min_share %s, want state pass, the lowest reading held (1) and >= 0.95:\n%s", openDocsJudgeTestNum(m.Value), raw)
+		}
+		if m := measure("open_docs.documents.absent"); m.State != "fail" || m.Unit != "count" || m.Value == nil || *m.Value != 3 || m.Limit == nil || *m.Limit != 0 || m.Comparison != "==" {
+			t.Errorf("open_docs.documents.absent %s, want state fail, 3 absent readings and == 0:\n%s", openDocsJudgeTestNum(m.Value), raw)
 		}
 	})
 	t.Run("a window its readings cover", func(t *testing.T) {
@@ -565,6 +573,20 @@ func TestOpenDocsJudgeNamesADocumentsReadingAbsentFromTheWindow(t *testing.T) {
 		})
 		if line := openDocsJudgeTestJudge(t, s, flags...).failed(t, "documents"); line != "documents: all documents at 2026-11-30T04:45:30Z: no reading — FAIL" {
 			t.Errorf("documents line %q, want all documents at 2026-11-30T04:45:30Z: no reading", line)
+		}
+	})
+	t.Run("a day judged over its own bounds", func(t *testing.T) {
+		// The day's readings run from 04:00 to 04:59:45, one cadence before its end, 05:00, as
+		// open-docs-day makes them: a window to the day's end holds every reading it wants.
+		res := openDocsJudgeTestJudge(t, openDocsJudgeTestDaySeries(), "-target", "20",
+			"-measured-from", "2026-11-30T04:00:00Z", "-measured-to", "2026-11-30T05:00:00Z")
+		res.passed(t)
+		res.clause(t, "documents", "ok", "of the 240 readings from 2026-11-30T04:00:00Z to 2026-11-30T05:00:00Z")
+		// A window past the day's end wants readings the day does not hold.
+		line := openDocsJudgeTestJudge(t, openDocsJudgeTestDaySeries(), "-target", "20",
+			"-measured-from", "2026-11-30T04:00:00Z", "-measured-to", "2026-11-30T05:00:15Z").failed(t, "documents")
+		if want := "documents: all documents at 2026-11-30T05:00:00Z: no reading, and 1 more of the 242 readings the 15 s cadence wants from 2026-11-30T04:00:00Z to 2026-11-30T05:00:15Z — FAIL"; line != want {
+			t.Errorf("documents line %q, want %q", line, want)
 		}
 	})
 }
@@ -902,15 +924,15 @@ func TestOpenDocsJudgeFlagsOverrideTheSeries(t *testing.T) {
 // TestOpenDocsJudgeWritesItsMeasures: with -out, judge.txt holds the lines the judge printed and
 // open-docs-judge.json its verdict and one measure for each clause, one for each process's memory,
 // each {id, value, unit, limit, comparison, state}, whose state is fail exactly where the clause's
-// line says FAIL (for memory, where it names the process), not_judged for a drive's clause of a day,
-// and pass elsewhere.
+// line says FAIL (for memory, where it names the process; for documents, where it names that
+// measure's miss), not_judged for a drive's clause of a day, and pass elsewhere.
 func TestOpenDocsJudgeWritesItsMeasures(t *testing.T) {
 	failing := openDocsJudgeTestRunSeries("dispatch-pod-a", "dispatch-pod-b")
 	openDocsJudgeTestReading(t, &failing, 1, 60).WorkingSet = new(int64(8_500_000_000))
 	openDocsJudgeTestSetDrive(t, &failing, 90, 10)
 	runIDs := []string{"open_docs.cadence", "open_docs.processes.ended", "open_docs.limits.missing", "open_docs.readings.missing",
 		"open_docs.memory.dispatch-pod-a", "open_docs.memory.dispatch-pod-b", "open_docs.drive.lines_missing", "open_docs.reached",
-		"open_docs.documents.min_share"}
+		"open_docs.documents.min_share", "open_docs.documents.absent"}
 	type want struct {
 		state, unit, comparison string
 		value, limit            *float64
@@ -932,19 +954,22 @@ func TestOpenDocsJudgeWritesItsMeasures(t *testing.T) {
 			"open_docs.drive.lines_missing":   {"pass", "count", "==", new(0.0), new(0.0)},
 			"open_docs.reached":               {"pass", "ratio", ">=", new(1.0), new(0.95)},
 			"open_docs.documents.min_share":   {"pass", "ratio", ">=", new(1.0), new(0.95)},
+			"open_docs.documents.absent":      {"pass", "count", "==", new(0.0), new(0.0)},
 		}},
 		{"a run that fails", failing, "fail", runIDs, map[string]want{
 			"open_docs.memory.dispatch-pod-a": {"pass", "ratio", "<", new(0.2), new(0.8)},
 			"open_docs.memory.dispatch-pod-b": {"fail", "ratio", "<", new(0.85), new(0.8)},
 			"open_docs.documents.min_share":   {"fail", "ratio", ">=", new(0.5), new(0.95)},
+			"open_docs.documents.absent":      {"pass", "count", "==", new(0.0), new(0.0)},
 		}},
 		{"a day", openDocsJudgeTestDaySeries(), "pass", []string{"open_docs.cadence", "open_docs.processes.ended", "open_docs.limits.missing",
 			"open_docs.readings.missing", "open_docs.memory.dispatch-pod-a", "open_docs.memory.dispatch-pod-b", "open_docs.drive.lines_missing",
-			"open_docs.reached", "open_docs.documents.min_share"}, map[string]want{
+			"open_docs.reached", "open_docs.documents.min_share", "open_docs.documents.absent"}, map[string]want{
 			"open_docs.cadence":             {"pass", "count", "", new(1.0), nil},
 			"open_docs.drive.lines_missing": {"not_judged", "count", "==", nil, new(0.0)},
 			"open_docs.reached":             {"not_judged", "ratio", ">=", nil, new(0.95)},
 			"open_docs.documents.min_share": {"pass", "ratio", ">=", new(1.0), new(0.95)},
+			"open_docs.documents.absent":    {"pass", "count", "==", new(0.0), new(0.0)},
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -992,12 +1017,19 @@ func TestOpenDocsJudgeWritesItsMeasures(t *testing.T) {
 				clause := map[string]string{
 					"open_docs.cadence": "cadence", "open_docs.processes.ended": "processes", "open_docs.limits.missing": "limits",
 					"open_docs.readings.missing": "readings", "open_docs.drive.lines_missing": "drive lines", "open_docs.reached": "reached",
-					"open_docs.documents.min_share": "documents",
+					"open_docs.documents.min_share": "documents", "open_docs.documents.absent": "documents",
 				}[id]
+				// A documents measure fails exactly where the line names its own miss.
+				miss := map[string]string{"open_docs.documents.min_share": ", below 95% (", "open_docs.documents.absent": ": no reading"}[id]
 				line := ""
 				if process, ok := strings.CutPrefix(id, "open_docs.memory."); ok {
 					line = res.line(t, "memory: ")
 					if !strings.Contains(line, process+" at ") || !strings.HasSuffix(line, " — FAIL") {
+						line = ""
+					}
+				} else if miss != "" {
+					line = res.line(t, clause+": ")
+					if !strings.Contains(line, miss) {
 						line = ""
 					}
 				} else {

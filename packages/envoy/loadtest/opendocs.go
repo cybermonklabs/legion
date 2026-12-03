@@ -442,13 +442,9 @@ func (dr *openDocsDrive) pick(ctx context.Context, ids []string) error {
 		size  int64
 		taken bool
 	}
-	seen := map[string]bool{}
-	var files []*listed
-	for _, id := range ids {
-		if !seen[id] {
-			seen[id] = true
-			files = append(files, &listed{id: id})
-		}
+	files := make([]*listed, len(ids))
+	for i, id := range ids {
+		files[i] = &listed{id: id}
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(openDocsSeedWorkers)

@@ -1890,7 +1890,7 @@ drive never reached is `null`.
 
 | Field | What it holds |
 | --- | --- |
-| `url`, `multiple`, `mix_file`, `mix_sha256` | `-url`, `-multiple`, `-mix` and the reading file's sha256. |
+| `url`, `multiple`, `mix_file`, `mix_sha256` | `-url`, `-multiple`, `-mix` (`open-docs-2026-11-30.json (embedded)` without it) and the reading file's sha256. |
 | `rate_per_minute`, `rate_chosen_by_drive` | `-updates-per-minute`, and `true`: the drive chose the rate. |
 | `warmup_s`, `duration_s` | `-warmup` and `-duration`, in seconds. |
 | `person_prefix` | `-person-prefix`. |
@@ -1969,7 +1969,8 @@ dispatch://INFRA-7176 adds these measures to dispatch://INFRA-7159's report.
 | `open_docs.memory.<process>` | The process's highest working set over its limit, among its readings that have both. | `< 0.8`. `null` and `not_judged` when it has no such reading. |
 | `open_docs.drive.lines_missing` | The drive's sockets with no access line. | `== 0`. `null` and `not_judged` without a drive. |
 | `open_docs.reached` | The highest count judged at or before the drive's `started` + `warmup_s`, over the target. | `>= 0.95`. `null` when no reading is that early or the target is below 1; `null` and `not_judged` without a drive. |
-| `open_docs.documents.min_share` | The lowest count judged among the readings the measured window holds, over the target. | `>= 0.95`, and `fail` too when a reading the documents cadence wants in the window is absent. `null` when the window holds no reading or the target is below 1. |
+| `open_docs.documents.min_share` | The lowest count judged among the readings the measured window holds, over the target. | `>= 0.95`. `null` when the window holds no reading or the target is below 1. |
+| `open_docs.documents.absent` | How many readings the documents cadence wants in the measured window are absent. | `== 0`. `null` when the window holds no reading or the target is below 1. |
 
 #### The judge
 
@@ -1999,7 +2000,8 @@ and counts the process's other misses.
    A reading is absent before the window's first reading when that comes one cadence or more after
    from, between two readings more than one cadence apart, and after the window's last reading when
    to is one cadence or more after it, as in the series of a drive that a signal ends inside its
-   window. A FAIL names the first absent time, `<count> documents at <t>: no reading`, and counts
+   window. A day's readings run from its `-from` to one cadence before its `-to` (`open-docs-day`),
+   so a window that ends at the day's own end wants no reading there. A FAIL names the first absent time, `<count> documents at <t>: no reading`, and counts
    the other absent readings; then it names the first reading below 95% and counts the others
    below, so a window that has both names both, the absent reading first. A window with no reading
    fails as such.
@@ -2069,8 +2071,10 @@ the Job deleted; a command that exits while its drive runs sends the drive SIGTE
 M × the reading's documents in `LGD` (the seed's smallest project), a second snapshot and the crash
 check, then, on the worker's pod, `loadgen open-docs-series` over the drive's own window and
 `loadgen open-docs-judge` against the target M × 35. A drive exit status other than 0 is a
-`step-failed.json` reason, kind `open_docs`. It needs `cluster.sh seed` first, and it exits with
-the judge's status once every file is written: 0 on a pass, 1 on a miss. Before it touches the
+`step-failed.json` reason, kind `open_docs`, and so is a drive that recorded no exit status within
+its hold and needed the SIGTERM fallback. It needs `cluster.sh seed` first, and it exits with the
+judge's status once every file is written: 0 on a pass, 1 on a miss; a SIGTERM that cut the hold
+short fails the judge too, since the window then lacks its last readings. Before it touches the
 copy it refuses an M that is not a whole number from 1 to 100, a `--warmup` that is not 0 or a whole
 number of s, m or h, a `--duration` that is not a whole number of them, an `--updates-per-minute`
 not above 0, a step directory that exists, and a pod whose metadata server names no GCP project.
