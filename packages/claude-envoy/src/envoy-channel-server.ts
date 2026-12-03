@@ -261,6 +261,14 @@ export interface ChannelNotification {
   /** `content` as Claude Code's own blocks, where a line carries more than its text (a person's
    *  pictures); the text alone is still `content`, for a reader that does not know the field. */
   readonly blocks?: readonly ModContentBlock[]
+  /**
+   * True for a status line of this server's own: a notice that asks nothing of the model and
+   * tells it of no message it lost (`ChannelDeliveryPath.status`). A terminal session's mod
+   * appends it as a row and starts no turn for it (`ModStatusMessage`), and a Codex session's
+   * hook gives it to the model at the next tool call and never queues it as a turn. A Legion
+   * pane's bridge has no such path, and starts a turn for it as for any other line.
+   */
+  readonly status?: true
 }
 
 export interface ChannelNotifier {
@@ -309,6 +317,14 @@ export interface ChannelDeliveryPath extends ChannelDelivery {
    * refused rather than shown to the conversation it moved to.
    */
   notice(content: string, addressed?: string): Promise<void>
+  /**
+   * Shows a status line of Envoy's own, queued as `notice` is: a notice that asks nothing of the
+   * model and tells it of no message it lost, such as an outage while the session registers again
+   * at every heartbeat (`ChannelNotification.status`). The session reads it at its next request,
+   * and an idle session is not woken for it: a turn the model can do nothing in costs money and
+   * rate limit. A rejection says it was not shown.
+   */
+  status(content: string): Promise<void>
 }
 
 export interface ChannelSession {
@@ -766,6 +782,12 @@ export function createChannelDelivery(input: {
         await input.notifier.notification({ content })
       })
     },
+    status(content) {
+      return queued(async () => {
+        if (input.stopping?.() === true) return
+        await input.notifier.notification({ content, status: true })
+      })
+    },
     inbox() {
       return [...inbox]
     },
@@ -963,6 +985,9 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    *  (`createChannelDelivery`'s `stopping`). */
   const showNotice = (content: string, addressed?: string): Promise<void> =>
     shuttingDown ? Promise.resolve() : delivery.notice(content, addressed)
+  /** A status line of Envoy's own (`ChannelDeliveryPath.status`), through the same tell gate. */
+  const showStatus = (content: string): Promise<void> =>
+    shuttingDown ? Promise.resolve() : delivery.status(content)
   const handoffFile =
     options.handoffPid === undefined
       ? undefined
@@ -1485,9 +1510,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    */
   const inboundOutage = inboundUnavailable(
     (outage) => {
-      const { line, told } = INBOUND_UNAVAILABLE_LINES[outage.kind]
+      const { line, told, wakes } = INBOUND_UNAVAILABLE_LINES[outage.kind]
       sessionStderr(line(outage.why))
-      showNotice(inboundUnavailableNoticeText(outage)).catch((noticeError: unknown) => {
+      // An outage that loses no message is a status line, which wakes no idle session
+      // (`INBOUND_UNAVAILABLE_LINES`' `wakes`).
+      const text = inboundUnavailableNoticeText(outage)
+      const shown = wakes ? showNotice(text) : showStatus(text)
+      shown.catch((noticeError: unknown) => {
         sessionStderr(
           `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
         )
@@ -1495,9 +1524,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     },
     {
       restored: ({ kind }) => {
-        const { line, told } = INBOUND_RESTORED_LINES[kind]
+        const { line, told, wakes } = INBOUND_RESTORED_LINES[kind]
         sessionStderr(line)
-        showNotice(inboundRestoredNoticeText(kind)).catch((noticeError: unknown) => {
+        const text = inboundRestoredNoticeText(kind)
+        const shown = wakes ? showNotice(text) : showStatus(text)
+        shown.catch((noticeError: unknown) => {
           sessionStderr(
             `envoy-channel: the session could not be told ${told} — ${messageFor(noticeError)}\n`,
           )
@@ -2977,7 +3008,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // a new turn while the session is idle (`ModSession.show`), since an appended row an idle
   // session never reads would wait for the person to type.
   const notifier: ChannelNotifier = inbox ?? {
-    notification: async ({ content, blocks, eventId }) => {
+    notification: async ({ content, blocks, eventId, status }) => {
+      // A status line is a row whatever the session is doing, and starts no turn
+      // (`ModSession.showStatus`).
+      if (status === true) {
+        await claude.showStatus(content)
+        return
+      }
       await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
         text: content,

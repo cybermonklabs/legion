@@ -371,6 +371,20 @@ function message(
   })
 }
 
+/** One status line into the session, as the server hands one over (`ModSession.showStatus`). */
+function status(text: string): Promise<ModCallResults["session.message"]> {
+  const { server } = started()
+  return server.request("session.message", {
+    content: [{ text, type: "text" }],
+    message: { kind: "status", text },
+  })
+}
+
+/** How long a test that says no prompt goes out watches for one: the prompt at an unread row
+ *  goes out within a few milliseconds of what calls for it (`until`'s waits above pass in one or
+ *  two polls), so forty times that is a wide margin. */
+const NO_PROMPT_MS = 200
+
 /** A turn, started and ended with the steps `requests` names, as Claude Code drives the hooks. */
 async function turn(turnId: string, requests: number, inside?: () => Promise<void>): Promise<void> {
   const { engine, turnStart, turnComplete } = started()
@@ -659,6 +673,41 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   expect((await message("ship it", undefined, "person")).as).toBe("prompt")
   expect(submits[sent + 1]).toEqual({ asUser: true, text: "ship it" })
   await turn("turn-after-person", 1)
+})
+
+// A status line asks nothing of the model: an Envoy outage while the plugin registers again at
+// every heartbeat, whose messages wait in the stream. As the prompt of a new turn it woke an idle
+// session for a paid turn in which the model could do nothing, once per outage. So it is a row
+// even while nothing runs, which the first request of the next turn reads, and no prompt goes
+// out for it.
+test("a status line to an idle session is a row, and no prompt goes out for it", async () => {
+  const sent = submits.length
+  const stored = appends.length
+  const line = "envoy:\n  notice: Envoy inbound unavailable\n  error: The operation timed out."
+
+  expect(await status(line)).toEqual({ as: "row", uuid: appendedRow(stored + 1) })
+  expect(appends[stored]).toEqual({ text: line, uuid: appendedRow(stored + 1) })
+  // Reported as the row a message became, so the live view draws it as it draws a card.
+  expect((await rowReported(appendedRow(stored + 1))).wrote).toBe("message")
+  await Bun.sleep(NO_PROMPT_MS)
+  expect(submits.length).toBe(sent)
+
+  // The next turn reads the row, and its end points at nothing.
+  await turn("turn-after-status", 1)
+  await Bun.sleep(NO_PROMPT_MS)
+  expect(submits.length).toBe(sent)
+})
+
+// The status line's twin of the card test above: a row stored after the turn's last request is
+// read by no request of that turn. A card's is quoted by a prompt at the turn's end, which starts
+// another turn; a status line's waits for the next turn something else starts.
+test("a status line stored after a turn's last request is quoted by no prompt", async () => {
+  const sent = submits.length
+  await turn("turn-status-unread", 2, async () => {
+    expect((await status("envoy:\n  notice: Envoy inbound restored")).as).toBe("row")
+  })
+  await Bun.sleep(NO_PROMPT_MS)
+  expect(submits.length).toBe(sent)
 })
 
 // A subagent runs a loop of its own, and Claude Code says so with one key: measured live on

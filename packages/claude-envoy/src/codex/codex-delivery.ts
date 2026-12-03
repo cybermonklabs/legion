@@ -150,6 +150,15 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           "the Codex session ended; the message is sent again once the session that follows starts",
         )
       }
+      // A status line asks nothing of the model, so it starts no turn: it waits in the inbox for
+      // the hook, which hands it over at the next tool call, and no sweep queues it. Its write is
+      // done once the line is in place, with no waiter: nothing but a tool call takes it, which
+      // can be hours away, and the session's later frames are written behind this one. A line
+      // left when this server stops is removed by the next one (`discardWaiting`).
+      if (item.status === true) {
+        await putInbox(options.inboxDirectory(options.sessionId()), item)
+        return
+      }
       if (!running) {
         await options.queue(item.content)
         return

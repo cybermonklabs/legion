@@ -646,8 +646,12 @@ export async function runCodexEnvoyServer(): Promise<void> {
           ? {}
           : { reportOutagesTo: dialled.reportOutagesTo }),
         notifier: {
-          notification: ({ content, eventId }) =>
-            codexDelivery.deliver({ content, ...(eventId === undefined ? {} : { eventId }) }),
+          notification: ({ content, eventId, status }) =>
+            codexDelivery.deliver({
+              content,
+              ...(eventId === undefined ? {} : { eventId }),
+              ...(status === true ? { status } : {}),
+            }),
         },
         pluginVersion: installedPluginVersion(bundlePath) ?? "source",
         pluginName: CODEX_PACKAGE_NAME,

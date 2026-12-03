@@ -32,6 +32,7 @@ import type {
   ModContentBlock,
   ModEffort,
   ModEvent,
+  ModStatusMessage,
   ModUnreadMessage,
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
@@ -181,6 +182,14 @@ export interface ModSession {
     /** The Envoy event this card is, which the mod's write is idempotent by. */
     readonly eventId?: string
   }): Promise<void>
+  /**
+   * Hand the session a status line of this server's own (`ModStatusMessage`): a notice that asks
+   * nothing of the model, such as an Envoy outage while the session registers again at every
+   * heartbeat. The mod appends it as a row whatever the session is doing and starts no turn for
+   * it, so an idle session reads it at the first request of its next turn. It resolves once the
+   * mod answers that the row is stored, and rejects as `show` does.
+   */
+  showStatus(text: string): Promise<void>
   /**
    * Hand the session a person's own message, as their own words (`asUser`). The mod decides
    * what it becomes, as it does for a card: a row of the turn running, or the prompt of a new
@@ -387,7 +396,7 @@ export function modSession(options: ModSessionOptions): ModSession {
    * comes with it.
    */
   const written = async (
-    message: ModUnreadMessage,
+    message: ModUnreadMessage | ModStatusMessage,
     content: readonly ModContentBlock[],
     eventId: string | undefined,
   ): Promise<ModCallResults["session.message"]> =>
@@ -421,6 +430,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     async show({ text, content, eventId }) {
       const answer = await written({ kind: "card", text }, content, eventId)
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
+    },
+    async showStatus(text) {
+      const answer = await written({ kind: "status", text }, [{ type: "text", text }], undefined)
+      if (answer.deny !== undefined) {
+        throw new Error(`the session refused the status line: ${answer.deny}`)
+      }
     },
     async deliver({ text, messageId, content, eventId, failed }) {
       let answer: ModCallResults["session.message"]

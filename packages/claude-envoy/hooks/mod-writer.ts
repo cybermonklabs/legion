@@ -375,28 +375,17 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     void submitPrompt(engine, unreadRowPrompt(unread), false, "pointer").catch(() => undefined)
   }
 
-  /** Write one message into the session as the session stands now: a row of the turn running,
-   *  or the prompt of a new turn. */
-  const writeMessage = async (
+  /** Append `content` as a row of the session (`$.session.append`) and report that row to the
+   *  server, stamped as the row a message became; answer the row, or why the engine refused it.
+   *  Whether a request reads the row, and what happens when none does, is the caller's. */
+  const appendRow = async (
     engine: WriterHost,
-    args: ModCallArguments["session.message"],
-  ): Promise<ModCallResults["session.message"]> => {
-    if (turn === undefined && !prompting) {
-      // Nothing is running: an appended row would be read at the turn's next request, and an
-      // idle session makes none, so the message is the prompt itself and nothing else is
-      // stored for it — a row beside a prompt quoting it put the one message in front of the
-      // model twice (INFRA-1026, handoff v6).
-      const sent = await submitPrompt(
-        engine,
-        args.message.text,
-        args.message.kind === "person",
-        "message",
-      )
-      // A prompt the engine took is the write, with no row of its own; only one it dropped is
-      // a refusal (`./mod-protocol`, `ModCallResults["session.message"]`).
-      return sent.drop === undefined ? { as: "prompt" } : { deny: sent.drop, as: "prompt" }
-    }
-    const answer = await engine.append({ message: { type: "user", content: args.content } })
+    content: ModCallArguments["session.message"]["content"],
+  ): Promise<
+    | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
+    | { readonly deny: string; readonly as: "row"; readonly uuid?: undefined }
+  > => {
+    const answer = await engine.append({ message: { type: "user", content } })
     if (answer.deny !== undefined) return { deny: answer.deny, as: "row" }
     // Claude Code does not re-enter this mod's own `session.append` hook for a row this mod
     // appended, so the row reaches the server's mapper nowhere else and a card delivered into
@@ -420,7 +409,38 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       message: answer.message,
       wrote: "message",
     })
-    watched.set(answer.uuid, {
+    return { uuid: answer.uuid, as: "row" }
+  }
+
+  /** Write one message into the session as the session stands now: a row of the turn running,
+   *  or the prompt of a new turn. */
+  const writeMessage = async (
+    engine: WriterHost,
+    args: ModCallArguments["session.message"],
+  ): Promise<ModCallResults["session.message"]> => {
+    // A status line asks nothing of the model, so it is a row whatever the session is doing: as
+    // a prompt it would start a turn in which the model can do nothing, and an idle session
+    // spends a paid turn on it. The next request of whatever turn comes reads the row, so it is
+    // not watched either, and no prompt at the rows a turn left unread ever quotes it.
+    if (args.message.kind === "status") return await appendRow(engine, args.content)
+    if (turn === undefined && !prompting) {
+      // Nothing is running: an appended row would be read at the turn's next request, and an
+      // idle session makes none, so the message is the prompt itself and nothing else is
+      // stored for it — a row beside a prompt quoting it put the one message in front of the
+      // model twice (INFRA-1026, handoff v6).
+      const sent = await submitPrompt(
+        engine,
+        args.message.text,
+        args.message.kind === "person",
+        "message",
+      )
+      // A prompt the engine took is the write, with no row of its own; only one it dropped is
+      // a refusal (`./mod-protocol`, `ModCallResults["session.message"]`).
+      return sent.drop === undefined ? { as: "prompt" } : { deny: sent.drop, as: "prompt" }
+    }
+    const written = await appendRow(engine, args.content)
+    if (written.deny !== undefined) return written
+    watched.set(written.uuid, {
       message: args.message,
       requests,
       ...(turn === undefined ? {} : { turnId: turn }),
@@ -433,9 +453,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     // yet. Read off the turn alone, this moment missed the dropped prompt, whose row then sat
     // in the watch with its Envoy frame answered (INFRA-1026 review, round five).
     if (turn === undefined && !prompting) {
-      pointAtUnread((uuid) => uuid === answer.uuid)
+      pointAtUnread((uuid) => uuid === written.uuid)
     }
-    return { uuid: answer.uuid, as: "row" }
+    return written
   }
 
   /**

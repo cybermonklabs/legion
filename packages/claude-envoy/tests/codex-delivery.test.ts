@@ -196,6 +196,31 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
+  // A status line asks nothing of the model (an Envoy outage while the session registers again on
+  // its own), so it starts no turn: not while the session is idle, and not at the end of a turn
+  // that left it. Its write is done once the line is in place, and only the hook takes it.
+  test("a status line is never queued as a turn: it waits for the hook, idle or not", async () => {
+    const directory = inbox()
+    const { delivery, queued } = harness(directory)
+    await delivery.deliver({ content: "idle status", status: true })
+    expect(waitingLines(directory)).toBe(1)
+    expect(queued).toEqual([])
+
+    delivery.turnStarted()
+    await delivery.deliver({ content: "turn status", status: true })
+    await delivery.turnEnded()
+    // An idle sweep runs on the poll too; give it a few rounds.
+    await Bun.sleep(50)
+    expect(queued).toEqual([])
+    expect(await takeInbox(directory, "server")).toEqual([])
+
+    expect((await takeInbox(directory, "hook")).map(({ item }) => item)).toEqual([
+      { content: "idle status", status: true },
+      { content: "turn status", status: true },
+    ])
+    delivery.stop()
+  })
+
   test("a line no tool call took goes to codex queue when the turn ends", async () => {
     const directory = inbox()
     const { delivery, queued, taken } = harness(directory)

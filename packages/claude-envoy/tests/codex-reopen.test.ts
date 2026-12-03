@@ -4,12 +4,13 @@
 // server is a whole process, started with `--host codex` as Codex starts it, beneath this test's
 // process, which stands in for the `codex` process: the session record names this process and
 // a stand-in `codex` binary that writes each `codex queue` it is asked for to a file, which is how
-// every line reaches an idle Codex session (`../src/codex/codex-delivery`).
+// every line but a status line reaches an idle Codex session (`../src/codex/codex-delivery`).
 import { expect, test } from "bun:test"
 import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { agentStreamControlSubject, legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { waitFor } from "./channel-session-harness"
 import {
   CODEX_QUEUED,
@@ -40,6 +41,16 @@ test(
     const { broker, gate, stderr, state } = run
     const queued = (): Promise<string> =>
       readFile(join(run.stateDirectory, QUEUED), "utf8").catch(() => "")
+    /** Every line waiting in the session's inbox for the hook, joined: where a status line goes,
+     *  since it starts no turn (`CodexInboxItem.status`). */
+    const waiting = async (): Promise<string> => {
+      const directory = join(codexInboxDirectory(run.stateDirectory, SESSION), "waiting")
+      const names = (await readdir(directory).catch(() => [] as string[])).sort()
+      const lines = await Promise.all(
+        names.map((name) => readFile(join(directory, name), "utf8").catch(() => "")),
+      )
+      return lines.join("\n")
+    }
     const controlSubscriptions = (): number =>
       broker.subscribed.filter((subject) => subject === CONTROL).length
     try {
@@ -53,19 +64,21 @@ test(
       const firstEpoch = run.deliveries.at(-1)?.epoch
       await run.closeForGood()
 
-      // The session is told once that it receives nothing, naming why, as it is told everything:
-      // through `codex queue`.
+      // The session is told once that it receives nothing, naming why. The session is idle, and
+      // the notice asks nothing of the model, so it waits in the inbox for the hook's next tool
+      // call and never goes to `codex queue`, which would start a turn.
       await waitFor(
         async () =>
-          count(await queued(), "Envoy inbound unavailable") === 1 &&
+          count(await waiting(), "Envoy inbound unavailable") === 1 &&
           stderr().includes("envoy-channel: this session receives nothing ("),
         "the outage told in the session and on stderr",
         state,
         PROCESS_WAIT_MS,
       )
-      expect(await queued()).toContain(
+      expect(await waiting()).toContain(
         "because its relay subject could not be opened: Authorization Violation",
       )
+      expect(count(await queued(), "Envoy inbound unavailable")).toBe(0)
 
       // The hub admits again: the relay subject is taken on a new connection and a new epoch is
       // registered, so the listener restarts the relay at its ack floor.
@@ -114,17 +127,20 @@ test(
       expect(answers()).toEqual(["received", "done"])
       expect(count(await queued(), "codex peer message after the reopen")).toBe(1)
 
-      // The accepted registration ends the outage, told once in the session and on stderr.
+      // The accepted registration ends the outage, told once in the session and on stderr, and,
+      // as the outage was, in the inbox and not as a turn. The relayed frame above went to
+      // `codex queue`, so the sweeps that ran meanwhile left both status lines waiting.
       await waitFor(
         async () =>
-          count(await queued(), "Envoy inbound restored") === 1 &&
+          count(await waiting(), "Envoy inbound restored") === 1 &&
           stderr().includes("envoy-channel: this session receives again"),
         "the end of the outage told in the session and on stderr",
         state,
         PROCESS_WAIT_MS,
       )
       expect(count(stderr(), "envoy-channel: this session receives again")).toBe(1)
-      expect(count(await queued(), "Envoy inbound unavailable")).toBe(1)
+      expect(count(await waiting(), "Envoy inbound unavailable")).toBe(1)
+      expect(count(await queued(), "Envoy inbound")).toBe(0)
       expect(stderr()).toContain(
         "envoy-channel: the NATS connection closed for good (Authorization Violation); dialing a new one",
       )

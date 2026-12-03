@@ -496,6 +496,19 @@ export type ModUnreadMessage =
   | { readonly kind: "card"; readonly text: string }
 
 /**
+ * A status line of this plugin's own: a notice that asks nothing of the model and tells it of no
+ * message it lost, such as "Envoy inbound unavailable" while the plugin registers again at every
+ * heartbeat. The mod always appends it as a row and never submits it as a prompt, so it starts no
+ * turn, and no prompt at an unread row ever quotes it: the first request of the next turn that
+ * something else starts reads it. An idle session woken for it spends a paid turn in which the
+ * model can do nothing. It is no Envoy frame, so it carries no event id.
+ */
+export interface ModStatusMessage {
+  readonly kind: "status"
+  readonly text: string
+}
+
+/**
  * How many characters a prompt's fence holds, and the mark one message's label carries.
  *
  * The fence is the router's word for "this line is mine": it is minted for one prompt, it is
@@ -616,8 +629,10 @@ export interface ModCallArguments {
     /** The message as Claude Code's blocks: its words, and a picture as a block of its own. */
     readonly content: readonly ModContentBlock[]
     /** What the message is, which decides whether an idle session reads it as the person's own
-     *  words (`asUser`) and how the prompt at a row no request read quotes it. */
-    readonly message: ModUnreadMessage
+     *  words (`asUser`) and how the prompt at a row no request read quotes it, or that it is a
+     *  status line, which is a row whatever the session is doing and starts no turn
+     *  (`ModStatusMessage`). A mod of an older build reads a status line as a card. */
+    readonly message: ModUnreadMessage | ModStatusMessage
   }
   /** `$.command.run(args)` (`CommandRunArgs`). */
   "command.run": { readonly command: string; readonly args?: string }

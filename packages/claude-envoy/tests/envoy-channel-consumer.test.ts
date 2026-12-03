@@ -400,6 +400,9 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     setSystemTime(new Date(Date.now() + INBOUND_FIRST_OPEN_BOUND_MS + 1_000))
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toMatch(/not record/i)
+    // Nothing is lost and the session registers again on its own, so the notice is a status
+    // line, which starts no turn in an idle session.
+    expect(notices()[0]?.status).toBe(true)
     expect(written).toContain(
       `envoy-channel: this session's registration is not recorded for certain (${unrecorded}), and the session registers again at every heartbeat\n`,
     )
@@ -411,6 +414,7 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
     }, "the notice that the listener recorded a registration")
     expect(notices()[1]?.content).toContain("Envoy inbound restored")
     expect(notices()[1]?.content).toContain("The listener recorded a registration of this session")
+    expect(notices()[1]?.status).toBe(true)
     expect(notices()[1]?.content).not.toMatch(RECEIVED_NOTHING)
     expect(written).toContain(
       "envoy-channel: the listener recorded a registration of this session\n",
@@ -468,6 +472,9 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
     await waitFor(async () => notices().length === 1, "the notice")
     expect(notices()[0]?.content).toContain("Envoy GitHub topics withheld")
     expect(notices()[0]?.content).toContain(why)
+    // A withheld GitHub message may be lost, so this notice is no status line: it starts a turn
+    // in an idle session, as a card does.
+    expect(notices()[0]?.status).toBeUndefined()
     expect(notices()[0]?.content).toContain(
       "If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it",
     )
@@ -485,6 +492,7 @@ test("a 503 repositories_unknown is told and written to stderr as GitHub topics 
       return notices().length === 2
     }, "the notice that the listener follows the GitHub topics again")
     expect(notices()[1]?.content).toContain("Envoy GitHub topics followed again")
+    expect(notices()[1]?.status).toBeUndefined()
     expect(notices()[1]?.content).not.toContain("Envoy inbound restored")
     expect(written).toContain(
       "envoy-channel: the listener follows this session's GitHub topics again: a registration was accepted\n",
