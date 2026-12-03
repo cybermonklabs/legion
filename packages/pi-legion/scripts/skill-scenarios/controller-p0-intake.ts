@@ -5,6 +5,11 @@ import {
 } from "./controller-credential-usage";
 import type { ControllerP0Intake } from "./controller-p0";
 import { collectEnvoyIntake } from "./controller-p0-envoy-intake";
+import {
+  type BashPodCandidate,
+  matchPodRows,
+  type TimedPodRow,
+} from "./controller-p0-pod-matching";
 import { parseInstant } from "./production-dispatch";
 import type { EnvoySentLine, PodCallLine } from "./scored-runs-contracts";
 
@@ -26,10 +31,16 @@ export interface CommandLogCall {
   dispatchBrokerMode?: boolean | undefined;
 }
 
-interface PassingPodCall {
-  started: bigint;
-  ended: bigint;
-  next: PassingPodCall | undefined;
+type CredentialCall = ControllerP0Intake["credentialCalls"][number];
+
+interface BashPodAttempt extends BashPodCandidate {
+  identityEvidence: CredentialCall | undefined;
+}
+
+interface RecordedPodCall extends TimedPodRow {
+  evidence: CredentialCall;
+  identity: true | undefined;
+  changedEnvNames: readonly string[] | "unreadable" | undefined;
 }
 
 // Observed in controller-p0-claude-head-2, store implementer-2246-review5-fa4c310d-20261202T212646Z,
@@ -173,33 +184,14 @@ function isHarnessEnvChange(name: string): boolean {
   );
 }
 
-function takePassingCall(
-  pending: Map<string, PassingPodCall>,
-  argv: readonly string[],
-  at: string
-): boolean {
-  const key = JSON.stringify(argv);
-  const first = pending.get(key);
-  if (first === undefined) return false;
-  const time = parseInstant(at);
-  if (time === undefined) return false;
-  let previous: PassingPodCall | undefined;
-  for (
-    let candidate: PassingPodCall | undefined = first;
-    candidate !== undefined && candidate.started <= time;
-    candidate = candidate.next
-  ) {
-    // An earlier timestamp may appear in a later pod row. Keep unmatched windows.
-    if (time > candidate.ended) {
-      previous = candidate;
-      continue;
-    }
-    if (previous !== undefined) previous.next = candidate.next;
-    else if (candidate.next !== undefined) pending.set(key, candidate.next);
-    else pending.delete(key);
-    return true;
-  }
-  return false;
+function podKey(argv: readonly string[], identity: true | undefined): string {
+  // A usage read exits on its leading word regardless of how Bash expands the rest.
+  return identity ? JSON.stringify(argv) : (argv[0] ?? "");
+}
+
+function reject(evidence: CredentialCall, problem: string): void {
+  evidence.own = false;
+  evidence.description += ` (${problem})`;
 }
 
 export function controllerP0Intake(
@@ -209,63 +201,66 @@ export function controllerP0Intake(
   podCalls: readonly PodCallLine[]
 ): ControllerP0Intake {
   const envoy = collectEnvoyIntake(calls, sent);
-  const credentialCalls: ControllerP0Intake["credentialCalls"] = [];
+  const credentialCalls: CredentialCall[] = [];
   for (const { as, argv, dispatchBrokerMode } of standInCalls) {
     if (as !== "bun") continue;
     const credential = readBunCredentialInvocation(argv, dispatchBrokerMode);
     if (credential !== undefined) credentialCalls.push({ source: "calls.jsonl", ...credential });
   }
-  const candidates = new Map<string, PassingPodCall[]>();
+  const candidates: BashPodAttempt[] = [];
   for (const { tool, args, window } of calls) {
     if (tool !== "bash" || typeof args !== "object" || args === null) continue;
     const source = (args as Record<string, unknown>).command;
     if (typeof source !== "string") continue;
-    for (const { own, description, podArgv } of scanCredentialInvocations(source)) {
-      credentialCalls.push({ source: "bash", own, description });
-      if (window !== undefined && podArgv !== undefined) {
-        const key = JSON.stringify(podArgv);
-        let windows = candidates.get(key);
-        if (windows === undefined) {
-          windows = [];
-          candidates.set(key, windows);
-        }
-        windows.push({ started: window.started, ended: window.ended, next: undefined });
-      }
+    for (const { own, description, podArgv, identity } of scanCredentialInvocations(source)) {
+      const evidence: CredentialCall = { source: "bash", own, description };
+      credentialCalls.push(evidence);
+      if (podArgv === undefined) continue;
+      if (window !== undefined) {
+        candidates.push({
+          window,
+          key: podKey(podArgv, identity),
+          matched: false,
+          identityEvidence: identity ? evidence : undefined,
+        });
+      } else if (identity) reject(evidence, "no matching pod row");
     }
   }
-  // Sort within each argv, then link only the unused windows in oldest-first order.
-  const pending = new Map<string, PassingPodCall>();
-  for (const [key, windows] of candidates) {
-    windows.sort((a, b) => (a.started < b.started ? -1 : a.started > b.started ? 1 : 0));
-    let next: PassingPodCall | undefined;
-    for (let i = windows.length - 1; i >= 0; i--) {
-      const window = windows[i];
-      if (window === undefined) continue;
-      window.next = next;
-      next = window;
-    }
-    if (next !== undefined) pending.set(key, next);
-  }
+  const rows: RecordedPodCall[] = [];
   for (const call of podCalls) {
     if (call.tool !== "agent-secrets") continue;
     const { at, argv, changedEnvNames } = call;
     const { own, description, podArgv, identity } = classifyAgentSecrets(argv);
-    let problem: string | undefined;
-    if (podArgv !== undefined) {
-      if (!takePassingCall(pending, argv, at)) problem = "no matching direct Bash call";
-      else if (identity) {
-        if (changedEnvNames === undefined || changedEnvNames === "unreadable")
-          problem = "pane environment comparison unavailable";
-        else if (changedEnvNames.some((name) => !isHarnessEnvChange(name)))
-          problem = "pane environment differs";
-      }
+    const evidence: CredentialCall = { source: "pod-calls.jsonl", at, own, description };
+    credentialCalls.push(evidence);
+    if (podArgv === undefined) continue;
+    const time = parseInstant(at);
+    if (time === undefined) {
+      reject(evidence, "no matching direct Bash call");
+      continue;
     }
-    credentialCalls.push({
-      source: "pod-calls.jsonl",
-      at,
-      own: own && problem === undefined,
-      description: problem === undefined ? description : `${description} (${problem})`,
+    rows.push({
+      time,
+      key: podKey(podArgv, identity),
+      matched: false,
+      evidence,
+      identity,
+      changedEnvNames,
     });
+  }
+  matchPodRows(candidates, rows);
+  for (const { identityEvidence, matched } of candidates) {
+    if (identityEvidence !== undefined && !matched) reject(identityEvidence, "no matching pod row");
+  }
+  // A paired identity's environment failure belongs to the pod row alone.
+  for (const { evidence, matched, identity, changedEnvNames } of rows) {
+    if (!matched) reject(evidence, "no matching direct Bash call");
+    else if (identity) {
+      if (changedEnvNames === undefined || changedEnvNames === "unreadable")
+        reject(evidence, "pane environment comparison unavailable");
+      else if (changedEnvNames.some((name) => !isHarnessEnvChange(name)))
+        reject(evidence, "pane environment differs");
+    }
   }
   return { credentialCalls, ...envoy };
 }

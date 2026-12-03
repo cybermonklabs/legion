@@ -65,8 +65,13 @@ The pod tools in owner-walk do not gain these fields.
 Leading `agent-secrets --help`, `-h`, `help`, and `--version` allow trailing operands.
 An identity read is `agent-secrets whoami` or `self`, with no argument or just `--json` and no leading assignment.
 Both shapes must be unconditional: a top-level command or the head of an approved pipeline, at the start of the call or after `;` or a newline. A `dispatch proxy` child uses the proxy's position in the call.
-The scorer pairs each pod row, in log order, with the earliest unused passing call whose decoded arguments match the row's argv exactly and whose call-to-result window contains the row's timestamp.
-An unmatched pod row fails. An identity row also fails if its pane comparison is missing or unreadable, or if it records a changed name outside the harness list.
+The scorer pairs the most pod rows it can without reversing the order of calls or rows.
+It orders calls by their recorded start times, using the earlier result first when two calls start together and keeping lexical order within a Bash tool call.
+It orders rows by timestamp, keeping log order when timestamps are equal.
+A pair needs a row timestamp inside the recorded start-to-result window, including both endpoints.
+Identity reads must match the full decoded argv; usage reads match only the leading usage word, since Bash can expand the other arguments.
+An unmatched row fails. A usage read may have no row, but a `whoami` or `self` attempt without a matching row fails, including a call that bypasses the stand-in.
+For a paired identity read, only the row reports a failure if the pane comparison is missing, unreadable, or records a changed name outside the harness list.
 
 The list takes the 60 names in `controller-p0-head2-pod-calls.jsonl`, including `PWD` and `SHLVL`, and adds `OLDPWD` and `_`.
 It keeps 57 exact names and one prefix, `npm_config_`, which covers the five recorded `npm_config_` names.
