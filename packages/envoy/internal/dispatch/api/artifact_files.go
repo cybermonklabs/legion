@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -212,6 +213,14 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 	object, err := s.deps.Files.Get(r.Context(), *sha)
 	if err != nil {
+		// A request the server could not serve is answered as every such request is, before the
+		// store's failure is read (admission.WriteUnserved). The file stores answer no failure of
+		// the database's and no read has a deadline of its own yet, so what it meets here is a
+		// client that left while the store opened the object: it marks the request's line 499 and
+		// leaves it to be answered below, as putUploadedFile answers one.
+		if admission.WriteUnserved(w, r.Context(), err, !admission.Reads(r.Method)) {
+			return
+		}
 		if errors.Is(err, files.ErrNotFound) {
 			// The row names an object the bucket does not hold: not an outage a retry mends, a
 			// restore from the bucket's versioning.

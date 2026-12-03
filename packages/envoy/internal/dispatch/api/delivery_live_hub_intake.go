@@ -95,7 +95,9 @@ type hubEventFeed struct {
 // event write of this database can hold back, which is why it does not run on the intake's
 // goroutine: the hub's ready, its delivery changes and its views' answers do not wait for the
 // event horizon. The open P0 issues are read after the subscription stands, so they hold every
-// event at or below its head, none of which arrives on the feed.
+// event at or below its head, none of which arrives on the feed. Both reads go through the live
+// pool (liveRead), as every other read of a generation does and as the relay reads the event log,
+// so a generation seeds while the requests hold every connection of theirs.
 //
 // A subscribe or a read that fails is tried again after the listener's redial backoff. The hand
 // over waits for the intake to take the feed (g.feeds has no slot) and gives up when g ends,
@@ -107,10 +109,14 @@ func (h *deliveryHub) seedEvents(g *hubGeneration) {
 	go func() {
 		defer h.running.Done()
 		for attempt := 1; ; attempt++ {
-			feed, err := h.server.eventRelay.subscribe(g.readContext(), deliveryHubFeedBuffer)
+			ctx, live, err := h.liveRead(g)
+			var feed relaySubscription
+			if err == nil {
+				feed, err = h.server.eventRelay.subscribe(ctx, deliveryHubFeedBuffer)
+			}
 			var p0 map[string]struct{}
 			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.server.deps.Store.Pool); err != nil {
+				if p0, err = delivery.OpenP0Keys(ctx, live); err != nil {
 					feed.cancel()
 				}
 			}
@@ -150,10 +156,15 @@ func (h *deliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
 }
 
 // readChangeCursor moves the cursor to the head of the delivery change log, a read of the log to
-// its end, whose ReadAt is the hub's clock as it stood before the read.
+// its end through the live pool (liveRead), whose ReadAt is the hub's clock as it stood before the
+// read.
 func (h *deliveryHub) readChangeCursor(g *hubGeneration) bool {
 	checked := h.clock.Now()
-	head, err := delivery.ChangesHead(g.readContext(), h.server.deps.Store.Pool)
+	ctx, pool, err := h.liveRead(g)
+	var head delivery.ChangeCursor
+	if err == nil {
+		head, err = delivery.ChangesHead(ctx, pool)
+	}
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
@@ -175,7 +186,8 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 	}
 }
 
-// catchUpChanges reads every delivery change after the cursor, marking the views each can touch.
+// catchUpChanges reads every delivery change after the cursor, marking the views each can touch,
+// through the live pool (liveRead).
 // It first moves the change log's pending rows into the log (delivery.DrainPending): a Legion
 // facts or filings write's change rows wait there until a drain moves them, their notification wakes this
 // hub at the write's commit, and the write's own drain may not have run, its process killed
@@ -188,7 +200,10 @@ func (h *deliveryHub) catchUp(g *hubGeneration) {
 // reading, and a full page moves the cursor and leaves its ReadAt where it stood
 // (delivery.ChangeCursor and its Through).
 func (h *deliveryHub) catchUpChanges(g *hubGeneration) error {
-	ctx, pool := g.readContext(), h.server.deps.Store.Pool
+	ctx, pool, err := h.liveRead(g)
+	if err != nil {
+		return err
+	}
 	if _, err := delivery.DrainPending(ctx, pool); err != nil {
 		return err
 	}

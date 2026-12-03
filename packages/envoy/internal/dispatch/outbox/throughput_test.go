@@ -32,9 +32,9 @@ import (
 )
 
 // busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
-// any size; filling one of production's store.sharedPoolSize would hold that many server
-// connections while the other packages' tests share the server, past a default Postgres's
-// hundred.
+// any size; filling a request pool of production's size (store.SharedPoolSize) would hold that
+// many server connections while the other packages' tests share the server, past a default
+// Postgres's hundred.
 const busyPoolSize = 8
 
 // busySharedPool holds every connection in the shared pool until the test ends.

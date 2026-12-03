@@ -488,8 +488,12 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 	case hookQuiesceDocuments:
 		if err := s.deps.Docs.Quiesce(ctx); err != nil {
 			answer := &errorAnswer{header: http.Header{}}
-			// A peer's notification carries no request; the hook answers that failure as /api/v1.
-			s.writeHandlerError(answer, nil, err)
+			// The error writer reads only a request's context and its method (writeHandlerError,
+			// admission.WriteUnserved). A peer's notification carries no request, so it is given one
+			// of this call's context and a write's method: the context names the version to answer
+			// in, which a notification leaves at /api/v1, and the quiesce is a write, whose unknown
+			// commit outcome answers 500 COMMIT_OUTCOME_UNKNOWN.
+			s.writeHandlerError(answer, (&http.Request{Method: http.MethodPost}).WithContext(ctx), err)
 			return answer.status, answer.body.Bytes()
 		}
 	case hookPublishFrame:

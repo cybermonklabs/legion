@@ -1,10 +1,17 @@
 package api
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -33,7 +40,9 @@ import (
 // read of it (getArtifactVersion) and by nothing else.
 //
 // The store itself is texttrees.StoreFor, the one policy every path that writes a stored text
-// keeps, which is also why a caller still holding a pooled connection stores nothing.
+// keeps, which is also why a caller still holding a pooled connection stores nothing. It runs on
+// the store ctx names (workStore): a request's own pool, or the background pool for background
+// work that runs through this server.
 func (s *server) storeDisplayTrees(ctx context.Context, subject string, texts ...string) {
 	s.storeDisplayTreesIn(ctx, pmdoc.DisplayLatest, subject, texts...)
 }
@@ -48,7 +57,7 @@ func (s *server) storeBodyDisplayTrees(ctx context.Context, subject string, bodi
 // storeDisplayTreesIn is the store both of those make, of texts read in mode. The mode is logged
 // beside the subject, since one write can store two modes' rows and only one of them fail.
 func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode, subject string, texts ...string) {
-	if err := texttrees.StoreFor(ctx, s.deps.Store, mode, texts...); err != nil {
+	if err := texttrees.StoreFor(ctx, s.workStore(ctx), mode, texts...); err != nil {
 		slog.Warn("dispatch: store display trees failed", "subject", subject, "mode", int(mode), "error", err)
 	}
 }
@@ -393,6 +402,21 @@ func (r *displayTreeReader) storedTrees(keys []texttrees.Key) map[texttrees.Key]
 // be an INSERT a cold reader with misses waits out, after its answer is built and before it has
 // every byte of it.
 //
+// It runs on the background pool and not the request pool (store.Pool.Background): it runs beside
+// the request that started it, a request that still holds its own connection of the request pool
+// or is about to take one again, so on the request pool one request would hold two. On the
+// background pool it holds none of theirs, as every other piece of work a request leaves running
+// behind it does (mentionSenderPool). A server with no background pool - one whose store cannot
+// open it - stores nothing, which costs the next reader of these texts a reading and nothing else.
+//
+// Nothing waits for a store, so without a bound on how many run, each read that found trees
+// missing would start one more goroutine, each waiting for one of the background pool's six
+// connections ahead of the delivery sweep's resume workers, which are sized to hold half that
+// pool (resumeWorkers), and of the mention sender's claims. A server runs at most half the
+// background pool's connections of them at once (treeStores), and the store of a read that finds
+// that many running is skipped: a skipped store costs the next reader of those texts a reading. A
+// read of the texts a store is already storing starts none.
+//
 // It runs on the request's context detached from its cancellation and its line (detachedFrom), since
 // a reader who goes away must not leave the saving to the next one, and bounded by
 // storeTreesTimeout, which is what bounds it once cancellation no longer does. The hold mark is
@@ -425,11 +449,21 @@ func (r *displayTreeReader) storeOf(missing []int) {
 	if len(built) == 0 {
 		return
 	}
+	background, err := r.server.treeStorePool()
+	if err != nil {
+		slog.Warn("dispatch: store display trees failed", "mode", int(r.mode), "texts", len(built), "error", err)
+		return
+	}
+	key := treeStoreKeyOf(built)
+	if !r.server.treeStores.begin(key, background) {
+		return
+	}
 	storing := store.ForConcurrentWorker(detachedFrom(r.ctx))
 	r.server.detached.goDetached(func() {
+		defer r.server.treeStores.end(key)
 		ctx, cancel := context.WithTimeout(storing, storeTreesTimeout)
 		defer cancel()
-		if err := texttrees.For(r.server.deps.Store).StoreModeTrees(ctx, built); err != nil {
+		if err := texttrees.New(background).StoreModeTrees(ctx, built); err != nil {
 			// Nothing the request carried is named here. The subject a route had at hand was
 			// the caller's own address on one of them (listMyAnswers), and a person's address
 			// is not something a server log should hold; the count of texts and the error say
@@ -438,6 +472,110 @@ func (r *displayTreeReader) storeOf(missing []int) {
 		}
 	})
 }
+
+// treeStores is a server's bound on the stores of display trees its reads leave running behind
+// them (storeOf), all of which go to its one store's background pool.
+//
+// At most limit run at once: half the background pool's connections, three of its six
+// (store.Pool.Background), read off the pool itself as the delivery sweep's resume workers read
+// theirs (halfThePool). Each store holds one connection at a time, so the stores together hold at
+// most that half. The cap is the stores' own and keeps no share for anyone else: the sweep's
+// workers, the record retries, the mention sender's claims and the background loops draw on the
+// same pool, together they can want more connections than it has, and a store that finds it busy
+// waits for one. A store that finds limit running is skipped rather than queued: the tree it would
+// store is a saving for the next reader, who reads the text again where it is missing, and a queue
+// of them would be an unbounded wait for that pool.
+//
+// One store runs for each set of texts at a time, keyed by the mode they were read in and the
+// sorted sums of the texts (treeStoreKeyOf): readers of the same answer at once - a list a page
+// and its neighbours read together after a restart - each find the same trees missing, and only
+// the first stores them; the others store nothing and are not counted as skipped, since their
+// trees are being stored. The zero value is ready to use.
+type treeStores struct {
+	mu sync.Mutex
+	// limit is half the background pool's connections (halfThePool), read off the pool on the first
+	// store.
+	limit    int
+	running  int
+	inFlight map[treeStoreKey]struct{}
+	// skipped is how many stores begin turned away because limit of them ran already.
+	skipped int
+}
+
+// treeStoreKey names one store's set of trees (treeStoreKeyOf).
+type treeStoreKey struct {
+	// keys is the trees' keys, each its display mode and its sum, sorted and laid end to end.
+	keys string
+}
+
+// treeStoreKeyOf is the key of a store of trees: each tree's key (texttrees.Key, the display mode
+// it was read in and its sum), sorted, so two readers that found the same texts missing in any
+// order name one store. It sorts trees, the store's own list, by key, which the store does not
+// mind.
+func treeStoreKeyOf(trees []texttrees.ModeTree) treeStoreKey {
+	slices.SortFunc(trees, func(a, b texttrees.ModeTree) int {
+		if order := cmp.Compare(a.Mode, b.Mode); order != 0 {
+			return order
+		}
+		return bytes.Compare(a.Sum[:], b.Sum[:])
+	})
+	keys := make([]byte, 0, len(trees)*(8+len(texttrees.Key{}.Sum)))
+	for _, tree := range trees {
+		keys = binary.BigEndian.AppendUint64(keys, uint64(tree.Mode))
+		keys = append(keys, tree.Sum[:]...)
+	}
+	return treeStoreKey{keys: string(keys)}
+}
+
+// begin answers whether the store keyed by key may start now, and counts it running where it may:
+// false where a store of the same texts runs already, and false, counting it skipped, where half
+// background's connections' worth of stores run already. A store that began ends with end.
+func (t *treeStores) begin(key treeStoreKey, background *store.Pool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, storing := t.inFlight[key]; storing {
+		return false
+	}
+	if t.limit == 0 {
+		t.limit = halfThePool(background)
+	}
+	if t.running >= t.limit {
+		t.skipped++
+		return false
+	}
+	if t.inFlight == nil {
+		t.inFlight = make(map[treeStoreKey]struct{})
+	}
+	t.inFlight[key] = struct{}{}
+	t.running++
+	return true
+}
+
+// end is the end of a store that began (begin), whatever it answered.
+func (t *treeStores) end(key treeStoreKey) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delete(t.inFlight, key)
+	t.running--
+}
+
+// treeStorePool is the pool a read's own store of the trees it built runs on: the background
+// pool, as every piece of work a request leaves behind it runs on (mentionSenderPool). A server
+// built with no database has none, and its reads store nothing, as every route of it refuses
+// anyway.
+func (s *server) treeStorePool() (*store.Pool, error) {
+	if s.deps.Store == nil || s.deps.Store.Pool == nil {
+		return nil, errNoStoreForTrees
+	}
+	background, err := s.deps.Store.Pool.Background()
+	if err != nil {
+		return nil, fmt.Errorf("open the display trees' pool: %w", err)
+	}
+	return background, nil
+}
+
+// errNoStoreForTrees is a server with no database asked where to store the trees it read.
+var errNoStoreForTrees = errors.New("no database pool for the display trees")
 
 // storeTreesTimeout bounds the store of a read's own trees, which runs detached from the request
 // that read them and so from every cancellation that would otherwise end it. It is generous

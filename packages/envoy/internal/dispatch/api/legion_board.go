@@ -449,7 +449,7 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	population, err := s.readLegionBoard(r.Context(), project, now)
+	population, err := s.readLegionBoard(r.Context(), s.deps.Store.Pool, project, now)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
 			writeError(w, r, apicode.LegionNotConfigured, legionNotConfigured(requestAPIVersion(r)))
@@ -569,9 +569,10 @@ type legionBoardIssue struct {
 	priorityFrom     *string
 }
 
-// readLegionBoard reads one project's board as of now. A project with no Legion setting is
-// legion's ErrNoSettings, which the route answers 404 and the live hub refuses the subscription
-// with.
+// readLegionBoard reads one project's board as of now, through pool: the request pool for the
+// route, the live pool for the live hub's view (readLegionBoardView). A project with no Legion
+// setting is legion's ErrNoSettings, which the route answers 404 and the live hub refuses the
+// subscription with.
 //
 // The stored facts are those of every open issue and of every issue the board shows, and of no
 // other (R22): the issue of each card and every issue of a tree a card stands in. They are two
@@ -586,8 +587,7 @@ type legionBoardIssue struct {
 // called and no population is held between calls. The one computation of the read is
 // legionfacts.Row.At, which closes each part of an open issue still running at now, the moment the
 // body is answered as of (legionBoardCompute).
-func (s *server) readLegionBoard(ctx context.Context, project string, now time.Time) (*legionBoardPopulation, error) {
-	pool := s.deps.Store.Pool
+func (s *server) readLegionBoard(ctx context.Context, pool *store.Pool, project string, now time.Time) (*legionBoardPopulation, error) {
 	started := time.Now()
 	if _, err := legion.GetSettings(ctx, pool, project); err != nil {
 		return nil, err

@@ -99,8 +99,7 @@ func (r *router) authDevSignIn(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if err := r.ctx.People.Record(req.Context(), email); err != nil {
-		slog.Error("dispatch: dev sign-in could not record the person", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "record person", codeSigninRecordFailed)
+		writeUnservedOr500(w, req, err, true, slog.LevelError, "dispatch: dev sign-in could not record the person", "record person", codeSigninRecordFailed, "email", email)
 		return
 	}
 	if !r.issueSession(w, req, email, "") {

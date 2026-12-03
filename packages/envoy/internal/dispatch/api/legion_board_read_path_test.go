@@ -496,7 +496,7 @@ func TestTwoLegionBoardReadsThirtySecondsApartGrowEachOpenIssueByTheClock(t *tes
 	served := directServer(Deps{Store: database})
 	read := func(at time.Time) legionBoardResponse {
 		t.Helper()
-		population, err := served.readLegionBoard(t.Context(), fixture.Project, at)
+		population, err := served.readLegionBoard(t.Context(), database.Pool, fixture.Project, at)
 		if err != nil {
 			t.Fatalf("read the board at %s: %v", at, err)
 		}

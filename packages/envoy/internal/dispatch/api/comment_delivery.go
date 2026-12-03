@@ -1069,14 +1069,16 @@ func (s *server) mentionCopyHolder(ctx context.Context, created model.Event, tar
 // mentionLookupTimeout): the route holds the send when the holder is sessionID, as planChains keys
 // the route on whoever holds the role at its next batch, and when the read fails in any way but
 // the listener saying the role has no holder, since sessionID may be the holder - the lane tries
-// again a moment later (mentionOrderRetry).
+// again a moment later (mentionOrderRetry). The read runs on the store ctx names (workStore): the
+// request pool for a request's send, the background pool for the delivery sweep's
+// (resumeOwedDeliveries), whose whole send path takes no request connection.
 func (s *server) mentionCopyHolderFor(
 	ctx context.Context, created model.Event, sessionID string,
 ) (*model.MentionCopyHolder, error) {
 	if !s.deps.OutboxPublishes {
 		return nil, nil
 	}
-	return copyrule.Holder(ctx, s.deps.Store.Pool, created.ID, contracts.LegacyAgentSubject(sessionID),
+	return copyrule.Holder(ctx, s.workStore(ctx).Pool, created.ID, contracts.LegacyAgentSubject(sessionID),
 		func(ctx context.Context, role string) bool { return s.roleHolderMayBe(ctx, role, sessionID) })
 }
 
@@ -1122,7 +1124,7 @@ func (s *server) supersedeOvertakenAttempts(
 	if !model.DeliveryTaken(sent.State) || sent.Attempt < 2 {
 		return nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.workStore(ctx).Pool.Query(ctx, `
 		select `+commentDeliveryColumns+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt < $3

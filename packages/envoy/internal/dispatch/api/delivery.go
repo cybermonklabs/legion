@@ -183,7 +183,7 @@ func (s *server) getDeliveryTimeline(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	population, err := s.readDeliveryPopulation(r.Context(), settings, from, to, query, true)
+	population, err := s.readDeliveryPopulation(r.Context(), s.deps.Store.Pool, settings, from, to, query, true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -369,31 +369,41 @@ type deliveryWaitingRow struct {
 // the measures read none. withWaiting is the timeline's read, the one that lists the deploy runs,
 // so it is also the one that reads the failed jobs of the runs GitHub created from `from` on
 // beside their production jobs; every other read takes their production jobs alone
-// (readDeliveryRows).
-func (s *server) readDeliveryPopulation(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
-	return s.readDeliveryRows(ctx, settings, from, to, query, withWaiting, true)
+// (readDeliveryRows). Every statement goes through pool, the warnings' (productionApplies) among
+// them: a route's through the request pool it is served on, the delivery hub's through the live
+// pool (deliveryHub.liveRead).
+func (s *server) readDeliveryPopulation(ctx context.Context, pool *store.Pool, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting bool) (deliveryPopulation, error) {
+	return s.readDeliveryRows(ctx, pool, settings, from, to, query, withWaiting, true)
 }
+
+// deliveryReadLimit is how many of one delivery read's reads run side by side at most
+// (store.WithReadLimit): the timeline's and the measures' population (readDeliveryRows) and the
+// Pipeline page's (readPipelinePopulation), whether a route or the delivery hub reads them. Two,
+// not one per read: the hub reads through the live pool, whose four connections it shares with
+// the event stream relay, and a few open Delivery pages must not hold a large share of the
+// request pool that every other request reads through.
+const deliveryReadLimit = 2
 
 // readDeliveryRows is readDeliveryPopulation, and with withMeasures false leaves out the measures'
 // runs and unowned P0 list, which the Pipeline page's lead times do not read.
-func (s *server) readDeliveryRows(ctx context.Context, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
-	pool := s.deps.Store.Pool
+func (s *server) readDeliveryRows(ctx context.Context, pool *store.Pool, settings delivery.DeliverySettings, from, to time.Time, query url.Values, withWaiting, withMeasures bool) (deliveryPopulation, error) {
 	pop := deliveryPopulation{query: query, withWaiting: withWaiting, jobsByRun: map[int64][]delivery.DeliveryRunJob{}, windowJobs: map[int64][]delivery.DeliveryRunJob{}}
+	ctx = store.WithReadLimit(ctx, deliveryReadLimit)
 
-	// Independent reads, side by side. They never shared a transaction (each is its own
-	// statement on the pool, so each already read its own snapshot), so running them at once
-	// loses no consistency they had. Each takes one connection under a hold mark of its own
+	// Independent reads, side by side, at most two at once. They never shared a transaction (each
+	// is its own statement on the pool, so each already read its own snapshot), so running them at
+	// once loses no consistency they had. Each takes one connection under a hold mark of its own
 	// (store.ForConcurrentRead): on the request's shared mark one read's open cursor would refuse
 	// the rest. The run jobs depend on the runs, so they follow the runs within the runs' own read.
 	//
-	// A timeline request therefore holds up to seven of the shared pool's connections
-	// (store.sharedPoolSize) for the length of its longest read, where it held one at a time (the
-	// window's pull requests beside its runs, and its runs' two reads of jobs, run side by side
-	// within their own read). That is fine because none of them holds a lock or opens a
-	// transaction, so none waits on another caller or makes another caller wait on it: the
-	// deadlock the pool's guard exists to prevent needs a caller already holding a connection,
-	// which ForConcurrentRead refuses. A read past the pool's free connections waits for one, as
-	// any request does.
+	// A timeline request holds at most deliveryReadLimit (two) of its pool's connections at once,
+	// however many reads run side by side: the reads below run through store.ReadSideBySide, the
+	// window's own among them (delivery.ReadWindowRows), and each takes one of the two places of
+	// the read limit this function sets before it takes a connection (store.WithReadLimit). None of
+	// them holds a lock or opens a transaction, so none waits on another caller or makes another
+	// caller wait on it: the deadlock the pool's guard exists to prevent needs a caller already
+	// holding a connection, which ForConcurrentRead refuses. A read past the pool's free
+	// connections waits for one, as any request does.
 	var deploys delivery.Deploys
 	independent := []func(ctx context.Context) error{
 		// The pull requests merged in the window, every deploy run on main GitHub created from
@@ -449,8 +459,8 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 		}
 	}
 	// Warned here, once per run, rather than in the compute, which runs again on every expiry.
-	s.productionApplies(ctx, pop.applyRuns, pop.jobsByRun, settings.Production())
-	s.productionApplies(ctx, pop.windowRuns, pop.windowJobs, settings.Production())
+	s.productionApplies(ctx, pool, pop.applyRuns, pop.jobsByRun, settings.Production())
+	s.productionApplies(ctx, pool, pop.windowRuns, pop.windowJobs, settings.Production())
 
 	// The labels are the timeline's, and a selection's: the measures and the lead times answer
 	// the same without them where nothing is selected, so those reads leave them out. They cost
@@ -477,10 +487,10 @@ func (s *server) readDeliveryRows(ctx context.Context, settings delivery.Deliver
 	if pop.titles, err = delivery.ResolveSessionTitles(ctx, pool, sessionIDs); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.issues, err = s.deliveryIssueFacts(ctx, issueKeys); err != nil {
+	if pop.issues, err = s.deliveryIssueFacts(ctx, pool, issueKeys); err != nil {
 		return deliveryPopulation{}, err
 	}
-	if pop.components, err = s.deliveryComponents(ctx, deliveryIssueProjects(pop.issues)); err != nil {
+	if pop.components, err = s.deliveryComponents(ctx, pool, deliveryIssueProjects(pop.issues)); err != nil {
 		return deliveryPopulation{}, err
 	}
 	return pop, nil
@@ -784,28 +794,28 @@ func deliveryProductionView(jobs []delivery.DeliveryRunJob, production delivery.
 	return &delivery.DeliveryRunProductionView{Conclusion: production.Conclusion(*job), CompletedAt: job.CompletedAt}
 }
 
-// productionApplies is delivery.ProductionApplies for a read. It warns once per run and
-// configuration across every process serving the database (firstToWarn) about each successful run
-// with no listed production job, naming every listed name and every job the run holds, and about
-// each run whose production job lists no step named the configured apply step: the timeline and
-// the measures judge the same runs on every read, on whichever process the read reached, so a line
-// would otherwise repeat on every page load. A changed list or step is a new key, so a
+// productionApplies is delivery.ProductionApplies for a read through pool. It warns once per run
+// and configuration across every process serving the database (firstToWarn) about each successful
+// run with no listed production job, naming every listed name and every job the run holds, and
+// about each run whose production job lists no step named the configured apply step: the timeline
+// and the measures judge the same runs on every read, on whichever process the read reached, so a
+// line would otherwise repeat on every page load. A changed list or step is a new key, so a
 // misconfiguration is named again under its new value.
 //
 // Most reads hand it a run's production jobs alone (readDeliveryRows), which judge the run as its
 // every job would but leave an unmatched run's own job names out, and those names are what an
-// operator fixes the setting from. So the run's every job is read here, once per process the
-// warning is logged on, for a run that is normally none. A read that fails still logs the
-// warning, with the names it was given and the error.
-func (s *server) productionApplies(ctx context.Context, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
+// operator fixes the setting from. So the run's every job is read here, through pool, once per
+// process the warning is logged on, for a run that is normally none. A read that fails still logs
+// the warning, with the names it was given and the error.
+func (s *server) productionApplies(ctx context.Context, pool *store.Pool, runs []delivery.DeliveryRun, jobsByRun map[int64][]delivery.DeliveryRunJob, production delivery.Production) []delivery.Apply {
 	judged := delivery.ProductionApplies(runs, jobsByRun, production)
 	names := strings.Join(production.JobNames, "\x00")
 	for _, missing := range judged.Unmatched {
-		if !s.firstToWarn(ctx, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
+		if !s.firstToWarn(ctx, pool, warnedProductionRun{repo: missing.Run.Repo, runID: missing.Run.RunID, jobNames: names}, production.JobNames) {
 			continue
 		}
 		attributes := []any{"repo", missing.Run.Repo, "run_id", missing.Run.RunID, "configured_job_names", production.JobNames}
-		if jobs, err := delivery.ListRunJobs(ctx, s.deps.Store.Pool, missing.Run.Repo, missing.Run.RunID); err != nil {
+		if jobs, err := delivery.ListRunJobs(ctx, pool, missing.Run.Repo, missing.Run.RunID); err != nil {
 			attributes = append(attributes, "job_names_seen", missing.JobNames, "job_names_read_error", err)
 		} else {
 			seen := make([]string, len(jobs))
@@ -818,7 +828,7 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 	}
 	for _, run := range judged.StepMissing {
 		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
-		if !s.firstToWarn(ctx, key, production.JobNames) {
+		if !s.firstToWarn(ctx, pool, key, production.JobNames) {
 			continue
 		}
 		slog.Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
@@ -829,18 +839,18 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 
 // firstToWarn reports whether this process is the one to log the warning key names, jobNames
 // being key's names as a list. This process's warnedUnmatchedRuns answers first, so each process
-// asks the database once per key; then the insert into delivery_run_warnings (migration 0161)
-// decides between processes: only the one whose insert wrote the row logs, and every other finds
-// the row and stays quiet.
+// asks the database once per key; then the insert into delivery_run_warnings (migration 0161),
+// through pool, decides between processes: only the one whose insert wrote the row logs, and
+// every other finds the row and stays quiet.
 //
 // A database that cannot record the row fails open: the warning is logged anyway, with the error.
 // A repeated warning costs a log line, where a lost one hides a misconfiguration that counts no
 // deploy, ever.
-func (s *server) firstToWarn(ctx context.Context, key warnedProductionRun, jobNames []string) bool {
+func (s *server) firstToWarn(ctx context.Context, pool *store.Pool, key warnedProductionRun, jobNames []string) bool {
 	if _, warned := s.warnedUnmatchedRuns.LoadOrStore(key, struct{}{}); warned {
 		return false
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		insert into delivery_run_warnings (repo, run_id, job_names, apply_step) values ($1, $2, $3, $4)
 		on conflict do nothing
 		returning true
@@ -884,12 +894,12 @@ var deliveryIssueFactsQuery = `
 		where i.key = any($1)
 	`
 
-func (s *server) deliveryIssueFacts(ctx context.Context, keys []string) (map[string]deliveryIssue, error) {
+func (s *server) deliveryIssueFacts(ctx context.Context, pool *store.Pool, keys []string) (map[string]deliveryIssue, error) {
 	issues := make(map[string]deliveryIssue, len(keys))
 	if len(keys) == 0 {
 		return issues, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, deliveryIssueFactsQuery, keys)
+	rows, err := pool.Query(ctx, deliveryIssueFactsQuery, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -917,12 +927,12 @@ func deliveryComponentKey(project, id string) string {
 }
 
 // deliveryComponents names every component of projects, keyed by deliveryComponentKey.
-func (s *server) deliveryComponents(ctx context.Context, projects []string) (map[string]delivery.DeliveryComponentView, error) {
+func (s *server) deliveryComponents(ctx context.Context, pool *store.Pool, projects []string) (map[string]delivery.DeliveryComponentView, error) {
 	components := map[string]delivery.DeliveryComponentView{}
 	if len(projects) == 0 {
 		return components, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `select project_key, id, title, parent from components where project_key = any($1)`, projects)
+	rows, err := pool.Query(ctx, `select project_key, id, title, parent from components where project_key = any($1)`, projects)
 	if err != nil {
 		return nil, err
 	}

@@ -528,6 +528,29 @@ var (
 	ForwardedForInvalid = both("FORWARDED_FOR_INVALID", http.StatusBadRequest)
 )
 
+// The codes of a request the server could not serve, and of a write whose outcome it cannot tell,
+// which admission.WriteUnserved writes, /api/v2 and /api/v1 alike. The api package's
+// writeHandlerError, identity.WriteError, a file version's download and the routes package's
+// sign-in and sign-out routes (writeUnservedOr500) ask it first; the routes' other failed store
+// reads, whoami's of the event log's head and a retained asset's, answer codes of their own. Each
+// of these codes answers by one name at one status in both versions, so the body WriteUnserved
+// writes is the same in either.
+var (
+	// DatabaseBusy is a request whose call the database did not serve and after which nothing of
+	// it can have committed: the connection its call ran on ended under it before its COMMIT
+	// (store.ConnectionLost), the database stopped answering on a connection the request held while
+	// its own context was still live (store.DatabaseStalled), a pool refused it as busy
+	// (store.IsPoolBusy), or a read's call was never answered, which commits nothing. Answered 503
+	// with Retry-After: 1 and Cache-Control: no-store, so its client sends it again.
+	DatabaseBusy = both("DATABASE_BUSY", http.StatusServiceUnavailable)
+	// CommitOutcomeUnknown is a write's call that reached the database and was never answered, so
+	// it may have committed: its transaction's COMMIT (store.ErrCommitTimeout), or a statement it
+	// ran outside any transaction, which commits itself (store.ErrStatementOutcomeUnknown).
+	// Answered 500 with no Retry-After: its client reads what the write would have written before
+	// it sends the write again, or sends it again under its Idempotency-Key.
+	CommitOutcomeUnknown = both("COMMIT_OUTCOME_UNKNOWN", http.StatusInternalServerError)
+)
+
 // The codes /api/v1 wrote at two statuses, or for two conditions /api/v2 tells apart: a
 // constant with the v1 name and status its sites wrote, and a v2 name of its own.
 var (

@@ -739,7 +739,8 @@ one. Three things have to be true first; Dispatch checks the first for you.
   database while it lasts.
 
 A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 32 for the work it runs once across the servers, the
+to 48 connections for requests, 6 for its background work, 4 for reading the live updates, 4 for
+settling documents, up to 34 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -758,6 +759,20 @@ connections for one server at its ceiling, and twice that for two, past a defaul
 limit of 100. Check the database's connection limit before you start the second server: a limit
 sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
+
+The server keeps these connections in separate pools. A page's and an agent's requests use the
+request connections. Most of the server's own loops, the steps at start that no request waits on,
+and the work a request leaves running after it has answered use the background ones, so that work
+never makes a request wait for a connection, and a burst of requests never holds it up. The live
+updates that open pages get are read through the live ones. The server still settles documents
+with request connections, so it opens none of those set aside for settling yet. Two of those for
+the work run once across the servers are spare, so a connection held a moment longer than its work
+does not hold up the next. Each pool's connections give Postgres the pool's name in
+`application_name`, such as `dispatch-requests` or `dispatch-background`, so `pg_stat_activity`
+shows what each pool holds. Nothing limits a wait for a connection yet: work that finds every
+connection of its pool in use waits until one is free. No pool limits a request's wait for a lock
+or for its commit either: such a wait ends at a time limit only where the statement carries one
+of its own, as a search's reads do, and otherwise lasts for as long as its client waits.
 
 What a reader sees while two servers are serving:
 
@@ -975,10 +990,19 @@ the same list.
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
 answers they had but for a few fixes of this release (the `unsettled` member a document's text
-read adds among them), and from that release on an answer
+read adds among them) and the two answers below, and from that release on an answer
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log does not name it.
+
+When the database cannot serve a request, both versions answer the same way. If the request's
+connection to the database ends before anything of it is saved, as when the database restarts,
+the answer is `503 DATABASE_BUSY` with `Retry-After: 1` and `Cache-Control: no-store`: send the
+request again after a second. If the connection ends after a write's commit was sent, Dispatch
+cannot tell whether the write was saved, and the answer is `500 COMMIT_OUTCOME_UNKNOWN` with no
+`Retry-After`: read what the write would have saved before you send it again, or send it again
+with the same `Idempotency-Key`. A read is never answered `COMMIT_OUTCOME_UNKNOWN`. The web app
+and the `dispatch` command wait out a read's `503 DATABASE_BUSY` and ask again.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
 as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`

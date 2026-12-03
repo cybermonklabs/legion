@@ -294,7 +294,7 @@ type Horizon struct {
 	warnedAt     time.Time
 	failWarnedAt time.Time
 	// diagnosing is whether a warnStall is in flight. Its pg_stat_activity scan runs on h.db,
-	// which for a server is the horizon pool (horizonPoolSize, store/pool.go): the two
+	// which for a server is the horizon pool (horizonPoolSize, store/pools.go): the two
 	// connections the horizon's own observations use. One diagnosis is bounded by
 	// horizonDiagnosisTimeout and cannot overlap the next at the production warnEvery, but a
 	// test process runs warnEvery an order of magnitude below that bound, and several

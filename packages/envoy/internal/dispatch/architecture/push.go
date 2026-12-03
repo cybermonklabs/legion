@@ -61,7 +61,7 @@ type pushedSource struct {
 // an intake hands over during that wait logs the line, a push to a repository no source is on
 // included. A failed read of the sources is the error. The line and the error show repo and
 // branch as githubapp.ShownBody shows them, because both are GitHub's text. The read is on the
-// pool, so ctx must hold no connection of it.
+// importer's pool (the background pool, in the server), so ctx must hold no connection of it.
 func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 	if !i.HasApp() {
 		return nil

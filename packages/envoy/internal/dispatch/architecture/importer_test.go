@@ -2046,6 +2046,94 @@ func TestSyncProjectLeavesOutASourceDeletedMidCall(t *testing.T) {
 	}
 }
 
+// An importer On derives onto the background pool's store runs every statement there and takes no
+// connection of the request pool: a project's sync - its list of the sources and each source's
+// flight - and the list of enabled sources all run on the background pool.
+func TestAnImporterOnTheBackgroundPoolRunsEveryStatementThereAndNowhereElse(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	fixture, database := newImporterFixture(t, fake)
+	background, err := database.Pool.Background()
+	if err != nil {
+		t.Fatalf("open the background pool: %v", err)
+	}
+	importer := NewImporter(database, fixture.github, events.NewBroker()).On(&store.Store{Pool: background}, fixture.github)
+	t.Cleanup(importer.Close)
+
+	requests, backgrounds := database.Pool.Stat().AcquireCount(), background.Stat().AcquireCount()
+	results, err := importer.SyncProject(ctx, "CORE")
+	if err != nil || len(results) != 1 || results[0].Err != nil || results[0].Source.LastCommit == nil || *results[0].Source.LastCommit != commitOne {
+		t.Fatalf("sync CORE = %+v, err %v; want legion/arch imported at %s", results, err, commitOne)
+	}
+	if sources, err := importer.ListEnabled(ctx); err != nil || len(sources) != 1 {
+		t.Fatalf("list enabled = %+v, err %v; want legion/arch", sources, err)
+	}
+	if got := database.Pool.Stat().AcquireCount() - requests; got != 0 {
+		t.Errorf("the sync and the list took %d request-pool connections, want none", got)
+	}
+	if background.Stat().AcquireCount() == backgrounds {
+		t.Errorf("the sync and the list took no background-pool connection, want their statements there")
+	}
+}
+
+// An importer On derives keeps its flights apart from the importer it derives from: a sync on one
+// neither joins nor waits on a flight held on the other, in either direction, while Close on the
+// base importer still stops and waits for a flight running on the derived importer.
+func TestAnImporterDerivedWithOnRunsItsFlightsApartFromItsBase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	baseFake := &fakeSource{t: t, files: validFiles(), commit: commitOne}
+	base, database := newImporterFixture(t, baseFake)
+	background, err := database.Pool.Background()
+	if err != nil {
+		t.Fatalf("open the background pool: %v", err)
+	}
+
+	// A held flight on the derived importer does not hold up a sync on the base importer.
+	derivedFake := &fakeSource{t: t, files: validFiles(), commit: commitOne, holdInstallations: true, installationID: 11}
+	derived := base.On(&store.Store{Pool: background}, newGitHubClient(t, derivedFake.handler()))
+	derivedAnswer := syncInBackground(derived)
+	derivedFake.installations.waitHeld(t)
+
+	baseSource, err := base.Sync(ctx, "CORE", archRepo)
+	if err != nil || baseSource.LastCommit == nil || *baseSource.LastCommit != commitOne {
+		t.Fatalf("base sync while derived flight is held = %+v, err %v; want %s", baseSource, err, commitOne)
+	}
+	derivedFake.installations.releaseHeld(t)
+	if got := waitForSync(t, derivedAnswer, "the derived importer's held flight"); got.err != nil || got.source.LastCommit == nil || *got.source.LastCommit != commitOne {
+		t.Fatalf("derived sync after release = %+v, err %v; want %s", got.source, got.err, commitOne)
+	}
+
+	// A held flight on the base importer does not hold up a sync on the derived importer.
+	baseFake.holdInstallations = true
+	baseFake.commit = commitTwo
+	baseAnswer := syncInBackground(base)
+	baseFake.installations.waitHeld(t)
+
+	derivedFastFake := &fakeSource{t: t, files: validFiles(), commit: commitTwo, installationID: 11}
+	derivedFast := base.On(&store.Store{Pool: background}, newGitHubClient(t, derivedFastFake.handler()))
+	derivedSource, err := derivedFast.Sync(ctx, "CORE", archRepo)
+	if err != nil || derivedSource.LastCommit == nil || *derivedSource.LastCommit != commitTwo {
+		t.Fatalf("derived sync while base flight is held = %+v, err %v; want %s", derivedSource, err, commitTwo)
+	}
+	baseFake.installations.releaseHeld(t)
+	if got := waitForSync(t, baseAnswer, "the base importer's held flight"); got.err != nil || got.source.LastCommit == nil || *got.source.LastCommit != commitTwo {
+		t.Fatalf("base sync after release = %+v, err %v; want %s", got.source, got.err, commitTwo)
+	}
+
+	// Close on the base importer ends a flight running on an importer derived from it and waits
+	// for that flight to return.
+	closingFake := &fakeSource{t: t, files: validFiles(), commit: commitTwo, holdInstallations: true, installationID: 11}
+	closingDerived := base.On(&store.Store{Pool: background}, newGitHubClient(t, closingFake.handler()))
+	closingAnswer := syncInBackground(closingDerived)
+	closingFake.installations.waitHeld(t)
+	base.Close()
+	if got := waitForSync(t, closingAnswer, "the derived flight ended by base.Close"); !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("derived flight ended by base.Close answered err %v; want context.Canceled", got.err)
+	}
+}
+
 // movingBranch is archRepo's main branch as a GitHub the test pushes to while a sync is in
 // flight: the head is whatever the test last moved it to, each commit answers its own files
 // (the subtree sha derived from them, the blob shas naming their commit), and one read can be

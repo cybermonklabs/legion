@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The record of every answer the near-copy gate gives a create. Before it only a create forced
@@ -210,17 +211,18 @@ func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow
 
 // recordNearCopyCheck writes the row of a create that went in, after its commit, on a bounded
 // context of its own; a create the gate never ran for (check nil) has no row. The create is
-// written by then and its answer waits for this write, so a first attempt that cannot land in
-// nearCopyRecordTimeout for a reason a retry can cure, such as a migration's lock on a table its
-// foreign keys name, is tried once more in the background (retryRecord), and a row that still
-// cannot be written is only logged.
+// written by then and its answer waits for this write, which runs on the request pool as one of
+// the request's own statements. A first attempt that cannot land in nearCopyRecordTimeout for a
+// reason a retry can cure, such as a migration's lock on a table its foreign keys name, is tried
+// once more in the background, on the background pool (retryRecord), and a row that still cannot
+// be written is only logged.
 func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) {
 	if check == nil {
 		return
 	}
-	write := func(ctx context.Context) error { return s.writeNearCopyCheck(ctx, s.deps.Store.Pool, row, check) }
+	write := func(ctx context.Context, pool *store.Pool) error { return s.writeNearCopyCheck(ctx, pool, row, check) }
 	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
-	err := write(first)
+	err := write(first, s.deps.Store.Pool)
 	cancel()
 	if err == nil {
 		return

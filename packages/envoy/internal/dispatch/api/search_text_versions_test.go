@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -627,7 +626,7 @@ func newKeywordServer(t *testing.T, fake *clocktest.Fake) keywordServer {
 
 // reserveKeywordFillLeases reserves the keyword fill's connections of pool's lease pool, as the
 // server reserves them (textversions.ReserveLeases), and answers the pool.
-func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
+func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *store.RawPool {
 	t.Helper()
 	callers, err := pool.Leases()
 	if err != nil {
@@ -644,7 +643,7 @@ func reserveKeywordFillLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
 // textversionstest.StartFill) beside server, until the test stops it or ends: on leases, the pool
 // reserveKeywordFillLeases reserved as the server reserves it, its process serving, its answers
 // reads the server's and its clock the one they are timed on.
-func runKeywordFill(t *testing.T, server keywordServer, leases *pgxpool.Pool) *textversionstest.Fill {
+func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawPool) *textversionstest.Fill {
 	t.Helper()
 	serving := make(chan struct{})
 	close(serving)

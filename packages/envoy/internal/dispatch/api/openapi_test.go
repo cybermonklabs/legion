@@ -973,7 +973,9 @@ func openAPIAnyOfRefs(schema map[string]any) []string {
 // added to apicode reaches the document and the clients generated from it, and one the document
 // names cannot be a code nothing declares. ANSWER_NOT_KEPT's status is `*`, its call's; a code
 // only /api/v1 answers is no code of the list. Each operation's own list is drawn from it, at the
-// same statuses.
+// same statuses. It also holds R4 of dispatch://INFRA-6216/spec for each operation's list: every
+// operation lists DATABASE_BUSY at 503, every non-read operation lists COMMIT_OUTCOME_UNKNOWN at
+// 500, and no GET or HEAD operation lists COMMIT_OUTCOME_UNKNOWN.
 func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 	t.Parallel()
 	var document openAPIDocumentForTest
@@ -1029,10 +1031,22 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 				continue
 			}
 			operations++
+			upper := strings.ToUpper(method)
 			for code, status := range operation.RefusalCodes {
 				if listed, named := want[code]; !named || listed != status {
-					t.Errorf("%s %s lists %s at %v, which the document's list gives %v", strings.ToUpper(method), pattern, code, status, listed)
+					t.Errorf("%s %s lists %s at %v, which the document's list gives %v", upper, pattern, code, status, listed)
 				}
+			}
+			// The loop above holds each listed code's status, so these hold only which codes are listed.
+			if _, listed := operation.RefusalCodes[apicode.DatabaseBusy.Name()]; !listed {
+				t.Errorf("%s %s lists no %s", upper, pattern, apicode.DatabaseBusy.Name())
+			}
+			_, listsUnknown := operation.RefusalCodes[apicode.CommitOutcomeUnknown.Name()]
+			switch read := upper == http.MethodGet || upper == http.MethodHead; {
+			case read && listsUnknown:
+				t.Errorf("%s %s lists %s, which a read never answers", upper, pattern, apicode.CommitOutcomeUnknown.Name())
+			case !read && !listsUnknown:
+				t.Errorf("%s %s lists no %s", upper, pattern, apicode.CommitOutcomeUnknown.Name())
 			}
 		}
 	}

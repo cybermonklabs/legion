@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -358,19 +359,27 @@ func (ctx *AppContext) APIDeps() api.Deps {
 	return ctx.apiDeps
 }
 
-// Architecture is the shared architecture importer the HTTP routes use, so
-// the server's five-minute sync ticker, the Refresh route and the sync tool
-// drive one importer, and so share one flight per source instead of each
-// fetching that source for itself.
+// Architecture is the shared architecture importer the HTTP routes use, on the request pool: the
+// Refresh route and the sync tool drive it, while the server's five-minute sync ticker and push
+// intakes drive the importer cmd/dispatch derives from it on the background pool
+// (architecture.Importer.On), which keeps its own flights apart from this one so no route waits on
+// a background flight, while one Close ends both.
 func (ctx *AppContext) Architecture() *architecture.Importer {
 	return ctx.apiDeps.Architecture
 }
 
 // GitHub is the shared GitHub App client the HTTP routes use (the architecture importer, the
-// REST proxy and the Settings access checks), so LEGION-567's delivery intake and reconcile sign
-// their own calls as the same App rather than loading credentials a second time.
+// REST proxy and the Settings access checks), whose shared rate limits it reads and records on
+// the request pool.
 func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
+}
+
+// BackgroundGitHub is the same App's client on the background pool, whose shared rate limits it
+// reads and records there (api.Deps.BackgroundGitHub): the background loops cmd/dispatch runs
+// share it rather than building a second client with an installation-token cache of its own.
+func (ctx *AppContext) BackgroundGitHub() *githubapp.Client {
+	return ctx.apiDeps.BackgroundGitHub
 }
 
 // oauthStateTTL is how long a sign-in may take between /auth/start and the issuer's callback.
@@ -466,7 +475,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
 		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", "error", err)
-		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
+		identity.WriteError(w, req, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	value, err := signOAuthState(r.ctx.SigningKey, oauthState{
@@ -526,7 +535,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered or could not answer", "error", err)
-		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
+		identity.WriteError(w, req, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
 	}
 	if err != nil {
@@ -542,8 +551,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
 	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken); err != nil {
-		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
-		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
+		writeUnservedOr500(w, req, err, true, slog.LevelError, "dispatch: record sign-in failed", "record sign-in", codeSigninRecordFailed, "email", email)
 		return
 	}
 	if !r.issueSession(w, req, email, subject) {
@@ -554,8 +562,10 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 }
 
 // issueSession ensures the person's session generation and sets the session cookie a sign-in
-// issues, answering 500 when the generation cannot be recorded. authCallback and authDevSignIn
-// both mint through it, so a local dev sign-in carries exactly the cookie an issuer sign-in does.
+// issues, answering a generation it cannot record or a confirmation it cannot read as
+// writeUnservedOr500 does: 503 DATABASE_BUSY or 500 COMMIT_OUTCOME_UNKNOWN for a call the database
+// did not serve, else 500. authCallback and authDevSignIn both mint through it, so a local dev
+// sign-in carries exactly the cookie an issuer sign-in does.
 //
 // subject is the account a sign-in under SignInRule just recorded, empty for a rule that records
 // none. After the generation is read, SignInRule.ConfirmCookie confirms the address's row still
@@ -570,8 +580,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "session generation", codeSessionFailed)
+			writeUnservedOr500(w, req, err, true, slog.LevelError, "dispatch: ensure session generation failed", "session generation", codeSessionFailed, "email", email)
 			return false
 		}
 	}
@@ -582,8 +591,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				writeCodeError(w, http.StatusConflict, "another Google account signed in to this address meanwhile; start over at /auth/start", "SIGNIN_SUPERSEDED")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
+			writeUnservedOr500(w, req, err, false, slog.LevelError, "dispatch: read the account the sign-in recorded failed", "record sign-in", codeSigninRecordFailed, "email", email)
 			return false
 		}
 	}
@@ -598,8 +606,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	}
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
-			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
-			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
+			writeUnservedOr500(w, req, err, true, slog.LevelWarn, "dispatch: revoke sessions failed", "revoke session", codeSessionFailed, "email", email)
 			return
 		}
 	}
@@ -670,7 +677,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
-		identity.WriteError(w, err)
+		identity.WriteError(w, req, err)
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
@@ -1296,6 +1303,33 @@ const (
 // apiV2Roots is the path root of /api/v2, whose refusals the router writes under that version's
 // names (writeAPIRefusal) and whose unknown paths answer NO_ROUTE.
 var apiV2Roots = []string{"/api/v2"}
+
+// writeUnservedOr500 answers req, whose call into the store failed with err: a request the server
+// could not serve as admission.WriteUnserved answers it - 503 DATABASE_BUSY with Retry-After for a
+// call the database did not serve, or 500 COMMIT_OUTCOME_UNKNOWN for a write it never answered -
+// and anything else as a 500 carrying publicMessage and code, with one line at level naming
+// message, attrs and the error. The sign-in and sign-out routes answer their failed calls into
+// the people and session stores this way (authCallback, authDevSignIn, issueSession, authLogout),
+// so each answers alike; the package's other failed store reads are answered by their own routes:
+// authWhoami's of the event log's head with a 503 of its own, and serveRetainedAsset's of the
+// asset store with a 502. The caller returns after it: the request is answered whichever branch
+// was taken.
+//
+// wrote is whether the call this answers writes, which the method cannot say here: these routes
+// are mounted on GET and write anyway - the sign-in callback records the person, their sign-in
+// and their session generation - so each caller states it. A write the database stopped
+// answering after it reached the database may have committed, and is answered 500
+// COMMIT_OUTCOME_UNKNOWN rather than offered the retry that would advance a session generation
+// or record a sign-in twice; a read of theirs is offered the retry (admission.WriteUnserved).
+func writeUnservedOr500(
+	w http.ResponseWriter, req *http.Request, err error, wrote bool, level slog.Level, message, publicMessage, code string, attrs ...any,
+) {
+	if admission.WriteUnserved(w, req.Context(), err, wrote) {
+		return
+	}
+	slog.Log(req.Context(), level, message, append(attrs, "error", err)...)
+	writeCodeError(w, http.StatusInternalServerError, publicMessage, code)
+}
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})

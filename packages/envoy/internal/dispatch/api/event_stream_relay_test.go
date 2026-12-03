@@ -636,12 +636,12 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
 
 // A gap held open above the safe horizon (an id still open below one that committed) has the relay
 // re-read the event log every 10-250 ms until the gap closes, for as long as the transaction
-// holding it stays open. That re-read asks only the horizon, on the horizon's own connections, and
-// reads the shared pool once the horizon has moved past the generation's cursor, so a gap a long
-// transaction holds open takes no connection a request needs. The reset check, a shared-pool
-// query, runs on the reads a notification wakes. Each fallback re-read is armed for its delay: the
-// first delay, then each one doubled, while the horizon stands still.
-func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *testing.T) {
+// holding it stays open. That re-read asks only the horizon, on the horizon's own pool, and reads
+// the live pool once the horizon has moved past the generation's cursor, so a gap a long
+// transaction holds open takes no connection a request or an open page needs. The reset check, a
+// live-pool query, runs on the reads a notification wakes. Each fallback re-read is armed for its
+// delay: the first delay, then each one doubled, while the horizon stands still.
+func TestARelayGapRereadTakesNoRequestOrLiveConnectionWhileTheHorizonStandsStill(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	// The relay reads through a pool of its own, so its acquires are its alone.
@@ -661,11 +661,12 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	drainRelayReads(held)
 	low, high, commitLow := appendOutOfOrder(t, database, deps.Events, issue, other)
 	// The higher id's commit notifies: its coalescing window arms on fake. Once fired, that read
-	// checks for a reset on the shared pool, takes the horizon and leaves the gap unproven
+	// checks for a reset on the live pool, takes the horizon and leaves the gap unproven
 	// (publishing nothing), and the immediate re-read it asks for finds the lower id's write still
-	// running and holds the gap (GapHeld), arming the fallback timer on fake. The shared pool's
-	// connections are counted from there, across three gap re-reads driven on fake. Each move is to
-	// the deadline the test means, once no statement of the listener is in flight (relayClock).
+	// running and holds the gap (GapHeld), arming the fallback timer on fake. The request and live
+	// pools' connections are counted from there, across three gap re-reads driven on fake; the
+	// horizon's own pool, which a re-read does take, is not counted. Each move is to the deadline
+	// the test means, once no statement of the listener is in flight (relayClock).
 	fake.moveTo(t, "the relay's coalescing window for the higher id's commit", fake.Now().Add(relay.window()))
 	awaitRelayReadBelow(t, relay, held, low, events.GapHeld)
 	select {
@@ -673,7 +674,7 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 		t.Fatalf("the relay published event %d while the lower id %d was still open", event.Event.ID, low)
 	default:
 	}
-	before := acquires(deps.Store)
+	before := poolAcquires(deps.Store, store.RequestsPool, store.LivePool)
 	// The fallback's delays while the gap stays held and the horizon stands still: its first delay
 	// (eventRelayGapMin where the relay leaves gapFallback zero), then each one doubled, all three
 	// under eventRelayGapMax.
@@ -697,8 +698,8 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 			t.Fatalf("gap re-read %d of %d reported %+v, want GapHeld with safe < %d", n+1, len(delays), read, low)
 		}
 	}
-	if got := acquires(deps.Store); got != before {
-		t.Fatalf("the relay's %d gap re-reads took %d shared-pool connections while %d stayed open, want none", len(delays), got-before, low)
+	if got := poolAcquires(deps.Store, store.RequestsPool, store.LivePool); got != before {
+		t.Fatalf("the relay's %d gap re-reads took %d request- or live-pool connections while %d stayed open, want none", len(delays), got-before, low)
 	}
 	if len(reads) != 0 {
 		t.Fatalf("the relay read the event log %d times while the gap below %d stood open, want none", len(reads), high)
@@ -959,9 +960,10 @@ func TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog(t *testing.T) {
 // and the page's socket is on process B. Without Horizon.Reset, B's horizon stands at the old log's
 // head, above every new id, so its relay takes the new log's b for its cursor at once while a is
 // open, and a subscription made after that reset is never sent a when it commits, though it is sent
-// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end. A
-// subscription made meanwhile finds the relay still on the old cursor, so it hands over only once
-// the relay has reset, and is sent a, which committed after it subscribed, below that new cursor.
+// the event after it. With the horizon forgotten, the relay's new cursor waits for a to end: a
+// subscription made after the reset while a is open starts the relay's next generation, whose
+// start reads the new log with a missing and then waits for a horizon proven afresh
+// (firstRelayCursor), so that subscription is sent a, which committed after it subscribed, first.
 func TestEventLogResetClearsTheRelaysHorizon(t *testing.T) {
 	t.Parallel()
 	first, database := newTestHandlerWithStore(t)

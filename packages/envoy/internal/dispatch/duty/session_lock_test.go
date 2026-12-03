@@ -16,7 +16,7 @@ import (
 )
 
 // heldSessionLock takes a connection of leases and the session-level advisory lock key on it.
-func heldSessionLock(t *testing.T, leases *pgxpool.Pool, key int64) *pgxpool.Conn {
+func heldSessionLock(t *testing.T, leases *store.RawPool, key int64) *pgxpool.Conn {
 	t.Helper()
 	conn, err := leases.Acquire(context.Background())
 	if err != nil {
@@ -53,8 +53,9 @@ func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 }
 
 // requireConnections waits for the pool to hold total connections, idle of them idle: a
-// connection released closed is destroyed by the pool on a goroutine of its own.
-func requireConnections(t *testing.T, leases *pgxpool.Pool, total, idle int32, why string) {
+// connection released closed is destroyed by the pool on a goroutine of its own. The pool is the
+// lease pool (leasesOf) or a pgx pool a test opens as one (stallingLeasePool).
+func requireConnections(t *testing.T, leases interface{ Stat() *pgxpool.Stat }, total, idle int32, why string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the pool after FreeSessionLock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {
 		stat := leases.Stat()

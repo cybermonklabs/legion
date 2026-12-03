@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/admission"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
@@ -121,9 +122,9 @@ const signInUnavailableMessage = "the sign-in issuer cannot be reached; try agai
 // person stays signed in, and the first request after the issuer answers is served); and 500
 // IDENTITY_ERROR for anything else. The API's routes answer its NO_IDENTITY and
 // SIGNIN_UNAVAILABLE through their own error writer, in their version, and any other identity
-// error as their 500 INTERNAL (writeAuthenticationError); WriteError answers each on the
-// /auth routes and the GitHub proxy, and a document socket answers SIGNIN_UNAVAILABLE through it
-// and every other identity error as a plain 401.
+// error as they answer any failure (writeAuthenticationError, writeHandlerError); WriteError
+// answers each on the /auth routes and the GitHub proxy, and a document socket answers
+// SIGNIN_UNAVAILABLE through it and every other identity error as a plain 401.
 func Refusal(err error) (apicode.Code, string) {
 	switch {
 	case errors.Is(err, ErrNoIdentity):
@@ -134,10 +135,25 @@ func Refusal(err error) (apicode.Code, string) {
 	return apicode.IdentityError, "identity resolution failed"
 }
 
-// WriteError renders an Identity error, or a sign-in's, as Dispatch's JSON error response: the
-// code and message of Refusal, under the name and status /api/v1 answers that code with, which
-// are the /auth routes' and a document socket's too.
-func WriteError(w http.ResponseWriter, err error) {
+// WriteError renders an Identity error, or a sign-in's, for request r as Dispatch's JSON error
+// response: the code and message of Refusal, under the name and status /api/v1 answers that code
+// with, which are the /auth routes' and a document socket's too. A lookup that failed because the
+// database did not serve it - its connection ended, the database stopped answering, or a pool
+// refused it as busy - is answered as admission.WriteUnserved answers it, 503 DATABASE_BUSY with
+// Retry-After, rather than as a failure of the identity service. An unreachable sign-in issuer is
+// answered as itself.
+//
+// Resolving the caller reads (CookieIdentity.Login), and a lapsed membership's renewal also writes
+// the person's own row - its confirmation, or the end of its sign-in (Membership.refresh,
+// SignInRule.WriteConfirm, SignInRule.End) - outside any transaction. So a statement the database
+// stopped answering here may have committed, and the request's method decides as it does
+// everywhere else (admission.Reads): a read is told to try again, since repeating it only re-runs
+// the same idempotent update of that row, and a write is told its outcome is unknown, 500
+// COMMIT_OUTCOME_UNKNOWN.
+func WriteError(w http.ResponseWriter, r *http.Request, err error) {
+	if admission.WriteUnserved(w, r.Context(), err, !admission.Reads(r.Method)) {
+		return
+	}
 	code, message := Refusal(err)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code.V1Status())

@@ -354,6 +354,7 @@ packages/envoy:
       - internal/dispatch/testlimits
       - internal/dispatch/model
       - internal/dispatch/accesslog
+      - internal/dispatch/admission
       - internal/dispatch/accesslog/accesslogtest
       - internal/dispatch/searchorigin
       - internal/dispatch/horizontest

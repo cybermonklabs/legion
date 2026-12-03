@@ -24,8 +24,11 @@ import (
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -153,6 +156,9 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubRate is the process's count of its GitHub calls (DepsInput.GitHubRate); nil counts
+	// none.
+	githubRate *githubrate.Counter
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -241,6 +247,15 @@ type testServerOptions struct {
 	clock clock.Clock
 	// streamHeartbeat replaces the sockets' fifteen-second heartbeat.
 	streamHeartbeat time.Duration
+	// requestPoolSize and acquireBound replace the request pool's size and its acquire bound
+	// (store.BoundAcquires), each when non-zero, so a test can fill the pool and see a request
+	// refused within a fraction of a second.
+	requestPoolSize int32
+	acquireBound    time.Duration
+	// dialRequestPool replaces how the request pool dials Postgres, so a test can put a fault on
+	// the socket pgx reads and writes; nil dials as the deployment does. It reopens the pool as
+	// requestPoolSize and acquireBound do.
+	dialRequestPool pgconn.DialFunc
 	// takeoverWindow replaces the listener take-over window (Deps.ListenerTakeoverWindow); zero is
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
@@ -442,6 +457,31 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
+	// The request pool reopened here is copied from the traced pool's configuration, so it sends
+	// its statements through the test's tracer too, beside its acquire bound: BoundAcquires bounds
+	// the pool's own acquire tracer, which carries the tracer Traced put in place
+	// (store.TraceStatements).
+	if options.requestPoolSize != 0 || options.acquireBound != 0 || options.dialRequestPool != nil {
+		database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			if options.requestPoolSize != 0 {
+				config.MaxConns = options.requestPoolSize
+				config.MinConns, config.MinIdleConns = 0, 0
+			}
+			if options.acquireBound != 0 {
+				store.BoundAcquires(config, options.acquireBound)
+			}
+			if options.dialRequestPool != nil {
+				config.ConnConfig.DialFunc = options.dialRequestPool
+			}
+		})
+		// The acquire bound covers an acquire that has to dial, and on a loaded machine a dial can
+		// outlast a bound of a fraction of a second, which would fail the seed of the test's people
+		// below rather than the call under test: every connection is dialled first, by a hold whose
+		// own refused acquires are made again, and handed back to stay idle in the pool.
+		if options.acquireBound != 0 {
+			holdEveryConnection(t, database.Pool)()
+		}
+	}
 	broker := events.NewBroker()
 	var documentPersistence docs.VersionedStore
 	if options.persistence != nil {
@@ -499,6 +539,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		Renames:          options.renames,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubRate:       options.githubRate,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,
