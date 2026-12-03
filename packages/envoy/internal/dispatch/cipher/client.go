@@ -38,6 +38,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -127,6 +128,11 @@ type AccountTokenError = ciphertoken.AccountTokenError
 // body verbatim, or *Error for a non-2xx response, an *AccountTokenError for a token it could not
 // read, which stops the call before it is built, or a plain wrapped error for a transport failure.
 func (c *Client) do(ctx context.Context, method, path string, body json.RawMessage) (json.RawMessage, error) {
+	return c.send(ctx, method, path, body, false)
+}
+
+// send sets the browser header only for a lookup or decision made by Dispatch's human caller.
+func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
 		return nil, err
@@ -143,6 +149,9 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 		request.Header.Set("Content-Type", "application/json")
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	if browser {
+		request.Header.Set(wire.HeaderApproverBrowser, "true")
+	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
@@ -179,7 +188,7 @@ func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage,
 // Decision is every approve, deny, dismiss and revoke body Dispatch sends: Approver is the
 // deciding human's canonical login as Dispatch's session resolved it, and Code, for a machine
 // login, is the typed confirmation code the human entered.
-// Scopes is the approval set for a Dispatch sign-in.
+// Scopes is the approval set for a Dispatch sign-in or a box-approve request.
 type Decision struct {
 	Approver string    `json:"approver"`
 	Code     *string   `json:"code,omitempty"`
@@ -197,27 +206,27 @@ func (d Decision) body() (json.RawMessage, error) {
 // Approve relays a person's approval of a machine login, which carries its typed code. The broker
 // refuses one of a secret request, writing nothing, with 403 DECIDE_ON_BROKER_PAGE naming the page
 // where a person signed in to the broker decides it.
-func (c *Client) Approve(ctx context.Context, recordID string, d Decision) (json.RawMessage, error) {
+func (c *Client) Approve(ctx context.Context, recordID string, d Decision, browser bool) (json.RawMessage, error) {
 	body, err := d.body()
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body)
+	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/approve", body, browser)
 }
 
 // Deny relays a person's refusal of a machine login, which carries its typed code. The broker
 // refuses one of a secret request as it refuses Approve.
-func (c *Client) Deny(ctx context.Context, recordID string, d Decision) (json.RawMessage, error) {
+func (c *Client) Deny(ctx context.Context, recordID string, d Decision, browser bool) (json.RawMessage, error) {
 	body, err := d.body()
 	if err != nil {
 		return nil, err
 	}
-	return c.do(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body)
+	return c.send(ctx, http.MethodPost, "/v1/credential-requests/"+url.PathEscape(recordID)+"/deny", body, browser)
 }
 
-// MachineLookup resolves a pending machine login by the code its request body names.
-func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
-	return c.do(ctx, http.MethodPost, "/v1/machine-logins/lookup", body)
+// MachineLookup resolves a machine login or sign-in request by the code its body names.
+func (c *Client) MachineLookup(ctx context.Context, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	return c.send(ctx, http.MethodPost, "/v1/machine-logins/lookup", body, browser)
 }
 
 // Grants lists the live grants of the named person's sessions, automatic or approved, and the
