@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -133,6 +134,70 @@ func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob,
 	return judged
 }
 
+// ProductionAppliesOnly is ProductionApplies(runs, jobsByRun, production).Applies — every
+// successful production deploy in compareApplies' order — without tracking unmatched runs or
+// missing apply steps. Each run's verdict depends only on its own jobs, so work is split across
+// up to workers contiguous slices of runs.
+func ProductionAppliesOnly(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob, production Production, workers int) []Apply {
+	if len(runs) == 0 {
+		return nil
+	}
+	parts := min(max(1, workers), len(runs))
+	if parts <= 1 {
+		applies := make([]Apply, 0, len(runs))
+		for i := range runs {
+			match := production.Job(jobsByRun[runs[i].RunID])
+			if match == nil {
+				continue
+			}
+			conclusion := production.Conclusion(*match)
+			if conclusion == nil || *conclusion != DeliveryJobConclusionSuccess || match.CompletedAt == nil {
+				continue
+			}
+			applies = append(applies, Apply{RunID: runs[i].RunID, CompletedAt: *match.CompletedAt, CreatedAt: runs[i].Created()})
+		}
+		if len(applies) == 0 {
+			return nil
+		}
+		slices.SortFunc(applies, compareApplies)
+		return applies
+	}
+	chunks := make([][]Apply, parts)
+	var wg sync.WaitGroup
+	for p := range parts {
+		lo, hi := p*len(runs)/parts, (p+1)*len(runs)/parts
+		wg.Go(func() {
+			local := make([]Apply, 0, hi-lo)
+			for i := lo; i < hi; i++ {
+				match := production.Job(jobsByRun[runs[i].RunID])
+				if match == nil {
+					continue
+				}
+				conclusion := production.Conclusion(*match)
+				if conclusion == nil || *conclusion != DeliveryJobConclusionSuccess || match.CompletedAt == nil {
+					continue
+				}
+				local = append(local, Apply{RunID: runs[i].RunID, CompletedAt: *match.CompletedAt, CreatedAt: runs[i].Created()})
+			}
+			chunks[p] = local
+		})
+	}
+	wg.Wait()
+	total := 0
+	for _, chunk := range chunks {
+		total += len(chunk)
+	}
+	if total == 0 {
+		return nil
+	}
+	applies := make([]Apply, 0, total)
+	for _, chunk := range chunks {
+		applies = append(applies, chunk...)
+	}
+	slices.SortFunc(applies, compareApplies)
+	return applies
+}
+
 // compareApplies orders applies by when each completed, then by run id. GitHub times a job's
 // completion to the second, so two production deploys can complete together; the run id tells them
 // apart, so neither the order nor FirstShippingApply rests on the order the runs were listed in,
@@ -200,7 +265,7 @@ type ShippingIndex struct {
 // NewShippingIndex is the index of applies.
 func NewShippingIndex(applies []Apply) ShippingIndex {
 	byCreated := slices.Clone(applies)
-	slices.SortStableFunc(byCreated, func(a, b Apply) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	slices.SortFunc(byCreated, func(a, b Apply) int { return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), compareApplies(a, b)) })
 	first := make([]int, len(byCreated))
 	for i := len(byCreated) - 1; i >= 0; i-- {
 		first[i] = i

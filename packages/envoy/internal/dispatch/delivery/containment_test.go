@@ -633,3 +633,119 @@ func TestTheJudgedJobNamesJudgeARunAsItsEveryJobDoes(t *testing.T) {
 		}
 	}
 }
+
+// TestProductionAppliesOnlyMatchesProductionApplies proves ProductionAppliesOnly matches
+// ProductionApplies(...).Applies bit-for-bit across any worker count, including empty inputs,
+// runs with no matching applies, skipped callers, stood-down or missing apply steps, multiple
+// listed job names, and ties in CompletedAt and CreatedAt.
+func TestProductionAppliesOnlyMatchesProductionApplies(t *testing.T) {
+	t.Parallel()
+	const (
+		repo  = "acme/infra"
+		prodA = "production-apply / apply"
+		prodB = "deploy / production / apply"
+		step  = "terraform apply"
+		other = "staging-e2e / e2e"
+	)
+	base := time.Date(2025, 3, 1, 0, 0, 0, 0, time.UTC)
+	runSuccess := DeliveryRunConclusionSuccess
+	runFailure := DeliveryRunConclusionFailure
+	jobSuccess := DeliveryJobConclusionSuccess
+	jobFailure := DeliveryJobConclusionFailure
+	jobSkipped := DeliveryJobConclusionSkipped
+
+	const nRuns = 257
+	runs := make([]DeliveryRun, nRuns)
+	jobs := make(map[int64][]DeliveryRunJob, nRuns)
+	for i := range nRuns {
+		// Shuffle run order deterministically (coprime step mod nRuns) so input order is unsorted.
+		idx := (i*73 + 19) % nRuns
+		id := int64(5000 + idx)
+		// Introduce ties in both CreatedAt and CompletedAt across neighboring runs.
+		started := base.Add(time.Duration(idx/3) * 10 * time.Minute)
+		var created *time.Time
+		if idx%7 != 0 {
+			c := started.Add(-30 * time.Second)
+			created = &c
+		}
+		rc := &runSuccess
+		if idx%13 == 0 {
+			rc = &runFailure
+		}
+		runs[i] = DeliveryRun{
+			Repo:       repo,
+			RunID:      id,
+			StartedAt:  started,
+			CreatedAt:  created,
+			Conclusion: rc,
+		}
+		c1 := base.Add(time.Duration(idx/4)*10*time.Minute + 5*time.Minute)
+		c2 := c1.Add(2 * time.Minute)
+		switch idx % 8 {
+		case 0:
+			// Successful prodA with successful apply step.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: other, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c1},
+				{RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c1, ApplyStep: new(step), ApplyStepConclusion: &jobSuccess},
+			}
+		case 1:
+			// Successful prodA with stood-down apply step (skipped).
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c1, ApplyStep: new(step), ApplyStepConclusion: &jobSkipped},
+			}
+		case 2:
+			// Successful prodA missing apply step conclusion.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c1, ApplyStep: new(step)},
+			}
+		case 3:
+			// Both prodA and prodB succeed; earliest completion (tie-broken by name) wins.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: prodB, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c2},
+				{RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c1},
+			}
+		case 4:
+			// Skipped caller of prodA.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: "production-apply", Conclusion: &jobSkipped, StartedAt: &started, CompletedAt: &c1},
+			}
+		case 5:
+			// Skipped nested caller of prodB.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: "deploy / production", Conclusion: &jobSkipped, StartedAt: &started, CompletedAt: &c1},
+			}
+		case 6:
+			// Failed prodA + no CompletedAt on prodB.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: prodA, Conclusion: &jobFailure, StartedAt: &started, CompletedAt: &c1},
+				{RunID: id, Name: prodB, Conclusion: &jobSuccess, StartedAt: &started},
+			}
+		case 7:
+			// Unmatched run with only non-production job.
+			jobs[id] = []DeliveryRunJob{
+				{RunID: id, Name: other, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &c1},
+			}
+		}
+	}
+
+	rules := []struct {
+		name       string
+		runs       []DeliveryRun
+		production Production
+	}{
+		{"empty runs", nil, Production{JobNames: []string{prodA}}},
+		{"no matching applies", runs, Production{JobNames: []string{"nonexistent / job"}}},
+		{"single job no step", runs, Production{JobNames: []string{prodA}}},
+		{"single job with apply step", runs, Production{JobNames: []string{prodA}, ApplyStep: new(step)}},
+		{"two jobs with apply step", runs, Production{JobNames: []string{prodA, prodB}, ApplyStep: new(step)}},
+	}
+	for _, tc := range rules {
+		want := ProductionApplies(tc.runs, jobs, tc.production).Applies
+		for _, workers := range []int{1, 2, 4, 8} {
+			got := ProductionAppliesOnly(tc.runs, jobs, tc.production, workers)
+			if !slices.Equal(got, want) || (got == nil) != (want == nil) {
+				t.Errorf("%s (workers=%d): got %d applies (nil=%v), want %d (nil=%v)", tc.name, workers, len(got), got == nil, len(want), want == nil)
+			}
+		}
+	}
+}

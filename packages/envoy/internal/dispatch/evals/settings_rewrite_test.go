@@ -4330,3 +4330,352 @@ func TestASettingsRewriteLogsTheSameEvalDaysChangesAsTheTriggers(t *testing.T) {
 		t.Logf("%s: matched %d eval_days changes and %d eval_day_owners rows", step.name, len(got), len(gotOwners))
 	}
 }
+
+// TestContainmentAndDaysInPartsMatchOneWorker verifies that parallel execution of containment
+// (ProductionAppliesOnly, containmentOfOn, historyOfOn) and days (historyOwnersOn,
+// movedDeliveryDaysOn, lostFirstDaysOn) produces bit-for-bit identical output across worker
+// counts (1, 2, 4, 8, rewriteWorkers) over a rich deterministic history with multiple projects,
+// owner keys, push and non-push runs, shipped and unshipped deploys, multiple deploy cards,
+// skipped callers, timestamp ties, and both production-rule and staging-card changes.
+func TestContainmentAndDaysInPartsMatchOneWorker(t *testing.T) {
+	t.Parallel()
+	const (
+		repo       = "acme/infra"
+		repoMixed  = "Acme/Infra"
+		otherRepo  = "acme/other"
+		prodA      = "production-apply / apply"
+		prodB      = "deploy / production / apply"
+		step       = "terraform apply"
+		e2eOld     = "staging-e2e / e2e-v1"
+		e2eNew     = "staging-e2e / e2e-v2"
+		stageApply = "staging-deploy / deploy"
+		nRuns      = 350
+		nPRs       = 260
+		nDays      = 28
+	)
+	base := time.Date(2025, 4, 1, 0, 0, 0, 0, time.UTC)
+	start := base.AddDate(0, 0, 2)
+	today := base.AddDate(0, 0, nDays-3)
+	push := "push"
+	manual := "workflow_dispatch"
+	runSuccess := delivery.DeliveryRunConclusionSuccess
+	runFailure := delivery.DeliveryRunConclusionFailure
+	jobSuccess := delivery.DeliveryJobConclusionSuccess
+	jobFailure := delivery.DeliveryJobConclusionFailure
+	jobSkipped := delivery.DeliveryJobConclusionSkipped
+
+	runs := make([]delivery.DeliveryRun, nRuns)
+	jobs := make(map[int64][]delivery.DeliveryRunJob, nRuns)
+	for i := range nRuns {
+		// Deterministic non-monotonic order across days, with timestamp ties.
+		idx := (i*97 + 13) % nRuns
+		id := int64(20_000 + idx)
+		dayOffset := idx % nDays
+		// Group runs into 2-run buckets on each day so CreatedAt and CompletedAt tie.
+		slot := (idx / nDays) / 2
+		started := base.AddDate(0, 0, dayOffset).Add(time.Duration(slot) * 2 * time.Hour)
+		var created *time.Time
+		if idx%9 != 0 {
+			c := started.Add(-15 * time.Second)
+			if idx%11 == 0 {
+				// Re-run started hours after GitHub created it.
+				c = started.Add(-3 * time.Hour)
+			}
+			created = &c
+		}
+		var ev *string
+		switch idx % 5 {
+		case 0, 1, 2:
+			ev = &push
+		case 3:
+			ev = &manual
+		case 4:
+			ev = nil
+		}
+		rc := &runSuccess
+		if idx%13 == 0 {
+			rc = &runFailure
+		}
+		runs[i] = delivery.DeliveryRun{
+			Repo:       repo,
+			RunID:      id,
+			Event:      ev,
+			Conclusion: rc,
+			StartedAt:  started,
+			CreatedAt:  created,
+		}
+		cStage := started.Add(3 * time.Minute)
+		cE2E := started.Add(6 * time.Minute)
+		// Quantize completion so distinct runs tie on CompletedAt.
+		cProd := base.AddDate(0, 0, dayOffset).Add(time.Duration(slot)*2*time.Hour + 10*time.Minute)
+		cProdLate := cProd.Add(4 * time.Minute)
+		var rj []delivery.DeliveryRunJob
+		if idx%3 != 0 {
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: stageApply, Conclusion: &jobSuccess, StartedAt: &started, CompletedAt: &cStage,
+			})
+		}
+		if idx%2 == 0 {
+			ec := &jobSuccess
+			if idx%8 == 0 {
+				ec = &jobFailure
+			}
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: e2eOld, Conclusion: ec, StartedAt: &cStage, CompletedAt: &cE2E,
+			})
+		}
+		if idx%3 == 1 {
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: e2eNew, Conclusion: &jobSuccess, StartedAt: &cStage, CompletedAt: &cE2E,
+			})
+		}
+		switch idx % 7 {
+		case 0:
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &cE2E, CompletedAt: &cProd,
+				ApplyStep: new(step), ApplyStepConclusion: &jobSuccess,
+			})
+		case 1:
+			// Stood-down apply step: succeeds without step rule, skipped with step rule.
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &cE2E, CompletedAt: &cProd,
+				ApplyStep: new(step), ApplyStepConclusion: &jobSkipped,
+			})
+		case 2:
+			// Missing apply step conclusion.
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &cE2E, CompletedAt: &cProd,
+				ApplyStep: new(step),
+			})
+		case 3:
+			// Only prodB succeeds.
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: prodB, Conclusion: &jobSuccess, StartedAt: &cE2E, CompletedAt: &cProdLate,
+			})
+		case 4:
+			// Skipped caller of prodA.
+			rj = append(rj, delivery.DeliveryRunJob{
+				RunID: id, Name: "production-apply", Conclusion: &jobSkipped, StartedAt: &cE2E, CompletedAt: &cProd,
+			})
+		case 5:
+			// Failed prodA + skipped nested caller of prodB.
+			rj = append(rj,
+				delivery.DeliveryRunJob{RunID: id, Name: prodA, Conclusion: &jobFailure, StartedAt: &cE2E, CompletedAt: &cProd},
+				delivery.DeliveryRunJob{RunID: id, Name: "deploy / production", Conclusion: &jobSkipped, StartedAt: &cE2E, CompletedAt: &cProd},
+			)
+		case 6:
+			// Both prodA and prodB succeed with ties / distinct completions.
+			rj = append(rj,
+				delivery.DeliveryRunJob{RunID: id, Name: prodB, Conclusion: &jobSuccess, StartedAt: &cE2E, CompletedAt: &cProd},
+				delivery.DeliveryRunJob{RunID: id, Name: prodA, Conclusion: &jobSuccess, StartedAt: &cE2E, CompletedAt: &cProdLate},
+			)
+		}
+		jobs[id] = rj
+	}
+
+	prs := make([]delivery.DeliveryPullRequest, nPRs)
+	lists := make(map[string]attributionList, nPRs)
+	for i := range nPRs {
+		prRepo := repo
+		switch i % 9 {
+		case 0:
+			prRepo = repoMixed
+		case 1:
+			prRepo = otherRepo
+		}
+		dayOffset := i % (nDays - 1)
+		merged := base.AddDate(0, 0, dayOffset).Add(time.Duration(i%6)*time.Hour + 30*time.Minute)
+		created := merged.Add(-4 * time.Hour)
+		var mergedPtr *time.Time
+		if i%17 != 0 {
+			mergedPtr = &merged
+		}
+		prs[i] = delivery.DeliveryPullRequest{
+			Repo:      prRepo,
+			Number:    i + 1,
+			CreatedAt: &created,
+			MergedAt:  mergedPtr,
+		}
+		member := PullRequestMember(prRepo, i+1)
+		switch i % 6 {
+		case 0:
+			lists[member] = attributionList{terminal: "INFRA"}
+		case 1:
+			lists[member] = attributionList{terminal: "ENG"}
+		case 2:
+			lists[member] = attributionList{terminal: "OPS"}
+		case 3:
+			lists[member] = attributionList{terminal: "INFRA", conditions: []string{"INFRA", "ENG"}}
+		case 4:
+			lists[member] = attributionList{conditions: []string{"ENG", "OPS"}}
+		case 5:
+			// Unattributed PR -> plain owner key.
+		}
+	}
+	attr := attribution{lists: lists}
+	deploys := delivery.RunsWithJobs{Runs: runs, Jobs: jobs}
+
+	baseSettings := delivery.DeliverySettings{
+		DeployRepo:          repo,
+		ProductionJobNames:  []string{prodA},
+		StagingE2EJobName:   new(e2eOld),
+		StagingApplyJobName: new(stageApply),
+	}
+	stepSettings := baseSettings
+	stepSettings.ProductionApplyStepName = new(step)
+	twoJobsSettings := stepSettings
+	twoJobsSettings.ProductionJobNames = []string{prodA, prodB}
+	stagingOnlySettings := baseSettings
+	stagingOnlySettings.StagingE2EJobName = new(e2eNew)
+	dropCardSettings := baseSettings
+	dropCardSettings.StagingApplyJobName = nil
+
+	transitions := []struct {
+		name       string
+		prev, next delivery.DeliverySettings
+	}{
+		{"apply step added", baseSettings, stepSettings},
+		{"second production job added", stepSettings, twoJobsSettings},
+		{"staging e2e job changed alone", baseSettings, stagingOnlySettings},
+		{"staging apply card removed", baseSettings, dropCardSettings},
+	}
+
+	workerCounts := []int{2, 4, 8, rewriteWorkers}
+
+	equalContainment := func(t *testing.T, label string, got, want containment) {
+		t.Helper()
+		if !maps.Equal(got.applied, want.applied) {
+			t.Errorf("%s: applied maps differ (got %d, want %d)", label, len(got.applied), len(want.applied))
+		}
+		if len(got.containing) != len(want.containing) {
+			t.Errorf("%s: containing len = %d, want %d", label, len(got.containing), len(want.containing))
+			return
+		}
+		for i := range want.containing {
+			g, w := got.containing[i], want.containing[i]
+			if (g == nil) != (w == nil) || (g != nil && *g != *w) {
+				t.Errorf("%s: containing[%d] = %+v, want %+v", label, i, g, w)
+				break
+			}
+		}
+	}
+
+	equalHistory := func(t *testing.T, label string, got, want repoHistory) {
+		t.Helper()
+		equalContainment(t, label+".containment", got.containment, want.containment)
+		if !reflect.DeepEqual(got.runByID, want.runByID) {
+			t.Errorf("%s: runByID differs", label)
+		}
+		if !reflect.DeepEqual(got.shipped, want.shipped) {
+			t.Errorf("%s: shipped differs", label)
+		}
+		if !reflect.DeepEqual(got.deploysByDay, want.deploysByDay) {
+			t.Errorf("%s: deploysByDay differs", label)
+		}
+		if !reflect.DeepEqual(got.pushesByDay, want.pushesByDay) {
+			t.Errorf("%s: pushesByDay differs", label)
+		}
+	}
+
+	for _, tr := range transitions {
+		kept := keptRepo{deploys: true, since: base, rule: tr.next}
+		slugs, _ := settingsMoves(tr.prev, tr.next)
+		prevCards, nextCards := measures.DeployCards(tr.prev), measures.DeployCards(tr.next)
+
+		// Check ProductionAppliesOnly against ProductionApplies for both prev and next.
+		for _, prod := range []delivery.Production{tr.prev.Production(), tr.next.Production()} {
+			wantApplies := delivery.ProductionApplies(runs, jobs, prod).Applies
+			for _, w := range append([]int{1}, workerCounts...) {
+				gotApplies := delivery.ProductionAppliesOnly(runs, jobs, prod, w)
+				if !slices.Equal(gotApplies, wantApplies) || (gotApplies == nil) != (wantApplies == nil) {
+					t.Errorf("%s: ProductionAppliesOnly(workers=%d) differs from ProductionApplies", tr.name, w)
+				}
+			}
+		}
+
+		wantHist := historyOfOn(kept, deploys, prs, 1)
+		wantWas := containmentOfOn(repo, deploys, prs, tr.prev.Production(), 1)
+		wantOwners := historyOwnersOn(&wantHist, prs, attr, 1)
+		wantMoved := movedDeliveryDaysOn(&wantHist, wantWas, prs, prevCards, nextCards, slugs, start, today, 1)
+		if len(wantOwners) < 3 {
+			t.Fatalf("%s: expected rich owner keys, got %v", tr.name, wantOwners)
+		}
+		if len(wantMoved) == 0 {
+			t.Fatalf("%s: expected non-empty movedDeliveryDays, got none", tr.name)
+		}
+
+		for _, w := range workerCounts {
+			label := fmt.Sprintf("%s (workers=%d)", tr.name, w)
+			gotHist := historyOfOn(kept, deploys, prs, w)
+			equalHistory(t, label+".historyOfOn", gotHist, wantHist)
+
+			gotWas := containmentOfOn(repo, deploys, prs, tr.prev.Production(), w)
+			equalContainment(t, label+".containmentOfOn", gotWas, wantWas)
+
+			gotOwners := historyOwnersOn(&gotHist, prs, attr, w)
+			if !slices.Equal(gotOwners, wantOwners) {
+				t.Errorf("%s: historyOwnersOn = %v, want %v", label, gotOwners, wantOwners)
+			}
+
+			gotMoved := movedDeliveryDaysOn(&gotHist, gotWas, prs, prevCards, nextCards, slugs, start, today, w)
+			if !slices.Equal(gotMoved, wantMoved) {
+				t.Errorf("%s: movedDeliveryDaysOn = %v, want %v", label, gotMoved, wantMoved)
+			}
+		}
+	}
+
+	// Check lostFirstDaysOn across worker counts with multiple candidate days.
+	kept := keptRepo{deploys: true, since: base, rule: stepSettings}
+	hist := historyOfOn(kept, deploys, prs, 1)
+	was := containmentOfOn(repo, deploys, prs, baseSettings.Production(), 1)
+	slugs, _ := settingsMoves(baseSettings, stepSettings)
+	moved := movedDeliveryDaysOn(&hist, was, prs, measures.DeployCards(baseSettings), measures.DeployCards(stepSettings), slugs, start, today, 1)
+	prsByDay := prsByMergeDay(prs)
+	allOwners := append([]string{"INFRA", "ENG", "OPS", "EMPTY"}, historyOwnersOn(&hist, prs, attr, 1)...)
+	ids := map[string]bool{}
+	for _, owner := range allOwners {
+		for _, slug := range slugs {
+			ids[EvalID(owner, slug)] = true
+		}
+	}
+	dayOf := func(day time.Time) []ProjectDay {
+		read := deliveryRead{Day: day, rules: []delivery.DeliverySettings{stepSettings}, days: []DeliveryDay{hist.deliveryDay(day, prs, prsByDay, attr)}}
+		rows := make([]ProjectDay, len(allOwners))
+		for p, project := range allOwners {
+			rows[p] = read.Rows(project)
+		}
+		return rows
+	}
+	// Seed firsts across several moved days (with a later today) so lostFirstDays evaluates
+	// multiple candidate days in parallel and extends days through today when one is lost.
+	candInput := moved[:min(len(moved), 8)]
+	lostToday := today.AddDate(0, 0, 5)
+	firsts := map[string]map[evalKey]time.Time{}
+	for p, owner := range allOwners {
+		firsts[owner] = map[evalKey]time.Time{}
+		for s, slug := range slugs {
+			firsts[owner][evalKey{eval: EvalID(owner, slug), deployRepo: repo}] = candInput[(p+s)%len(candInput)]
+		}
+	}
+	runLost := func(workers int) ([]time.Time, map[walkKey]map[evalKey]time.Time) {
+		ref := &refresh{today: lostToday, first: map[walkKey]map[evalKey]time.Time{}}
+		for _, owner := range allOwners {
+			ref.first[walkKey{family: walkDelivery, project: owner}] = maps.Clone(firsts[owner])
+		}
+		got := ref.lostFirstDaysOn(slices.Clone(candInput), allOwners, firsts, ids, []string{repo}, dayOf, workers)
+		return got, ref.first
+	}
+	wantLostDays, wantFirst := runLost(1)
+	if len(wantLostDays) <= len(candInput) {
+		t.Fatalf("lostFirstDays fixture did not trigger a lost first day (input=%d, after=%d)", len(candInput), len(wantLostDays))
+	}
+	for _, w := range workerCounts {
+		gotLostDays, gotFirst := runLost(w)
+		if !slices.Equal(gotLostDays, wantLostDays) {
+			t.Errorf("lostFirstDaysOn(workers=%d): days = %v, want %v", w, gotLostDays, wantLostDays)
+		}
+		if !reflect.DeepEqual(gotFirst, wantFirst) {
+			t.Errorf("lostFirstDaysOn(workers=%d): r.first differs", w)
+		}
+	}
+}

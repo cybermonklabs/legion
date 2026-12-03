@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -612,6 +613,12 @@ func sameKept(a, b []keptRepo) bool {
 // commit (R14's 2 s), and none is recomputed before it.
 const rewriteWorkers = 16
 
+// rewriteWorkerCount is how many goroutines rewriteSettings runs in parallel for its in-memory
+// phases: the CPUs the process may use, capped at rewriteWorkers.
+func rewriteWorkerCount() int {
+	return max(1, min(runtime.GOMAXPROCS(0), rewriteWorkers))
+}
+
 // memberParts is how many parts of the days rewriteSettings reads the stored members of, each
 // on a connection of its own: a production rule's rewrite reads those of every day of the
 // history, which read whole took longer than the build beside it.
@@ -764,15 +771,17 @@ func keepOtherPullRequests(stored map[memberKey]memberAt, repo string) {
 //     every kept repository), each project's first days of each series either settings make
 //     (firstDays) and the record of the walks (readWalks);
 //   - containment over the repository's history as the deploy repository (historyOf): the new
-//     production rule's verdict on each run (ProductionApplies, which judges a run by its own jobs
-//     alone, and by its jobs of the judged names as by every job), each pull request's first
-//     shipping apply (delivery.ShippingIndex), and each deploy's shipped set, the pull requests
-//     whose first shipping apply it is (Deploys.ShippedBy's rule over every day at once); and,
-//     where it builds the days the change can move alone (below), the old rule's verdict and first
-//     shipping applies (containmentOf), the new rule's where the rule did not change. Each rule's
-//     runs on a goroutine of its own; beside the containment, the days and the build, another
-//     goroutine drops from the stored members those no day builds (keepPushRuns,
-//     keepOtherPullRequests), so they stand as stored;
+//     production rule's verdict on each run (delivery.ProductionAppliesOnly, which judges a run by
+//     its own jobs alone, and by its jobs of the judged names as by every job, in parts side by
+//     side), each pull request's first shipping apply (delivery.ShippingIndex, looked up in parts
+//     side by side), and each deploy's shipped set, the pull requests whose first shipping apply it
+//     is (Deploys.ShippedBy's rule over every day at once); and, where it builds the days the
+//     change can move alone (below), the old rule's verdict and first shipping applies
+//     (containmentOf), the new rule's where the rule did not change. Both rules, the per-day run
+//     indexes, and the pull requests by merge day run side by side across up to rewriteWorkers
+//     goroutines; beside the containment, the days and the build, another goroutine drops from the
+//     stored members those no day builds (keepPushRuns, keepOtherPullRequests), so they stand as
+//     stored;
 //   - the days to build, from the delivery walk's first day through today: those whose rows the
 //     change can move (movedDeliveryDays), none for a change that moves no verdict and no card's
 //     part, and every day after one of them that was a moved eval's first input day and holds no
@@ -1047,7 +1056,6 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			}
 		}
 	}
-	prsByDay := prsByMergeDay(prs)
 	start := earliestOf(input, earliest)
 	walk, found := walks[walkKey{family: walkDelivery}]
 	// The days the change can move alone are built where the stored delivery rows are whole and the
@@ -1094,16 +1102,26 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	// for a staging job renamed, and containmentOf reads the settings' production rule alone, so
 	// its verdict is the one history holds.
 	sameRule := slices.Equal(prev.ProductionJobNames, next.ProductionJobNames) && sameName(prev.ProductionApplyStepName, next.ProductionApplyStepName)
+	workers := rewriteWorkerCount()
+	var prsByDay map[time.Time][]int
 	var history repoHistory
 	var was containment
-	// The history's containment under each rule, each on a goroutine of its own.
+	// The history's containment under each rule, its per-day run indexes, and the pull requests
+	// by merge day, each in parts side by side.
 	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(min(runtime.GOMAXPROCS(0), rewriteWorkers))
+	group.SetLimit(workers)
 	group.Go(func() error {
 		if err := groupCtx.Err(); err != nil {
 			return err
 		}
-		history = historyOf(repo, deploys[name], prs)
+		prsByDay = prsByMergeDay(prs)
+		return nil
+	})
+	group.Go(func() error {
+		if err := groupCtx.Err(); err != nil {
+			return err
+		}
+		history = historyOfOn(repo, deploys[name], prs, workers)
 		return nil
 	})
 	if movedOnly && !sameRule {
@@ -1111,7 +1129,7 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 			if err := groupCtx.Err(); err != nil {
 				return err
 			}
-			was = containmentOf(name, deploys[name], prs, prevProduction)
+			was = containmentOfOn(name, deploys[name], prs, prevProduction, workers)
 			return nil
 		})
 	}
@@ -1120,16 +1138,16 @@ func (r *refresh) rewriteSettings(ctx context.Context, prev delivery.DeliverySet
 	}
 	times.containment = times.lap()
 	// The owner keys the history counts rows for are found beside the days the change can move,
-	// which read none of them.
+	// which read none of them, each in parts side by side.
 	var keys []string
 	var finding sync.WaitGroup
-	finding.Go(func() { keys = historyOwners(&history, prs, attribute) })
+	finding.Go(func() { keys = historyOwnersOn(&history, prs, attribute, workers) })
 	var days []time.Time
 	if movedOnly {
 		if sameRule {
 			was = history.containment
 		}
-		days = movedDeliveryDays(&history, was, prs, prevCards, cards, slugs, *start, r.today)
+		days = movedDeliveryDaysOn(&history, was, prs, prevCards, cards, slugs, *start, r.today, workers)
 	} else if start != nil {
 		for day := *start; !day.After(r.today); day = day.AddDate(0, 0, 1) {
 			days = append(days, day)
@@ -2088,47 +2106,156 @@ func MarkSettingsRewrite(ctx context.Context, tx pgx.Tx) error {
 // begins on no moved day adds none.
 func movedDeliveryDays(h *repoHistory, was containment, prs []delivery.DeliveryPullRequest,
 	before, after []measures.DeployJobCard, slugs []string, start, today time.Time) []time.Time {
+	return movedDeliveryDaysOn(h, was, prs, before, after, slugs, start, today, rewriteWorkerCount())
+}
+
+// movedDeliveryDaysOn is movedDeliveryDays across up to workers goroutines: the applied maps, the
+// pull-request slice, and the push-run days are each checked in disjoint parts whose moved-day
+// sets are merged and sorted at the end, so the answer is identical for every workers >= 1.
+func movedDeliveryDaysOn(h *repoHistory, was containment, prs []delivery.DeliveryPullRequest,
+	before, after []measures.DeployJobCard, slugs []string, start, today time.Time, workers int) []time.Time {
+	workers = max(1, workers)
 	var cards []measures.DeployJobCardID
 	for _, slug := range slugs {
 		if card, ok := CardOf(slug); ok {
 			cards = append(cards, card)
 		}
 	}
-	moved := map[time.Time]bool{}
-	note := func(day time.Time) {
-		if !day.Before(start) && !day.After(today) {
-			moved[day] = true
-		}
+	inWindow := func(day time.Time) bool {
+		return !day.Before(start) && !day.After(today)
 	}
 	started := func(runID int64) time.Time { return measures.Midnight(h.runByID[runID].StartedAt) }
-	for id, apply := range h.applied {
-		if old, held := was.applied[id]; !held || old != apply {
-			note(started(id))
-		}
-	}
-	for id := range was.applied {
-		if _, held := h.applied[id]; !held {
-			note(started(id))
-		}
-	}
-	for i := range prs {
-		now, then := h.containing[i], was.containing[i]
-		if now == nil && then == nil || now != nil && then != nil && *now == *then {
-			continue
-		}
-		// Either apply ships the pull request, which has merged.
-		note(measures.Midnight(*prs[i].MergedAt))
-		for _, apply := range []*delivery.Apply{now, then} {
-			if apply != nil {
-				note(started(apply.RunID))
+	if workers == 1 {
+		moved := map[time.Time]bool{}
+		note := func(day time.Time) {
+			if inWindow(day) {
+				moved[day] = true
 			}
 		}
+		for id, apply := range h.applied {
+			if old, held := was.applied[id]; !held || old != apply {
+				note(started(id))
+			}
+		}
+		for id := range was.applied {
+			if _, held := h.applied[id]; !held {
+				note(started(id))
+			}
+		}
+		for i := range prs {
+			now, then := h.containing[i], was.containing[i]
+			if now == nil && then == nil || now != nil && then != nil && *now == *then {
+				continue
+			}
+			// Either apply ships the pull request, which has merged.
+			note(measures.Midnight(*prs[i].MergedAt))
+			for _, apply := range []*delivery.Apply{now, then} {
+				if apply != nil {
+					note(started(apply.RunID))
+				}
+			}
+		}
+		if len(cards) > 0 {
+			for day, pushes := range h.pushesByDay {
+				if !inWindow(day) || moved[day] {
+					continue
+				}
+				old, built := measures.DeployJobsDay(day, pushes, h.jobs, before), measures.DeployJobsDay(day, pushes, h.jobs, after)
+				if slices.ContainsFunc(cards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(old[card], built[card]) }) {
+					moved[day] = true
+				}
+			}
+		}
+		return slices.SortedFunc(maps.Keys(moved), time.Time.Compare)
+	}
+
+	prParts := min(workers, len(prs))
+	sets := make([]map[time.Time]bool, 2+prParts)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		local := map[time.Time]bool{}
+		for id, apply := range h.applied {
+			if old, held := was.applied[id]; !held || old != apply {
+				if day := started(id); inWindow(day) {
+					local[day] = true
+				}
+			}
+		}
+		sets[0] = local
+	})
+	wg.Go(func() {
+		local := map[time.Time]bool{}
+		for id := range was.applied {
+			if _, held := h.applied[id]; !held {
+				if day := started(id); inWindow(day) {
+					local[day] = true
+				}
+			}
+		}
+		sets[1] = local
+	})
+	for p := range prParts {
+		lo, hi := p*len(prs)/prParts, (p+1)*len(prs)/prParts
+		wg.Go(func() {
+			local := map[time.Time]bool{}
+			for i := lo; i < hi; i++ {
+				now, then := h.containing[i], was.containing[i]
+				if now == nil && then == nil || now != nil && then != nil && *now == *then {
+					continue
+				}
+				if day := measures.Midnight(*prs[i].MergedAt); inWindow(day) {
+					local[day] = true
+				}
+				if now != nil {
+					if day := started(now.RunID); inWindow(day) {
+						local[day] = true
+					}
+				}
+				if then != nil {
+					if day := started(then.RunID); inWindow(day) {
+						local[day] = true
+					}
+				}
+			}
+			sets[2+p] = local
+		})
+	}
+	wg.Wait()
+	moved := map[time.Time]bool{}
+	for _, set := range sets {
+		maps.Copy(moved, set)
 	}
 	if len(cards) > 0 {
-		for day, pushes := range h.pushesByDay {
-			old, built := measures.DeployJobsDay(day, pushes, h.jobs, before), measures.DeployJobsDay(day, pushes, h.jobs, after)
-			if slices.ContainsFunc(cards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(old[card], built[card]) }) {
-				note(day)
+		pushDays := make([]time.Time, 0, len(h.pushesByDay))
+		for day := range h.pushesByDay {
+			if inWindow(day) && !moved[day] {
+				pushDays = append(pushDays, day)
+			}
+		}
+		if pushParts := min(workers, len(pushDays)); pushParts > 0 {
+			pushSets := make([]map[time.Time]bool, pushParts)
+			var nextDay atomic.Int64
+			for p := range pushParts {
+				wg.Go(func() {
+					local := map[time.Time]bool{}
+					for {
+						idx := int(nextDay.Add(1) - 1)
+						if idx >= len(pushDays) {
+							break
+						}
+						day := pushDays[idx]
+						pushes := h.pushesByDay[day]
+						old, built := measures.DeployJobsDay(day, pushes, h.jobs, before), measures.DeployJobsDay(day, pushes, h.jobs, after)
+						if slices.ContainsFunc(cards, func(card measures.DeployJobCardID) bool { return !reflect.DeepEqual(old[card], built[card]) }) {
+							local[day] = true
+						}
+					}
+					pushSets[p] = local
+				})
+			}
+			wg.Wait()
+			for _, set := range pushSets {
+				maps.Copy(moved, set)
 			}
 		}
 	}
@@ -2174,6 +2301,13 @@ func firstMoved(rows []DayRow, first map[evalKey]time.Time, ids map[string]bool,
 // with the rest of the days written.
 func (r *refresh) lostFirstDays(days []time.Time, owners []string, firsts map[string]map[evalKey]time.Time, ids map[string]bool, names []string,
 	dayOf func(time.Time) []ProjectDay) []time.Time {
+	return r.lostFirstDaysOn(days, owners, firsts, ids, names, dayOf, rewriteWorkerCount())
+}
+
+// lostFirstDaysOn is lostFirstDays building candidate days across up to workers goroutines, then
+// mutating r.first in deterministic day order after all candidate builds complete.
+func (r *refresh) lostFirstDaysOn(days []time.Time, owners []string, firsts map[string]map[evalKey]time.Time, ids map[string]bool, names []string,
+	dayOf func(time.Time) []ProjectDay, workers int) []time.Time {
 	building := make(map[time.Time]bool, len(days))
 	for _, day := range days {
 		building[day] = true
@@ -2190,14 +2324,47 @@ func (r *refresh) lostFirstDays(days []time.Time, owners []string, firsts map[st
 			}
 		}
 	}
+	if len(candidates) == 0 {
+		return days
+	}
+	candDays := slices.SortedFunc(maps.Keys(candidates), time.Time.Compare)
+	builtByDay := make([][]ProjectDay, len(candDays))
+	parts := min(max(1, workers), len(candDays))
+	if parts <= 1 {
+		for i, day := range candDays {
+			builtByDay[i] = dayOf(day)
+		}
+	} else {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for range parts {
+			wg.Go(func() {
+				for {
+					i := int(next.Add(1) - 1)
+					if i >= len(candDays) {
+						return
+					}
+					builtByDay[i] = dayOf(candDays[i])
+				}
+			})
+		}
+		wg.Wait()
+	}
 	var lost *time.Time
-	for day, keys := range candidates {
-		built := dayOf(day)
-		for _, one := range keys {
-			if !inputKeys(built[one.project].Rows)[one.key] {
+	for i, day := range candDays {
+		built := builtByDay[i]
+		byProject := map[int]map[evalKey]bool{}
+		for _, one := range candidates[day] {
+			have, ok := byProject[one.project]
+			if !ok {
+				have = inputKeys(built[one.project].Rows)
+				byProject[one.project] = have
+			}
+			if !have[one.key] {
 				delete(r.first[walkKey{family: walkDelivery, project: owners[one.project]}], one.key)
 				if lost == nil || day.Before(*lost) {
-					lost = &day
+					d := day
+					lost = &d
 				}
 			}
 		}
@@ -2226,15 +2393,52 @@ type containment struct {
 // repository, of prs, the population pull requests a rewrite builds (rewriteSettings), under
 // production.
 func containmentOf(repo string, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest, production delivery.Production) containment {
-	applies := delivery.ProductionApplies(deploys.Runs, deploys.Jobs, production).Applies
-	judged := containment{applied: make(map[int64]delivery.Apply, len(applies)), containing: make([]*delivery.Apply, len(prs))}
-	for _, apply := range applies {
-		judged.applied[apply.RunID] = apply
+	return containmentOfOn(repo, deploys, prs, production, rewriteWorkerCount())
+}
+
+// containmentOfOn is containmentOf across up to workers goroutines: applies are judged in parallel
+// (delivery.ProductionAppliesOnly), applied and the shipping index are built side by side, and
+// pull-request containment lookups are split into contiguous chunks.
+func containmentOfOn(repo string, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest, production delivery.Production, workers int) containment {
+	workers = max(1, workers)
+	applies := delivery.ProductionAppliesOnly(deploys.Runs, deploys.Jobs, production, workers)
+	judged := containment{
+		applied:    make(map[int64]delivery.Apply, len(applies)),
+		containing: make([]*delivery.Apply, len(prs)),
 	}
-	shipping := delivery.NewShippingIndex(applies)
-	for i := range prs {
-		judged.containing[i] = shipping.Containing(prs[i], repo)
+	var shipping delivery.ShippingIndex
+	if workers > 1 && len(applies) > 0 {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for _, apply := range applies {
+				judged.applied[apply.RunID] = apply
+			}
+		})
+		shipping = delivery.NewShippingIndex(applies)
+		wg.Wait()
+	} else {
+		for _, apply := range applies {
+			judged.applied[apply.RunID] = apply
+		}
+		shipping = delivery.NewShippingIndex(applies)
 	}
+	parts := min(workers, len(prs))
+	if parts <= 1 {
+		for i := range prs {
+			judged.containing[i] = shipping.Containing(prs[i], repo)
+		}
+		return judged
+	}
+	var wg sync.WaitGroup
+	for p := range parts {
+		lo, hi := p*len(prs)/parts, (p+1)*len(prs)/parts
+		wg.Go(func() {
+			for i := lo; i < hi; i++ {
+				judged.containing[i] = shipping.Containing(prs[i], repo)
+			}
+		})
+	}
+	wg.Wait()
 	return judged
 }
 
@@ -2260,27 +2464,146 @@ type repoHistory struct {
 // day's rows read of the history beside it: its deploy runs by id, the pull requests each apply
 // ships first, and its deploy runs and push runs on main by the day they started, with their jobs.
 func historyOf(repo keptRepo, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest) repoHistory {
+	return historyOfOn(repo, deploys, prs, rewriteWorkerCount())
+}
+
+// historyOfOn is historyOf across up to workers goroutines: runByID and the per-day deploy/push
+// slices depend only on deploys.Runs and are built beside containmentOfOn, with each day's slices
+// carved from one pre-sized backing array so appending grows no slice.
+func historyOfOn(repo keptRepo, deploys delivery.RunsWithJobs, prs []delivery.DeliveryPullRequest, workers int) repoHistory {
+	workers = max(1, workers)
 	h := repoHistory{
-		containment: containmentOf(repo.rule.DeployRepo, deploys, prs, repo.rule.Production()),
-		repo:        repo.rule.DeployRepo, cards: measures.DeployCards(repo.rule), since: repo.since,
-		runByID:      make(map[int64]delivery.DeliveryRun, len(deploys.Runs)),
-		shipped:      map[int64][]*delivery.DeliveryPullRequest{},
-		deploysByDay: map[time.Time][]delivery.DeliveryRun{}, pushesByDay: map[time.Time][]delivery.DeliveryRun{}, jobs: deploys.Jobs,
+		repo:    repo.rule.DeployRepo,
+		cards:   measures.DeployCards(repo.rule),
+		since:   repo.since,
+		shipped: map[int64][]*delivery.DeliveryPullRequest{},
+		jobs:    deploys.Jobs,
 	}
-	for i, apply := range h.containing {
+	buildRunByID := func() map[int64]delivery.DeliveryRun {
+		byID := make(map[int64]delivery.DeliveryRun, len(deploys.Runs))
+		for _, run := range deploys.Runs {
+			byID[run.RunID] = run
+		}
+		return byID
+	}
+	if workers == 1 {
+		h.containment = containmentOfOn(repo.rule.DeployRepo, deploys, prs, repo.rule.Production(), 1)
+		h.runByID = buildRunByID()
+		h.deploysByDay, h.pushesByDay = groupDeploysByDay(deploys.Runs)
+	} else {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			h.runByID = buildRunByID()
+		})
+		wg.Go(func() {
+			h.deploysByDay, h.pushesByDay = groupDeploysByDay(deploys.Runs)
+		})
+		h.containment = containmentOfOn(repo.rule.DeployRepo, deploys, prs, repo.rule.Production(), workers)
+		wg.Wait()
+	}
+	totalShipped := 0
+	for _, apply := range h.containing {
 		if apply != nil {
-			h.shipped[apply.RunID] = append(h.shipped[apply.RunID], &prs[i])
+			totalShipped++
 		}
 	}
-	for _, run := range deploys.Runs {
-		h.runByID[run.RunID] = run
-		day := measures.Midnight(run.StartedAt)
-		h.deploysByDay[day] = append(h.deploysByDay[day], run)
-		if run.Event != nil && *run.Event == "push" {
-			h.pushesByDay[day] = append(h.pushesByDay[day], run)
+	if totalShipped > 0 {
+		counts := make(map[int64]int, len(h.applied))
+		for _, apply := range h.containing {
+			if apply != nil {
+				counts[apply.RunID]++
+			}
+		}
+		h.shipped = make(map[int64][]*delivery.DeliveryPullRequest, len(counts))
+		backing := make([]*delivery.DeliveryPullRequest, totalShipped)
+		offset := 0
+		for runID, n := range counts {
+			h.shipped[runID] = backing[offset : offset : offset+n]
+			offset += n
+		}
+		for i, apply := range h.containing {
+			if apply != nil {
+				h.shipped[apply.RunID] = append(h.shipped[apply.RunID], &prs[i])
+			}
 		}
 	}
 	return h
+}
+
+// groupDeploysByDay groups runs by the UTC day they started (and push runs into pushesByDay),
+// keeping runs' order within each day and backing each map's slices with one flat allocation.
+func groupDeploysByDay(runs []delivery.DeliveryRun) (deploysByDay, pushesByDay map[time.Time][]delivery.DeliveryRun) {
+	deploysByDay = map[time.Time][]delivery.DeliveryRun{}
+	pushesByDay = map[time.Time][]delivery.DeliveryRun{}
+	if len(runs) == 0 {
+		return deploysByDay, pushesByDay
+	}
+	dayIdx := make([]int, len(runs))
+	dayOf := map[time.Time]int{}
+	var dayList []time.Time
+	var deployCounts, pushCounts []int
+	totalPushes := 0
+	var lastDay, lastDayNext time.Time
+	lastIdx := -1
+	for i := range runs {
+		started := runs[i].StartedAt
+		var idx int
+		if lastIdx >= 0 && !started.Before(lastDay) && started.Before(lastDayNext) {
+			idx = lastIdx
+		} else {
+			day := measures.Midnight(started)
+			var ok bool
+			if idx, ok = dayOf[day]; !ok {
+				idx = len(dayList)
+				dayOf[day] = idx
+				dayList = append(dayList, day)
+				deployCounts = append(deployCounts, 0)
+				pushCounts = append(pushCounts, 0)
+			}
+			lastDay = day
+			lastDayNext = day.AddDate(0, 0, 1)
+			lastIdx = idx
+		}
+		dayIdx[i] = idx
+		deployCounts[idx]++
+		if runs[i].Event != nil && *runs[i].Event == "push" {
+			pushCounts[idx]++
+			totalPushes++
+		}
+	}
+	allDeploys := make([]delivery.DeliveryRun, len(runs))
+	deploySlices := make([][]delivery.DeliveryRun, len(dayList))
+	offset := 0
+	for idx, n := range deployCounts {
+		deploySlices[idx] = allDeploys[offset : offset : offset+n]
+		offset += n
+	}
+	var pushSlices [][]delivery.DeliveryRun
+	if totalPushes > 0 {
+		allPushes := make([]delivery.DeliveryRun, totalPushes)
+		pushSlices = make([][]delivery.DeliveryRun, len(dayList))
+		offset = 0
+		for idx, n := range pushCounts {
+			if n > 0 {
+				pushSlices[idx] = allPushes[offset : offset : offset+n]
+				offset += n
+			}
+		}
+	}
+	for i := range runs {
+		idx := dayIdx[i]
+		deploySlices[idx] = append(deploySlices[idx], runs[i])
+		if runs[i].Event != nil && *runs[i].Event == "push" {
+			pushSlices[idx] = append(pushSlices[idx], runs[i])
+		}
+	}
+	for idx, day := range dayList {
+		deploysByDay[day] = deploySlices[idx]
+		if pushSlices != nil && len(pushSlices[idx]) > 0 {
+			pushesByDay[day] = pushSlices[idx]
+		}
+	}
+	return deploysByDay, pushesByDay
 }
 
 // prsByMergeDay is the index in prs of each pull request merged on each UTC day, by the day.
@@ -2325,21 +2648,107 @@ func (h *repoHistory) deliveryDay(day time.Time, prs []delivery.DeliveryPullRequ
 // push runs on main of the repository that are no deploy run of their day (attribution.pushRuns).
 // A day the rewrite builds builds their rows as it builds a project's.
 func historyOwners(h *repoHistory, prs []delivery.DeliveryPullRequest, attribute attribution) []string {
-	owners := map[string]bool{}
-	for _, pr := range prs {
-		if counts := attribute.of(pr); isOwner(counts.project) {
-			owners[counts.project] = true
+	return historyOwnersOn(h, prs, attribute, rewriteWorkerCount())
+}
+
+// historyOwnersOn is historyOwners across up to workers goroutines: pull requests and deploy days
+// are split into disjoint chunks, each reading attribute.deployProjects directly (avoiding the
+// unused RunMember/ships allocations of attribute.deploy) and deduplicating empty-shipped source
+// keys per repo.
+func historyOwnersOn(h *repoHistory, prs []delivery.DeliveryPullRequest, attribute attribution, workers int) []string {
+	workers = max(1, workers)
+	if workers == 1 {
+		owners := map[string]bool{}
+		for i := range prs {
+			if counts := attribute.of(prs[i]); isOwner(counts.project) {
+				owners[counts.project] = true
+			}
 		}
-	}
-	for _, runs := range h.deploysByDay {
-		for _, run := range runs {
-			_, reached := h.applied[run.RunID]
-			for _, counts := range attribute.deploy(run, reached, h.shipped[run.RunID]).projects {
-				if isOwner(counts.project) {
-					owners[counts.project] = true
+		emptyRepos := map[string]bool{}
+		lastEmptyRepo := ""
+		hasEmptyRepo := false
+		for _, runs := range h.deploysByDay {
+			for _, run := range runs {
+				shipped := h.shipped[run.RunID]
+				if len(shipped) == 0 {
+					if !hasEmptyRepo || run.Repo != lastEmptyRepo {
+						emptyRepos[run.Repo] = true
+						lastEmptyRepo = run.Repo
+						hasEmptyRepo = true
+					}
+					continue
+				}
+				for _, counts := range attribute.deployProjects(run.Repo, shipped) {
+					if isOwner(counts.project) {
+						owners[counts.project] = true
+					}
 				}
 			}
 		}
+		for repo := range emptyRepos {
+			if key := sourceKey(repo); isOwner(key) {
+				owners[key] = true
+			}
+		}
+		if len(h.pushesByDay) > 0 {
+			owners[OwnerKey(h.repo, nil, nil)] = true
+		}
+		return slices.Sorted(maps.Keys(owners))
+	}
+	deployDays := slices.Collect(maps.Keys(h.deploysByDay))
+	prParts := min(workers, len(prs))
+	dayParts := min(workers, len(deployDays))
+	sets := make([]map[string]bool, prParts+dayParts)
+	var wg sync.WaitGroup
+	for p := range prParts {
+		lo, hi := p*len(prs)/prParts, (p+1)*len(prs)/prParts
+		wg.Go(func() {
+			local := map[string]bool{}
+			for i := lo; i < hi; i++ {
+				if counts := attribute.of(prs[i]); isOwner(counts.project) {
+					local[counts.project] = true
+				}
+			}
+			sets[p] = local
+		})
+	}
+	for p := range dayParts {
+		lo, hi := p*len(deployDays)/dayParts, (p+1)*len(deployDays)/dayParts
+		wg.Go(func() {
+			local := map[string]bool{}
+			emptyRepos := map[string]bool{}
+			lastEmptyRepo := ""
+			hasEmptyRepo := false
+			for _, day := range deployDays[lo:hi] {
+				for _, run := range h.deploysByDay[day] {
+					shipped := h.shipped[run.RunID]
+					if len(shipped) == 0 {
+						if !hasEmptyRepo || run.Repo != lastEmptyRepo {
+							emptyRepos[run.Repo] = true
+							lastEmptyRepo = run.Repo
+							hasEmptyRepo = true
+						}
+						continue
+					}
+					for _, counts := range attribute.deployProjects(run.Repo, shipped) {
+						if isOwner(counts.project) {
+							local[counts.project] = true
+						}
+					}
+				}
+			}
+			for repo := range emptyRepos {
+				if key := sourceKey(repo); isOwner(key) {
+					local[key] = true
+				}
+			}
+			sets[prParts+p] = local
+		})
+	}
+	wg.Wait()
+	owners := map[string]bool{}
+	for _, set := range sets {
+		maps.Copy(owners, set)
 	}
 	if len(h.pushesByDay) > 0 {
 		owners[OwnerKey(h.repo, nil, nil)] = true
