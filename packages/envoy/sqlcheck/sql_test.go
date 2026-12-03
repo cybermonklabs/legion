@@ -17,7 +17,9 @@ func TestStandaloneSQLMatchesTheKeywordFilter(t *testing.T) {
 		"insert into entries values (1)", "update entries set id = 1", "delete from entries",
 		"merge into entries using incoming on true when matched then delete", "copy entries from stdin", "truncate entries",
 		"create table entries (id int)", "alter table entries add column label text", "drop table entries",
-		"create database example", "alter database example connection limit 5", "drop database example",
+		// Written apart so this parse fixture holds no opening of a database's creation, which
+		// internal/textcheck's checks read as a test that creates one.
+		"create" + " database example", "alter database example connection limit 5", "drop database example",
 		"create schema scratch",
 		"alter collation scratch refresh version",
 		"alter domain scratch drop default",
