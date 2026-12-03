@@ -3637,11 +3637,11 @@ size" runs the four on it. Its 3 minutes bound the seconds a server takes to sta
 ## How the envoy-go jobs reach their Postgres
 
 When an envoy-go job uses `.github/scripts/postgres-service-loopback.sh`, it leaves its Postgres port unpublished so `docker-proxy` does not copy every byte of each connection.
-The helper reads the container's IPv4 address and sets kernel network address translation (NAT) rules for `127.0.0.1:5432`, for `127.0.0.1:5433` on the second server in `race-impossible`, and for ports 5434 to 5439 on leg 3's dedicated servers.
+The helper reads the container's IPv4 address and sets kernel network address translation (NAT) rules for `127.0.0.1:5432`, and for `127.0.0.1:5433` on the second server in `race-impossible`.
 The rules send that port's traffic to the container's port 5432 and translate the source so replies return to the runner.
 The URLs still say `localhost`, which keeps the loopback host that Dispatch's dev sign-in and the natslive callout proof need.
 
-`localhost` can resolve to `::1` as well as `127.0.0.1`, but without published ports nothing listens for these services on the IPv6 loopback address.
+`localhost` can resolve to `::1` as well as `127.0.0.1`, but without a published port nothing listens on `[::1]:5432` or `[::1]:5433` for these services.
 In pgx v5, [`pgconn.buildConnectOneConfigs` and `pgconn.connectPreferred`](https://github.com/jackc/pgx/blob/v5.13.0/pgconn/pgconn.go) turn each resolved address into a dial candidate and try them in order until one connects.
 If `::1` comes first, pgx pays one refused TCP dial per new connection before it tries `127.0.0.1`, not one per query or reuse of a pooled connection.
 If `127.0.0.1` comes first and connects, pgx never tries `::1`.
@@ -3659,7 +3659,7 @@ In that issue's runs at main `cef0916a410e`, `natslive` took 270 and 282 s so (r
 "Report the round trips" runs even if a test failed, stops the samplers, and prints their summaries and the file row counts.
 The job uploads the measurements in `pg/roundtrips-<service>.tsv` in its go-test-events artifact.
 `pg/services.tsv` maps invocations that use another server to its service name; the other invocations use `postgres`.
-The `race-impossible` job has `pg-stat-statements`, and leg 3 has one service per dedicated package.
+The `race-impossible` job is the only one with a second Postgres, `pg-stat-statements`.
 `pg/mode.txt` records the mode because the run API does not return dispatch inputs.
 
 Leave `round-trips` empty for `default`, the mode used on pull requests, merge groups and the daily run.
@@ -3668,26 +3668,6 @@ The delay modes add 0.5 ms or 1 ms of delay after the first idle measurement and
 They put the delay on the host end of each Postgres container's virtual Ethernet link: both the `localhost` port and the direct address reach the container over that link, so the tests and the probe take the same delay without any URL changes.
 The `alone` job normally takes only the idle measurements so the sampler does not compete with tests that measure time on an otherwise idle runner.
 `sample-alone` starts the sampler in that job too, so a dispatched comparison can measure what adding it costs.
-
-## Why six of leg 3's packages run on servers of their own
-
-At `4b60ba676c06`, after the switch from `docker-proxy` to kernel forwarding, the shared server's idle `localhost` round trips took 58 and 55 µs (p50).
-While these packages ran, the same path took 220 to 367 µs (p50), and the machine was busy for 32.1% and 30.6% of its CPU seconds.
-The readings are from run 47001085415, job 143896850421, and run 47001090715, job 143897805464, in that order.
-The package tests did not repeat enough setup or send enough independent statements one by one to explain their wait.
-
-| Package | Wall (s) | `localhost` load p50 (µs) |
-| --- | ---: | ---: |
-| `cmd/dispatch-seed` | 78.5 / 75.7 | 269 / 279 |
-| `internal/dispatch/events` | 10.4 / 15.3 | 240 / 252 |
-| `internal/dispatch/pmdoc/schemanodes` | 9.1 / 7.2 | 247 / 220 |
-| `internal/dispatch/architecture` | 19.7 / 14.5 | 367 / 256 |
-| `internal/dispatch/access` | 8.7 / 9.8 | 243 / 249 |
-| `internal/dispatch/workflowstore` | 12.1 / 21.6 | 253 / 273 |
-
-Leg 3 starts a server from the service's image and checks the same settings and connection ceiling for each package listed in `.github/go-legs.yaml#envoy-go-leg-3-postgres`.
-Each package uses its assigned `localhost` port, runs beside the shared invocation with the same Go test flags, and keeps `database-skips-<package with slashes replaced by hyphens>.jsonl`.
-The probe records that filename stem in `pg/services.tsv` and uses the same probe and delay modes as for the shared server.
 
 ## The CPU time of each envoy-go test binary
 
@@ -3737,9 +3717,10 @@ Two steps around each job's tests print what the rows add up to:
   job's "Upload the go test events", runs `go-cpu-runner.py report`. It stops the sampler, keeps
   /proc/stat as the job's end, and prints the `go-cpu job:` line, the rows summed by class, and the
   `go-cpu usage:` line, the CPU the whole machine used between the two steps, with the build cache
-  entries the job added and the CPU of the job's Postgres containers (the service, the dedicated
-  servers in leg 3, and `pg-stat-statements` in envoy-go-race-impossible).
-  The upload then carries the rows and the runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events, so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
+  entries the job added and the CPU of the job's Postgres containers (the service, and
+  pg-stat-statements in envoy-go-race-impossible). The upload then carries the rows and the
+  runner's files in `cpu/` of the artifact `go-test-events-<job id>`, beside the `*.jsonl` events,
+  so a reader of the events reads only `*.jsonl` and a reader of the record only `cpu/`.
   "Report the CPU time of each test binary" saves `cpu/runner/stat-end.txt` whether or not the start step ran, so `cpu/` holds a file in every job that reaches it, and the upload, which fails only on a directory with no file, would pass a job that kept no `*.jsonl`.
   The step between the report and the upload, "Check the job kept go test events" (`.github/actions/go-test-events-check`), fails such a job (docs/testing.md#which-tests-a-ci-job-ran).
 

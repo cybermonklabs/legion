@@ -7,8 +7,6 @@
 # `go test -json` and counts the skips in that report, and fails on any.
 # On CI, tee keeps the same events in $RUNNER_TEMP/go-test-events/database-skips-*.jsonl for
 # the job's artifact. Locally only the temporary report is written, and it is removed on exit.
-# A CI caller may set DATABASE_SKIPS_EVENTS_NAME to a fixed slug for its invocation.
-# That replaces the random suffix so the probe can map the events file to its server.
 #
 #   database-skips.sh [--var NAME]... [--race] [--timeout D] [--skip PATTERN] [--count-table] [-run=PATTERN] [PACKAGE...]
 #   database-skips.sh --report FILE [PACKAGE...]
@@ -337,12 +335,7 @@ if [ -z "$report" ]; then
   artifacts=()
   if [ -n "${RUNNER_TEMP:-}" ]; then
     mkdir -p "$RUNNER_TEMP/go-test-events"
-    if [ -n "${DATABASE_SKIPS_EVENTS_NAME:-}" ]; then
-      [[ $DATABASE_SKIPS_EVENTS_NAME =~ ^[a-z0-9_-]+$ ]] || usage 'DATABASE_SKIPS_EVENTS_NAME needs a filename slug'
-      artifacts+=("$RUNNER_TEMP/go-test-events/database-skips-$DATABASE_SKIPS_EVENTS_NAME.jsonl")
-    else
-      artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
-    fi
+    artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/database-skips-XXXXXX")")
   fi
   pipeline_status=(0 0)
   go test -json -count=1 "${race[@]}" "${skip[@]}" "${run[@]}" -timeout "${timeout:-${GO_TEST_TIMEOUT:-15m}}" "${tested[@]}" 2>"$work/stderr" |

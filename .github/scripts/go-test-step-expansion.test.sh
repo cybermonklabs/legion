@@ -170,10 +170,10 @@ else:
   check "$form is kept, so the tests it skips can be subtracted" "$(is "$retained" "yes")"
 done
 
-# The plain leg's wrapper adds one command per dedicated leg 3 package.
-# envoy-go-race-api's race step pipes its group's -run and package into the skip counter.
-# Read each step out of the file that holds it, in the directory GitHub runs it from,
-# so the case holds the entry to the steps as
+# Two steps run database-skips.sh, each through an xargs argument list its entry reads: envoy-go's
+# unit step, whose legs pipe go_legs.py's packages into it, and envoy-go-race-api's race step,
+# whose legs pipe their group's -run and the API package into it. Each step is read out of the file
+# that holds it, in the directory GitHub runs it from, so the case holds the entry to the steps as
 # written; an argument list the entry does not list is refused, since what the script runs then is
 # a reading nobody made.
 echo "case: a step that runs an audited script is read through its entry, by its argument list"
@@ -194,18 +194,6 @@ print("packages/envoy set -o pipefail\npython3 ../../.github/scripts/go_legs.py 
       "${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r go test -json -count=1 -skip " + audited_scripts.UNIT_SKIP + " -timeout 20m")')
 check "envoy-go's unit legs pipe go_legs.py's packages into the counter's go test, less the fixture's, the backend count's and the alone rows' tests" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go.yaml "Unit test envoy Go package" "")" "$unit_listing")"
-dedicated=$(py 'import audited_scripts
-ex.shell = lambda command, *_: ("./cmd/seed/ ./internal/events/"
-    if "--dedicated-postgres" in command else "./cmd/dispatch/")
-for step in ex.steps_of(ex.documents()):
-    if step.name == "Unit test envoy Go package":
-        commands = ex.commands_of(step)
-        print(step.row, " ".join(",".join(c.packages) for c in commands),
-              all(c.skip == audited_scripts.UNIT_SKIP[1:-1] for c in commands))')
-check "leg 3 runs each dedicated package separately with the shared invocation's skip pattern" \
-  "$(contains "$dedicated" '^leg 3 ./cmd/dispatch/ ./cmd/seed/ ./internal/events/ True$')"
-check "the other legs still read one invocation each" \
-  "$(is "$(grep -Ec '^leg [1245] ./cmd/dispatch/ True$' <<<"$dedicated")" 4)"
 check "the unit legs' step with one more argument, which the entry's xargs does not list, is refused" \
   "$(is "$(read_audited .github/workflows/ci-job-envoy-go.yaml "Unit test envoy Go package" " --race")" "refused")"
 # The API's legs pipe their packages and their group's -run into the counter, through the same
@@ -290,10 +278,10 @@ legs = yaml.safe_load(open(".github/workflows/ci-job-envoy-go.yaml"))["jobs"]["e
 step = next(s for s in legs["steps"] if s.get("name") == "Unit test envoy Go package")
 yaml.safe_dump({"jobs": {"envoy-go-legs": {"strategy": {"matrix": {"leg": [1]}}, "steps": [step]}}},
                open(sys.argv[1], "w"), width=100000)' "$fixture/.github/workflows/ci-job-envoy-go.yaml")
-wrapper=packages/envoy/scripts/ci-leg-tests.sh
-{ cat "$repo/$wrapper"; echo '# an edit after the reading its pin is of'; } >"$fixture/$wrapper"
+skips=packages/envoy/scripts/database-skips.sh
+{ cat "$repo/$skips"; echo '# an edit after the reading its pin is of'; } >"$fixture/$skips"
 check "a step whose script has moved past its pin is refused, by step and reason" \
-  "$(contains "$(reader_refusals "$fixture")" "^\.github/workflows/ci-job-envoy-go\.yaml's envoy-go-legs / Unit test envoy Go package (leg 1): $wrapper has SHA-256 ")"
+  "$(contains "$(reader_refusals "$fixture")" "^\.github/workflows/ci-job-envoy-go\.yaml's envoy-go-legs / Unit test envoy Go package (leg 1): $skips has SHA-256 ")"
 cat >"$fixture/.github/workflows/ci-job-envoy-go.yaml" <<'EOF'
 jobs:
   envoy-go:
@@ -412,7 +400,7 @@ unit = next(step for step in ex.documents()[".github/workflows/ci-job-envoy-go.y
             if step.get("name") == "Unit test envoy Go package")
 for label, run in (("root", "packages/envoy/infra/scripts/natslive.sh ./core ./seed ./gcp"),
                    ("other arguments", "scripts/natslive.sh ./core"),
-                   ("xargs from the root", unit["run"].replace("scripts/ci-leg-tests.sh", "packages/envoy/scripts/ci-leg-tests.sh"))):
+                   ("xargs from the root", unit["run"].replace("scripts/database-skips.sh", "packages/envoy/scripts/database-skips.sh"))):
     workdir = {"other arguments": "packages/envoy/infra"}.get(label)
     step = {"name": label, "run": run, **({"working-directory": workdir} if workdir else {})}
     _, expansion = both("(written here)", {}, "job", {}, step)

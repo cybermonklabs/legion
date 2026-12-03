@@ -8,7 +8,7 @@ The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#wh
 
 ## What the unit step counts and skips
 
-Each leg's packages run through `database-skips.sh --count-table`, which
+Each leg's packages run in one `go test -json` through `database-skips.sh --count-table`, which
 also answers c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and
 that none skips: `go test` reports a skip as a pass, so the script counts the skips of the broker's
 packages among the leg's, `./internal/cipher/...`, its command, `./cmd/cipherd/`, and the writer
@@ -38,9 +38,9 @@ from:
 
 ## Why the unit leg samples its Postgres connections
 
-“Unit test envoy Go package” runs each leg's shared packages in one `go test`, with several test binaries using the same Postgres service at once.
+“Unit test envoy Go package” runs each leg's packages in one `go test`, with several test binaries using the same Postgres service at once.
 Some binaries also run tests in parallel, with a database and connection pools for each test.
-“Sample the service's connections while the unit tests run” counts the shared service's client connections every 2 s, but does not sample leg 3's six dedicated servers.
+“Sample the service's connections while the unit tests run” counts the Postgres service's client connections every 2 s.
 “Report the service's peak connections” prints the peak against `max_connections`, so a rise in concurrent connections can show up before Postgres refuses a connection with error `53300`.
 Postgres's own background processes are not counted, and each sample counts one connection of the sampler's own.
 The loop runs in the background past its own step, until the runner ends the job.
