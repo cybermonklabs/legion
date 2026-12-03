@@ -4,6 +4,7 @@ import { api, apiErrorCodeIn, apiErrorMessage, issuePatchRequest } from "../../a
 import { landIssueWrite, mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Issue, IssueDetails, UserIssueState, UserState } from "../../api/types";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -182,8 +183,12 @@ export function useIssueHeaderWrites(
   // back. The Status pill's pick is a write of its own (`statusWrite`, below). Every field write
   // goes in the issue's line (`issue:<key>`), so an older one still being tried never lands after
   // a newer one, whatever left the page meanwhile. A landing with no answer to give is merged by
-  // reading the issue again. Each carries the issue's mutation key, which every caller of this
-  // hook on the page reads its pending status by (`pendingStatuses`, below).
+  // reading the issue again, and the write stays out until that read has settled, within the
+  // request deadline (`readWithinBound`): what the read draws - a close that disables the Status -
+  // is still this write's answer, so the header's focus keeper reads a loss it draws as the
+  // reader's, as it reads one an answer merged at once draws (`IssueHeader.tsx`). Each carries
+  // the issue's mutation key, which every caller of this hook on the page reads its pending
+  // status by (`pendingStatuses`, below).
   const mutationKey = ["issue-update", issue.key];
   // What the two writes of the issue's fields share, written once so the pick can never part
   // from `updateIssue`'s key, line, request or landing.
@@ -193,8 +198,9 @@ export function useIssueHeaderWrites(
     target: ({ issueKey }) => `issue:${issueKey}`,
     request: ({ input, issueKey }) => issuePatchRequest(issueKey, input),
     onSuccess: (next, { input, issueKey }) => {
-      landIssueWrite(queryClient, issueKey, next);
+      const readAgain = landIssueWrite(queryClient, issueKey, next);
       drafts.onIssueSuccess(next ?? issue, input);
+      return readAgain === undefined ? undefined : readWithinBound(readAgain);
     },
   };
   // Every status write of the header goes through the rule's question (`useIssueStatusMove`):
@@ -227,13 +233,13 @@ export function useIssueHeaderWrites(
   });
   // The labels are a field of the issue too, so they land as every field write does: a landing
   // with no answer reads the issue again rather than leave the old labels showing
-  // (`landIssueWrite`).
+  // (`landIssueWrite`). Their popover is Details', which holds nothing through that read.
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
     target: ({ issueKey }) => `issue:${issueKey}`,
     request: ({ issueKey, labels: next }) => issuePatchRequest(issueKey, { labels: next }),
     onSuccess: (next, { issueKey }) => {
-      landIssueWrite(queryClient, issueKey, next);
+      void landIssueWrite(queryClient, issueKey, next);
     },
   });
   // The drafts save the fields of the issue this hook is drawn for, so each of their presses

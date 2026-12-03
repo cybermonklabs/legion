@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the press case needs a press, a blur and a removal inside one task, and user-event's press awaits between its events; the tap cases need a tap's order, its pointer up before the blur its mousedown makes, and user-event moves the focus as its pointer goes down; the cancelled, right-button, clickless and window-blur press cases need a pointercancel, a press of another button that moves no focus, a contextmenu with no pointerup, a pointerup with no click after it, and a blur of the window with a press under way; the press reader's own cases need each way a press ends, a dragend and the window's blur among them, alone after a bare pointerdown, which user-event has no form for; the layer cases need the reader's key and the close it makes inside one task, as React draws a key's change in the key's own event, and user-event's key awaits between its events; the cases of an act that reaches past its control need the act, the focus given back and the write it sends inside one task, before the frames that answer the press, and user-event's press awaits between its events.
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -1329,6 +1329,19 @@ async function framesPass(): Promise<void> {
   });
 }
 
+/** Lets two zero-delay turns of the event loop pass: past the keeper's move, which waits one task
+ *  after its check, and the end of a write's reach, a task after the region says no write is
+ *  out. */
+async function tasksPass(): Promise<void> {
+  await act(async () => {
+    for (const _ of [0, 1]) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 0);
+      await promise;
+    }
+  });
+}
+
 /**
  * A region as the header draws one, for the reader's acts that reach past the control they were
  * made on: a Status that a close disables; an Approve, held while a change request is out, and the
@@ -1395,6 +1408,23 @@ function ActRegion({
   );
 }
 
+/**
+ * The reader runs the palette's Close issue from the Status: the Status takes the focus, Control+k
+ * opens the palette, which takes it and which the keeper watches, and the reader's click on the
+ * row closes the palette, which gives the focus back to the Status in the click's task, before it
+ * runs the row. What the row sends is the case's to draw.
+ */
+async function closeFromPalette(view: RenderResult): Promise<void> {
+  const status = screen.getByRole("combobox", { name: "Status" });
+  act(() => status.focus());
+  view.rerender(<ActRegion palette />);
+  act(() => button("Search").focus());
+  await act(async () => {});
+  fireEvent.click(button("Close issue"));
+  view.rerender(<ActRegion />);
+  act(() => status.focus());
+}
+
 // Row `:3092` of `e2e/issue-page-p.e2e.ts` (decision 645): the reader runs the palette's Close
 // issue with the focus on the Status. In the click's task the palette closes, gives the focus back
 // to the Status and runs the row, whose write goes out; the press that closed the palette is
@@ -1405,15 +1435,7 @@ test("the palette's row the reader runs from a control of the region hands the f
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(<ActRegion />);
   try {
-    const status = screen.getByRole("combobox", { name: "Status" });
-    act(() => status.focus());
-    // Control+k opens the palette, which takes the focus: the keeper watches it.
-    view.rerender(<ActRegion palette />);
-    act(() => button("Search").focus());
-    await act(async () => {});
-    fireEvent.click(button("Close issue"));
-    view.rerender(<ActRegion />);
-    act(() => status.focus());
+    await closeFromPalette(view);
     view.rerender(<ActRegion writing />);
     await framesPass();
     // The write lands, and the issue's read, closed now, disables the Status in the commit that
@@ -1423,6 +1445,75 @@ test("the palette's row the reader runs from a control of the region hands the f
   } finally {
     view.unmount();
     stopFixup();
+  }
+});
+
+// The palette's Close issue on a heavy page (decision 645; the preview's readings at dae86557):
+// the row's write is first drawn after the frames that answer the reader's act - a close the
+// parent-status rule checks first draws its pending status in a render of its own, which a page of
+// a real issue's size draws over several frames - and the write's answer then disables the Status
+// in the commit that says no write is out. The write is the act's all the same, so the loss is
+// the reader's own.
+test("the palette's row whose write is first drawn after the frames that answer the reader's act hands the focus on once that write's answer disables the control", async () => {
+  letFramesRun();
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(<ActRegion />);
+  try {
+    await closeFromPalette(view);
+    await framesPass();
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    view.rerender(<ActRegion status="disabled" />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+    stopFixup();
+  }
+});
+
+// The same late write, whose close is drawn while the write is still out: the issue's event,
+// which Dispatch sends as it closes the issue, has the page read the issue again, and that read
+// draws the close before the write's own answer comes. The loss is the reader's own.
+test("the palette's row whose write is first drawn after the frames that answer the reader's act hands the focus on once a read disables the control while that write is out", async () => {
+  letFramesRun();
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(<ActRegion />);
+  try {
+    await closeFromPalette(view);
+    await framesPass();
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    view.rerender(<ActRegion status="disabled" writing />);
+    await waitFor(() => expect(button("First fallback")).toHaveFocus());
+  } finally {
+    view.unmount();
+    stopFixup();
+  }
+});
+
+// Decision 645: an act of the reader's makes one write theirs. Their Retry's write goes out and
+// is refused again, and a later write the region says is out - another of the page's writes,
+// with no press of theirs since - makes no loss theirs: the line its answer takes away leaves the
+// focus on the page's body.
+test("a write that goes out after the reader's press already had its write leaves the focus on the page's body when its answer takes the control away", async () => {
+  letFramesRun();
+  const view = render(<ActRegion />);
+  try {
+    act(() => button("Retry").focus());
+    fireEvent.keyDown(button("Retry"), { key: "Enter" });
+    fireEvent.click(button("Retry"));
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    // The write is refused again, and Retry stays; its answer is drawn.
+    view.rerender(<ActRegion />);
+    await tasksPass();
+    view.rerender(<ActRegion writing />);
+    await framesPass();
+    view.rerender(<ActRegion retry={false} />);
+    await tasksPass();
+    expect(document.body).toHaveFocus();
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1488,14 +1579,7 @@ test("a write the region says is out, which went out with no press of the reader
     view.rerender(<ActRegion writing />);
     await framesPass();
     view.rerender(<ActRegion retry={false} />);
-    // A move the keeper made of a loss it read would run one task after its check.
-    await act(async () => {
-      for (const _ of [0, 1]) {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        setTimeout(resolve, 0);
-        await promise;
-      }
-    });
+    await tasksPass();
     expect(document.body).toHaveFocus();
   } finally {
     view.unmount();

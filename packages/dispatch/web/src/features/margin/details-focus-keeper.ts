@@ -145,6 +145,10 @@ export interface PressWatch<C extends Element = Element> {
   adopt(): void;
   /** Whether a press of the reader's on the control stands, so that its loss now is theirs. */
   stands(): boolean;
+  /** How many presses of the reader's the watch has taken on the control - heard, adopted, a key
+   *  once a handler took it - whether answered since or not: a holder that binds a later answer
+   *  to an act of the reader's reads whether one came since it last bound one. */
+  presses(): number;
   /** Moves the watch, and a press that stands, to `control`: the same control drawn anew. */
   follow(control: C): void;
   /** Ends the watch and forgets the press. */
@@ -183,6 +187,9 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   let watched = control;
   // A click heard, or a key a handler took, that no answer has met yet.
   let acted = false;
+  // How many presses the watch has taken, answered or not (`PressWatch.presses`); a key counts
+  // once it is settled as one.
+  let taken = 0;
   // The last key heard, an act only where a handler took it. It is read once its dispatch is
   // over: by the next press, or by `framesDrawn`, and until then by `stands`.
   let key: Event | null = null;
@@ -201,13 +208,17 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   }
 
   function settleKey(): void {
-    if (key?.defaultPrevented === true) acted = true;
+    if (key?.defaultPrevented === true) {
+      acted = true;
+      taken += 1;
+    }
     key = null;
   }
 
   function answer(): void {
+    // A key a handler took is counted before the answer forgets it.
+    settleKey();
     acted = false;
-    key = null;
     tookBusy = false;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = null;
@@ -234,8 +245,12 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
   function press(pressed: Event | null): void {
     settleKey();
     if (!acted) tookBusy = false;
-    if (pressed === null || pressed.type === "click") acted = true;
-    else key = pressed;
+    if (pressed === null || pressed.type === "click") {
+      acted = true;
+      taken += 1;
+    } else {
+      key = pressed;
+    }
     if (busy(watched)) tookBusy = true;
     if (frame !== null) window.cancelAnimationFrame(frame);
     frame = window.requestAnimationFrame(() => {
@@ -267,6 +282,7 @@ export function watchPresses<C extends Element>(control: C): PressWatch<C> {
       press(null);
     },
     stands,
+    presses: () => taken + (key?.defaultPrevented === true ? 1 : 0),
     stop() {
       answer();
       observer.disconnect();

@@ -776,7 +776,7 @@ test("landIssueWrite merges an answer and reads the issue again when none came",
     const client = new QueryClient();
     client.setQueryData(["issue", issue.key], issue);
     client.setQueryData(["issues", "pinned"], []);
-    landIssueWrite(client, issue.key, next);
+    void landIssueWrite(client, issue.key, next);
     const landed = {
       details: client.getQueryData<IssueDetails>(["issue", issue.key]),
       issueReadAgain: client.getQueryState(["issue", issue.key])?.isInvalidated,

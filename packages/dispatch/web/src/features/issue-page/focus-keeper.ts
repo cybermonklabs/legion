@@ -411,12 +411,16 @@ function watchLayer(
  * region takes the act the reader made in the layer as its own the same way, where that act
  * closed the layer and is still under way (`LayerWatch.closedByAct`): the palette gives the focus
  * back to the control it was opened from in the commit its chosen row makes. And a write the
- * region says is out (`writing`), which goes out while a press of the reader's stands, makes each
- * loss of the region theirs until the region says no write is out, through the commit that draws
- * its answer: the refused write's line that its Retry's write takes away once it lands, and the
- * Status that a close chosen in the palette disables, though the reader's press was answered
- * before that write landed. A write that goes out with no press of theirs standing makes no loss
- * theirs.
+ * region says is out (`writing`) that one of these acts sent makes each loss of the region theirs
+ * until the region says no write is out, through the commit that draws its answer: the refused
+ * write's line that its Retry's write takes away once it lands, and the Status that a close chosen
+ * in the palette disables, though the reader's press was answered before that write landed. The
+ * region says a write is out only from the first commit that draws it, which a heavy page draws
+ * late - the palette's close waits on a dry run of the parent-status rule, drawn in a render of
+ * its own that may take more frames than answer the press - so a write is the reader's where it
+ * goes out with a press of theirs on the held control standing, or with one they made on it,
+ * answered or not, that no earlier write was the answer of (`PressWatch.presses`). A write that
+ * goes out with no press of theirs on the held control makes no loss theirs.
  *
  * The keeper waits one task before it moves the focus, and moves it only if the focus is still on
  * the body or on the lost element then: a site that hands the focus on itself, even from a passive
@@ -514,11 +518,14 @@ export function useFocusKeeper(
      *  holds nothing: a loss of `held` while a press of theirs on it stands is theirs, and the
      *  keeper hands the focus on, and a loss while none stands leaves it on the page's body. */
     let press: PressWatch<HTMLElement> | null = null;
-    /** Whether a write the region says is out (`writing`) went out while a press of the reader's
-     *  stood, so its answer is theirs: set as the write goes out, and cleared a task after the
+    /** Whether a write the region says is out (`writing`) went out under an act of the reader's
+     *  on `held`, so its answer is theirs: set as the write goes out, and cleared a task after the
      *  region says no write is out, once the losses of the commit that drew the answer are heard
      *  (`lostToWrite`). */
     let wrote = false;
+    /** How many of the reader's presses on `held` (`PressWatch.presses`) there were when a write
+     *  last went out under one of them: a later write is theirs only where they pressed since. */
+    let pressesWritten = 0;
     /** The timer that clears `wrote`, or undefined while none waits. */
     let wroteEnds: number | undefined;
     /** Whether the loss the keeper's move waits for was heard while `wrote` held: read as the
@@ -577,6 +584,7 @@ export function useFocusKeeper(
         !(canHoldFocus(before) && region.contains(before));
       press?.stop();
       press = watchPresses(element);
+      pressesWritten = 0;
       if (handedOn || adopted) press.adopt();
     };
     const forget = () => {
@@ -599,13 +607,19 @@ export function useFocusKeeper(
       page.removeEventListener("click", hearAct, true);
     };
     /** Hears the region say a write is out or no longer is (`writing`). A write that goes out
-     *  while a press of the reader's stands is theirs; the region's losses stay theirs until a
-     *  task after it says no write is out, once the commit that drew the answer is heard. */
+     *  while a press of the reader's on `held` stands is theirs, and so is one that goes out after
+     *  such a press was answered, with no write gone out under it before: the act's first commit
+     *  can come later than the frames that answer the press. The region's losses stay theirs until
+     *  a task after it says no write is out, once the commit that drew the answer is heard. */
     writingChanged.current = () => {
       if (latestWriting.current) {
         window.clearTimeout(wroteEnds);
         wroteEnds = undefined;
-        if (press?.stands() === true) wrote = true;
+        const pressed = press?.presses() ?? 0;
+        if (press?.stands() === true || pressed > pressesWritten) {
+          wrote = true;
+          pressesWritten = pressed;
+        }
         return;
       }
       if (!wrote) return;
