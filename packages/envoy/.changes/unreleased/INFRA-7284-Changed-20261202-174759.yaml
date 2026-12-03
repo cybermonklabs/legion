@@ -17,6 +17,16 @@ body: |-
   242-320 ms to 85.5 ms. Migration `20261202194346_graph_tuples_current_in` builds it
   `concurrently`, so it holds off no write of `graph_tuples`. It holds only the tuples the edge
   read reads: about 675 MB on that copy, and each such tuple writes one more index entry.
+
+  The backlinks read's in statement reads the links into the blocks of each of the issue's own
+  documents and items by one range of their node ids, in place of one probe for each block, and
+  groups the links by their source before it names and tests each source: on that copy, for 20
+  issues of 200 own documents each with 10,000 mentions, its route went from about 215 ms to
+  86 ms at p95 with its caches warm, and for 220 sampled issues from 521 ms to 383 ms.
+  Migrations `20261203003800` to `20261203003804` build, `concurrently`, one partial index on
+  each link table (`refs`, `block_refs`, `ask_block_refs`, `comment_block_refs`,
+  `message_block_refs`) of the links into blocks, keyed on `to_id` in byte order (`collate "C"`),
+  which the range needs because the database's collation orders text ignoring punctuation.
 time: 2026-12-02T17:47:59Z
 custom:
     Issue: INFRA-7284
