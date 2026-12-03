@@ -51,8 +51,12 @@ import (
 // read end (endKnown, spec version 43), or a first kill of a reading of the wait where those sets
 // are the one reason to act and the order puts another process first (urgentFirst, spec version
 // 46), or the agent rule for a role's agent, which an issue pod's guard ends where it would
-// otherwise give the rise up (ruleAgent, INFRA-7466 R6), and sizes where the sizes the guard chose
-// it by came from: the decision's for each kill of the reading, the reading's own for an agent's.
+// otherwise give the rise up (ruleAgent, INFRA-7466 R6), or the since-stop rule for a process an
+// issue pod's guard ended after it gave the rise up, at a reading 1% of the limit or more above the
+// lowest since then, as the process it may end that grew the most since the give-up, by 1% of the
+// limit or more (ruleSinceStop, INFRA-7466 R7), and sizes where the sizes the guard chose it by
+// came from: the decision's for each kill of the reading, the reading's own for an agent's and for
+// one of the since-stop rule.
 // An agent's ended line is still one stopped process to a reader that counts each line matching
 // `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's infraPodGuardLogFilter
 // does. Its less_parent, after sizes, is how much of its size its rank did not count
@@ -291,6 +295,13 @@ const (
 // that grew the most since the base scan of the stay in the band, by the floor or more, of a role
 // whose newest acknowledgement carried AgentKills, one at a reading (endAgent, INFRA-7466 R6); its
 // sizes are the reading's, and its report's cause is shimwire.MemoryKillCauseGuardAgent.
+// ruleSinceStop is a process an issue pod's guard ended after it gave the rise up, while the
+// reading stayed at or above the mark, at a reading 1% of the limit or more above the lowest since
+// the give-up, where what it may end held less than the floor: the process it may end that grew the
+// most over its size at the give-up, by 1% of the limit or more, whatever the others hold, a process
+// the give-up's table did not list by its pid and start time counting its whole size, one at a
+// reading (endSinceStop, INFRA-7466 R7); its sizes are the reading's, and its report's cause is the
+// guard's own.
 // ruleKernel is a process the guest kernel killed (Guest), which the kernel chose by rules of its
 // own.
 const (
@@ -300,6 +311,7 @@ const (
 	ruleLargest       = "largest"
 	ruleUrgent        = "urgent"
 	ruleAgent         = "agent"
+	ruleSinceStop     = "since-stop"
 	ruleKernel        = "kernel"
 )
 

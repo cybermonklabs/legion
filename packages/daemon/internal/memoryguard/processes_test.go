@@ -806,7 +806,10 @@ func TestMemoryGuardStartsAKillScanThatFoundTheSlotBusyAtTheFirstReadingAfterThe
 // of its trigger, after both decision lines, with left_out 0, since no hour or band start comes
 // while the scan is held. A kill start then a stopped start: the rise's first kill, and the stopped
 // line of the wait that passed with the reading not fallen. A stopped start then a kill start: a
-// give-up, a dip below the mark inside the band, and the first kill of the next rise.
+// give-up, a dip below the mark inside the band, and the first kill of the next rise; and, in an
+// issue pod's guard by INFRA-7466 R7, a give-up and then the first kill of the next step, at a
+// reading 1% of the limit above the give-up's, of the process that grew by 1% of the limit since it
+// (rule=since-stop), with the reading never below the mark.
 func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
 	// requireOnePending fails unless the processes lines after h's first before are the held band
 	// scan's and one more, of trigger, started at the reading at at, after each decision line that
@@ -866,6 +869,32 @@ func TestMemoryGuardKeepsOnlyTheNewestPendingKillOrStoppedScan(t *testing.T) {
 		pod.setAnon(3500 * mib)
 		h.tick()
 		h.requireKilled(300)
+		hold.free(h)
+		h.tick()
+		started := stamp(h.clock.Now())
+		h.tick()
+		requireOnePending(t, h, before, "kill", started, "stopped for this rise ", "ended pid=300 ")
+	})
+
+	t.Run("a stopped start then R7's kill of the next step after the give-up", func(t *testing.T) {
+		pod, h, hold, other := quietStay(t, 300*mib, nil)
+		before := len(processesLines(t, h))
+		hold.arm(h)
+		pod.setAnon(3300 * mib)
+		h.tick()
+		hold.reached(t)
+		pod.setAnon(3500 * mib)
+		h.tick()
+		if got := h.log.with("stopped "); len(got) != 1 || !strings.Contains(got[0], " reason=nothing to end ") {
+			t.Fatalf("the stopped lines are %q, want one with reason nothing to end", got)
+		}
+		// 60 MiB more than at the give-up, and a reading 42 MiB above it: both 1% of the limit,
+		// 40.96 MiB, or more.
+		pod.resize(other, 360*mib)
+		pod.setAnon(3542 * mib)
+		h.tick()
+		h.requireKilled(300)
+		requireEndedWith(h, 300, " rule=since-stop sizes=reading ")
 		hold.free(h)
 		h.tick()
 		started := stamp(h.clock.Now())

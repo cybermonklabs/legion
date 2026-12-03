@@ -449,12 +449,14 @@ type Classifier func(t *Table) map[int]Class
 // 43); and the first kill of a reading of the wait where those sets are the one reason to act and
 // the order puts another process first (urgentFirst, spec version 46); or ruleAgent for a role's
 // agent the guard ended where it would otherwise give the rise up, whose report's Cause is
-// shimwire.MemoryKillCauseGuardAgent (endAgent, INFRA-7466 R6). Sizes is where the sizes it
-// was chosen by came from (sizesBand, sizesReread, sizesSearch or sizesReading), each ruleKernel and
-// sizesKernel for a process the guest kernel killed (INFRA-3531 R3 of spec version 31). LessParent
-// is how much of its size its rank did not count, as a fork that runs its parent's program
-// (candidate.lessParent), 0 for every other process and every kill of the guest kernel (INFRA-3531
-// R1 of spec version 33).
+// shimwire.MemoryKillCauseGuardAgent (endAgent, INFRA-7466 R6); or ruleSinceStop for a process an
+// issue pod's guard ended after it gave the rise up, at a reading 1% of the limit or more above
+// the lowest since the give-up, as the one that grew the most since it, by 1% of the limit or more
+// (endSinceStop, INFRA-7466 R7). Sizes is where the sizes it was chosen by came from (sizesBand,
+// sizesReread, sizesSearch or sizesReading), each ruleKernel and sizesKernel for a process the
+// guest kernel killed (INFRA-3531 R3 of spec version 31). LessParent is how much of its size its
+// rank did not count, as a fork that runs its parent's program (candidate.lessParent), 0 for every
+// other process and every kill of the guest kernel (INFRA-3531 R1 of spec version 33).
 // NewRead is what the reads at the reading at the mark read of the processes new to the stay, for
 // a first kill those reads decided (newRead.field), and the same for each kill of the urgent rule
 // beside it, which carries the first kill's: how many they read, and of those how many hold memory
@@ -547,7 +549,9 @@ const (
 	// whether to end the next (watch).
 	waiting
 	// stopped has given up on this rise, reads no size and acts on nothing until the reading is
-	// below the mark.
+	// below the mark, but in an issue pod at each reading 1% of the limit or more above the lowest
+	// reading since the give-up, where it assesses the pod and acts again (actAfterStop, INFRA-7466
+	// R7).
 	stopped
 )
 
@@ -796,7 +800,8 @@ type Guard struct {
 	signal   Signaler
 	self     int
 	// issuePod is Config.IssuePod: the rules INFRA-7466 gives an issue pod's guard alone, the end
-	// of a role's grown agent among them (endAgent), hold only where it is true.
+	// of a role's grown agent (endAgent) and acting again after a give-up (actAfterStop) among
+	// them, hold only where it is true.
 	issuePod bool
 	// observe is Config.Observe. The issue pod's live test (live_test.go) sets it on the guard
 	// itself, the controller pod's (the launcher's) through Config.
@@ -858,6 +863,19 @@ type Guard struct {
 	// how many stopped lines it has left out since (stopRise).
 	stoppedAt      time.Time
 	stoppedLeftOut int
+	// stopLow, stopSizes and stopTable are what an issue pod's guard keeps of its last give-up for
+	// as long as the rise stays given up (stopped), so that it acts again at each further rise of 1%
+	// of the limit (actAfterStop, INFRA-7466 R7): stopLow is the lowest reading since the give-up;
+	// stopSizes are, by process, the size of each process it may end that the give-up's assessment
+	// read, each one's base for its growth since; and stopTable is that assessment's table, whose
+	// pids, each with its start time where its stat read, tell a process started since the give-up,
+	// whose base is 0, from one the give-up listed and did not size, which has none (stopBase).
+	// stopRise sets them at each give-up, line or no line, apart from what forgetSizes drops, and
+	// they go where the stopped phase ends, at a reading below the mark or at a kill (endStop). The
+	// agents' bases of the stay (agentBases) are apart from them, and no give-up resets those.
+	stopLow   uint64
+	stopSizes map[procKey]uint64
+	stopTable *Table
 	// memfds are the memfds an assessment's sizes have counted (addHeldMemfds, readAgain), emptied
 	// at each assessment and kept for the next.
 	memfds map[memfdID]bool
@@ -993,6 +1011,7 @@ func New(cfg Config) *Guard {
 		stays:        map[procKey]bandStay{},
 		scanMemfds:   map[memfdID]bool{},
 		agentBases:   map[procKey]uint64{},
+		stopSizes:    map[procKey]uint64{},
 	}
 	if g.clock == nil {
 		g.clock = &wallClock{}
@@ -1253,9 +1272,13 @@ func (g *Guard) sample() (reading, limit uint64, reason string) {
 // time changed), or where the held sizes, or the sizes once read again, are under the floor or name
 // no process, the guard assesses the reading at the mark and acts on it (act), as on any reading of
 // a rise. A reading that ends a rise, below the mark after a kill or after the rise was given up,
-// is an armed guard's, and reads and holds the sizes where it is in the band. Below the band, while
-// off and while the rise is given up, the guard reads no size and keeps none (forgetSizes), and the
-// stay in the band ends there; a reading below the mark that is in the band ends a rise and not the
+// is an armed guard's, and reads and holds the sizes where it is in the band. A guard that has
+// given the rise up decides nothing more for it while the reading stays at or above the mark, but
+// in an issue pod at each reading 1% of the limit or more above the lowest reading since the
+// give-up, where it assesses the pod and acts again (actAfterStop, INFRA-7466 R7); a reading below
+// that lowest becomes it (keepStopped). Below the band, while off and while the rise is given up
+// but at such a reading, the guard reads no size and keeps none (forgetSizes), and the stay in
+// the band ends there; a reading below the mark that is in the band ends a rise and not the
 // stay, so the sizes as of the stay's first kill (atFirstKill) are kept across it, and each band
 // reading after that kill measures growth since it (sinceStayKill), as the reading at the mark of
 // the next rise does before it decides (INFRA-3531 R1 of spec version 37). The stay begins at its
@@ -1269,17 +1292,17 @@ func (g *Guard) decide(now time.Time, s Settings, on bool, reading, limit uint64
 	if !on {
 		g.endWait()
 		g.forgetSizes()
-		if g.phase == stopped && reading < mark {
-			g.phase = armed
+		if g.phase == stopped {
+			g.keepStopped(reading, mark)
 		}
 		return
 	}
 	switch g.phase {
 	case stopped:
-		if reading >= mark {
+		if g.keepStopped(reading, mark) {
+			g.actAfterStop(now, s, reading, limit)
 			return
 		}
-		g.phase = armed
 	case waiting:
 		if reading >= mark {
 			g.watch(now, s, reading, limit, mark)
@@ -2621,13 +2644,15 @@ func (g *Guard) endRest(s Settings, reading, limit uint64, a *assessment, histor
 
 // endAgent is the guard's last resort in an issue pod (Config.IssuePod, INFRA-7466 R6), at the
 // reading taken at now, at or above the mark, where the guard would otherwise give the rise up: in
-// act, where the processes it may end hold less than the floor between them, and in decideWait,
-// where the wait after a kill has passed and the reading has not fallen, whatever those processes
-// hold, since none of them is chosen there. a is that reading's assessment. It sizes every process
-// of a's table, protected ones among them, as a scan of every process counts it (sizeEvery), on the
-// loop's own smaps buffer and memfds, which the assessment is done with, never the scan's: so a
-// memfd a helper maps counts through the helper's mapping and not for the agent that holds it by a
-// descriptor alone, and an agent's size means here what it meant at its base (keepAgentBases).
+// act, where the processes it may end hold less than the floor between them; in decideWait, where
+// the wait after a kill has passed and the reading has not fallen, whatever those processes hold,
+// since none of them is chosen there; and at a step after a give-up, as its third choice, where
+// what it may end holds less than the floor and none of it grew by the step (actAfterStop,
+// INFRA-7466 R7). a is that reading's assessment. It sizes every process of a's table, protected
+// ones among them, as a scan of every process counts it (sizeEvery), on the loop's own smaps buffer
+// and memfds, which the assessment is done with, never the scan's: so a memfd a helper maps counts
+// through the helper's mapping and not for the agent that holds it by a descriptor alone, and an
+// agent's size means here what it meant at its base (keepAgentBases).
 // These reads are on the loop, as stopRise's own reads of the spared processes are, and come only
 // where the guard would give the rise up.
 //
@@ -2639,7 +2664,7 @@ func (g *Guard) endRest(s Settings, reading, limit uint64, a *assessment, histor
 // the place of the rise, and of equal growth the lower pid goes first. An idle agent moves by 2 MB
 // to 70 MB over 25 to 58 hours, and the agents of the kills INFRA-7466 R1 read grew by about 3 GB
 // to 4 GB (INFRA-7466's spec, "The stop of an agent"). One agent at a reading: its kill is the
-// reading's one kill, sent as act sends its first (sendFirst), so the wait after a kill follows and
+// reading's one kill, sent as act sends its first (endChosen), so the wait after a kill follows and
 // the guard decides again at the next reading; its line names ruleAgent with the reading's sizes,
 // and its report carries shimwire.MemoryKillCauseGuardAgent (reportKills). The sizes as of the kill
 // are kept (keepKillSizes), and a is what the next reading of the wait reads again first
@@ -2679,15 +2704,149 @@ func (g *Guard) endAgent(now time.Time, s Settings, reading, limit uint64, a *as
 	if chosen == nil {
 		return false
 	}
-	if !g.sendFirst(now, s, reading, *chosen) {
-		return true
+	if g.endChosen(now, s, reading, limit, a, *chosen, ruleAgent) {
+		delete(g.agentBases, procKey{pid: chosen.PID, start: chosen.StartTime})
 	}
-	delete(g.agentBases, procKey{pid: chosen.PID, start: chosen.StartTime})
-	g.sent[0].rule = ruleAgent
+	return true
+}
+
+// endChosen sends the reading's one kill, of c, a process of a, this reading's assessment, that
+// rule chose where the guard would otherwise give the rise up (endAgent, endSinceStop), as act
+// sends its first (sendFirst), so the wait after a kill follows and the guard decides again at the
+// next reading: its line names rule with the reading's sizes, and its report the cause rule has
+// (reportKills); the sizes as of the kill are kept (keepKillSizes); and a's processes are what the
+// next reading of the wait reads again first (lastRead). It answers whether it sent the kill:
+// where c has ended, its pid names another process or the kill fails (signalKill), it sends none
+// and keeps nothing.
+func (g *Guard) endChosen(now time.Time, s Settings, reading, limit uint64, a *assessment, c candidate, rule string) bool {
+	if !g.sendFirst(now, s, reading, c) {
+		return false
+	}
+	g.sent[0].rule = rule
 	g.reportKills(reading, limit, sizesReading, "")
 	g.keepKillSizes()
 	g.lastRead, g.lastTable = a.endable, a.table
 	return true
+}
+
+// keepStopped is whether a guard that gave the rise up stays given up at reading, mark being the
+// mark: at or above it, where a reading below the lowest since the give-up becomes that lowest
+// (stopLow) and does nothing more; below it the rise ends, and with it what the guard kept of the
+// give-up (endStop), and the guard is armed again, as at any reading below the mark. It keeps the
+// lowest whether it is on or off, since an off guard's readings are readings since the give-up
+// too; only an issue pod's guard acts on it (actAfterStop), and every other keeps 0 there.
+func (g *Guard) keepStopped(reading, mark uint64) bool {
+	if reading < mark {
+		g.endStop()
+		g.phase = armed
+		return false
+	}
+	g.stopLow = min(g.stopLow, reading)
+	return true
+}
+
+// actAfterStop is what an issue pod's guard (Config.IssuePod) does at the reading taken at now
+// while the rise stays given up, the reading at or above the mark (INFRA-7466 R7). A guard that
+// read nothing there would let a compile grow with nothing to end it once a rise that spared memory
+// holds had it give up, and at an act share of 75% many pods rest above the mark. So it acts again
+// at each reading 1% of the limit or more, limit/100, above the lowest reading since the give-up
+// (stopLow), and at no other: a reading that moves by less, as a pod at rest does, makes no
+// assessment and reads no smaps. The step is 86 MB at 8 GiB: the fastest single rise measured under
+// gVisor, 43 MiB in one interval, crosses it in about two intervals, and the gap from the mark at
+// 75% to the lowest kill point INFRA-7466 R1 bounds, 85.24%, is about ten steps (INFRA-7466's
+// spec, "The guard after it gives a rise up").
+//
+// At a step it assesses the pod (assessAt), the first reading since the give-up that reads sizes,
+// whose table is so the stay's first (keepStayTable), as at a reading at the mark that holds
+// nothing, and it ends, in this order: where the processes it may end hold the floor between them,
+// the first of its present order of ends, as at any reading at the mark (act); else the process it
+// may end that grew the most since the give-up, by the step or more, whatever the others hold
+// (endSinceStop); else the role's agent that grew the most since the stay's base scan, by the floor
+// or more, R6's own rule and floor (endAgent). A kill here is a kill of the rise: the wait after a
+// kill follows it, as after act's (watch), it is the first kill since the give-up let go of the
+// rise's kills, so its scan of every process follows (wantScan, triggerKill, INFRA-7466 R2), and
+// what the guard kept of the give-up goes (endStop). Where it finds none of these it gives the rise
+// up again (stopRise) with reason nothing to end, since what it may end held less than the floor,
+// its stopped line under that line's bound (stoppedEvery), and that give-up measures the next step
+// from this reading and from this assessment's sizes (keepStop). Where the kill of the process it
+// chose is not sent, the process having ended or its pid naming another, it sends none and stays
+// given up, and the next reading, still a step above the lowest, decides again.
+func (g *Guard) actAfterStop(now time.Time, s Settings, reading, limit uint64) {
+	if !g.issuePod || reading-g.stopLow < limit/100 {
+		return
+	}
+	a, ok := g.assessAt(now, readAgain{})
+	if !ok {
+		return
+	}
+	g.keepStayTable(a.table)
+	switch {
+	case len(a.endable) > 0 && a.endableBytes >= share(limit, s.FloorPercent):
+		g.act(now, s, reading, limit, &a, 0, withHistory(a.endable))
+	case g.endSinceStop(now, s, reading, limit, &a):
+	case g.endAgent(now, s, reading, limit, &a):
+	default:
+		g.stopRise(now, reasonNothingToEnd, reading, limit, &a)
+	}
+	if g.phase == waiting {
+		g.endStop()
+		g.wantScan(triggerKill)
+	}
+}
+
+// endSinceStop is the second choice at a step after a give-up (actAfterStop, INFRA-7466 R7), where
+// the processes the guard may end hold less than the floor: of a, the step's assessment, it ends
+// the process it may end whose size grew the most over its base at the give-up (stopBase), where
+// that growth is 1% of the limit or more, limit/100, and of equal growth the lower pid, as endAgent
+// takes its agent. The floor does not hold it back: in a pod that rests at 77% of the limit in
+// spared memory, a command held to the floor would have to reach 859 MB at 8 GiB, the pod then at
+// 87%, above the kill points of busy pods, while a process that grew by the step since the give-up
+// is the cause of the new rise, whatever the others hold (INFRA-7466's spec, "The guard after it
+// gives a rise up", and its Decisions). A process the step could not read is none of a's, and so
+// never chosen. The kill is the reading's one (endChosen), its line rule=since-stop
+// (ruleSinceStop) with the reading's sizes and its report the guard's own cause. It answers
+// whether it chose one; where the kill is not sent it sends none, and the guard decides again at
+// the next reading.
+func (g *Guard) endSinceStop(now time.Time, s Settings, reading, limit uint64, a *assessment) bool {
+	step := limit / 100
+	var chosen *candidate
+	var most uint64
+	for i := range a.endable {
+		c := &a.endable[i]
+		base, based := g.stopBase(c)
+		if !based || c.size < base || c.size-base < step {
+			continue
+		}
+		if growth := c.size - base; chosen == nil || growth > most || growth == most && c.PID < chosen.PID {
+			chosen, most = c, growth
+		}
+	}
+	if chosen == nil {
+		return false
+	}
+	g.endChosen(now, s, reading, limit, a, *chosen, ruleSinceStop)
+	return true
+}
+
+// stopBase is c's base for its growth since the guard's give-up (endSinceStop), by INFRA-7466's
+// architect's rule of R7's second choice (dispatch://INFRA-7466/comment/65ac33dc-25f9-4d81-a48c-7a8743d4db01):
+// its size where the give-up's assessment read it (stopSizes); 0 where the give-up's table did not
+// list c's pid, or listed that pid with another start time, a process that started after the
+// give-up, as R7's design gives it; and in every other case none, which based false says, so the
+// second choice does not choose c until a later give-up gives it a base: the give-up listed c and
+// did not size it, since its smaps did not read, or c was protected then, or c was killed and had
+// not exited (leaveOut); and a pid whose stat did not read at the give-up is in that table's
+// unread with no start time, which tells no process started since from c. Becoming a process the
+// guard may end is no growth.
+func (g *Guard) stopBase(c *candidate) (base uint64, based bool) {
+	if size, read := g.stopSizes[procKey{pid: c.PID, start: c.StartTime}]; read {
+		return size, true
+	}
+	if p, listed := g.stopTable.byPID[c.PID]; listed {
+		return 0, p.StartTime != c.StartTime
+	}
+	_, unread := g.stopTable.unread[c.PID]
+	return 0, !unread
 }
 
 // sendFirst sends the first kill of the reading taken at now, of first, the first in the order of
@@ -3512,9 +3671,11 @@ func growthOver(reads []sizeRead, size uint64) uint64 {
 // (held), the stays in the band, the stay's first table (stayTable) and the sizes as of the stay's
 // first kill (atFirstKill), wherever it reads none: below the band, while off and while a rise is
 // given up (decide, stopRise). The reads it keeps are so those of readings in a row in the band, at
-// the mark and after a kill, and a stay in the band starts again at the next armed reading at or
-// above the band's floor, with no first table and no first kill. A reading below the mark that is
-// in the band ends a rise and not its stay, and drops none of them.
+// the mark, at an issue pod's step after a give-up and after a kill, and a stay in the band starts
+// again at the next armed reading at or above the band's floor, or at that step (actAfterStop),
+// with no first table and no first kill. A reading below the mark that is in the band ends a rise
+// and not its stay, and drops none of them. What an issue pod's guard keeps of a give-up, to act
+// again after it (keepStop), is none of them: the give-up sets it once they are dropped.
 func (g *Guard) forgetSizes() {
 	clear(g.sizes)
 	clear(g.stays)
@@ -4105,8 +4266,11 @@ func (g *Guard) logUnread(t *Table) {
 // pages, which no kill frees) or only a descriptor of a process the guard may not end holds (a
 // memfd it has not mapped), or, negative, what the processes' sizes count more than once (a page
 // a parent and its forked child share). a is the assessment the decision was made on, this
-// reading's (act, watch). A guard that has given the rise up reads no size until the reading is
-// below the mark, and keeps none (forgetSizes).
+// reading's (act, watch, actAfterStop). A guard that has given the rise up reads no size until the
+// reading is below the mark, and keeps none (forgetSizes), but in an issue pod at a reading 1% of
+// the limit or more above the lowest since the give-up (actAfterStop, INFRA-7466 R7), whose bases
+// it keeps from this give-up, its reading and a's sizes and table, whether or not it writes its
+// line (keepStop).
 //
 // The line names each process the assessment counted unread, by its pid and, where its smaps
 // reads, its size there (unread_processes, INFRA-3531 R3 of spec versions 29 and 30), every pid of
@@ -4133,6 +4297,7 @@ func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a 
 	defer g.releaseSmaps()
 	g.phase = stopped
 	g.forgetSizes()
+	g.keepStop(reading, a)
 	if !g.stoppedAt.IsZero() && now.Sub(g.stoppedAt) < stoppedEvery {
 		g.stoppedLeftOut++
 		return
@@ -4178,6 +4343,31 @@ func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a 
 	g.logf(stoppedLine, reason, reading, endable, protected, unread, unheld, limit, g.stoppedLeftOut, unreadProcesses)
 	g.stoppedAt, g.stoppedLeftOut = now, 0
 	g.wantScan(triggerStopped)
+}
+
+// keepStop keeps, for an issue pod's guard, what its give-up at reading, decided on a, the
+// reading's assessment, is the base of until the rise ends (INFRA-7466 R7): reading as the lowest
+// reading since the give-up (stopLow), the size of each process a may end as that process's base
+// (stopSizes), and a's table, which says which pids the give-up listed and with which start times
+// (stopTable, stopBase). A killed process a leaves out, which has not exited, is no process a may
+// end and has no size there. Its storage is kept from one give-up to the next.
+func (g *Guard) keepStop(reading uint64, a *assessment) {
+	if !g.issuePod {
+		return
+	}
+	g.stopLow, g.stopTable = reading, a.table
+	clear(g.stopSizes)
+	for _, c := range a.endable {
+		g.stopSizes[procKey{pid: c.PID, start: c.StartTime}] = c.size
+	}
+}
+
+// endStop lets go of what the guard keeps of its give-up (keepStop) where the stopped phase ends:
+// at a reading below the mark, which ends the rise (keepStopped), and at a step's kill, whose wait
+// follows (actAfterStop). The sizes keep their storage for the next give-up.
+func (g *Guard) endStop() {
+	clear(g.stopSizes)
+	g.stopLow, g.stopTable = 0, nil
 }
 
 // endWait lets go of the processes a waiting guard holds, of the sizes as of their kill (atKill)
