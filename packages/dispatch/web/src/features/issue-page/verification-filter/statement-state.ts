@@ -110,15 +110,6 @@ export interface VerificationReading {
   readonly statements: readonly StatementReading[];
 }
 
-/** How many characters of a commit the page draws, which is the short form the approved
- *  prototype draws ("a2ea3fd269"). */
-export const COMMIT_CHARACTERS = 10;
-
-/** A commit as the page draws it: its first ten characters, and the whole of a shorter one. */
-export function shortCommit(sha: string): string {
-  return sha.slice(0, COMMIT_CHARACTERS);
-}
-
 /**
  * The reading the body draws: the one commit, each statement with its checks and their latest
  * results, how each statement stands, and how many carry a check.

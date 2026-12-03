@@ -2079,10 +2079,10 @@ type AttestationSubject struct {
 }
 
 // SpecCheckPredicate is what a spec check's result says. Dispatch writes every field from the
-// results token, from GitHub and from the spec files at the commit, except Verdict and Observed,
-// which the job wrote: Check and ProcedureDigest are the check as the files hold it, Test its test
-// part, Job and Leg the name of the run's check run cut at its last " (", Run the run the token
-// was minted for, and Recorder the run's session and principal the token proved.
+// results token or its own read of the run, from GitHub and from the spec files at the commit,
+// except Verdict and Observed, which the job wrote: Check and ProcedureDigest are the check as the
+// files hold it, Test its test part, Job and Leg the name of the run's check run cut at its last
+// " (", Run the run the result was written in, and Recorder who wrote it.
 type SpecCheckPredicate struct {
 	Project         string            `json:"project"`
 	Check           string            `json:"check"`
@@ -2105,7 +2105,8 @@ type SpecCheckTest struct {
 	Job      string `json:"job"`
 }
 
-// SpecCheckRun is the GitHub Actions run a result was written in, as its token names it.
+// SpecCheckRun is the GitHub Actions run a result was written in, as its token names it or as
+// Dispatch read it.
 type SpecCheckRun struct {
 	Repository        string `json:"repository"`
 	WorkflowRef       string `json:"workflow_ref"`
@@ -2117,12 +2118,28 @@ type SpecCheckRun struct {
 	RunnerEnvironment string `json:"runner_environment"`
 }
 
-// SpecCheckRecorder is who wrote a result, as its token proved it: the session of the run's
-// workflow and the broker's principal of it. It names no person: the airlock authenticated a run,
-// and the person a result entry names is the broker's configuration, who ran no test.
+// SpecCheckRecorder is who wrote a result. A result a CI job wrote with its results token (POST
+// /api/v1/projects/{key}/results) names the session of the run's workflow and the broker's
+// principal of it, as the token proved them, and no Read. A result Dispatch wrote from its own read
+// of a CI-results run names that read: the one session every such result carries
+// (specresults.ReadSession), the principal of the run's workflow in the broker's spelling, and
+// Read, the run and attempt read. It names no person: the airlock authenticated a run, or Dispatch
+// read one, and the person a result entry names is the broker's configuration, who ran no test.
+// Read is the one member a release before it does not know, and a reader that knows only Session
+// and Principal reads both on every result.
 type SpecCheckRecorder struct {
-	Session   string `json:"session"`
-	Principal string `json:"principal"`
+	Session   string        `json:"session"`
+	Principal string        `json:"principal"`
+	Read      SpecCheckRead `json:"read,omitzero"`
+}
+
+// SpecCheckRead names Dispatch's read of a CI-results run, on a result that read wrote: the run's
+// repository (owner/name, lowercased), its id and the attempt read, the key the read is recorded
+// once under. A result a results token wrote carries none.
+type SpecCheckRead struct {
+	Repository string `json:"repository"`
+	RunID      string `json:"run_id"`
+	Attempt    int    `json:"attempt"`
 }
 
 // CheckResult is one result recorded against a `check` block of an issue's Verification
@@ -3376,12 +3393,24 @@ func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string 
 // message_deliveries row): a sender's claim older than this was left by a sender that never came
 // back, since a send is bounded by the listener client's own window and the short transaction that
 // records its outcome. The API's claim transactions and mention sender and the outbox's mention
-// rule read it through the delivery predicates below, so they agree on it.
+// rule read it through the delivery predicates below, so they agree on it: each predicate reads it
+// as DeliveryClaimLapseInterval. Go-side reads of the lease - the mention sender's claim refresh
+// period, the outbox's unnamedForwardBound - read this constant itself.
 const DeliveryClaimLapse = time.Minute
 
-// DeliveryClaimLapseInterval is DeliveryClaimLapse as a Postgres interval literal in whole
-// seconds, for SQL that compares a delivery's claimed_at or created_at against now().
-var DeliveryClaimLapseInterval = fmt.Sprintf("interval '%d seconds'", int64(DeliveryClaimLapse/time.Second))
+// DeliveryClaimLapseSetting is the database setting DeliveryClaimLapseInterval reads first.
+const DeliveryClaimLapseSetting = "dispatch.delivery_claim_lapse"
+
+// DeliveryClaimLapseInterval is the claim lease as a Postgres interval, for SQL that compares a
+// delivery's claimed_at or created_at against now(): the setting DeliveryClaimLapseSetting where
+// the session carries one, else DeliveryClaimLapse in whole seconds. No deployment sets
+// DeliveryClaimLapseSetting, so production judges every claim on DeliveryClaimLapse. A test sets
+// it for the connections of a database it owns, as the window its rows are judged in: a claim the
+// product wrote in the past stays live through that window, and an attempt aged past it is owed.
+// It is one parenthesized expression, so it stands wherever an interval literal may.
+var DeliveryClaimLapseInterval = fmt.Sprintf(
+	"(coalesce(nullif(current_setting('%s', true), '')::interval, interval '%d seconds'))",
+	DeliveryClaimLapseSetting, int64(DeliveryClaimLapse/time.Second))
 
 // The four states a delivery attempt row and its receipt carry (migration 20261114081434),
 // which CommentDelivery.State and MessageDelivery.State document. `pending` is the row a claim
@@ -3463,15 +3492,7 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.
-var DeliveryClaimFreeSQL = DeliveryClaimFreeAfterSQL(DeliveryClaimLapseInterval)
-
-// DeliveryClaimFreeAfterSQL is DeliveryClaimFreeSQL under lapse, a Postgres interval literal in
-// whole seconds as DeliveryClaimLapseInterval is: never claimed, or claimed more than lapse ago.
-// Every deployment reads DeliveryClaimFreeSQL; the API passes a lapse of its own only where a test
-// replaced a targeted message's claim lapse (messageClaimLapse in internal/dispatch/api).
-func DeliveryClaimFreeAfterSQL(lapse string) string {
-	return `(claimed_at is null or claimed_at < now() - ` + lapse + `)`
-}
+var DeliveryClaimFreeSQL = `(claimed_at is null or claimed_at < now() - ` + DeliveryClaimLapseInterval + `)`
 
 // DeliveryClaimSinceSQL is true of a delivery attempt whose claim was written by the holder of the
 // claim param names: the row was claimed no earlier than param and less than DeliveryClaimLapse
