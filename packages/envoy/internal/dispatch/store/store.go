@@ -554,7 +554,9 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 
 // applyMigrationWith is applyMigration under locking, the run's (pgmigrate.Locking.ForRun) for a
 // boot's run: each attempt applies the migration under it too, so the lock watch of its Exec or
-// ExecNonTransactional cancels a lock wait from the run's deadline on.
+// ExecNonTransactional cancels, from the run's deadline on, only a wait that holds readers (a wait
+// for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS EXCLUSIVE on
+// a committed relation); every other wait keeps its own lock_timeout.
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	return locking.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
 		return s.applyMigrationOnce(ctx, locking, migrations, migration)

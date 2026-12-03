@@ -889,12 +889,13 @@ type stallingForwarder struct {
 	// addr is the address to dial in the server's place.
 	addr *net.TCPAddr
 
-	mu        sync.Mutex
-	stalled   bool
-	swallowed bool
-	conns     []net.Conn
-	closing   bool
-	wg        sync.WaitGroup
+	mu          sync.Mutex
+	stalled     bool
+	stallServer bool
+	swallowed   bool
+	conns       []net.Conn
+	closing     bool
+	wg          sync.WaitGroup
 }
 
 // stall stops the forwarder passing bytes, in both directions, for the rest of the test.
@@ -904,8 +905,16 @@ func (f *stallingForwarder) stall() {
 	f.stalled = true
 }
 
-// holding reports whether the stall has taken bytes the client wrote and passed them to nobody:
-// that something the client sent is waiting on this transport and waits on it still.
+// stallResponses stops the forwarder passing bytes from the server to the client while still
+// forwarding client writes to the server.
+func (f *stallingForwarder) stallResponses() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stallServer = true
+}
+
+// holding reports whether the stall has taken bytes and passed them to nobody:
+// that something sent is waiting on this transport and waits on it still.
 func (f *stallingForwarder) holding() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -927,14 +936,14 @@ func (f *stallingForwarder) track(conn net.Conn) bool {
 
 // pump passes what it reads from src on to dst until either end stops or the stall begins. The
 // chunk the stall meets reaches nobody, and the forwarder records that it swallowed it.
-func (f *stallingForwarder) pump(dst, src net.Conn) {
+func (f *stallingForwarder) pump(dst, src net.Conn, fromServer bool) {
 	defer f.wg.Done()
 	buf := make([]byte, 16*1024)
 	for {
 		n, err := src.Read(buf)
 		if n > 0 {
 			f.mu.Lock()
-			halted := f.stalled
+			halted := f.stalled || (fromServer && f.stallServer)
 			if halted {
 				f.swallowed = true
 			}
@@ -997,8 +1006,8 @@ func startForwarder(t *testing.T, dsn string) *stallingForwarder {
 				return
 			}
 			f.wg.Add(2)
-			go f.pump(server, client)
-			go f.pump(client, server)
+			go f.pump(server, client, false)
+			go f.pump(client, server, true)
 		}
 	}()
 	return f
@@ -2081,13 +2090,15 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 }
 
 // Once a run's deadline (Locking.ForRun, runBegan + RetryBudget) passes, the lock watch cancels
-// each lock wait it sees of the runner's own backend (cancelWaitQuery), whether the wait was
-// already running at the deadline or starts after it, and for a concurrent index build's wait on a
-// virtualxid too. The start fails with a *LockTimeoutError whose RunDeadline is true within the
-// cleanup bound, applies nothing (or, for a concurrent build, leaves an INVALID index that the
-// next start drops and builds again), and never cancels the holder's session.
+// a lock wait of the runner's own backend (cancelWaitQuery) only when the wait holds readers:
+// either the ungranted lock is ACCESS EXCLUSIVE on a relation, or the backend holds a granted
+// ACCESS EXCLUSIVE on a relation while waiting for any lock (the shape of 20261125163550_asks_node,
+// which holds ACCESS EXCLUSIVE on asks while waiting for SHARE ROW EXCLUSIVE on graph_nodes).
+// Every other wait keeps its own bound, including a concurrent index build waiting on a virtualxid
+// for older snapshots, which applies once its blocker ends within IndexBuildLockTimeout.
 //
-// Control: without the watch's cancel, each row waits past its bound until the test's context ends.
+// Controls: with an unconditional cancel, the concurrent build fails; with a narrow condition
+// (waiting for ACCESS EXCLUSIVE alone), the held-ACCESS-EXCLUSIVE-while-waiting-for-SRE case fails.
 func TestARunsDeadlineCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2223,12 +2234,9 @@ func TestARunsDeadlineCancelsALockWait(t *testing.T) {
 		}
 	})
 
-	t.Run("a concurrent index build waiting on a virtualxid at the deadline", func(t *testing.T) {
+	t.Run("a concurrent index build waiting on a virtualxid past the deadline is not cancelled", func(t *testing.T) {
 		t.Parallel()
-		// ExecNonTransactional restores session settings under diagnosisCleanupTimeout on top of
-		// deadlineCleanup.
-		bound := budget + deadlineInterval + deadlineCleanup + diagnosisCleanupTimeout
-		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
 		defer cancel()
 		url := testpg.URL(t)
 		runner := connect(t, ctx, url)
@@ -2253,51 +2261,481 @@ func TestARunsDeadlineCancelsALockWait(t *testing.T) {
 			SQL:              "-- pgmigrate:non-transactional\ncreate index concurrently if not exists t_id_idx on t (id)",
 			NonTransactional: true,
 		}
+		// Wait until the build is actually waiting on a virtualxid AND at least two post-deadline
+		// cancelWaitQuery readings have run, then commit the holder so the build finishes.
+		signIn, seenPastDeadline := countCancelReadings(2)
 		run := Locking{IndexBuildTimeout: longTimeout, RetryBudget: budget}.ForRun()
-		began := time.Now()
-		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
-			return run.ExecNonTransactional(ctx, runner, migration, nil)
+		done := make(chan error, 1)
+		go func() {
+			done <- run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+				return run.ExecNonTransactional(ctx, runner, migration, signIn)
+			})
+		}()
+		// Confirm the build is waiting on a virtualxid, then wait for at least two post-D
+		// cancelWaitQuery readings to confirm the watch left it alone before releasing the holder.
+		observer := connect(t, ctx, url)
+		runnerPID := runner.PgConn().PID()
+		testwait.Until(t, "the concurrent build to wait on a virtualxid", func() (bool, bool) {
+			select {
+			case err := <-done:
+				t.Fatalf("ExecNonTransactional ended before waiting on virtualxid: %v", err)
+			default:
+			}
+			var waiting bool
+			if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'virtualxid')`, runnerPID).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting
 		})
-		elapsed := time.Since(began)
-		t.Logf("concurrent build failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
-		var timedOut *LockTimeoutError
-		if !errors.As(err, &timedOut) || !timedOut.RunDeadline || !timedOut.NonTransactional {
-			t.Fatalf("RetryLockTimeouts = %v, want a non-transactional *LockTimeoutError with RunDeadline true", err)
-		}
-		if elapsed > bound {
-			t.Errorf("failed after %s, past bound %s", elapsed.Round(time.Millisecond), bound)
-		}
-		if timedOut.Wait == nil || timedOut.Wait.LockType != "virtualxid" {
-			t.Errorf("timedOut.Wait = %+v, want virtualxid wait", timedOut.Wait)
-		}
-		if !strings.Contains(err.Error(), "next start drops that leftover") {
-			t.Errorf("error %q lacks leftover drop wording", err)
-		}
-		var valid bool
-		if err := runner.QueryRow(ctx, `select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 't_id_idx'`).Scan(&valid); err != nil {
-			t.Fatalf("look for INVALID leftover t_id_idx: %v", err)
-		}
-		if valid {
-			t.Fatal("t_id_idx is valid after the build was cancelled at the deadline, want INVALID leftover")
-		}
-		if err := holder.QueryRow(ctx, "select 1").Scan(&one); err != nil {
-			t.Errorf("holder's transaction was ended or cancelled: %v", err)
+		select {
+		case <-seenPastDeadline:
+		case err := <-done:
+			t.Fatalf("ExecNonTransactional ended before post-deadline readings completed: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for post-deadline cancelWaitQuery readings: %v", ctx.Err())
 		}
 		if err := holder.Commit(ctx); err != nil {
 			t.Fatalf("commit holder: %v", err)
 		}
-		// The next start drops the INVALID leftover and builds the index again.
-		next := Locking{IndexBuildTimeout: longTimeout}.ForRun()
-		if err := next.ExecNonTransactional(ctx, runner, migration, nil); err != nil {
-			t.Fatalf("next start ExecNonTransactional = %v, want nil after dropping INVALID leftover", err)
+		if err := testwait.Receive(t, "the concurrent index build to apply once its blocker ended", done); err != nil {
+			t.Fatalf("RetryLockTimeouts = %v, want nil (concurrent build past D must not be cancelled)", err)
 		}
+		var valid bool
 		if err := runner.QueryRow(ctx, `select i.indisvalid from pg_index i join pg_class c on c.oid = i.indexrelid where c.relname = 't_id_idx'`).Scan(&valid); err != nil {
-			t.Fatalf("look for rebuilt t_id_idx: %v", err)
+			t.Fatalf("look for t_id_idx: %v", err)
 		}
 		if !valid {
-			t.Error("t_id_idx is still INVALID after the next start")
+			t.Error("t_id_idx is not valid after the concurrent build completed")
 		}
 	})
+
+	t.Run("a wait on a row lock while holding access exclusive on a relation the transaction created is not cancelled", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
+		defer cancel()
+		url := testpg.URL(t)
+		runner := connect(t, ctx, url)
+		if _, err := runner.Exec(ctx, "create table t (id int); insert into t values (1)"); err != nil {
+			t.Fatal(err)
+		}
+		holderConn := connect(t, ctx, url)
+		holder, err := holderConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, "select * from t where id = 1 for update"); err != nil {
+			t.Fatal(err)
+		}
+		// The migration creates n, which takes ACCESS EXCLUSIVE on it until the transaction ends,
+		// then backfills t, whose row the holder has locked. No reader can wait on n, which is not
+		// committed, and none waits on t (the migration holds nothing on it that a read conflicts
+		// with), so the wait is not one the deadline cancels.
+		migration := Migration{Version: 1, Name: "0001_backfill.up.sql", SQL: "create table n (id int); update t set id = id where id = 1"}
+		signIn, seenPastDeadline := countCancelReadings(2)
+		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		done := make(chan error, 1)
+		go func() {
+			done <- run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+				return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+					return run.Exec(ctx, tx, migration, signIn)
+				})
+			})
+		}()
+		// The case the row names: the runner waits on the holder's row lock while it holds a
+		// granted ACCESS EXCLUSIVE lock on a relation that no other session can see in pg_class.
+		observer := connect(t, ctx, url)
+		runnerPID := runner.PgConn().PID()
+		testwait.Until(t, "the backfill to wait for the holder's row lock while it holds ACCESS EXCLUSIVE on n", func() (bool, bool) {
+			select {
+			case err := <-done:
+				t.Fatalf("the migration ended before it waited for the row lock: %v", err)
+			default:
+			}
+			var waiting, holdsNew bool
+			if err := observer.QueryRow(ctx, `select
+					exists(select 1 from pg_locks where pid = $1 and not granted and locktype in ('tuple', 'transactionid')),
+					exists(select 1 from pg_locks l left join pg_class c on c.oid = l.relation
+						where l.pid = $1 and l.granted and l.locktype = 'relation' and l.mode = 'AccessExclusiveLock' and c.oid is null)`, runnerPID).Scan(&waiting, &holdsNew); err != nil {
+				t.Fatal(err)
+			}
+			return waiting && holdsNew, waiting && holdsNew
+		})
+		select {
+		case <-seenPastDeadline:
+		case err := <-done:
+			t.Fatalf("the migration ended before the watch's post-deadline readings: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for post-deadline cancelWaitQuery readings: %v", ctx.Err())
+		}
+		if err := holder.Commit(ctx); err != nil {
+			t.Fatalf("commit holder: %v", err)
+		}
+		if err := testwait.Receive(t, "the migration to apply once the holder committed", done); err != nil {
+			t.Fatalf("RetryLockTimeouts = %v, want nil (a wait that holds up no reader must not be cancelled at the deadline)", err)
+		}
+		var created bool
+		if err := runner.QueryRow(ctx, `select to_regclass('n') is not null`).Scan(&created); err != nil {
+			t.Fatal(err)
+		}
+		if !created {
+			t.Error("table n was not created, want the migration applied")
+		}
+	})
+
+	t.Run("a wait for share row exclusive while holding access exclusive is cancelled", func(t *testing.T) {
+		t.Parallel()
+		bound := budget + deadlineInterval + deadlineCleanup
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
+		defer cancel()
+		url := testpg.URL(t)
+		runner := connect(t, ctx, url)
+		if _, err := runner.Exec(ctx, `create table graph_nodes (id int primary key);
+create table asks (id int primary key)`); err != nil {
+			t.Fatal(err)
+		}
+		holderConn := connect(t, ctx, url)
+		holder, err := holderConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		// Hold ROW EXCLUSIVE on graph_nodes, which conflicts with the SHARE ROW EXCLUSIVE lock
+		// Postgres needs on graph_nodes to add the foreign key while holding ACCESS EXCLUSIVE on
+		// asks (the shape of 20261125163550_asks_node).
+		if _, err := holder.Exec(ctx, "insert into graph_nodes values (1)"); err != nil {
+			t.Fatal(err)
+		}
+		migration := Migration{
+			Version: 1,
+			Name:    "0001_asks_node.up.sql",
+			SQL:     "alter table asks add column node_id int, add constraint asks_node foreign key (node_id) references graph_nodes (id) not valid",
+		}
+		run := Locking{Timeout: longTimeout, RetryBudget: budget}.ForRun()
+		began := time.Now()
+		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+				return run.Exec(ctx, tx, migration, nil)
+			})
+		})
+		elapsed := time.Since(began)
+		t.Logf("failed after %s (bound %s): %v", elapsed.Round(time.Millisecond), bound, err)
+		var timedOut *LockTimeoutError
+		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
+			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
+		}
+		if elapsed > bound {
+			t.Errorf("failed after %s, past bound %s (budget %s + deadlineInterval %s + deadlineCleanup %s)",
+				elapsed.Round(time.Millisecond), bound, budget, deadlineInterval, deadlineCleanup)
+		}
+		if timedOut.Wait == nil || timedOut.Wait.Object != "graph_nodes" || timedOut.Wait.Mode != "ShareRowExclusiveLock" {
+			t.Errorf("timedOut.Wait = %+v, want ShareRowExclusiveLock on graph_nodes", timedOut.Wait)
+		}
+		wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
+		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
+			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
+		}
+		var added bool
+		if err := runner.QueryRow(ctx, `select exists(select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'asks' and column_name = 'node_id')`).Scan(&added); err != nil {
+			t.Fatal(err)
+		}
+		if added {
+			t.Error("column node_id was added, want nothing applied")
+		}
+		var n int
+		if err := holder.QueryRow(ctx, "select count(*) from graph_nodes").Scan(&n); err != nil {
+			t.Errorf("holder's transaction was ended or cancelled: %v", err)
+		}
+	})
+}
+
+// watchQueryTracer calls onStart / onEnd for each query traced on a connection.
+type watchQueryTracer struct {
+	onStart func(sql string)
+	onEnd   func(sql string)
+}
+
+// countCancelReadings is a signIn that traces the lock watch's own connection, and a channel that
+// closes once the watch has run n readings with cancelWaitQuery, which only a watch past its run's
+// deadline runs.
+func countCancelReadings(n int32) (signIn func(context.Context, *pgx.ConnConfig) error, reached <-chan struct{}) {
+	var reads atomic.Int32
+	ch := make(chan struct{})
+	var once sync.Once
+	tracer := &watchQueryTracer{onEnd: func(sql string) {
+		if strings.Contains(sql, "pg_cancel_backend") && reads.Add(1) >= n {
+			once.Do(func() { close(ch) })
+		}
+	}}
+	return func(_ context.Context, cfg *pgx.ConnConfig) error {
+		cfg.Tracer = tracer
+		return nil
+	}, ch
+}
+
+type tracedSQLKey struct{}
+
+func (t *watchQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if t.onStart != nil {
+		t.onStart(data.SQL)
+	}
+	return context.WithValue(ctx, tracedSQLKey{}, data.SQL)
+}
+
+func (t *watchQueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if t.onEnd != nil {
+		sql, _ := ctx.Value(tracedSQLKey{}).(string)
+		t.onEnd(sql)
+	}
+}
+
+// When a cutting reading sends cancelWaitQuery and its Scan then fails (for example deadlineCancelTimeout
+// expires because the response never arrives), the backend's 57014 must still come back as a
+// *LockTimeoutError with RunDeadline true, naming the last wait observed and its holder.
+// Conversely, a 57014 from statement_timeout when the watch sent no cancel must never be taken for
+// a deadline cut.
+func TestADeadlineCutNamesTheWaitWhenTheCuttingScanFails(t *testing.T) {
+	t.Parallel()
+	t.Run("cutting Scan fails after sending cancelWaitQuery", func(t *testing.T) {
+		t.Parallel()
+		const (
+			budget      = 1 * time.Second
+			lockTimeout = 5 * time.Second // watchInterval = 200ms -> observes wait before D
+		)
+		bound := budget + deadlineInterval + deadlineCleanup
+		ctx, cancel := context.WithTimeout(testwait.Context(t), bound+2*time.Second)
+		defer cancel()
+		url := testpg.URL(t)
+		runner := connect(t, ctx, url)
+		if _, err := runner.Exec(ctx, "create table t (id int)"); err != nil {
+			t.Fatal(err)
+		}
+		holderConn := connect(t, ctx, url)
+		holder, err := holderConn.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+		if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
+			t.Fatal(err)
+		}
+		// Send the watch's first connection through a forwarder that stalls server->client bytes
+		// the moment cancelWaitQuery is about to be sent: the query reaches Postgres and cancels
+		// the runner's backend, while the watch's Scan receives no row and runs out of its bound.
+		// The connection runs its queries in exec mode, which sends Parse, Bind and Execute in one
+		// write, so no earlier round trip for the statement waits on the stalled direction. Every
+		// later dial (the diagnosis's) goes straight to Postgres: signIn gives the shared
+		// configuration its first values back.
+		forwarder := startForwarder(t, url)
+		var dials atomic.Int32
+		var scanStalled atomic.Bool
+		var direct pgx.ConnConfig
+		signIn := func(_ context.Context, cfg *pgx.ConnConfig) error {
+			if dials.Add(1) > 1 {
+				cfg.Host, cfg.Port, cfg.TLSConfig, cfg.Fallbacks = direct.Host, direct.Port, direct.TLSConfig, direct.Fallbacks
+				cfg.Tracer, cfg.DefaultQueryExecMode = direct.Tracer, direct.DefaultQueryExecMode
+				return nil
+			}
+			direct = *cfg
+			cfg.Host, cfg.Port = forwarder.addr.IP.String(), uint16(forwarder.addr.Port)
+			cfg.TLSConfig, cfg.Fallbacks = nil, nil
+			cfg.DefaultQueryExecMode = pgx.QueryExecModeExec
+			cfg.Tracer = &watchQueryTracer{
+				onStart: func(sql string) {
+					if strings.Contains(sql, "pg_cancel_backend") {
+						scanStalled.Store(true)
+						forwarder.stallResponses()
+					}
+				},
+			}
+			return nil
+		}
+		migration := Migration{Version: 1, Name: "0001_add_c.up.sql", SQL: "alter table t add column c int"}
+		run := Locking{Timeout: lockTimeout, RetryBudget: budget}.ForRun()
+		err = run.RetryLockTimeouts(ctx, migration.Name, func(ctx context.Context) error {
+			return pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+				return run.Exec(ctx, tx, migration, signIn)
+			})
+		})
+		if !scanStalled.Load() || !forwarder.holding() {
+			t.Fatalf("the cutting reading's response was not stalled (stalled=%t, holding=%t); err=%v", scanStalled.Load(), forwarder.holding(), err)
+		}
+		var timedOut *LockTimeoutError
+		if !errors.As(err, &timedOut) || !timedOut.RunDeadline {
+			t.Fatalf("RetryLockTimeouts = %v, want a *LockTimeoutError with RunDeadline true", err)
+		}
+		if timedOut.Wait == nil || timedOut.Wait.Object != "t" || timedOut.Wait.Mode != "AccessExclusiveLock" {
+			t.Errorf("timedOut.Wait = %+v, want AccessExclusiveLock on t observed before the failed cutting Scan", timedOut.Wait)
+		}
+		wantDiag := fmt.Sprintf("diagnosis of pid %d", holderConn.PgConn().PID())
+		if len(timedOut.Diagnoses) != 1 || !strings.Contains(timedOut.Diagnoses[0], wantDiag) {
+			t.Errorf("timedOut.Diagnoses = %q, want one diagnosis naming %q", timedOut.Diagnoses, wantDiag)
+		}
+	})
+
+	t.Run("statement_timeout 57014 is never taken for a deadline cut", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name   string
+			budget time.Duration
+			sql    string
+		}{
+			{
+				name:   "before the run deadline",
+				budget: 10 * time.Second,
+				sql:    "set local statement_timeout = '200ms'; select pg_sleep(5)",
+			},
+			{
+				name:   "after the run deadline with no lock wait",
+				budget: 200 * time.Millisecond,
+				sql:    "set local statement_timeout = '600ms'; select pg_sleep(5)",
+			},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+				defer cancel()
+				runner := connect(t, ctx, testpg.URL(t))
+				migration := Migration{Version: 1, Name: "0001_stmt_timeout.up.sql", SQL: row.sql}
+				run := Locking{Timeout: 5 * time.Second, RetryBudget: row.budget}.ForRun()
+				err := pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+					return run.Exec(ctx, tx, migration, nil)
+				})
+				var timedOut *LockTimeoutError
+				if errors.As(err, &timedOut) {
+					t.Fatalf("Exec returned *LockTimeoutError (%v), want plain 57014 error for statement_timeout", err)
+				}
+				var pgErr *pgconn.PgError
+				if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+					t.Fatalf("Exec = %v, want SQLSTATE %s", err, queryCanceled)
+				}
+			})
+		}
+	})
+}
+
+// A reading before the run deadline D runs under a context bounded by D on the Locking's Clock, so
+// a pre-D dial or query still in flight when D arrives is cut short at D and cannot delay the
+// watch's switch to cutting readings.
+func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	const (
+		interval = 200 * time.Millisecond
+		budget   = 1 * time.Second
+	)
+	deadline := start.Add(budget)
+	dialStarted := make(chan struct{}, 1)
+	dialCancelled := make(chan error, 1)
+	secondDial := make(chan struct{}, 1)
+	var dialCount atomic.Int32
+	dial := func(ctx context.Context) (*pgx.Conn, error) {
+		if dialCount.Add(1) == 1 {
+			dialStarted <- struct{}{}
+			<-ctx.Done()
+			dialCancelled <- ctx.Err()
+			return nil, ctx.Err()
+		}
+		select {
+		case secondDial <- struct{}{}:
+		default:
+		}
+		return nil, errors.New("stop after proving post-D dial started")
+	}
+	w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
+	defer w.stop()
+	// Arm the first pre-D tick at 200ms and advance to it.
+	fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
+	fake.Advance(interval)
+	testwait.Receive(t, "the pre-D dial to start", dialStarted)
+	// The pre-D reading must have armed a deadline at D on the fake clock.
+	if !slices.ContainsFunc(fake.Armed(), func(at time.Time) bool { return at.Equal(deadline) }) {
+		t.Fatalf("fake.Armed() = %v, want deadline %v armed for the pre-D reading", fake.Armed(), deadline)
+	}
+	// Advance to D: the pre-D dial must be cancelled by its D deadline, and the watch must
+	// immediately start its cutting reading at D.
+	fake.Advance(budget - interval)
+	if err := testwait.Receive(t, "the pre-D dial to be cancelled at D", dialCancelled); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
+	}
+	testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
+}
+
+// A stop that arrives while a cutting reading is in flight does not lose the cancel. When
+// cancelWaitQuery cancels the runner's backend, Postgres answers the runner's statement at once and
+// watchExec stops the watch before the reading's row has come back; the reading, run on the watch's
+// own context, would fail with context.Canceled, never record that it signalled the backend, and
+// leave watchExec a plain 57014 with no lock named. Here the stop begins as the reading starts
+// (the watch's context ends while the query is in flight), and the reading must still finish and
+// say that it signalled the backend, with the wait it read.
+//
+// Control: run the cutting reading on a context derived from the watch's, and the query is
+// never sent, so the blocked statement is never cancelled and this fails.
+func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	admin := connect(t, ctx, url)
+	if _, err := admin.Exec(ctx, "create table t (id int)"); err != nil {
+		t.Fatal(err)
+	}
+	holderConn := connect(t, ctx, url)
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "select count(*) from t"); err != nil {
+		t.Fatal(err)
+	}
+	blocked := connect(t, ctx, url)
+	blockedErr := make(chan error, 1)
+	go func() {
+		_, err := blocked.Exec(ctx, "alter table t add column c int")
+		blockedErr <- err
+	}()
+	pid := blocked.PgConn().PID()
+	testwait.Until(t, "the statement to wait for ACCESS EXCLUSIVE on t", func() (bool, bool) {
+		var waiting bool
+		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'relation' and mode = 'AccessExclusiveLock')`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var running atomic.Pointer[watch]
+	config.Tracer = &watchQueryTracer{onStart: func(sql string) {
+		if strings.Contains(sql, "pg_cancel_backend") {
+			running.Load().cancel()
+		}
+	}}
+	dial := func(ctx context.Context) (*pgx.Conn, error) { return pgx.ConnectConfig(ctx, config) }
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	deadline := start.Add(time.Second)
+	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
+	running.Store(w)
+	defer w.stop()
+	fake.AwaitArmedAt(t, "the run's deadline", deadline)
+	fake.Advance(time.Second)
+
+	err = testwait.Receive(t, "the blocked statement to be cancelled by the cutting reading", blockedErr)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s", err, queryCanceled)
+	}
+	wait, cancelled, watchErr := w.stop()
+	if !cancelled {
+		t.Errorf("the watch reports no cancel (watch error %v), want one: the cutting reading signalled the backend", watchErr)
+	}
+	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
+		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the cutting reading read", wait)
+	}
 }
 
 // stringConstants appends to found every string constant of a parse tree, read from libpg_query's

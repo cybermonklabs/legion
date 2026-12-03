@@ -274,7 +274,9 @@ const versionTable = "broker_schema_migrations"
 // wait the pending migrations bound. Each fill is logged once the transaction has committed
 // (pgmigrate.LogFixes). A fresh database commits nothing, its table included, until every
 // migration has applied. The run's Locking (ForRun) gives each Exec the run's deadline too, so
-// from the deadline on the lock watch cancels each lock wait it sees of the runner's backend. A
+// from the deadline on the lock watch cancels a wait of the runner's backend that holds readers (a
+// wait for ACCESS EXCLUSIVE on a relation, or for any lock while it holds a granted ACCESS
+// EXCLUSIVE on a committed relation), and every other wait keeps its lock_timeout. A
 // migration's lock timeout is diagnosed once the transaction has rolled back
 // (pgmigrate.DiagnoseLockTimeout), so the diagnosis does not hold the aborted transaction open
 // while it dials and reads.

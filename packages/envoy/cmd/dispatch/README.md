@@ -2738,7 +2738,8 @@ It does not bound a transaction: one that runs several statements, or one of the
 The longer wait blocks no read or write: while it waits, a concurrent build or drop holds only `SHARE UPDATE EXCLUSIVE` on its table, and the drop's last `ACCESS EXCLUSIVE` is on an index that no session can use any more.
 Its cost is that the build holds `SHARE UPDATE EXCLUSIVE` longer, which holds up an autovacuum, an `ANALYZE`, another index build or DDL on that table.
 It also delays the boot, and each wait is bounded, not the attempt: a build waits more than once (for the table's writers, then for older snapshots), and an attempt that follows a timed-out one first drops its leftover.
-A build that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last; and from the run's deadline (three minutes after the run began, below) on, the lock watch cancels a build's wait on a `virtualxid` too, leaving an INVALID index of its own name that the next start drops with `DROP INDEX CONCURRENTLY` and builds again.
+A build that gives up on its first wait spends more than the runner's three-minute budget (below) in that one wait, so that attempt is the start's last.
+The run's deadline (three minutes after the run began, below) does not cancel a build's wait on a `virtualxid`, which holds only `SHARE UPDATE EXCLUSIVE` and no reader: that wait keeps its own five-minute bound, so a start can outlast the deadline by that bound, and Dispatch's 600 s progress deadline still fails a build that runs longer.
 The pre-deploy census judges a non-transactional migration's lock holders against the same five minutes ("Pre-deploy census" below).
 A migration queued behind a long transaction gives up instead of holding every read and write of its table behind its request.
 The runner then rolls the transaction back or closes the owned connection and releases its advisory key, diagnoses the holders once that cleanup has ended (`pgmigrate.DiagnoseLockTimeout`), holds nothing for a pause so queued requests run, and tries again (`pgmigrate.RetryLockTimeouts`).
@@ -2748,24 +2749,52 @@ Once the run's budget is spent, a step's first lock timeout ends the start, and 
 The pod migrates before it listens, so it is not Ready while the runner tries, and the release before it serves every request:
 holders that follow one another back to back fail no request, and the first lull between them lets the migration in.
 
-The run's deadline `D` falls `pgmigrate.LockTimeoutRetryBudget` (3 min) after the run began (`pgmigrate.Locking.ForRun`).
-From `D` on, the lock watch reads on its own short interval, `min(watchInterval, deadlineInterval)` (`deadlineInterval` is 100 ms in `internal/pgmigrate/lock.go`), and cancels the runner's own backend (`pg_cancel_backend`) in the same query (`cancelWaitQuery`) whenever `pg_locks` shows it waiting for a lock (`not granted`), whether the wait was already running at `D` or started after `D`.
+The run's deadline `D` falls `pgmigrate.LockTimeoutRetryBudget` (3 min) after the run began (`pgmigrate.Locking.ForRun`), and no new attempt starts after it.
+`D` exists for the reads that queue behind the migration's lock, and so that the start ends.
+So from `D` on the lock watch cancels only a wait that holds readers.
+From `D` on, the lock watch reads on its own short interval, `min(watchInterval, deadlineInterval)` (`deadlineInterval` is 100 ms in `internal/pgmigrate/lock.go`), and cancels the runner's own backend (`pg_cancel_backend`) in the same query (`cancelWaitQuery`) in two cases, as `pg_locks` shows them at that read, whether the wait was already running at `D` or started after `D`:
+
+- the backend waits for `ACCESS EXCLUSIVE` on a relation;
+
+- the backend waits for any lock while it holds a granted `ACCESS EXCLUSIVE` lock on a committed relation.
+  `20261125163550_asks_node` is this case: it holds `ACCESS EXCLUSIVE` on `asks` while it waits for `SHARE ROW EXCLUSIVE` on `graph_nodes`, for its foreign key.
+  A relation that the migration's own transaction creates does not count, though Postgres takes `ACCESS EXCLUSIVE` on it too, because no reader can wait on a relation that is not committed: the watch's session cannot see its uncommitted `pg_class` row, so the query's join to `pg_class` leaves its lock out.
+
+Every other wait keeps its own bound: its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build.
+That covers a concurrent build's wait for older snapshots (a `virtualxid`) and a backfill's wait on a row lock while it holds no `ACCESS EXCLUSIVE` on a committed relation, a migration that creates a table and then waits on a row lock among them: such a wait holds no reader, so a cancel gains nothing, and it can stop the migration from ever applying.
+A start with such a wait past `D` can outlast `D` by that wait's own bound: for a concurrent build, `IndexBuildLockTimeout` (five minutes, which the census already judges a build's holders against).
+Dispatch's 600 s progress deadline still fails a build that runs longer.
 The watch never cancels another session.
 Postgres ends the cancelled statement with SQLSTATE `57014`, which `watchExec` reports as a `*pgmigrate.LockTimeoutError` marked `RunDeadline`, naming the lock, the holders and their diagnoses, and saying the next start tries again; the budget is spent, so `RetryLockTimeouts` gives up at once.
-A concurrent index build's wait on a `virtualxid` is a lock wait too, so the watch cancels it from `D` on; the build leaves an INVALID index of its own name, and the next start drops that leftover and builds it again, as the runner's retry already does.
-The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back, a concurrent build leaves an INVALID index, and the next start runs the migration again or drops the leftover.
-So the guarantee is that every lock wait the watch sees from `D` on is cancelled, and no wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
-The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis (`pgmigrate.LockTimeout`, 5 s, plus `diagnosisCleanupTimeout`, 1 s) = 8 s (`deadlineCleanup`), plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds; for a concurrent build, `ExecNonTransactional` restores session settings under `diagnosisCleanupTimeout`, 1 s, and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
-A start that fails at `D` fails by `D` + 8 s plus the rollback (and, in Dispatch, the key's release), well under the Deployment's 600 s progress deadline (Kubernetes's default `progressDeadlineSeconds`, which Dispatch's Deployment in `infra/gcp/dispatch_kube.go` keeps).
+A cancel whose answer the watch could not read (its query was sent and its read then ran out of its one-second bound, or the connection broke) counts as sent, so the `57014` still comes back as that error, naming the last wait the watch read.
+A `57014` of a `statement_timeout`, when the watch sent no cancel, is no deadline cut and comes back as the plain error it is.
+Each reading before `D` runs under a context whose deadline is `D` (its dial included), so a reading in flight at `D` does not hold the cut back.
+The bound after `D` holds while the watch can read: where its dial or its query fails after `D`, nothing cancels the wait, and the wait keeps its own bound.
+The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
+So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
+The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis (`pgmigrate.LockTimeout`, 5 s, plus `diagnosisCleanupTimeout`, 1 s) = 8 s (`deadlineCleanup`), plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
+For a concurrent build, `ExecNonTransactional` also restores session settings under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeBounded` closes its connection under `pgmigrate.LockTimeout`.
+A start that a cancel fails therefore fails by `D` + `deadlineInterval` + 8 s (the deadline plus 8 s of cleanup, and the interval), plus `diagnosisCleanupTimeout` and the close of its connection for a build, plus the rollback (and, in Dispatch, the key's release): `TestARunsDeadlineCancelsALockWait` asserts that bound, the budget + `deadlineInterval` + `deadlineCleanup`.
+That is well under the Deployment's 600 s progress deadline (Kubernetes's default `progressDeadlineSeconds`, which Dispatch's Deployment in `infra/gcp/dispatch_kube.go` keeps).
+A wait that the watch does not cancel has its own bound, as above.
 
 During a failed attempt, a read of a relation that a statement locked waits for the lock waits of that statement and of the statements after it in the attempt, each ended at its `lock_timeout`, and also for those statements' own execution and the transaction's commit or rollback.
-For `20261125163550_asks_node`, the lock waits are 2 × 500 ms (1 s), and its catalog-only statements and the rollback add milliseconds.
+For `20261125163550_asks_node`, three lock waits can hold a read of `asks`:
+
+- `ACCESS EXCLUSIVE` on `asks`;
+
+- then `SHARE ROW EXCLUSIVE` on `graph_nodes`, for the foreign key, while it holds `asks`;
+
+- then `ACCESS EXCLUSIVE` on `ask_followers`.
+
+That is 3 × 500 ms (1.5 s), and its catalog-only statements and the rollback add milliseconds.
+Each wait is bounded, not the attempt: a read of `asks` waits through the later waits too.
 The holders' diagnosis (`pgmigrate.DiagnoseLockTimeout`) runs after the rollback and the advisory key's release (after `pgx.BeginFunc` and `inMigrationLockTx` return): Postgres's abort already releases a failed top-level transaction's relation locks before `ROLLBACK`, and deferring the diagnosis ensures its dial and reads also hold neither the aborted transaction, the attempt's pooled connection, nor Dispatch's session-level migration advisory lock (or an outer transaction's locks if `Exec` ever ran inside a savepoint).
 
 A build that failed, or one still running, may leave an INVALID index of the migration's own name, which the next attempt or next start drops and builds again; each of the drop's lock waits is bounded at the build's five minutes and watched the same way, so a drop queued behind a lock is a timed-out attempt like any other.
 Each timed-out attempt is logged at WARN with its number, the time elapsed since the run began and the budget.
 A migration that times out on its last attempt fails the boot; each of its own statement lock waits lasted at most five seconds, and each first-lock wait at most two seconds.
-Each wait of a concurrent build or of its drop lasted at most five minutes (or ended at `D`), and held up no read or write.
+Each wait of a concurrent build or of its drop lasted at most five minutes, and held up no read or write.
 The failure names the migration, the bound that ran out (the first lock's two seconds, the index build's five minutes, the runner's five seconds, or the run's three-minute deadline), the lock it wanted, the sessions it was queued behind with each one's diagnosis (as the census's refusals carry it, "Pre-deploy census" below), and a `pg_stat_activity` query for the sessions holding the lock;
 end the holder or let it finish and start the server again.
 That query can come back empty: a prepared transaction's locks carry no pid, so the join to `pg_stat_activity` drops them (LEGION-432).
@@ -3386,7 +3415,7 @@ Under the `Recreate` rollout of the release it shipped in, production ran one ap
 Production now runs two replicas under `strategy: RollingUpdate`, which overlaps the old and the new pods, so where a deployment applies this migration in a rolling update, the build holds off the old pods' writes to `block_refs` for that scan (below).
 The census admits it only while `block_refs` is under `CensusTableLimit` and refuses it above, and then the build must be rewritten in the concurrent form (`-- pgmigrate:non-transactional`, `create index concurrently if not exists`, alone in its file) before the deployment can move.
 The drop sets `lock_timeout` to `120s` for its own transaction, because it takes `ACCESS EXCLUSIVE` on `block_refs` for the instant it unlinks the index and waits for any read an earlier pod left running or still runs, which can outlast the runner's 5 s bound on each attempt.
-That bound holds on each try, and `store.Migrate` tries a migration again after a lock timeout while its next attempt would start within the run's three-minute retry budget (`pgmigrate.RetryLockTimeouts`), cancelling any lock wait still running from the three-minute run deadline on: so the drop gets one full 120 s wait and, if that times out, a second try cut at the deadline.
+That bound holds on each try, and `store.Migrate` tries a migration again after a lock timeout while its next attempt would start within the run's three-minute retry budget (`pgmigrate.RetryLockTimeouts`), cancelling a wait for `ACCESS EXCLUSIVE` still running from the three-minute run deadline on: so the drop gets one full 120 s wait and, if that times out, a second try cut at the deadline.
 Where two builds serve at once, the build holds off the earlier build's writes to `block_refs` for its scan, and the drop its reads and writes for as long as it waits, up to 120 s on a try.
 Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 The release before them reads `block_refs` by `to_kind` and `to_id` alone, which the new index serves, so it runs unchanged beside them.
@@ -4745,11 +4774,38 @@ These take ACCESS EXCLUSIVE:
 
 A lock on an index is its table's: the planner locks every index of a table it plans a read of, so a read waits behind `drop index`, `reindex` or `alter index … set tablespace`.
 On PostgreSQL 18.7 a read of a table timed out behind an `alter index … set tablespace` of one of its indexes.
-`create index` with or without `concurrently`, `create trigger`, `create or replace function`, `comment`, `insert`, `update`, `delete` and `select` take none.
+`create index` with or without `concurrently`, `create trigger`, `create or replace function`, `create view`, `comment`, and an `insert`, `update`, `delete`, `merge` or `select` that calls no function outside `pg_catalog` and fires no trigger that a pending migration creates or replaces, take none.
 The census cannot read which relations a `do` block, a `call`, a statement of an extension, a drop with `cascade`, a statement of a kind it does not know or a migration that does not parse take ACCESS EXCLUSIVE on.
-Because such a migration can take ACCESS EXCLUSIVE on any relation, the census fails closed: wherever the database holds any relation of the list, it refuses the migration once, naming the unread kinds and every listed relation the database holds, saying it cannot tell which of them the migration locks, asking for statements the census reads and (in place of a drop with `cascade`) dropping each dependent object by name before dropping without `cascade`, and pointing to this section for the measurements.
+Nor can it read the body of a function or of a trigger, so it treats these the same way:
+
+- a statement that calls a function outside `pg_catalog` where it runs, as `call f()` does: `select f()`, a function in a `from` list, a function in the expressions of an `insert`, `update`, `delete`, `merge` or `values`, and where DDL evaluates an expression now, a function in the default of an `add column`, in a generated expression, in an index expression, in a check constraint being validated, and in a `using` expression of `alter column … type`;
+
+- a statement that runs a function, or fires a trigger, that a pending migration creates or replaces: this migration, or an earlier pending one.
+
+A schema-qualified function name is exact; an unqualified name resolves through the search path as Postgres resolves it, `pg_catalog` first unless the path names it, and the runner pins its search path.
+The census reads the catalog in its transaction to find whether the name resolves only to `pg_catalog` functions, and where it cannot tell it refuses.
+A statement that only defines code (`create function`, `create view`, `create trigger`), an index expression or a default that calls only `pg_catalog` functions, and a write that fires a trigger that already exists stay admitted: the serving release fires those same triggers with each of its writes, so a strong lock in one would already stall production.
+Because such a migration can take ACCESS EXCLUSIVE on any relation, the census fails closed: wherever the database holds any relation of the list, it refuses the migration once, naming the unread kinds and every listed relation the database holds, saying it cannot tell which of them the migration locks, asking for statements the census reads (written inline, not in a function, a trigger or a `do` block) and (in place of a drop with `cascade`) dropping each dependent object by name before dropping without `cascade`, and pointing to this section for the measurements.
 Where the database holds no relation of the list, it refuses nothing.
 A relation that an earlier pending migration creates is not in the database the census reads, and the census does not refuse it.
+
+The census follows a pending function no further than a direct call and the trigger a write fires, and it admits each of these unread:
+
+- A pending function reached through an operator or a cast is admitted unread.
+
+- A pending function reached through a view or a rule is admitted unread, whether the view is read or a materialized view over it is refreshed concurrently.
+
+- A pending function reached through an existing column default or generated column is admitted unread.
+
+- A pending function reached through a check constraint or a domain check is admitted unread.
+
+- A pending function reached through a row-level policy is admitted unread.
+
+- A pending function reached through an existing expression index is admitted unread.
+
+- A pending migration that replaces a helper function that an existing trigger's function calls is admitted unread: the trigger and its function stay as they are, but the next write runs the new helper, and Postgres records no dependency for a call found only inside a function body's string, so the census cannot see that the trigger now reaches pending code.
+
+Such a placement of a lock-taking statement is not a pattern migrations use: the census reads the forms a migration author writes, which are a direct call of a function outside `pg_catalog`, a write that fires a trigger that a pending migration creates or replaces, a `call` and a `do` block.
 
 The refusal names the statement's kind, the relation, the measurement that put the relation on the list, and the form to write instead:
 

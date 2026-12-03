@@ -156,16 +156,30 @@ type exclusiveReading struct {
 // none: create index, with or without concurrently; drop index concurrently and reindex
 // concurrently; create trigger, with or without or replace; create or replace function; add
 // constraint … foreign key, validate constraint and the other subcommands alterTableCmd.lighter
-// lists; a lock table in a lighter mode; a plain vacuum; comment; select … for update; and insert.
-// The kinds in exclusiveFree take none either.
+// lists; a lock table in a lighter mode; a plain vacuum; comment; select … for update; and insert
+// (where no statement calls a function outside pg_catalog or runs a function or trigger a pending
+// migration created or replaced). The kinds in exclusiveFree take none either.
 //
 // A statement of any other kind, a do block, a call and a statement of an extension among them,
 // runs code the census does not read or is of a kind it does not know, and so is a drop with
 // cascade, whose reach beyond the foreign keys above the census does not read: each is one the
 // census cannot read every lock of (exclusiveReading.unread), and so is a migration that does not
-// parse. Nor does the census read the body of a function a statement calls, as it reads no
-// function's body anywhere. Such a migration can take ACCESS EXCLUSIVE on any relation, so the
-// census refuses it wherever the database holds a held relation (refuse).
+// parse. The census also does not read the body of a function or a trigger, so it refuses as
+// unread:
+//
+//   - any statement that evaluates an expression now and calls a function outside pg_catalog (or
+//     one whose schema cannot be shown to resolve only to pg_catalog through the search_path,
+//     failing closed): select, insert, update, delete, merge, create table … as (with data), an
+//     index expression or predicate, an added column's default, generated expression or check, a
+//     validated check constraint, or an alter column … type using expression;
+//   - any statement that calls a function, or writes to a table in a way that fires a trigger,
+//     that a pending migration (this one or an earlier pending one) created or replaced.
+//
+// A statement that only defines code and does not run it now (create function, create view, create
+// trigger) stays admitted, and a write that fires a trigger that already exists (whose function no
+// pending migration replaced) stays admitted, because the serving release fires those same
+// triggers on every write. Such an unread migration can take ACCESS EXCLUSIVE on any relation, so
+// the census refuses it wherever the database holds a held relation (refuse).
 //
 // Names resolve in the census's transaction, which sees the catalog as it stands before any
 // pending migration applies, so a relation an earlier pending migration creates is not found, and
@@ -192,6 +206,46 @@ type exclusiveReader struct {
 	// onTable names each trigger, rule and policy an earlier statement created (tableObject), which
 	// a later drop … if exists drops whether or not the catalog holds it.
 	onTable []string
+	// createdFunctions records each function a pending migration created or replaced.
+	createdFunctions []createdFunction
+	// pendingTriggers records each trigger a pending migration created or replaced, and each
+	// existing enabled trigger whose function a pending migration replaced.
+	pendingTriggers []pendingTrigger
+	// pendingChecks maps tableObject("OBJECT_TABCONSTRAINT", table, name) of a NOT VALID check
+	// constraint added by a pending migration to its unread function call description, if any,
+	// so a later VALIDATE CONSTRAINT refuses it.
+	pendingChecks map[string]string
+	// searchPathOff reports that a pending migration changed a non-timeout session setting or
+	// called set_config, so unqualified function calls fail closed for it and later migrations.
+	searchPathOff bool
+	// localSearchPathOff reports that this migration ran SET/RESET LOCAL of a non-timeout setting,
+	// so later unqualified function calls in this migration fail closed.
+	localSearchPathOff bool
+}
+
+// createdFunction is a function created or replaced by a pending migration.
+type createdFunction struct {
+	schema string
+	name   string
+}
+
+// triggerEvent bit positions match PostgreSQL's TRIGGER_TYPE_* constants in CreateTrigStmt.events
+// and pg_trigger.tgtype.
+const (
+	triggerInsert   = 1 << 2
+	triggerDelete   = 1 << 3
+	triggerUpdate   = 1 << 4
+	triggerTruncate = 1 << 5
+	triggerAll      = triggerInsert | triggerDelete | triggerUpdate | triggerTruncate
+)
+
+// pendingTrigger is a trigger that a pending migration created or replaced, or an existing enabled
+// trigger whose function a pending migration replaced.
+type pendingTrigger struct {
+	oid     uint32
+	keyName string
+	display string
+	events  int
 }
 
 // tableObject names a trigger, a rule or a policy of kind (the parse tree's object type) on the
@@ -216,6 +270,8 @@ func (r *exclusiveReader) read(statements []statement, keys []foreignKey) (exclu
 		reading.unread = append(reading.unread, "the migration, which does not parse in the census's Postgres 17 grammar,")
 		return reading, nil
 	}
+	r.localSearchPathOff = false
+	defer func() { r.localSearchPathOff = false }()
 	keys = slices.Clone(keys)
 	for _, s := range statements {
 		locks, unread, err := r.statement(s, keys)
@@ -223,35 +279,66 @@ func (r *exclusiveReader) read(statements []statement, keys []foreignKey) (exclu
 			return exclusiveReading{}, err
 		}
 		reading.locks = append(reading.locks, locks...)
-		if unread != "" && !slices.Contains(reading.unread, unread) {
-			reading.unread = append(reading.unread, unread)
+		for _, u := range unread {
+			if u != "" && !slices.Contains(reading.unread, u) {
+				reading.unread = append(reading.unread, u)
+			}
+		}
+		if s.names.setConfig {
+			r.searchPathOff = true
 		}
 		keys = append(keys, addedForeignKeys(readMigration(s.text).code)...)
 	}
 	return reading, nil
 }
 
-// exclusiveFree are the statement kinds that take no ACCESS EXCLUSIVE on an existing relation,
-// beside the ones statement reads itself (create table, create view, create table … as, create
-// index, create trigger), each by the lock it takes: ROW EXCLUSIVE or a row lock for a query and
-// a write (SelectStmt … MergeStmt); SHARE UPDATE EXCLUSIVE for comment and create statistics;
-// SHARE on the tables of a domain's columns for alter domain; and none of a relation for the rest,
-// which write the catalog of a function, a type, a role, a setting, a sequence or an event
-// trigger, or send a notification.
+// exclusiveFree are the statement kinds that take no ACCESS EXCLUSIVE on an existing relation and
+// run no expression now, beside the ones statement reads itself (a query or a write, create
+// function, set, alter domain, create table, create view, create table … as, create index, create
+// trigger), each by the lock it takes: SHARE UPDATE EXCLUSIVE for comment and create statistics;
+// and none of a relation for the rest, which write the catalog of a function, a type, a role, a
+// setting, a sequence or an event trigger, grant a privilege, or send a notification.
 var exclusiveFree = []string{
-	"SelectStmt", "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt",
-	"CommentStmt", "CreateStatsStmt", "AlterDomainStmt",
-	"CreateFunctionStmt", "AlterFunctionStmt", "VariableSetStmt", "GrantStmt", "GrantRoleStmt",
+	"CommentStmt", "CreateStatsStmt",
+	"AlterFunctionStmt", "GrantStmt", "GrantRoleStmt",
 	"CreateSeqStmt", "AlterSeqStmt", "CreateEnumStmt", "AlterEnumStmt", "CompositeTypeStmt",
 	"CreateRangeStmt", "CreateDomainStmt", "DefineStmt", "CreateCastStmt", "AlterOwnerStmt",
 	"CreateRoleStmt", "AlterRoleStmt", "AlterRoleSetStmt", "AlterDefaultPrivilegesStmt",
 	"CreateEventTrigStmt", "AlterEventTrigStmt", "NotifyStmt",
 }
 
+// singleUnread wraps a single optional unread reason into a slice.
+func singleUnread(u string) []string {
+	if u == "" {
+		return nil
+	}
+	return []string{u}
+}
+
 // statement answers the locks of one statement and, where the census cannot read every lock it
 // takes, what it is, in exclusiveReading.unread's words.
-func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exclusiveLock, unread string, err error) {
+func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exclusiveLock, unread []string, err error) {
 	switch s.node {
+	case "SelectStmt", "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
+		return r.dml(s.node, s.body)
+	case "CreateFunctionStmt":
+		u, err := r.recordFunction(s.body)
+		return nil, singleUnread(u), err
+	case "VariableSetStmt":
+		r.recordVariableSet(s.body)
+		return nil, nil, nil
+	case "AlterDomainStmt":
+		var alter struct {
+			Subtype string `json:"subtype"`
+		}
+		if json.Unmarshal(s.body, &alter) != nil {
+			return nil, []string{"an alter domain that the census cannot read"}, nil
+		}
+		if alter.Subtype != "T" {
+			u, err := r.checkCalls(s.body)
+			return nil, u, err
+		}
+		return nil, nil, nil
 	case "AlterTableStmt":
 		return r.alterTable(s.body)
 	case "ViewStmt":
@@ -260,31 +347,48 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 			Replace bool     `json:"replace"`
 		}
 		if json.Unmarshal(s.body, &view) != nil {
-			return nil, "a create view that the census cannot read", nil
+			return nil, []string{"a create view that the census cannot read"}, nil
 		}
 		if !view.Replace {
 			r.created = append(r.created, view.View)
-			return nil, "", nil
+			return nil, nil, nil
 		}
 		locks, err = r.lock(view.View, "create or replace view", renamedView)
-		return locks, "", err
+		return locks, nil, err
 	case "CreateStmt":
-		return r.createTable(s.body)
+		l, u, err := r.createTable(s.body)
+		return l, singleUnread(u), err
 	case "CreateTableAsStmt":
 		var create struct {
 			Into struct {
-				Rel rangeVar `json:"rel"`
+				Rel      rangeVar `json:"rel"`
+				SkipData bool     `json:"skipData"`
 			} `json:"into"`
-			IfNotExists bool `json:"if_not_exists"`
+			Query       json.RawMessage `json:"query"`
+			IfNotExists bool            `json:"if_not_exists"`
 		}
-		if json.Unmarshal(s.body, &create) == nil && !create.IfNotExists {
+		if json.Unmarshal(s.body, &create) != nil {
+			return nil, []string{"a create table … as that the census cannot read"}, nil
+		}
+		if !create.IfNotExists {
 			r.created = append(r.created, create.Into.Rel)
 		}
-		return nil, "", nil
+		if !create.Into.SkipData && create.Query != nil {
+			calls, err := r.checkCalls(create.Query)
+			if err != nil {
+				return nil, nil, err
+			}
+			writes, err := r.checkTreeWrites(create.Query)
+			if err != nil {
+				return nil, nil, err
+			}
+			unread = append(calls, writes...)
+		}
+		return nil, unread, nil
 	case "CreateTrigStmt":
 		// Postgres takes SHARE ROW EXCLUSIVE on the table of a create trigger, or replace or not.
-		r.createsOnTable(s.body, "OBJECT_TRIGGER", "relation", "trigname")
-		return nil, "", nil
+		u, err := r.recordTrigger(s.body)
+		return nil, singleUnread(u), err
 	case "IndexStmt":
 		var index struct {
 			Idxname  string   `json:"idxname"`
@@ -293,70 +397,85 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		if json.Unmarshal(s.body, &index) == nil && index.Idxname != "" {
 			r.indexes[index.Idxname] = index.Relation
 		}
-		return nil, "", nil
+		u, err := r.checkCalls(s.body)
+		return nil, u, err
 	case "RenameStmt":
-		return r.rename(s.body)
+		l, u, err := r.rename(s.body)
+		return l, singleUnread(u), err
 	case "DropStmt":
-		return r.drop(s.body, keys)
+		l, u, err := r.drop(s.body, keys)
+		return l, singleUnread(u), err
 	case "TruncateStmt":
-		return r.truncate(s.body, keys)
+		l, u, err := r.truncate(s.body, keys)
+		return l, u, err
 	case "LockStmt":
-		return r.lockTable(s.body)
+		l, u, err := r.lockTable(s.body)
+		return l, singleUnread(u), err
 	case "RuleStmt":
 		r.createsOnTable(s.body, "OBJECT_RULE", "relation", "rulename")
-		return r.onRelation(s.body, "relation", "create rule")
+		l, u, err := r.onRelation(s.body, "relation", "create rule")
+		return l, singleUnread(u), err
 	case "CreatePolicyStmt":
 		r.createsOnTable(s.body, "OBJECT_POLICY", "table", "policy_name")
-		return r.onRelation(s.body, "table", "create policy")
+		l, u, err := r.onRelation(s.body, "table", "create policy")
+		return l, singleUnread(u), err
 	case "AlterPolicyStmt":
-		return r.onRelation(s.body, "table", "alter policy")
+		l, u, err := r.onRelation(s.body, "table", "alter policy")
+		return l, singleUnread(u), err
 	case "ClusterStmt":
-		return r.onRelation(s.body, "relation", "cluster")
+		l, u, err := r.onRelation(s.body, "relation", "cluster")
+		return l, singleUnread(u), err
 	case "RefreshMatViewStmt":
 		var refresh struct {
 			Concurrent bool `json:"concurrent"`
 		}
-		if json.Unmarshal(s.body, &refresh) != nil || refresh.Concurrent {
-			return nil, "", nil
+		if json.Unmarshal(s.body, &refresh) != nil {
+			return nil, []string{"a refresh materialized view that the census cannot read"}, nil
 		}
-		return r.onRelation(s.body, "relation", "refresh materialized view")
+		if refresh.Concurrent {
+			return nil, nil, nil
+		}
+		l, u, err := r.onRelation(s.body, "relation", "refresh materialized view")
+		return l, singleUnread(u), err
 	case "ReindexStmt":
-		return r.reindex(s.body)
+		l, u, err := r.reindex(s.body)
+		return l, singleUnread(u), err
 	case "VacuumStmt":
-		return r.vacuum(s.body)
+		l, u, err := r.vacuum(s.body)
+		return l, singleUnread(u), err
 	case "AlterObjectSchemaStmt":
 		var move struct {
 			ObjectType string      `json:"objectType"`
 			Relation   relationRef `json:"relation"`
 		}
 		if json.Unmarshal(s.body, &move) != nil {
-			return nil, "an alter … set schema that the census cannot read", nil
+			return nil, []string{"an alter … set schema that the census cannot read"}, nil
 		}
 		prefix, relation := alterPrefixes[move.ObjectType]
 		if !relation {
-			return nil, "", nil
+			return nil, nil, nil
 		}
 		locks, err = r.lock(move.Relation.rangeVar, prefix+" … set schema", otherForm)
-		return locks, "", err
+		return locks, nil, err
 	case "CreateSchemaStmt":
 		var schema struct {
 			Elements json.RawMessage `json:"schemaElts"`
 		}
 		if json.Unmarshal(s.body, &schema) != nil || schema.Elements != nil {
-			return nil, "a create schema with statements of its own", nil
+			return nil, []string{"a create schema with statements of its own"}, nil
 		}
-		return nil, "", nil
+		return nil, nil, nil
 	case "DoStmt":
-		return nil, "a do block", nil
+		return nil, []string{"a do block"}, nil
 	case "CallStmt":
-		return nil, "a call", nil
+		return nil, []string{"a call"}, nil
 	case "CreateExtensionStmt", "AlterExtensionStmt", "AlterExtensionContentsStmt":
-		return nil, "a statement of an extension, which runs the extension's script,", nil
+		return nil, []string{"a statement of an extension, which runs the extension's script,"}, nil
 	}
 	if slices.Contains(exclusiveFree, s.node) {
-		return nil, "", nil
+		return nil, nil, nil
 	}
-	return nil, "a statement of a kind the census does not know (" + s.node + ")", nil
+	return nil, []string{"a statement of a kind the census does not know (" + s.node + ")"}, nil
 }
 
 // createsOnTable records the trigger, the rule or the policy of kind that a create statement makes
@@ -368,6 +487,459 @@ func (r *exclusiveReader) createsOnTable(body json.RawMessage, kind, field, name
 	if json.Unmarshal(body, &fields) == nil && json.Unmarshal(fields[field], &table) == nil && json.Unmarshal(fields[nameField], &name) == nil {
 		r.onTable = append(r.onTable, tableObject(kind, table, name))
 	}
+}
+
+// dml checks a SelectStmt, InsertStmt, UpdateStmt, DeleteStmt or MergeStmt for function calls
+// outside pg_catalog (or created/replaced by a pending migration) and writes that fire a trigger
+// created or replaced by a pending migration.
+func (r *exclusiveReader) dml(node string, body json.RawMessage) ([]exclusiveLock, []string, error) {
+	calls, err := r.checkCalls(body)
+	if err != nil {
+		return nil, nil, err
+	}
+	writes, err := r.checkStatementWrites(node, body)
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, append(calls, writes...), nil
+}
+
+// recordVariableSet records whether a VariableSetStmt may change search_path or role, so
+// unqualified function calls fail closed afterwards.
+func (r *exclusiveReader) recordVariableSet(body json.RawMessage) {
+	var set struct {
+		Kind    string `json:"kind"`
+		Name    string `json:"name"`
+		IsLocal bool   `json:"is_local"`
+	}
+	if json.Unmarshal(body, &set) != nil || set.Kind == "VAR_RESET_ALL" {
+		r.searchPathOff = true
+		return
+	}
+	if timeoutSetting(set.Name) {
+		return
+	}
+	if set.IsLocal {
+		r.localSearchPathOff = true
+	} else {
+		r.searchPathOff = true
+	}
+}
+
+// recordFunction records a function created or replaced by a pending migration, and also records
+// any existing enabled trigger in the catalog whose function it replaces.
+func (r *exclusiveReader) recordFunction(body json.RawMessage) (string, error) {
+	var create struct {
+		Funcname nameList `json:"funcname"`
+	}
+	if json.Unmarshal(body, &create) != nil || len(create.Funcname) == 0 {
+		return "a create function that the census cannot read", nil
+	}
+	id := create.Funcname.identifier()
+	var schema, name string
+	switch len(id) {
+	case 1:
+		name = id[0]
+	case 2:
+		schema, name = id[0], id[1]
+	case 3:
+		schema, name = id[1], id[2]
+	default:
+		return "a create function that the census cannot read", nil
+	}
+	r.createdFunctions = append(r.createdFunctions, createdFunction{schema: schema, name: name})
+	matchAnySchema := schema == "" && (r.searchPathOff || r.localSearchPathOff)
+	var triggers []pendingTrigger
+	_, err := r.catalogRead(func(tx pgx.Tx) error {
+		rows, err := tx.Query(r.ctx, triggersOfFunctionQuery, name, schema, matchAnySchema)
+		if err != nil {
+			return err
+		}
+		triggers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (pendingTrigger, error) {
+			var t pendingTrigger
+			err := row.Scan(&t.oid, &t.display, &t.events)
+			return t, err
+		})
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	r.pendingTriggers = append(r.pendingTriggers, triggers...)
+	return "", nil
+}
+
+// recordTrigger records a trigger created or replaced by a pending migration, both for drop … if
+// exists tracking (onTable) and for refusing writes that fire it (pendingTriggers).
+func (r *exclusiveReader) recordTrigger(body json.RawMessage) (string, error) {
+	r.createsOnTable(body, "OBJECT_TRIGGER", "relation", "trigname")
+	var trig struct {
+		Relation rangeVar `json:"relation"`
+		Events   int      `json:"events"`
+	}
+	if json.Unmarshal(body, &trig) != nil || trig.Relation.Relname == "" {
+		return "a create trigger that the census cannot read", nil
+	}
+	events := trig.Events & triggerAll
+	if events == 0 {
+		events = triggerAll
+	}
+	var oid uint32
+	display := trig.Relation.keyName()
+	if !slices.Contains(r.created, trig.Relation) {
+		var foundOID uint32
+		var foundName string
+		found, err := r.catalogRead(func(tx pgx.Tx) error {
+			return tx.QueryRow(r.ctx, `select c.oid, c.oid::regclass::text from pg_class c where c.oid = to_regclass($1)`, trig.Relation.sanitized()).Scan(&foundOID, &foundName)
+		})
+		if err != nil {
+			return "", err
+		}
+		if found {
+			oid, display = foundOID, foundName
+		}
+	}
+	r.pendingTriggers = append(r.pendingTriggers, pendingTrigger{
+		oid:     oid,
+		keyName: trig.Relation.keyName(),
+		display: display,
+		events:  events,
+	})
+	return "", nil
+}
+
+// checkDefCalls checks every node in an AlterTableCmd's Def map for unread function calls.
+func (r *exclusiveReader) checkDefCalls(def map[string]json.RawMessage) ([]string, error) {
+	var unread []string
+	for _, key := range slices.Sorted(maps.Keys(def)) {
+		u, err := r.checkCalls(def[key])
+		if err != nil {
+			return nil, err
+		}
+		unread = append(unread, u...)
+	}
+	return unread, nil
+}
+
+// checkValidateConstraint checks whether validating the constraint named name on table evaluates a
+// check constraint expression calling a function the census cannot read.
+func (r *exclusiveReader) checkValidateConstraint(table rangeVar, name string) ([]string, error) {
+	if u, ok := r.pendingChecks[tableObject("OBJECT_TABCONSTRAINT", table, name)]; ok {
+		return []string{u}, nil
+	}
+	if slices.Contains(r.created, table) {
+		return nil, nil
+	}
+	var expr string
+	found, err := r.catalogRead(func(tx pgx.Tx) error {
+		return tx.QueryRow(r.ctx, checkConstraintExprQuery, table.sanitized(), name).Scan(&expr)
+	})
+	if err != nil || !found {
+		return nil, err
+	}
+	stmts, ok := parseStatements("select " + expr)
+	if !ok || len(stmts) != 1 {
+		return []string{"a check constraint that the census cannot read"}, nil
+	}
+	return r.checkCalls(stmts[0].body)
+}
+
+// checkCalls walks a raw JSON parse subtree and returns an unread description for every FuncCall
+// that does not resolve exclusively to pg_catalog functions or that calls a function created or
+// replaced by a pending migration.
+func (r *exclusiveReader) checkCalls(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var tree any
+	if json.Unmarshal(raw, &tree) != nil {
+		return []string{"a statement whose function calls the census cannot read"}, nil
+	}
+	var calls []pgx.Identifier
+	var malformed bool
+	collectFuncCalls(tree, &calls, &malformed)
+	var unread []string
+	if malformed {
+		unread = append(unread, "a function call that the census cannot read")
+	}
+	for _, id := range calls {
+		ok, err := r.admittedFunctionCall(id)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			u := "a statement that calls the function " + strings.Join(id, ".") + ", whose body the census does not read,"
+			if !slices.Contains(unread, u) {
+				unread = append(unread, u)
+			}
+		}
+	}
+	return unread, nil
+}
+
+// collectFuncCalls appends the identifier of every FuncCall node under tree, walking map keys in
+// sorted order so refusals are deterministic.
+func collectFuncCalls(tree any, calls *[]pgx.Identifier, malformed *bool) {
+	switch node := tree.(type) {
+	case map[string]any:
+		if raw, ok := node["FuncCall"]; ok {
+			fc, ok := raw.(map[string]any)
+			if !ok {
+				*malformed = true
+			} else if id, ok := identifierOf(fc["funcname"]); ok {
+				*calls = append(*calls, id)
+			} else {
+				*malformed = true
+			}
+		}
+		for _, key := range slices.Sorted(maps.Keys(node)) {
+			collectFuncCalls(node[key], calls, malformed)
+		}
+	case []any:
+		for _, item := range node {
+			collectFuncCalls(item, calls, malformed)
+		}
+	}
+}
+
+// identifierOf decodes a libpg_query List of String nodes from an unmarshaled JSON value.
+func identifierOf(raw any) (pgx.Identifier, bool) {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil, false
+	}
+	id := make(pgx.Identifier, len(items))
+	for i, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		str, ok := m["String"].(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		sval, ok := str["sval"].(string)
+		if !ok || sval == "" {
+			return nil, false
+		}
+		id[i] = sval
+	}
+	return id, true
+}
+
+// admittedFunctionCall reports whether a call to id resolves exclusively to pg_catalog functions
+// and does not call any function created or replaced by a pending migration. Fails closed when it
+// cannot tell.
+func (r *exclusiveReader) admittedFunctionCall(id pgx.Identifier) (bool, error) {
+	switch len(id) {
+	case 3:
+		if id[1] != "pg_catalog" {
+			return false, nil
+		}
+		if r.pendingCreatedFunction("pg_catalog", id[2]) {
+			return false, nil
+		}
+		return r.holds(qualifiedCatalogFunctionInDBQuery, id[0], id[2])
+	case 2:
+		if id[0] != "pg_catalog" {
+			return false, nil
+		}
+		if r.pendingCreatedFunction("pg_catalog", id[1]) {
+			return false, nil
+		}
+		return r.holds(qualifiedCatalogFunctionQuery, id[1])
+	case 1:
+		if r.searchPathOff || r.localSearchPathOff {
+			return false, nil
+		}
+		if r.pendingCreatedFunction("", id[0]) {
+			return false, nil
+		}
+		return r.holds(unqualifiedCatalogFunctionQuery, id[0])
+	default:
+		return false, nil
+	}
+}
+
+// pendingCreatedFunction reports whether a pending migration created or replaced a function that
+// a call to (schema, name) could resolve to.
+func (r *exclusiveReader) pendingCreatedFunction(schema, name string) bool {
+	for _, cf := range r.createdFunctions {
+		if cf.name != name {
+			continue
+		}
+		if schema == "" || cf.schema == "" || cf.schema == schema {
+			return true
+		}
+	}
+	return false
+}
+
+// writeTarget is one table write found in a DML statement or data-modifying CTE.
+type writeTarget struct {
+	relation rangeVar
+	events   int
+}
+
+// checkStatementWrites checks the top-level DML statement and any data-modifying CTEs under it
+// against r.pendingTriggers.
+func (r *exclusiveReader) checkStatementWrites(node string, body json.RawMessage) ([]string, error) {
+	if len(r.pendingTriggers) == 0 {
+		return nil, nil
+	}
+	var tree any
+	if json.Unmarshal(body, &tree) != nil {
+		return []string{"a write that the census cannot read"}, nil
+	}
+	var targets []writeTarget
+	var malformed bool
+	if node != "SelectStmt" {
+		if m, ok := tree.(map[string]any); ok {
+			collectWriteNode(node, m, &targets, &malformed)
+		} else {
+			malformed = true
+		}
+	}
+	collectNestedWrites(tree, &targets, &malformed)
+	return r.checkWriteTargets(targets, malformed)
+}
+
+// checkTreeWrites checks any data-modifying CTEs inside a raw JSON query subtree against
+// r.pendingTriggers.
+func (r *exclusiveReader) checkTreeWrites(raw json.RawMessage) ([]string, error) {
+	if len(r.pendingTriggers) == 0 || len(raw) == 0 {
+		return nil, nil
+	}
+	var tree any
+	if json.Unmarshal(raw, &tree) != nil {
+		return []string{"a write that the census cannot read"}, nil
+	}
+	var targets []writeTarget
+	var malformed bool
+	collectNestedWrites(tree, &targets, &malformed)
+	return r.checkWriteTargets(targets, malformed)
+}
+
+// checkWriteTargets checks each collected write target against r.pendingTriggers.
+func (r *exclusiveReader) checkWriteTargets(targets []writeTarget, malformed bool) ([]string, error) {
+	var unread []string
+	if malformed {
+		unread = append(unread, "a write that the census cannot read")
+	}
+	for _, target := range targets {
+		u, err := r.checkWrite(target.relation, target.events)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range u {
+			if !slices.Contains(unread, item) {
+				unread = append(unread, item)
+			}
+		}
+	}
+	return unread, nil
+}
+
+// collectNestedWrites walks tree looking for nested InsertStmt, UpdateStmt, DeleteStmt or
+// MergeStmt nodes (for instance inside WITH data-modifying CTEs).
+func collectNestedWrites(tree any, targets *[]writeTarget, malformed *bool) {
+	switch node := tree.(type) {
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(node)) {
+			switch key {
+			case "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt":
+				if m, ok := node[key].(map[string]any); ok {
+					collectWriteNode(key, m, targets, malformed)
+				} else {
+					*malformed = true
+				}
+			}
+			collectNestedWrites(node[key], targets, malformed)
+		}
+	case []any:
+		for _, item := range node {
+			collectNestedWrites(item, targets, malformed)
+		}
+	}
+}
+
+// collectWriteNode extracts the target relation and trigger events of an InsertStmt, UpdateStmt,
+// DeleteStmt or MergeStmt object.
+func collectWriteNode(kind string, m map[string]any, targets *[]writeTarget, malformed *bool) {
+	relMap, ok := m["relation"].(map[string]any)
+	if !ok {
+		*malformed = true
+		return
+	}
+	relname, ok := relMap["relname"].(string)
+	if !ok || relname == "" {
+		*malformed = true
+		return
+	}
+	schemaname, _ := relMap["schemaname"].(string)
+	catalogname, _ := relMap["catalogname"].(string)
+	rel := rangeVar{Catalogname: catalogname, Schemaname: schemaname, Relname: relname}
+	var events int
+	switch kind {
+	case "InsertStmt":
+		events = triggerInsert
+		if conflict, ok := m["onConflictClause"].(map[string]any); ok {
+			if action, _ := conflict["action"].(string); action != "ONCONFLICT_NOTHING" {
+				events |= triggerUpdate
+			}
+		}
+	case "UpdateStmt":
+		events = triggerUpdate
+	case "DeleteStmt":
+		events = triggerDelete
+	case "MergeStmt":
+		events = triggerInsert | triggerUpdate | triggerDelete
+	}
+	*targets = append(*targets, writeTarget{relation: rel, events: events})
+}
+
+// checkWrite checks whether a write of events to rel can fire any trigger in r.pendingTriggers.
+func (r *exclusiveReader) checkWrite(rel rangeVar, events int) ([]string, error) {
+	if len(r.pendingTriggers) == 0 {
+		return nil, nil
+	}
+	var family []uint32
+	if !slices.Contains(r.created, rel) && !(r.searchPathOff || r.localSearchPathOff) {
+		_, err := r.catalogRead(func(tx pgx.Tx) error {
+			rows, err := tx.Query(r.ctx, relationFamilyQuery, rel.sanitized())
+			if err != nil {
+				return err
+			}
+			family, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	keyName := rel.keyName()
+	var unread []string
+	for _, pt := range r.pendingTriggers {
+		if pt.events&events == 0 {
+			continue
+		}
+		matched := false
+		switch {
+		case r.searchPathOff || r.localSearchPathOff:
+			matched = true
+		case pt.oid != 0 && slices.Contains(family, pt.oid):
+			matched = true
+		case (pt.oid == 0 || len(family) == 0) && pt.keyName == keyName:
+			matched = true
+		}
+		if matched {
+			u := "a write that fires a trigger on " + pt.display + " that a pending migration creates or replaces, whose body the census does not read,"
+			if !slices.Contains(unread, u) {
+				unread = append(unread, u)
+			}
+		}
+	}
+	return unread, nil
 }
 
 // alterPrefixes are the words a refusal names an alter statement by, by the object type the parser
@@ -581,7 +1153,7 @@ func (cmd alterTableCmd) words() string {
 
 // alterTable answers the locks of an alter table, alter index, alter view, alter materialized view
 // or alter foreign table (exclusiveReader says which).
-func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, string, error) {
+func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, []string, error) {
 	var alter struct {
 		Relation relationRef `json:"relation"`
 		Objtype  string      `json:"objtype"`
@@ -590,15 +1162,15 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 		} `json:"cmds"`
 	}
 	if json.Unmarshal(body, &alter) != nil {
-		return nil, "an alter table that the census cannot read", nil
+		return nil, []string{"an alter table that the census cannot read"}, nil
 	}
 	prefix, relation := alterPrefixes[alter.Objtype]
 	if !relation {
-		return nil, "", nil
+		return nil, nil, nil
 	}
 	table := alter.Relation.rangeVar
 	var locks []exclusiveLock
-	var unread string
+	var unread []string
 	var words []string
 	addsColumns := true
 	for _, item := range alter.Cmds {
@@ -611,18 +1183,56 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 		}
 		cascade := cmd.Behavior == "DROP_CASCADE"
 		if cascade {
-			unread = "an alter table … drop with cascade, whose reach the census does not read,"
+			unread = append(unread, "an alter table … drop with cascade, whose reach the census does not read,")
 		}
 		var targets []exclusiveTarget
 		var err error
 		switch cmd.Subtype {
+		case "AT_AddColumn", "AT_SetExpression":
+			u, err := r.checkDefCalls(cmd.Def)
+			if err != nil {
+				return nil, nil, err
+			}
+			unread = append(unread, u...)
+		case "AT_AddConstraint":
+			var constraint struct {
+				Type           string `json:"contype"`
+				Name           string `json:"conname"`
+				SkipValidation bool   `json:"skip_validation"`
+			}
+			if raw, ok := cmd.Def["Constraint"]; ok {
+				if json.Unmarshal(raw, &constraint) != nil {
+					unread = append(unread, "an alter table … add constraint that the census cannot read")
+				} else {
+					u, err := r.checkCalls(raw)
+					if err != nil {
+						return nil, nil, err
+					}
+					if constraint.SkipValidation && constraint.Type == "CONSTR_CHECK" {
+						if len(u) > 0 && constraint.Name != "" {
+							if r.pendingChecks == nil {
+								r.pendingChecks = map[string]string{}
+							}
+							r.pendingChecks[tableObject("OBJECT_TABCONSTRAINT", table, constraint.Name)] = u[0]
+						}
+					} else {
+						unread = append(unread, u...)
+					}
+				}
+			}
+		case "AT_ValidateConstraint":
+			u, err := r.checkValidateConstraint(table, cmd.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			unread = append(unread, u...)
 		case "AT_AttachPartition", "AT_DetachPartition":
 			var partition struct {
 				Name       relationRef `json:"name"`
 				Concurrent bool        `json:"concurrent"`
 			}
 			if json.Unmarshal(cmd.Def["PartitionCmd"], &partition) != nil {
-				return nil, "an alter table … partition that the census cannot read", nil
+				return nil, []string{"an alter table … partition that the census cannot read"}, nil
 			}
 			if partition.Concurrent {
 				kind += " concurrently"
@@ -633,7 +1243,7 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 				how = "attached"
 			}
 			if targets, err = r.named(partition.Name.rangeVar, attach); err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
 			for i := range targets {
 				if targets[i].how == "" {
@@ -643,7 +1253,7 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 			if alter.Objtype == "OBJECT_TABLE" && !partition.Concurrent {
 				defaults, err := r.targets(defaultPartitionQuery, table.sanitized())
 				if err != nil {
-					return nil, "", err
+					return nil, nil, err
 				}
 				targets = append(targets, defaults...)
 			}
@@ -652,10 +1262,15 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 		case "AT_DropColumn":
 			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.Name, cascade)
 		case "AT_AlterColumnType":
+			u, err := r.checkDefCalls(cmd.Def)
+			if err != nil {
+				return nil, nil, err
+			}
+			unread = append(unread, u...)
 			targets, err = r.targets(keyPartnersQuery, table.sanitized(), "", cmd.Name, true)
 		}
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		locks = append(locks, locksOf(targets, kind, otherForm)...)
 	}
@@ -671,7 +1286,7 @@ func (r *exclusiveReader) alterTable(body json.RawMessage) ([]exclusiveLock, str
 	}
 	targets, err := r.named(table, alter.Relation.Inh)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	return append(locksOf(targets, prefix+" … "+strings.Join(words, ", "), way), locks...), unread, nil
 }
@@ -853,37 +1468,43 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 }
 
 // truncate answers the locks of a truncate (exclusiveReader says which).
-func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, string, error) {
+func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, []string, error) {
 	var truncate struct {
 		Relations []json.RawMessage `json:"relations"`
 		Behavior  string            `json:"behavior"`
 	}
 	if json.Unmarshal(body, &truncate) != nil {
-		return nil, "a truncate that the census cannot read", nil
+		return nil, []string{"a truncate that the census cannot read"}, nil
 	}
 	var locks []exclusiveLock
+	var unread []string
 	emptied := map[string]rowWrite{}
 	for _, raw := range truncate.Relations {
 		relation, ok := relationOf(raw)
 		if !ok {
-			return nil, "a truncate that the census cannot read", nil
+			return nil, []string{"a truncate that the census cannot read"}, nil
 		}
+		u, err := r.checkWrite(relation.rangeVar, triggerTruncate)
+		if err != nil {
+			return nil, nil, err
+		}
+		unread = append(unread, u...)
 		targets, err := r.named(relation.rangeVar, relation.Inh)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		locks = append(locks, locksOf(targets, "truncate", otherForm)...)
 		emptied[relation.keyName()] = truncatesRows
 	}
 	if truncate.Behavior != "DROP_CASCADE" {
-		return locks, "", nil
+		return locks, unread, nil
 	}
 	reached := reachedByForeignKeys(emptied, keys)
 	for _, name := range slices.Sorted(maps.Keys(reached)) {
 		through := reached[name]
 		targets, err := r.targets(targetQuery, name, true)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		for i := range targets {
 			if targets[i].how == "" {
@@ -892,7 +1513,7 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 		}
 		locks = append(locks, locksOf(targets, "truncate … cascade", otherForm)...)
 	}
-	return locks, "", nil
+	return locks, unread, nil
 }
 
 // accessExclusiveMode is a lock table's mode for ACCESS EXCLUSIVE, the parse tree's number for
@@ -1144,6 +1765,67 @@ const (
 		from locked l join pg_class c on c.oid = l.oid
 		where c.relkind in ('r', 'p', 'v', 'm', 'f')
 		order by l.oid, l.how = '' desc`
+	// qualifiedCatalogFunctionQuery reports whether pg_catalog holds a function named $1.
+	qualifiedCatalogFunctionQuery = `select exists (
+		select 1 from pg_proc p
+		where p.pronamespace = 'pg_catalog'::regnamespace and p.proname = $1
+	)`
+	// qualifiedCatalogFunctionInDBQuery reports whether $1 is the current database and pg_catalog
+	// holds a function named $2.
+	qualifiedCatalogFunctionInDBQuery = `select current_database() = $1 and exists (
+		select 1 from pg_proc p
+		where p.pronamespace = 'pg_catalog'::regnamespace and p.proname = $2
+	)`
+	// unqualifiedCatalogFunctionQuery reports whether an unqualified call of $1 resolves only to
+	// pg_catalog functions under the current search_path: pg_catalog is searched and holds $1, and
+	// no other schema on current_schemas(true) holds a routine named $1.
+	unqualifiedCatalogFunctionQuery = `select 'pg_catalog' = any(current_schemas(true))
+		and exists (
+			select 1 from pg_proc p
+			where p.pronamespace = 'pg_catalog'::regnamespace and p.proname = $1
+		)
+		and not exists (
+			select 1 from pg_proc p
+			join pg_namespace n on n.oid = p.pronamespace
+			where p.proname = $1
+				and n.nspname <> 'pg_catalog'
+				and n.nspname = any(current_schemas(true))
+		)`
+	// triggersOfFunctionQuery lists every existing enabled non-internal trigger whose function is
+	// named $1 in schema $2 (or in any schema of current_schemas(true) when $2 is empty, or in any
+	// schema when $3 is true).
+	triggersOfFunctionQuery = `select distinct tg.tgrelid, tg.tgrelid::regclass::text, tg.tgtype::int
+		from pg_trigger tg
+		join pg_proc p on p.oid = tg.tgfoid
+		join pg_namespace n on n.oid = p.pronamespace
+		where not tg.tgisinternal
+			and tg.tgenabled <> 'D'
+			and p.proname = $1
+			and (
+				$3
+				or ($2 <> '' and n.nspname = $2)
+				or ($2 = '' and n.nspname = any(current_schemas(true)))
+			)`
+	// relationFamilyQuery returns the OID of the relation named $1 together with all of its
+	// inheritance ancestors and descendants, so a trigger on a partitioned table or on a partition
+	// matches writes to either.
+	relationFamilyQuery = `with recursive base(oid) as (
+			select to_regclass($1)::oid
+		), down(oid) as (
+			select oid from base where oid is not null
+			union
+			select i.inhrelid from down d join pg_inherits i on i.inhparent = d.oid
+		), up(oid) as (
+			select oid from base where oid is not null
+			union
+			select i.inhparent from up u join pg_inherits i on i.inhrelid = u.oid
+		)
+		select oid from down union select oid from up`
+	// checkConstraintExprQuery reads the SQL expression of the check constraint named $2 on the
+	// relation named $1.
+	checkConstraintExprQuery = `select pg_get_expr(k.conbin, k.conrelid)
+		from pg_constraint k
+		where k.conrelid = to_regclass($1) and k.conname = $2 and k.contype = 'c'`
 )
 
 // relationOf reads a RangeVar node, {"RangeVar":{…}}, as a field that can hold any node gives it.
@@ -1271,7 +1953,7 @@ func (r *exclusiveReader) refuse(entry *MigrationCensus, reading exclusiveReadin
 		names = append(names, relation.Name)
 	}
 	slices.Sort(names)
-	unread := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, which can be any relation; the database holds %s, which the release that serves reads without a gap, and the census cannot tell which of them the migration locks; write the change as statements the census reads instead, and in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
+	unread := fmt.Sprintf("the census cannot read which relations %s takes ACCESS EXCLUSIVE on, which can be any relation; the database holds %s, which the release that serves reads without a gap, and the census cannot tell which of them the migration locks; write the change as statements the census reads instead (inline, not in a function, trigger or do block), and in place of a drop with cascade, drop each object that depends on it by its own name and then drop it without cascade",
 		strings.Join(reading.unread, " and "), strings.Join(names, ", "))
 	if r.section != "" {
 		unread += " (the measurements of each relation: " + r.section + ")"

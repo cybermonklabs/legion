@@ -2,6 +2,7 @@ package pgmigrate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,13 +17,17 @@ import (
 )
 
 // heldFixtureSQL is the database the census's held-relation tests judge their migrations against:
-// asks, a table a list can hold, with an index, and asks_open, a view over it.
+// asks, a table a list can hold, with an index, asks_open, a view over it, f, a function outside
+// pg_catalog, and asks_existing_t, a trigger of asks that already exists, with its function.
 const heldFixtureSQL = `
 create table schema_migrations (version bigint primary key);
 insert into schema_migrations (version) values (1);
 create table asks (id int primary key, kind text);
 create index asks_kind on asks (kind);
 create view asks_open as select id from asks;
+create function f() returns int language sql as 'select 1';
+create function asks_existing_f() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger asks_existing_t before insert or update on asks for each row execute function asks_existing_f();
 `
 
 // heldAsks is a list that holds asks, with a measurement a refusal must quote.
@@ -144,6 +149,90 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		}, says: unreadRefusal("a drop with cascade, whose reach the census does not read,")},
 		{name: "a call is refused", migrations: []string{"call do_work()"},
 			says: unreadRefusal("a call")},
+		{name: "an alter system is a kind the census does not know", migrations: []string{"alter system set work_mem = '64MB'"},
+			says: unreadRefusal("a statement of a kind the census does not know (AlterSystemStmt)")},
+		{name: "a security label is a kind the census does not know", migrations: []string{"security label on table asks is 'x'"},
+			says: unreadRefusal("a statement of a kind the census does not know (SecLabelStmt)")},
+		{name: "select of a function outside pg_catalog", migrations: []string{"select f()"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "select from a function outside pg_catalog in the from list", migrations: []string{"select * from f()"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "select of a function qualified with a schema outside pg_catalog", migrations: []string{"select public.f()"},
+			says: unreadRefusal("a statement that calls the function public.f, whose body the census does not read,")},
+		{name: "an insert whose values call a function outside pg_catalog", migrations: []string{"insert into asks (id, kind) values (1, f()::text)"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "an update whose set list calls a function outside pg_catalog", migrations: []string{"update asks set kind = f()::text where id = 1"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "a delete whose where calls a function outside pg_catalog", migrations: []string{"delete from asks where id = f()"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "a merge whose condition calls a function outside pg_catalog", migrations: []string{"merge into asks a using (select 1 as id) s on a.id = s.id and a.id = f() when matched then do nothing"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "a create table as with data that calls a function outside pg_catalog", migrations: []string{"create table side as select f() as n"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "a create table as with no data that calls a function outside pg_catalog is admitted", migrations: []string{"create table side as select f() as n with no data"}},
+		{name: "an added column whose default calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side add column c int default f()"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "an added column whose default calls only pg_catalog functions is admitted", migrations: []string{"create table side (id int)", "alter table side add column c timestamptz default now()"}},
+		{name: "a changed default that calls a function outside pg_catalog runs nothing now, so only its lock is refused", migrations: []string{"alter table asks alter column id set default f()"},
+			says: []string{"alter table … alter column … set default takes ACCESS EXCLUSIVE on asks"}},
+		{name: "an index expression that calls a function outside pg_catalog", migrations: []string{"create index asks_f on asks (f())"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "an index expression that calls only pg_catalog functions is admitted", migrations: []string{"create index asks_lower on asks (lower(kind))"}},
+		{name: "a check constraint checked now that calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0)"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "a not valid check constraint that calls a function outside pg_catalog is admitted until it is validated", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0) not valid"}},
+		{name: "the validation of a check constraint that calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side add constraint side_c check (f() > 0) not valid", "alter table side validate constraint side_c"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "the validation of a check constraint the database holds that calls a function outside pg_catalog", migrations: []string{"alter table asks add constraint asks_c check (id < f() + 10) not valid", "alter table asks validate constraint asks_c"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "an alter column type with a using expression that calls a function outside pg_catalog", migrations: []string{"create table side (id int)", "alter table side alter column id type bigint using f()"},
+			says: unreadRefusal("a statement that calls the function f, whose body the census does not read,")},
+		{name: "select lower is admitted", migrations: []string{"select lower('x')"}},
+		{name: "select now is admitted", migrations: []string{"select now()"}},
+		{name: "select of a pg_catalog function qualified with its schema is admitted", migrations: []string{"select pg_catalog.lower('x')"}},
+		{name: "select of an aggregate of pg_catalog is admitted", migrations: []string{"select count(*) from asks"}},
+		{name: "a create function, a create view and a create trigger run nothing now and are admitted", migrations: []string{
+			"create function asks_g() returns trigger language plpgsql as $$ begin perform f(); return new; end $$; create view side_v as select f() as n; create trigger asks_g_t after delete on asks for each row execute function asks_g()",
+		}},
+		{name: "a call of a function that a pending migration creates under the name of one of pg_catalog", migrations: []string{
+			"create function public.lower(integer) returns integer language sql as 'select 1'",
+			"select lower('x')",
+		}, says: unreadRefusal("a statement that calls the function lower, whose body the census does not read,")},
+		{name: "an insert that fires a trigger this migration creates", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after insert on asks for each row execute function asks_n_f(); insert into asks (id) values (7)",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "an update that fires a trigger this migration creates", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after update on asks for each row execute function asks_n_f(); update asks set kind = 'x' where id = 7",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "an update that a trigger this migration creates for inserts alone does not fire", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after insert on asks for each row execute function asks_n_f(); update asks set kind = 'x' where id = 7",
+		}},
+		{name: "an insert that fires a trigger an earlier pending migration created", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after insert on asks for each row execute function asks_n_f()",
+			"insert into asks (id) values (7)",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "an update that fires a trigger an earlier pending migration created", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after update on asks for each row execute function asks_n_f()",
+			"update asks set kind = 'x' where id = 7",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "a write through a data-modifying with that fires a trigger an earlier pending migration created", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after insert on asks for each row execute function asks_n_f()",
+			"with n as (insert into asks (id) values (7) returning id) select id from n",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "a truncate that fires a trigger an earlier pending migration created", migrations: []string{
+			"create table side (id int); create function side_f() returns trigger language plpgsql as $$ begin return null; end $$; create trigger side_t after truncate on side for each statement execute function side_f()",
+			"truncate side",
+		}, says: unreadRefusal("a write that fires a trigger on side that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "an insert that fires a trigger whose function an earlier pending migration replaced", migrations: []string{
+			"create or replace function asks_existing_f() returns trigger language plpgsql as $$ begin return new; end $$",
+			"insert into asks (id) values (7)",
+		}, says: unreadRefusal("a write that fires a trigger on asks that a pending migration creates or replaces, whose body the census does not read,")},
+		{name: "an insert that fires a trigger of asks that already exists is admitted", migrations: []string{"insert into asks (id) values (7)"}},
+		{name: "an update that fires a trigger of asks that already exists is admitted", migrations: []string{"update asks set kind = 'x' where id = 7"}},
+		{name: "a write to a table no pending trigger is on is admitted", migrations: []string{
+			"create function asks_n_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_n_t after insert on asks for each row execute function asks_n_f()",
+			"create table side (id int); insert into side (id) values (1)",
+		}},
 		{name: "a migration that does not parse cannot be read", migrations: []string{"alter table asks add column c int generated always as (1) virtual"},
 			says: unreadRefusal("the migration, which does not parse in the census's Postgres 17 grammar,")},
 		{name: "reindex with concurrently false is refused", migrations: []string{"reindex (concurrently false) table asks"},
@@ -598,4 +687,20 @@ func takenAlone(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string, r
 		t.Fatalf("run the form: %v", err)
 	}
 	return heldOwners(relations, taken)
+}
+
+// A refresh materialized view whose parse node the census cannot unmarshal is a statement it cannot
+// read every lock of, as every other kind with such a node is: it answers no lock and says so, where
+// it once answered neither, and so admitted the statement. libpg_query always writes concurrent as
+// a boolean, so no SQL text builds such a node; the test hands the reader the node itself.
+func TestARefreshMaterializedViewTheCensusCannotReadIsUnread(t *testing.T) {
+	t.Parallel()
+	reader := &exclusiveReader{indexes: map[string]rangeVar{}}
+	locks, unread, err := reader.statement(statement{node: "RefreshMatViewStmt", body: json.RawMessage(`{"concurrent": "yes"}`)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(locks) != 0 || !slices.Equal(unread, []string{"a refresh materialized view that the census cannot read"}) {
+		t.Errorf("statement = locks %v, unread %q, want no lock and the refresh named as unread", locks, unread)
+	}
 }

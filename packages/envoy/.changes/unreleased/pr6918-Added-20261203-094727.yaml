@@ -12,13 +12,19 @@ body: |-
   reading boolean option values in `reindex` and `vacuum` as Postgres's `defGetBoolean` does and
   failing closed on unreadable values; a test holds that reading to the locks PostgreSQL 18.7
   takes. Statements the census cannot read (`do`, `call`, extension statements, drops with
-  `cascade`, unknown statement kinds, or a migration that does not parse) fail closed wherever
-  the database holds any listed relation, refused once naming the unread kinds and every held
-  relation present. A refusal of a known lock names the statement's kind, the table, the
+  `cascade`, unknown statement kinds, a migration that does not parse, a statement that calls a
+  function outside `pg_catalog` now, or one that runs a function or fires a trigger that a pending
+  migration creates or replaces) fail closed wherever the database holds any listed relation,
+  refused once naming the unread kinds and every held relation present, and asking for the
+  statements written inline. A write that fires a trigger that already exists stays admitted, and
+  so does a pending function reached only through an operator, a cast, a view or rule, a default,
+  a check, a policy, an expression index or a helper that an existing trigger's function calls:
+  no migration is written that way, and the census reads the forms a migration author writes.
+  A refusal of a known lock names the statement's kind, the table, the
   measurement and the form to write instead: a table of its own for an added column, a view under
   a new name for a changed view, or a form that takes no ACCESS EXCLUSIVE. A table comes off the
   list only in the pull request that makes its reads short, with the measurement run again
   (`cmd/dispatch/README.md`, "Relations read without a gap"). The broker's census is unchanged.
 time: 2026-12-03T09:47:27Z
 custom:
-  Issue: INFRA-6584
+  Issue: pr6918
