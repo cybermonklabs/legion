@@ -838,14 +838,14 @@ func (m *Machine) queueTake(ctx context.Context, request RequestDeliver, d Deliv
 	return nil
 }
 
-// offerOrSend uses the pending row's marker. An unnumbered row gets one only
-// when nothing in the push protocol can still answer for that row.
+// offerOrSend uses the pending row's marker. An unconfirmed push row gets a number only
+// when nothing in the push protocol can still answer for it.
 func (m *Machine) offerOrSend(ctx context.Context) error {
 	if p := m.claim.Pending; p != nil {
 		if p.Number != 0 {
 			return m.offer(ctx, false)
 		}
-		if m.send == nil && !m.awaitsResult() && m.takeClaim() {
+		if p.ConfirmedAt.IsZero() && m.send == nil && !m.awaitsResult() && m.takeClaim() {
 			return m.numberAtOffer(ctx, p)
 		}
 	}
