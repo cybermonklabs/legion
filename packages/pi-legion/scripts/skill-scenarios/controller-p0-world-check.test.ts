@@ -141,7 +141,8 @@ test("T47: refuses an empty AGENT_SECRETS_URL in the pane environment", () => {
 });
 
 const benignSettings = ` # AGENT_SECRETS_URL=${broker}\nOTHER_KEY=${broker}\n AGENT_SECRETS_URL = \t\n`;
-const brokerSettings = `${benignSettings} AGENT_SECRETS_URL = ${broker}  \n`;
+const brokerLine = ` AGENT_SECRETS_URL = ${broker}  \n`;
+const brokerSettings = benignSettings + brokerLine;
 
 test("T47: ignores comments, unrelated settings and a blank broker setting", () => {
   const w = world();
@@ -167,7 +168,7 @@ test("T47: checks the passwd home even with a clean pane HOME", () => {
   const w = world();
   writeFileSync(settingsPath(w.home), brokerSettings, { mode: 0o600 });
   const passwdConfig = settingsPath(w.passwd);
-  writeFileSync(passwdConfig, brokerSettings, { mode: 0o600 });
+  writeFileSync(passwdConfig, brokerLine, { mode: 0o600 });
   w.check(`the settings file names a broker: ${passwdConfig}`, [`HOME=${w.dir("clean-home")}`]);
 });
 
