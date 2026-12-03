@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useRef } from "react";
 
 import {
   causedByReader,
@@ -11,7 +11,10 @@ import { takesText } from "../shell/keymap";
 import { INBOX_PANE_SELECTOR, LIST_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 
 export const InboxOwnSendContext = createContext<{
-  readonly onReplied: (id: string, readBack: PromiseLike<unknown>) => void;
+  readonly canLand?: (form: HTMLFormElement) => boolean;
+  readonly onAskSendStart?: (id: string, press: object) => void;
+  readonly onAskSendRefused?: (id: string, press: object) => void;
+  readonly onAskSendLanded: (id: string, press: object, readBack: Promise<void>) => void;
   readonly landInColumn?: () => void;
 } | null>(null);
 
@@ -19,10 +22,13 @@ export function isInboxSendForm(form: Element): boolean {
   return form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null;
 }
 
-/** A successful Send's form calls this before React removes it. Remember the list's controls
- * while it still has that row. For a column, leave the landing to the Inbox, which knows when
- * its selection has settled. A focus already placed elsewhere is never taken back. */
-export function landAfterOwnSend(form: HTMLElement, landInColumn?: () => void): void {
+/** Use the list's old ordinal to find the row after the commit. For a column, let Inbox wait
+ * for the replacement pane. A focus already placed elsewhere is never taken back. */
+function landAfterOwnSend(
+  form: HTMLElement,
+  landInColumn: (() => void) | undefined,
+  oldOrdinal: number | undefined
+): void {
   const lost = document.activeElement;
   if (lost === null || !form.contains(lost) || !causedByReader(lost)) return;
   const row = form.closest(ROW_SELECTOR);
@@ -31,16 +37,7 @@ export function landAfterOwnSend(form: HTMLElement, landInColumn?: () => void): 
     if (form.closest(INBOX_PANE_SELECTOR) !== null) landInColumn?.();
     return;
   }
-  const controls = focusableIn(list).filter((control) => !row.contains(control));
-  const after = controls.find(
-    (control) =>
-      control.closest(ROW_SELECTOR) !== null &&
-      !takesText(control) &&
-      (row.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-  );
-  const before = controls
-    .filter((control) => row.compareDocumentPosition(control) & Node.DOCUMENT_POSITION_PRECEDING)
-    .reverse();
+  const ordinal = oldOrdinal ?? [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
   const own = form.parentElement?.closest<HTMLElement>("[tabindex]");
   queueMicrotask(() => {
     if (!focusLost()) return;
@@ -48,10 +45,17 @@ export function landAfterOwnSend(form: HTMLElement, landInColumn?: () => void): 
       own?.focus({ preventScroll: true });
       return;
     }
-    const candidates = (after === undefined ? before : [after, ...before]).filter(
-      (control) => control.isConnected && !takesText(control)
+    if (!list.isConnected) return;
+    const remaining = [...list.querySelectorAll(ROW_SELECTOR)];
+    const next = remaining[ordinal];
+    const earlier = remaining.slice(0, ordinal).reverse();
+    const candidates = [...(next === undefined ? earlier : [next, ...earlier])].flatMap(
+      (candidate) => {
+        const controls = focusableIn(candidate).filter((control) => !takesText(control));
+        return candidate === next ? controls : controls.reverse();
+      }
     );
-    if (!landFirstInSight(candidates) && list.isConnected) focusOwnStop(list);
+    if (!landFirstInSight(candidates)) focusOwnStop(list);
   });
 }
 
@@ -65,19 +69,33 @@ export function useSendFormRef({
   onAttach?: (form: HTMLFormElement) => void;
   onOtherRemoval?: (form: HTMLFormElement) => void;
 }) {
-  const landInColumn = useContext(InboxOwnSendContext)?.landInColumn;
+  const host = useContext(InboxOwnSendContext);
   const formRef = useRef<HTMLFormElement>(null);
-  const latest = useRef({ landed, landInColumn, onAttach, onOtherRemoval });
-  latest.current = { landed, landInColumn, onAttach, onOtherRemoval };
+  const ordinal = useRef<number | undefined>(undefined);
+  // Ref cleanup can run after React has already removed an earlier sibling from the list.
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    if (!form?.contains(document.activeElement)) return;
+    const row = form.closest(ROW_SELECTOR);
+    if (row === null) return;
+    const list = row.closest(`[${LIST_ATTRIBUTE}]`);
+    if (list !== null) ordinal.current = [...list.querySelectorAll(ROW_SELECTOR)].indexOf(row);
+  });
+  const latest = useRef({ landed, host, onAttach, onOtherRemoval });
+  latest.current = { landed, host, onAttach, onOtherRemoval };
   const track = useCallback((form: HTMLFormElement | null) => {
     formRef.current = form;
     if (form === null) return;
     latest.current.onAttach?.(form);
     return () => {
-      const { landed, landInColumn, onOtherRemoval } = latest.current;
-      if (landed()) landAfterOwnSend(form, landInColumn);
-      else onOtherRemoval?.(form);
+      const { landed, host, onOtherRemoval } = latest.current;
+      if (landed() && (host?.canLand?.(form) ?? true)) {
+        landAfterOwnSend(form, host?.landInColumn, ordinal.current);
+      } else {
+        onOtherRemoval?.(form);
+      }
       formRef.current = null;
+      ordinal.current = undefined;
     };
   }, []);
   return [formRef, track] as const;

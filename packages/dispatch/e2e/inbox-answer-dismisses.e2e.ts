@@ -1,6 +1,7 @@
 /** Dispatch dismisses stored threads on the reader's own writes and lists them again, unread,
  *  after someone else replies. The page re-reads those writes and moves focus after its held
  *  Send completes. */
+import type { InboxRow, MyRepliesResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -9,8 +10,18 @@ import {
   createProject,
   replyToMessageDelivery,
 } from "./api";
+import { isDismissedPage, pageIds } from "./dismissed-seed";
+import { row } from "./dismissed-view";
 import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
-import { inboxList, inboxPane, paneScroller, selectedRow } from "./inbox-pane";
+import {
+  inboxList,
+  inboxPane,
+  listScrollTop,
+  paneScroller,
+  readingViewOf,
+  selectedRow,
+  selectRow,
+} from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -28,11 +39,6 @@ import { asUser } from "./users";
 /** The route a Dismiss press posts to, which no answer or reply may post to. */
 const DISMISS_PATH = "/api/v1/me/inbox/dismiss";
 
-/** One Inbox row, by the id its `data-inbox-row` names. */
-function row(page: Page, id: string): Locator {
-  return inboxList(page).locator(`[data-inbox-row="${id}"]`);
-}
-
 /** Every `POST` to the dismiss route the page makes. */
 function watchDismisses(page: Page): Request[] {
   const posted: Request[] = [];
@@ -42,13 +48,6 @@ function watchDismisses(page: Page): Request[] {
     }
   });
   return posted;
-}
-
-/** Selects a row the way the pointer does: the click lands on the row's own time. */
-async function selectRow(page: Page, id: string): Promise<void> {
-  await expect(row(page, id)).toBeVisible();
-  await row(page, id).locator("time").first().click();
-  await expect(row(page, id)).toHaveAttribute("data-inbox-selected", "true");
 }
 
 /** The Inbox at a width that draws the reading pane. */
@@ -73,12 +72,22 @@ async function expectDismissed(context: BrowserContext, id: string): Promise<voi
   }
 }
 
-/** Reads `id` out of the Dismissed view, on a page of its own. */
-async function expectNotDismissed(context: BrowserContext, id: string): Promise<void> {
-  const dismissed = await inboxPage(context, "/?show=dismissed");
+/** Proves the returned threads are absent, after the Dismissed page has read successfully. */
+async function expectNotDismissed(context: BrowserContext, ids: readonly string[]): Promise<void> {
+  const dismissed = await context.newPage();
   try {
+    const read = dismissed.waitForResponse((response) => isDismissedPage(response));
+    await dismissed.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await dismissed.goto("/?show=dismissed");
+    const response = await read;
+    expect(response.ok()).toBe(true);
+    const listed = pageIds((await response.json()) as MyRepliesResponse);
     await expect(inboxList(dismissed)).toBeVisible();
-    await expect(row(dismissed, id)).toHaveCount(0);
+    await frameAndTask(dismissed);
+    for (const id of ids) {
+      expect(listed).not.toContain(id);
+      await expect(row(dismissed, id)).toHaveCount(0);
+    }
   } finally {
     await dismissed.close();
   }
@@ -109,6 +118,39 @@ function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void> {
   return read.promise;
 }
 
+/** Commits the real POST but delays its response to this page, not its live read. */
+async function holdCommittedPost(page: Page, path: string) {
+  const committed = Promise.withResolvers<boolean>();
+  const held = Promise.withResolvers<void>();
+  await page.route(`**${path}`, async (route) => {
+    if (route.request().method() !== "POST") {
+      await route.continue();
+      return;
+    }
+    const response = await route.fetch();
+    committed.resolve(response.ok());
+    await held.promise;
+    await route.fulfill({ response });
+  });
+  return { committed: committed.promise, release: held.resolve };
+}
+
+/** The same page's live thread read must actually carry the removal. */
+function inboxThreadRemoval(page: Page, id: string) {
+  return page.waitForResponse(async (response) => {
+    const url = new URL(response.url());
+    if (
+      response.request().method() !== "GET" ||
+      url.pathname !== "/api/v1/me/replies" ||
+      url.searchParams.get("state") !== "inbox" ||
+      !response.ok()
+    ) {
+      return false;
+    }
+    return !pageIds((await response.json()) as MyRepliesResponse).includes(id);
+  });
+}
+
 /**
  * An ask that waits on the reader, whose thread they wrote in before and bob replied in after
  * them, so they hold a row of that thread. Its issue is assigned to them.
@@ -125,7 +167,7 @@ async function seedAskWithReaderThread(issueKey: string, question: string): Prom
 }
 
 // SLOW(>=2s): an answer and two replies sent from the pane, then three replies by others waited
-// back live; the Dismissed view is read six times, each on a page of its own.
+// back live; the Dismissed view is read four times, each on a page of its own.
 test("an answer or a reply takes the thread out of the Inbox until somebody else writes", async ({
   browser,
 }) => {
@@ -206,9 +248,7 @@ test("an answer or a reply takes the thread out of the Inbox until somebody else
       await expect(row(page, id)).toBeVisible();
       await expect(row(page, id).getByRole("img", { name: "Unread" })).toBeVisible();
     }
-    for (const id of [replyRowId(ask), replyRowId(comment), agentRowId(agent)]) {
-      await expectNotDismissed(alice, id);
-    }
+    await expectNotDismissed(alice, [replyRowId(ask), replyRowId(comment), agentRowId(agent)]);
   } finally {
     await alice.close();
   }
@@ -265,10 +305,11 @@ async function expectTheColumnStop(
   page: Page,
   shows: Record<string, string>,
   left: string,
-  scrollBefore: number
+  scrollBefore: { page: number; list: number; pane: number }
 ): Promise<void> {
   await frameAndTask(page);
   const scroller = paneScroller(page);
+  await expect(scroller).toBeFocused();
   expect(
     await holdsFocus(scroller),
     `the focus is on the column's own stop, the region named Question body; it is on ${await describeFocus(page)}`
@@ -290,8 +331,20 @@ async function expectTheColumnStop(
   await expect(scroller).toContainText(shows[next] ?? `the words of ${next}`);
   await expect(scroller).not.toContainText(shows[left] ?? `the words of ${left}`);
   expect(await page.evaluate(() => window.scrollY), "the page's scroll position").toBe(
-    scrollBefore
+    scrollBefore.page
   );
+  expect(await listScrollTop(page), "the list's scroll position").toBe(scrollBefore.list);
+  expect(await scroller.evaluate((stop) => stop.scrollTop), "the pane's scroll position").toBe(
+    scrollBefore.pane
+  );
+}
+
+async function scrollPositions(page: Page) {
+  return {
+    list: await listScrollTop(page),
+    page: await page.evaluate(() => window.scrollY),
+    pane: await paneScroller(page).evaluate((stop) => stop.scrollTop),
+  };
 }
 
 // SLOW(>=2s): two Sends whose responses the test holds two seconds each, both reached by the
@@ -330,12 +383,7 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     await page.locator("body").focus();
     const pane = inboxPane(page);
 
-    // The answer's response is held two seconds.
-    const answerHeld = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/asks/${first}/answer`, async (route) => {
-      await answerHeld.promise;
-      await route.continue();
-    });
+    const answer = await holdCommittedPost(page, `/api/v1/asks/${first}/answer`);
 
     // The keyboard alone: `j` and `k` select the first ask, `l` steps into its pane, Tab reaches
     // Ship, Space picks it, Tab reaches Answer, and Enter presses it.
@@ -349,28 +397,38 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     // Answer reads "Answering…" while its write is out, so the button is matched by both labels.
     const send = pane.getByRole("button", { name: /^Answer(ing…)?$/ });
     await tabTo(page, send, "the answer's Send", 40);
-    const scrollBefore = await page.evaluate(() => window.scrollY);
+    const scrollBefore = await scrollPositions(page);
+    const withoutAsk = page.waitForResponse(async (response) => {
+      if (
+        response.request().method() !== "GET" ||
+        new URL(response.url()).pathname !== "/api/v1/inbox" ||
+        !response.ok()
+      ) {
+        return false;
+      }
+      return !((await response.json()) as InboxRow[]).some((row) => row.id === first);
+    });
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, send, "the answer's Send");
+    expect(await answer.committed).toBe(true);
+    await withoutAsk;
+    await expect(row(page, first)).toHaveCount(0);
+    await expectHeldWithTheFocus(page, send, "the answer's Send after the live read");
     // The answer's response is held for these two seconds: Send must stay held, with the focus on
     // it, for the whole time its write is out, and two seconds is longer than any redraw or
     // focus hand-off the page makes on its own.
     await page.waitForTimeout(2_000);
     await expectHeldWithTheFocus(page, send, "the answer's Send");
-    answerHeld.resolve();
+    answer.release();
 
-    // The answer lands and its row leaves.
+    // Only the response lets the pane change and the focus move.
     await expect(row(page, first)).toHaveCount(0);
     await expectTheColumnStop(page, shows, first, scrollBefore);
 
     // The same with a reply box's Send, in the comment thread, held two seconds; while it is
     // held a live update takes another row away - the reader's own reply to the other thread,
     // written elsewhere - and the focus does not move.
-    const replyHeld = Promise.withResolvers<void>();
-    await page.route(`**/api/v1/issues/${issue.key}/comments`, async (route) => {
-      if (route.request().method() === "POST") await replyHeld.promise;
-      await route.continue();
-    });
+    const reply = await holdCommittedPost(page, `/api/v1/issues/${issue.key}/comments`);
     await selectWithKeys(page, replyRowId(thread));
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
@@ -380,9 +438,14 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     // The reply box's own Send, which reads "Sending…" while its write is out.
     const replySend = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tabTo(page, replySend, "the reply box's Send", 40);
-    const replyScrollBefore = await page.evaluate(() => window.scrollY);
+    const replyScrollBefore = await scrollPositions(page);
+    const withoutThread = inboxThreadRemoval(page, replyRowId(thread));
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
+    expect(await reply.committed).toBe(true);
+    await withoutThread;
+    await expect(row(page, replyRowId(thread))).toHaveCount(0);
+    await expectHeldWithTheFocus(page, replySend, "the reply box's Send after the live read");
     await createComment(issue.key, { body: "It is, as of today.", reply_to: other });
     await expect(row(page, replyRowId(other))).toHaveCount(0);
     await frameAndTask(page);
@@ -392,10 +455,48 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     // focus hand-off the page makes on its own.
     await page.waitForTimeout(2_000);
     await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
-    replyHeld.resolve();
+    reply.release();
 
     await expect(row(page, replyRowId(thread))).toHaveCount(0);
     await expectTheColumnStop(page, shows, replyRowId(thread), replyScrollBefore);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the browser waits for a committed reply's live read before releasing the POST.
+test("a reply removed by a live read waits for its own response on a phone @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Canary rollout" });
+  const thread = await seedCommentThread(issue.key, "Who holds the pager?", "I do, until six.");
+  const next = await seedCommentThread(issue.key, "Who holds the runbook?", "I do.");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice, "/", 390);
+    await expect(row(page, replyRowId(next))).toBeVisible();
+    await selectRow(page, replyRowId(thread));
+    const post = await holdCommittedPost(page, `/api/v1/issues/${issue.key}/comments`);
+    try {
+      const pane = inboxPane(page);
+      await pane.getByRole("textbox", { name: "Reply" }).fill("Then I take it from six.");
+      const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
+      await send.focus();
+      const absent = inboxThreadRemoval(page, replyRowId(thread));
+      await page.keyboard.press("Enter");
+      expect(await post.committed).toBe(true);
+      await absent;
+      await expect(row(page, replyRowId(thread))).toHaveCount(0);
+      await frameAndTask(page);
+      await expect(readingViewOf(page, replyRowId(thread))).toBeVisible();
+      await expectHeldWithTheFocus(page, send, "the phone reply's Send after the live read");
+      await expect(page.getByText("This item left your Inbox.")).toHaveCount(0);
+    } finally {
+      post.release();
+    }
+    await expect(readingViewOf(page, replyRowId(next))).toBeVisible();
+    await expect(page.getByText("This item left your Inbox.")).toHaveCount(0);
   } finally {
     await alice.close();
   }

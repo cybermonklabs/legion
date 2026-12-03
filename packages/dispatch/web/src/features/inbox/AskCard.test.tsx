@@ -1575,12 +1575,22 @@ test("a press on the held Send sends nothing once its answer has landed", async 
   }
 });
 
-test("the answer's hold ends at the write deadline", async () => {
+test("the answer's read hold, after the write lands, ends at the write deadline", async () => {
   jest.useFakeTimers();
   const out = Promise.withResolvers<Ask>();
-  const { send, view } = await answerWithEnter(() => out.promise, userOnFakeClock());
+  const read = Promise.withResolvers<InboxRow[]>();
+  let reads = 0;
+  const { send, view } = await answerWithEnter(
+    () => out.promise,
+    userOnFakeClock(),
+    () => (reads++ === 0 ? Promise.resolve([]) : read.promise)
+  );
   try {
     await tick(20);
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    await act(async () => out.resolve(null as unknown as Ask));
+    await tick(20);
+    expect(reads).toBe(2);
     expect(heldNotDisabled(send, "Answer")).toBe(true);
     await jump(SEND_DEADLINE_MS - 1_000);
     expect(heldNotDisabled(send, "Answer")).toBe(true);

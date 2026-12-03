@@ -1,6 +1,6 @@
 import { awaitsDecision, INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
@@ -15,7 +15,6 @@ import {
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
-import { inboxReadsBack } from "../../api/inbox-read-back";
 import { inboxQuery, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -38,7 +37,7 @@ import {
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { useHeldSendOutcomes } from "../conversation/held-sends";
+import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
@@ -89,7 +88,13 @@ import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { inboxThreadSentBy, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+import {
+  INBOX_THREAD_SEND,
+  inboxThreadSentBy,
+  LIST_ATTRIBUTE,
+  ROW_ATTRIBUTE,
+  ROW_SELECTOR,
+} from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type InboxListRow,
@@ -608,13 +613,12 @@ function InboxCardRow({
 function ThreadCardRow({
   group: groupKey,
   marked,
-  onAnswered,
   onMark,
   onRelease,
   row,
   section,
   thread,
-}: InboxRowProps & { onAnswered: AskAnswered; thread: MyReplyRow }): ReactNode {
+}: InboxRowProps & { thread: MyReplyRow }): ReactNode {
   return (
     <InboxRowShell
       group={groupKey}
@@ -628,7 +632,7 @@ function ThreadCardRow({
       <div className="mb-1.5 flex items-center gap-2">
         <ThreadMarkCheckbox marked={marked} onMark={onMark} row={row} thread={thread} />
       </div>
-      <ThreadRowCard onAnswered={onAnswered} thread={thread} />
+      <ThreadRowCard thread={thread} />
     </InboxRowShell>
   );
 }
@@ -790,7 +794,6 @@ export function Inbox({
   // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
   // list below is a client-side partition of it, so an answered row leaves every surface at once.
   const inbox = useQuery(inboxQuery());
-  const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
    *  it. Reading a thread alone does not dismiss it. */
@@ -1016,24 +1019,17 @@ export function Inbox({
   // afresh without it and takes its new place then.
   const viewport = useRef<ViewportAnchor>(null);
   const anchor = viewport.current?.interacted() ?? null;
-  /** A successful answer or reply is an own removal until this list has adopted its read. */
+  /** Presses and landings of this list's own sends, by the row they can remove. */
+  const pendingAsks = useRef(new Map<string, object>());
   const sentHere = useRef(
-    new Map<
-      string,
-      { askId: string; answerPress: AskPress | undefined; settledAt: number | undefined }
-    >()
+    new Map<string, { askId?: string; answerPress?: AskPress; settledAt: number | undefined }>()
   );
-  const ownSendLanded = (id: string): boolean => {
-    const mark = sentHere.current.get(id);
-    if (mark === undefined) return false;
-    const outstanding = outstandingAnswerPress(mark.askId);
-    return outstanding === undefined || outstanding === mark.answerPress;
-  };
+  const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const [, setReleased] = useState(0);
   const release = () => setReleased((count) => count + 1);
-  const markSent = (id: string, readBack?: PromiseLike<unknown>, askId = id) => {
+  const markSent = (id: string, readBack?: PromiseLike<unknown>, askId?: string) => {
     const mark = {
-      answerPress: outstandingAnswerPress(askId),
+      answerPress: askId === undefined ? undefined : outstandingAnswerPress(askId),
       askId,
       settledAt: readBack === undefined ? renders.current : undefined,
     };
@@ -1075,21 +1071,32 @@ export function Inbox({
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
   const threads = useInboxThreadRows({ asksOnly, listRef, show });
-  const markAskSent = (id: string, readBack: PromiseLike<unknown>) => {
-    markSent(id, readBack);
-    const row = threads.rows.find(
-      (row) => row.kind === "thread" && row.thread.kind === "ask" && row.thread.thread_id === id
-    );
-    if (row !== undefined) markSent(rowId(row), readBack, id);
-    release();
+  const activeComposer = (id: string) =>
+    composerSends.find((send) => {
+      const thread = inboxThreadSentBy(send.mutationKey);
+      return thread !== undefined && (id === `reply:${thread}` || id === `agent:${thread}`);
+    });
+  const ownSendLanded = (id: string): boolean => {
+    const mark = sentHere.current.get(id);
+    if (mark?.settledAt === undefined || activeComposer(id) !== undefined) return false;
+    const outstanding = mark.askId === undefined ? undefined : outstandingAnswerPress(mark.askId);
+    return outstanding === undefined || outstanding === mark.answerPress;
   };
-  useHeldSendOutcomes(({ kind, send }) => {
-    if (kind !== "landed") return;
-    const id = inboxThreadSentBy(send.mutationKey);
-    if (id === undefined) return;
-    const row = threads.rows.find((row) => row.kind === "thread" && row.thread.thread_id === id);
-    if (row !== undefined) markSent(rowId(row), inboxReadsBack(queryClient));
-  });
+  const ownSendHeld = (row: InboxListRow): boolean => {
+    const id = rowId(row);
+    const askId =
+      row.kind === "ask"
+        ? row.ask.id
+        : row.thread.kind === "ask"
+          ? row.thread.thread_id
+          : undefined;
+    if (askId !== undefined && pendingAsks.current.has(askId)) return true;
+    const send =
+      row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
+    if (send !== undefined) return send.status !== "refused";
+    const mark = sentHere.current.get(id);
+    return mark !== undefined && mark.settledAt === undefined;
+  };
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
@@ -1205,10 +1212,56 @@ export function Inbox({
     },
     openFoldedBand: useCallback(() => openFoldedBand(LATER_GROUP_KEY), [openFoldedBand]),
     ownSendLanded,
+    ownSendHeld,
     pane,
     presented,
     rowsReady: threads.ready,
     snoozing,
+  });
+  const askSendIds = (id: string) => {
+    const retained = paneSelection.retained();
+    const ids: string[] = [];
+    const askThread = (row: InboxListRow | undefined) =>
+      row?.kind === "thread" && row.thread.kind === "ask" && row.thread.thread_id === id;
+    if (
+      (retained?.kind === "ask" && retained.ask.id === id) ||
+      presented.current.some(({ row }) => rowId(row) === id)
+    ) {
+      ids.push(id);
+    }
+    if (askThread(retained) || threads.rows.some(askThread)) ids.push(`reply:${id}`);
+    return ids;
+  };
+  const startAskSend = (id: string, press: object) => {
+    const ids = askSendIds(id);
+    if (ids.length === 0) return;
+    pendingAsks.current.set(id, press);
+    for (const row of ids) sentHere.current.delete(row);
+  };
+  const refuseAskSend = (id: string, press: object) => {
+    if (pendingAsks.current.get(id) !== press) return;
+    pendingAsks.current.delete(id);
+    release();
+  };
+  const markAskSent = (id: string, press: object, readBack: Promise<void>) => {
+    if (pendingAsks.current.get(id) !== press) return;
+    pendingAsks.current.delete(id);
+    for (const row of askSendIds(id)) markSent(row, readBack, id);
+    release();
+  };
+  useHeldSendOutcomes(({ kind, readBack, send }) => {
+    if (kind !== "landed" || readBack === undefined) return;
+    const id = inboxThreadSentBy(send.mutationKey);
+    if (id === undefined) return;
+    const retained = paneSelection.retained();
+    const matches = (row: InboxListRow | undefined) =>
+      row?.kind === "thread" && row.thread.kind !== "ask" && row.thread.thread_id === id;
+    const row = matches(retained)
+      ? retained
+      : (threads.rows.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
+    if (row === undefined) return;
+    markSent(rowId(row), readBack);
+    release();
   });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
@@ -1219,12 +1272,9 @@ export function Inbox({
     }
     for (const [id, mark] of sentHere.current) {
       if (
-        !ownSendLanded(id) ||
-        !inInbox(id) ||
-        (mark.settledAt !== undefined &&
-          mark.settledAt < thisRender &&
-          adoptedInbox === inbox.data &&
-          !threads.adopting)
+        mark.settledAt !== undefined &&
+        mark.settledAt < thisRender &&
+        (!inInbox(id) || (adoptedInbox === inbox.data && !threads.adopting))
       ) {
         sentHere.current.delete(id);
       }
@@ -1239,11 +1289,14 @@ export function Inbox({
       sendPaneLanding.current = undefined;
       return;
     }
-    const stop = paneRef.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-    if (paneSelection.id !== from) {
+    const stop = paneScroller();
+    if (paneSelection.id !== from && stop !== null) {
       sendPaneLanding.current = undefined;
-      if (stop != null) focusOwnStop(stop);
-    } else if (presented.current.length === 0 || (stop != null && !ownSendLanded(from))) {
+      focusOwnStop(stop);
+    } else if (
+      presented.current.length === 0 ||
+      (paneSelection.id === from && stop !== null && inInbox(from) && !ownSendLanded(from))
+    ) {
       sendPaneLanding.current = undefined;
     }
   });
@@ -1298,20 +1351,12 @@ export function Inbox({
   };
   // Send waits for the server read; the normal selection effect advances when the row goes.
   // Decline and reviews from the pane head keep their existing hand-off at the write's answer.
-  const recordAnswered: AskAnswered = (id, readBack) => {
-    if (readBack !== undefined) {
-      markAskSent(id, readBack);
-      return;
-    }
-    markSent(id);
+  const recordAnswered: AskAnswered = (id) => {
+    markSent(id, undefined, id);
     if (keysOnShownRow && paneSelection.selectedNow.current === id) {
       paneSelection.select(paneSelection.nextAfterSelected());
     }
     release();
-  };
-  // A thread card did not report declines or other one-argument callbacks to this list.
-  const recordThreadAnswered: AskAnswered = (id, readBack) => {
-    if (readBack !== undefined) recordAnswered(id, readBack);
   };
   const rows = () => [...(listRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])];
   const step = (delta: 1 | -1) => {
@@ -2187,7 +2232,7 @@ export function Inbox({
     const readingPane =
       subject === undefined ? null : (
         <ReadingPane
-          onAnswered={subject.kind === "ask" ? recordAnswered : recordThreadAnswered}
+          onAnswered={recordAnswered}
           onAssignWrite={markOwnWrite}
           onSnoozeLive={onSnoozeLive}
           row={subject}
@@ -2296,7 +2341,15 @@ export function Inbox({
     return (
       <InboxOwnSendContext
         value={{
-          onReplied: markAskSent,
+          canLand: (form) => {
+            const id =
+              form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ??
+              (subject === undefined ? undefined : rowId(subject));
+            return id !== undefined && ownSendLanded(id);
+          },
+          onAskSendStart: startAskSend,
+          onAskSendRefused: refuseAskSend,
+          onAskSendLanded: markAskSent,
           landInColumn:
             columns && subject !== undefined
               ? () => {
@@ -2415,7 +2468,7 @@ export function Inbox({
         viewer={viewer}
       />
     ) : (
-      <ThreadCardRow {...shared} key={id} onAnswered={recordThreadAnswered} thread={row.thread} />
+      <ThreadCardRow {...shared} key={id} thread={row.thread} />
     );
   };
 

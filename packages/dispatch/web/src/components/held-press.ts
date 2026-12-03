@@ -13,7 +13,6 @@
  */
 import { useEffect, useState } from "react";
 
-import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { holdHandOff } from "./focus-place";
 
 /**
@@ -75,22 +74,9 @@ export function useHeldThroughAnswer(pending: boolean): boolean {
   return held;
 }
 
-/** Holds a Send from its press through the write and its read-back, but never past the write
- * deadline. Pass no press on refusal; a write still out has no read-back yet. */
-export function useHeldUntilRead(
-  pressedAt: number | undefined,
-  readBack: PromiseLike<unknown> | undefined
-): boolean {
-  const [pastDeadline, setPastDeadline] = useState<number>();
+/** Reads a send's bounded read-back completion without holding a later press or refusal. */
+export function useHeldUntilRead(readBack: PromiseLike<unknown> | undefined): boolean {
   const [finishedRead, setFinishedRead] = useState<PromiseLike<unknown>>();
-  useEffect(() => {
-    if (pressedAt === undefined) return;
-    const timer = window.setTimeout(
-      () => setPastDeadline(pressedAt),
-      Math.max(0, pressedAt + SEND_DEADLINE_MS - Date.now())
-    );
-    return () => window.clearTimeout(timer);
-  }, [pressedAt]);
   useEffect(() => {
     if (readBack === undefined) return;
     let current = true;
@@ -102,9 +88,5 @@ export function useHeldUntilRead(
       current = false;
     };
   }, [readBack]);
-  return (
-    pressedAt !== undefined &&
-    pressedAt !== pastDeadline &&
-    (readBack === undefined || finishedRead !== readBack)
-  );
+  return readBack !== undefined && finishedRead !== readBack;
 }

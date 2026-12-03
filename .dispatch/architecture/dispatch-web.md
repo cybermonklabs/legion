@@ -34,14 +34,17 @@ Which writes hold, by the exact keys they hold, and until when. A write holds on
 - `["user-state"]`: a pin or an unpin of an issue, or of one item of an issue (`writePin`, the issue page's header, the issue header), until its answer: it is the viewer's own state, which nobody else writes, and no event ends it.
 - `["user-agent-state"]`: an agent's pin (`features/agents/pins.ts`), until the viewer's `user_agent_state.updated` for that session: every session's unread count is in it, which agents' replies move.
 - `["inbox"]`: a decline, or an answer from outside the Inbox, removes the row on press and holds the read until `ask.answered` or `ask.resolved` for the ask by the viewer.
-  An answer from the Inbox leaves the row in the read until Dispatch answers with the updated list.
+  An answer from the Inbox leaves its row to the server read and does not hold back that read.
   A hand-on holds the read until `ask.asked_of` for the ask by the viewer.
   A snooze or an un-snooze holds it until the viewer's `user_state.updated` naming `snoozed`, and a bulk snooze holds it until one of those events for each ask.
   The Inbox lists the asks other people open.
 - The Inbox's threads (`["me", "replies", "inbox", "inbox"]`), the Dismissed pages (`["me", "replies", "inbox", "dismissed"]`, a dismiss or a restore only) and the unread count (`["me", "replies", "count"]`): Mark all read, a dismiss and a restore, until the viewer's `user_thread_state.updated` naming no thread. The threads gain other people's replies.
-- An answer or reply sent from the Inbox holds its Send control through the reads that the write already refreshes, at most until the write deadline (`inboxReadsBack`, `useHeldUntilRead`).
-  If that send removes the focused row, the list gives focus to the first visible control at its place or before it.
-  The reading column gives focus to its own scroll area after the selection changes (`landAfterOwnSend`, `Inbox`).
+- A pending answer or reply from the Inbox keeps only its own form and selected pane if a live read drops its row before the write's response.
+  After success, the form and the Inbox wait on the same refresh promises, including reads that are offline or queued behind another fetch, until the write deadline. This wait sends no query of its own.
+  A direct Agent reply refreshes its conversation and Replies, not open asks.
+  A write still trying at its deadline keeps its controls held and offers Stop trying. The deadline ends only the extra wait after success.
+  If an own send removes the focused row, focus goes to a visible control at its former ordinal or the nearest one before it.
+  In the reading column, focus goes to the replacement pane's own scroll area. Neither scroller moves for this focus change, and focus the reader placed elsewhere stays there.
 - The owner's comments (`["comments", KEY]`, or `["artifact", id, "comments"]` on a document): a resolve, a reopen, an accept or a reject in the margin, until its `comment.resolved`, `comment.reopened`, `suggestion.accepted` or `suggestion.rejected` for the comment by the viewer (`useMarginItems.ts`). The same actions in the Conversation tab or on the issue page's focused node show no value before Dispatch answers, and hold nothing.
 - `["issue", KEY]` and `["architecture", project]`: a components save, until the viewer's `issue.updated` of the issue naming `components`. The issue's coverage, results and steps under `["issue", KEY, …]` are not held.
 - Nothing: a project's Legion daemon (`["legion-daemon", project]`), which no event names, and a project's default repository (`["projects"]`), whose Settings page shows a default another browser sets while its own pick is out (`e2e/settings.e2e.ts`). The Legion daemon's save and its removal cancel the reads out at the press in the same synchronous step as their value, and read their query again once they settle (`features/settings/LegionDaemonsSection.tsx`). The default repository's save cancels the reads out at the press, but puts no value in `["projects"]` then: the cell shows the pick from the save itself (`write.shown` in `features/settings/ProjectsSection.tsx`), and the save's answer, where it gets one, goes into the query when it lands. It reads its query again once it settles, unless a newer pick superseded it and it sent nothing.
@@ -51,7 +54,9 @@ An event says that one write is in, and no event names a tab. A snooze's or an u
 The Inbox draws its approval marks from `approval_gate` in the ask and thread reads.
 The row shows the first step without current approval, or the last step when every step has current approval.
 The reading column shows all the steps.
-Approval changes refresh cached Inbox rows of the affected issue; a project gate change refreshes that project's rows and issue reads.
+Approval changes, including a renewed request that adds Verification, refresh cached Inbox and Dismissed rows of the affected issue.
+A document version refreshes an issue's cached rows only if their gate names that document, or the gate or one of its document IDs is missing.
+A project gate change refreshes that project's rows and issue reads.
 The issue page uses its own `approval_gate` instead of looking up the project's steps.
 If an older server omits the field, the issue page still shows the primary document's approval.
 

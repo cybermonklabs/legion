@@ -9,5 +9,5 @@ One person's message to several live sessions at once, sent from the Agents page
 The dashboard's broadcast writes state their method to the write store: the broadcast itself (`broadcast-queue.ts`, `enqueueBroadcast`) and each recipient's delivery again in another mode (`BroadcastPage.tsx`, and the Agents page's two retries in `AgentsPage.tsx`) are `POST`s, so the store records each as a write under its key, and a stopped one's Retry is said and sent as the `POST` it is, asked again under that key (`retryNote`, `keyed-write.ts`); the Agents page's Clear is a `PUT`, which sends no key and is the same change however often it is sent.
 
 The Agents page and the Inbox share `AgentMessageComposer`.
-An Inbox reply uses the Inbox's Send hold until the list reads the dismissal, or until the write deadline.
+An Inbox reply holds its own form while the write is trying, then waits for the refresh of its conversation and Replies until the write deadline.
 A send from the Agents page does not use that hold.

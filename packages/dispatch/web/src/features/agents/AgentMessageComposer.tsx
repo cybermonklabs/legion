@@ -2,7 +2,6 @@ import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/r
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { inboxReadsBack } from "../../api/inbox-read-back";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -298,24 +297,16 @@ export function AgentMessageComposer({
           }
           onClose();
         }}
-        onSent={() => {
+        onSent={({ request }) => {
           sentJustNow.current = true;
           onCancelReply();
-          if (inboxReply) {
-            // The held-send store refreshes both legacy Inbox reads and owns the direct
-            // session read. An issue-addressed reply still needs this session read here.
-            if (!useDirectChannel) {
-              void queryClient.invalidateQueries({
-                queryKey: agentMessagesQuery(agent.session_id).queryKey,
-              });
-            }
-            return inboxReadsBack(queryClient);
+          // The held-send store already refreshes the conversation for a direct send.
+          if (request.owner.kind !== "session") {
+            void queryClient.invalidateQueries({
+              queryKey: agentMessagesQuery(agent.session_id).queryKey,
+            });
           }
-          void queryClient.invalidateQueries({
-            queryKey: agentMessagesQuery(agent.session_id).queryKey,
-          });
-          // A focus left on the document goes back to the field (`refocusComposer`).
-          refocusComposer();
+          if (!inboxReply) refocusComposer();
         }}
         owner={composerOwner}
         ownMoves={commits}

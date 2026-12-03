@@ -274,10 +274,11 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
 }
 
 /** Every Inbox read (the Inbox and a project's) that holds a row of issue `key`'s open asks. */
-function inboxRowsOf(key: string): RefreshTarget {
+function inboxRowsOf(key: string, matches?: (row: InboxRow) => boolean): RefreshTarget {
   return {
     queryKey: inboxKey,
-    when: (data) => rowsOf<InboxRow>(data).some((row) => row.issue_key === key),
+    when: (data) =>
+      rowsOf<InboxRow>(data).some((row) => row.issue_key === key && (matches?.(row) ?? true)),
   };
 }
 
@@ -449,24 +450,32 @@ function inboxThreadRowsWhere(matches: (row: MyReplyRow) => boolean): RefreshTar
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
  *  assignee move changes for every ask nobody has handed on. Built like
  *  `inboxRowsOf`: it needs no field of the event's, so an older server's event reaches it too. */
-function inboxThreadRowsOf(key: string): RefreshTarget {
-  return inboxThreadRowsWhere((row) => row.kind !== "agent" && row.issue?.key === key);
+function inboxThreadRowsOf(key: string, matches?: (row: MyReplyRow) => boolean): RefreshTarget {
+  return inboxThreadRowsWhere(
+    (row) => row.kind !== "agent" && row.issue?.key === key && (matches?.(row) ?? true)
+  );
 }
 
-/** Whether an event can move the approval gate of its owning issue. Match on the issue, not
- *  a cached document id: a step can have no document yet when its first request or review lands. */
+/** Whether a request or review can move the approval gate of its owning issue. */
 function movesApprovalGate(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.approved":
     case "artifact.changes_requested":
-    case "artifact.version":
       return true;
     case "ask.opened":
+    case "ask.edited":
     case "ask.resolved":
       return payloadString(event, "kind") === "approval";
     default:
       return false;
   }
+}
+
+/** A version cannot move a fully known gate that does not use its document. */
+function gateMayUse(artifactId: string) {
+  return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
+    !approval_gate?.length ||
+    approval_gate.some((line) => line.artifact_id == null || line.artifact_id === artifactId);
 }
 
 /** The Architecture page's tree of `project`, when it lists issue `key`: in a component's work
@@ -1525,6 +1534,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
+  } else if (event.type === "artifact.version") {
+    targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
   } else if (approvalGateMoved) {
     targets.push(inboxThreadRowsOf(key));
   }
@@ -1596,7 +1607,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
-      targets.push(inboxRowsOf(key), { queryKey: ["artifact", event.payload.artifact_id] });
+      const artifactId = event.payload.artifact_id;
+      targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
+        queryKey: ["artifact", artifactId],
+      });
       // The Decisions view reads two of the issue's documents - its decisions.md for the
       // decisions and its spec for each link's target - and the event names its document by
       // name alone, which does not say which the spec is, so every version of the issue

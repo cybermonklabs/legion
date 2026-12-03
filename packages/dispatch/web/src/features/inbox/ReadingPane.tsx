@@ -620,7 +620,7 @@ export function ReadingPane({
   viewer,
 }: ReadingPaneProps): ReactNode {
   if (row.kind === "thread") {
-    return <ThreadPane onAnswered={onAnswered} thread={row.thread} />;
+    return <ThreadPane thread={row.thread} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);

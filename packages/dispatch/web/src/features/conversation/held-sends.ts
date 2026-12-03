@@ -5,11 +5,13 @@ import {
   type MutationKey,
   partialMatchKey,
   type QueryClient,
+  type QueryKey,
   useQueryClient,
 } from "@tanstack/react-query";
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
+import { inboxReadsBack } from "../../api/inbox-read-back";
 import { agentMessagesQuery, inboxQuery, myRepliesKey } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
@@ -129,35 +131,37 @@ export function stoppable(held: HeldSend | undefined): boolean {
  *  refusal. */
 export interface HeldSendOutcome {
   readonly kind: "discarded" | "landed" | "refused";
+  readonly readBack?: Promise<void>;
   readonly send: HeldSend;
 }
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- *  caches it is named by its own request. */
-function refreshAfter(client: QueryClient, { mutationKey, request }: ComposerSend): void {
+ * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+function refreshAfter(
+  client: QueryClient,
+  { detail: { mutationKey, request }, pressedAt }: Write<ComposerSend>
+): Promise<void> | void {
   const { anchor, owner } = request;
   const inboxReply = inboxThreadSentBy(mutationKey) !== undefined;
-  if (inboxReply) void client.invalidateQueries({ queryKey: myRepliesKey });
+  const keys: QueryKey[] = inboxReply ? [myRepliesKey] : [];
   if (owner.kind === "session") {
-    void client.invalidateQueries({ queryKey: agentMessagesQuery(owner.sessionId).queryKey });
-    if (inboxReply) void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-    return;
-  }
-  void client.invalidateQueries({ queryKey: commentListKey(owner) });
-  void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  if (anchor !== undefined) {
-    void client.invalidateQueries({ queryKey: ["artifact", anchor.artifact, "blocks"] });
-  }
-  if (owner.kind === "issue") {
-    void client.invalidateQueries({ queryKey: ["events", owner.issueKey] });
-    void client.invalidateQueries({ queryKey: ["issue", owner.issueKey] });
-    // The Conversation lists the issue's messages itself, so a message the reader just wrote is
-    // a new card in that list; a comment is one already, through the issue's comments above.
-    void client.invalidateQueries({ queryKey: ["issue-messages", owner.issueKey] });
+    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
   } else {
-    void client.invalidateQueries({ queryKey: ["artifact", owner.artifactId] });
-    void client.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
+    keys.push(commentListKey(owner), inboxQuery().queryKey);
+    if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
+    if (owner.kind === "issue") {
+      // The Conversation lists the issue's messages itself, and comments in the read above.
+      keys.push(
+        ["events", owner.issueKey],
+        ["issue", owner.issueKey],
+        ["issue-messages", owner.issueKey]
+      );
+    } else {
+      keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
+    }
   }
+  if (inboxReply) return inboxReadsBack(client, pressedAt, keys);
+  for (const queryKey of keys) void client.invalidateQueries({ queryKey });
 }
 
 /** An ask's fields (`SentRequest.ask`). This shape and the draft's, the anchor's, the kind's, the
@@ -442,7 +446,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
   }),
   kept: keptComposerSend,
-  landed: (client, write) => refreshAfter(client, write.detail),
+  landed: refreshAfter,
   name: "composer",
   restore: ({ draft, mutationKey, request, stoppedSend }) => ({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
@@ -623,7 +627,13 @@ export class HeldSends {
     return this.#writes.onOutcome((outcome) => {
       const write = ofKind(outcome.write, composerSend);
       const send = write === undefined ? undefined : heldSend(write);
-      if (send !== undefined) listener({ kind: outcome.kind, send });
+      if (send !== undefined) {
+        listener({
+          kind: outcome.kind,
+          readBack: outcome.kind === "landed" ? outcome.readBack : undefined,
+          send,
+        });
+      }
     });
   }
 

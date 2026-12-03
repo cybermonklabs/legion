@@ -16,12 +16,11 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { inboxReadsBack } from "../../api/inbox-read-back";
 import { agentMessagesQuery, askThreadQuery, issueQuery } from "../../api/queries";
 import type {
   Actor,
@@ -55,7 +54,6 @@ import {
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
-import type { AskAnswered } from "../ask-body/ask-writes";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -336,7 +334,6 @@ function CommentThreadBody({
   owner: ThreadOwner;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const markNewest = useThreadRead(
     thread,
     owner.kind === "issue" ? { issue: owner.issueKey } : { artifact: owner.artifactId }
@@ -399,7 +396,6 @@ function CommentThreadBody({
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
-            onSent={() => inboxReadsBack(queryClient)}
             owner={owner}
             replyParent={root}
             replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}
@@ -458,7 +454,6 @@ function MessageThreadBody({
   openAtFirstUnread: boolean;
   thread: MyReplyThreadRow;
 }): ReactNode {
-  const queryClient = useQueryClient();
   const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messagesKey = ["issue-messages", issueKey];
@@ -500,7 +495,6 @@ function MessageThreadBody({
             key={`composer:${thread.thread_id}`}
             mutationKey={threadSendKey(thread.thread_id)}
             onClose={noReturn}
-            onSent={() => inboxReadsBack(queryClient)}
             owner={{ issueKey, kind: "issue" }}
             replyParent={root}
             replyTo={{
@@ -535,11 +529,9 @@ function MessageThreadBody({
  *  down: without it the card would fold by count alone and hide replies this mark then reads. */
 function AskThreadBody({
   artifactId,
-  onAnswered,
   thread,
 }: {
   artifactId: string | undefined;
-  onAnswered?: AskAnswered;
   thread: MyReplyThreadRow;
 }): ReactNode {
   const issueKey = thread.issue?.key;
@@ -566,7 +558,6 @@ function AskThreadBody({
         ask={read.data.ask}
         initialThread={read.data}
         key={read.data.ask.id}
-        onAnswered={onAnswered}
         owner={thread.document}
         thread="inline"
         threadOn={threadOwner(thread)}
@@ -693,7 +684,6 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
-  onAnswered?: AskAnswered;
   /** Whether the thread scrolls its first unread message into view when it opens: the reading
    *  pane's own thread body and its fall-backs under **Oldest first**, never a thread drawn
    *  inside a document the pane has placed, and never a card. */
@@ -706,7 +696,6 @@ export interface ThreadBodyProps {
 
 /** A Reply or an Agent row's thread, whichever shape it is. */
 export function ThreadBody({
-  onAnswered,
   openAtFirstUnread = false,
   quote = false,
   thread,
@@ -731,7 +720,7 @@ export function ThreadBody({
       return <AgentThreadBody openAtFirstUnread={openAtFirstUnread} thread={row} />;
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} onAnswered={onAnswered} thread={row} />;
+      return <AskThreadBody artifactId={artifactId} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {

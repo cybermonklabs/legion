@@ -1329,11 +1329,12 @@ test("in the list, the reader's own answer hands the focus to the first control 
     options: [{ label: "Ship" }],
   });
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const inserted = inboxIssue("ask-c", "CORE-3", "Which replacement?");
   const read = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox")
     .mockResolvedValueOnce([first, next])
     .mockReturnValue(read.promise);
-  const getAsk = mockAskReads([first, next]);
+  const getAsk = mockAskReads([first, next, inserted]);
   const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
     ...first,
     answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
@@ -1353,12 +1354,10 @@ test("in the list, the reader's own answer hands the focus to the first control 
     expect(heldNotDisabled(send, "Answer")).toBe(true);
     expect(send).toHaveFocus();
 
-    const replacement = document.querySelector<HTMLElement>('[data-inbox-row="ask-b"]');
-    if (replacement === null) throw new Error("The replacement row was not drawn");
-    const firstControl = within(replacement).getByRole("checkbox");
-    await act(async () => read.resolve([next]));
-    await waitFor(() => expect(firstControl).toHaveFocus());
-    expect(rowIds()).toEqual([next.id]);
+    await act(async () => read.resolve([inserted]));
+    await screen.findByTestId("ask-ask-c");
+    await waitFor(() => expect(within(shortRow(inserted.id)).getByRole("checkbox")).toHaveFocus());
+    expect(rowIds()).toEqual([inserted.id]);
     expect(getInbox).toHaveBeenCalledTimes(2);
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
@@ -1421,7 +1420,10 @@ test("a row whose answer the server refused is held under the reader's focus whe
   }
 });
 
-test("in the reading column an own Send focuses the next pane scroller without scrolling it", async () => {
+test.each([
+  { movesFocus: false, name: "focuses the next pane scroller without scrolling it" },
+  { movesFocus: true, name: "leaves focus on the control the reader moved to" },
+])("in the reading column an own Send $name", async ({ movesFocus }) => {
   const width = movableReadingPaneWidth(1440);
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -1451,14 +1453,16 @@ test("in the reading column an own Send focuses the next pane scroller without s
     expect(address()).toBe("/?item=ask-a");
     expect(send).toHaveFocus();
 
+    const elsewhere = screen.getByRole("button", { name: "History back" });
+    if (movesFocus) act(() => elsewhere.focus());
     await act(async () => read.resolve([next]));
     await screen.findByTestId("ask-ask-b");
     const scroller = screen.getByTestId("inbox-pane-scroller");
-    await waitFor(() => expect(scroller).toHaveFocus());
+    await waitFor(() => expect(movesFocus ? elsewhere : scroller).toHaveFocus());
     expect(address()).toBe("/?item=ask-b");
-    expect(moves.focused.filter(({ target }) => target === scroller)).toEqual([
-      { options: { preventScroll: true }, target: scroller },
-    ]);
+    expect(moves.focused.filter(({ target }) => target === scroller)).toEqual(
+      movesFocus ? [] : [{ options: { preventScroll: true }, target: scroller }]
+    );
     expect(moves.scrolled).not.toContain(scroller);
   } finally {
     unmount();

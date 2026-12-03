@@ -52,17 +52,17 @@ function review(type: "artifact.approved" | "artifact.changes_requested", issue:
   );
 }
 
-function version(issue: string) {
-  const artifactId = `${issue}-spec`;
+function version(issue: string, name = "spec.md") {
+  const artifactId = `${issue}-${name.replace(/\.md$/, "")}`;
   return event(
     "artifact.version",
-    { artifact_id: artifactId, name: "spec.md", version: 2 },
+    { artifact_id: artifactId, name, version: 2 },
     { artifact_id: artifactId, issue_key: issue }
   );
 }
 
 function ask(
-  type: "ask.opened" | "ask.resolved",
+  type: "ask.opened" | "ask.edited" | "ask.resolved",
   issue: string,
   { kind = "approval", logins = [] }: { kind?: string; logins?: string[] } = {}
 ) {
@@ -78,6 +78,25 @@ function ask(
       ...opened,
       ...(type === "ask.resolved"
         ? { resolution: { reason: "Superseded." }, state: "resolved" }
+        : {}),
+      ...(type === "ask.edited"
+        ? {
+            approval: {
+              artifact_id: `${issue}-spec`,
+              documents: [
+                {
+                  artifact_id: `${issue}-verification`,
+                  name: "verification.md",
+                  requested_version: 1,
+                  version: 1,
+                },
+              ],
+              name: "spec.md",
+              requested_version: 2,
+              version: 2,
+            },
+            previous: { question: "Approve the spec?" },
+          }
         : {}),
       thread_logins: logins,
     },
@@ -101,8 +120,8 @@ function projectUpdated(project: string) {
 
 const askRow = issueAsk({ approval_gate: APPROVAL_GATE });
 
-function threadPage(id: string): MyRepliesResponse {
-  const row = replyRow(id, { approval_gate: APPROVAL_GATE, project: "CORE" });
+function threadPage(id: string, approvalGate = APPROVAL_GATE): MyRepliesResponse {
+  const row = replyRow(id, { approval_gate: approvalGate, project: "CORE" });
   return { as_of: "2026-11-21T00:00:00Z", limit: 0, offset: 0, rows: [row], total: 1 };
 }
 
@@ -111,18 +130,29 @@ const EMPTY_THREADS: MyRepliesResponse = { ...threadPage("c1"), rows: [], total:
 /** Check the three actual cache shapes: open asks, Inbox threads and paged Dismissed threads. */
 function refreshed(
   event: DispatchEvent,
-  { empty = false, issues = [] }: { empty?: boolean; issues?: IssueDetails[] } = {}
+  {
+    askGate = APPROVAL_GATE,
+    dismissedGate = APPROVAL_GATE,
+    empty = false,
+    issues = [],
+  }: {
+    askGate?: ApprovalGateLine[] | null;
+    dismissedGate?: ApprovalGateLine[];
+    empty?: boolean;
+    issues?: IssueDetails[];
+  } = {}
 ) {
   const client = new QueryClient();
   const asks = inboxQuery().queryKey;
   const inbox = inboxThreadsQuery().queryKey;
   const dismissed = dismissedThreadsQuery().queryKey;
   try {
-    client.setQueryData(asks, empty ? [] : [askRow]);
+    const cachedAsk = askGate === null ? issueAsk() : { ...askRow, approval_gate: askGate };
+    client.setQueryData(asks, empty ? [] : [cachedAsk]);
     client.setQueryData(inbox, empty ? EMPTY_THREADS : threadPage("c1"));
     client.setQueryData(dismissed, {
       pageParams: [undefined],
-      pages: [empty ? EMPTY_THREADS : threadPage("c2")],
+      pages: [empty ? EMPTY_THREADS : threadPage("c2", dismissedGate)],
     });
     for (const issue of issues) client.setQueryData(issueQuery(issue.key).queryKey, issue);
     refreshQueries(client, eventRefreshTargets(event, VIEWER));
@@ -151,6 +181,31 @@ for (const type of ["artifact.approved", "artifact.changes_requested"] as const)
 test("artifact.version of a gate document refreshes both reads of rows that hold a row of its issue, and neither for another issue", () => {
   expect(refreshed(version(ISSUE_KEY))).toMatchObject(MOVED);
   expect(refreshed(version("CORE-2"))).toMatchObject(UNCHANGED);
+});
+
+test("a plan version only refreshes gate reads that cannot rule out its artifact", () => {
+  const editedPlan = version(ISSUE_KEY, "plan.md");
+  expect(refreshed(editedPlan)).toMatchObject(UNCHANGED);
+  expect(
+    refreshed(editedPlan, {
+      askGate: null,
+      dismissedGate: [{ approval: null, artifact_id: null, step: "criteria" }],
+    })
+  ).toMatchObject({ asks: true, dismissed: true, inbox: false });
+});
+
+test("renewing an approval to add Verification refreshes Inbox threads of that issue", () => {
+  expect(refreshed(ask("ask.edited", ISSUE_KEY))).toMatchObject(MOVED);
+  expect(refreshed(ask("ask.edited", "CORE-2"))).toMatchObject({
+    asks: true,
+    dismissed: false,
+    inbox: false,
+  });
+  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject({
+    asks: true,
+    dismissed: false,
+    inbox: false,
+  });
 });
 
 test("ask.opened of an approval request refreshes both reads of rows of its issue whoever holds a reply, and the Dismissed read of no other issue", () => {

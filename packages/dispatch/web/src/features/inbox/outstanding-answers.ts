@@ -53,15 +53,14 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
-  /** False if the write does not remove an open row. A write that removes a row holds its
-   *  Inbox read and normally updates the cached rows on the press, unless it uses `removeOnRead`. */
-  readonly removesRow?: (variables: TVariables) => boolean;
-  /** Inbox Send keeps its row until the server read rather than dropping it on the press. */
-  readonly removeOnRead?: (variables: TVariables) => boolean;
+  /** How the write removes its open Inbox row, if it removes one at all. */
+  readonly removal?: (variables: TVariables) => "none" | "optimistic" | "on_read";
+  readonly onPress?: (variables: TVariables) => void;
+  readonly refreshesUnanswered?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
   readonly onSettled?: () => void;
-  readonly onSuccess?: (data: TData | null, variables: TVariables) => void;
+  readonly onSuccess?: (data: TData | null, variables: TVariables, pressedAt: number) => void;
 }
 
 /**
@@ -70,17 +69,18 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  *
  * The write is registered before any optimistic removal, so the column can keep the form
  * that shows its inline refusal. The registration is cleared once the write lands or its
- * form stops showing it. A write that removes a row also holds the Inbox read until the
- * write's answer, its `ask.answered` or `ask.resolved` event, or the write deadline.
+ * form stops showing it. An optimistic removal holds the Inbox read until the write's answer,
+ * its `ask.answered` or `ask.resolved` event, or the write deadline.
  */
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   label,
   method,
   onError,
+  onPress,
   onSettled,
   onSuccess,
-  removesRow,
-  removeOnRead,
+  refreshesUnanswered,
+  removal = () => "optimistic",
   write,
 }: OutstandingAnswerWriteOptions<TData, TVariables>): KeyedWriteResult<
   TData,
@@ -91,16 +91,17 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   const mutation = useKeyedWrite<TData, TVariables, InboxRowsBefore>({
     holds: (press) => ({
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [],
+      keys: removal(press) === "optimistic" ? [inboxQuery().queryKey] : [],
     }),
     inline: true,
     label,
     method,
+    refreshesUnanswered,
     write,
     onMutate: async (press) => {
       outstanding.set(press.ask.id, press);
-      if (removesRow !== undefined && !removesRow(press)) return undefined;
-      if (removeOnRead?.(press)) return undefined;
+      onPress?.(press);
+      if (removal(press) !== "optimistic") return undefined;
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
       const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
       queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
@@ -116,7 +117,7 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
       onError?.(error, variables, before);
     },
     onSettled,
-    onSuccess,
+    onSuccess: (data, press, _before, _context, pressedAt) => onSuccess?.(data, press, pressedAt),
   });
   const live = livePress(mutation);
   useEffect(() => {

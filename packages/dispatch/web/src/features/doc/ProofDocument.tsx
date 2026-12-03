@@ -573,10 +573,9 @@ export function ProofDocument({
   // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
   // version), and a host that selected the question hears of its answer too.
   const blockAnswered = useCallback<AskAnswered>(
-    (askId, readBack) => {
+    (askId) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-      if (readBack === undefined) onAskAnswered?.(askId);
-      else onAskAnswered?.(askId, readBack);
+      onAskAnswered?.(askId);
     },
     [queryClient, artifact.id, onAskAnswered]
   );

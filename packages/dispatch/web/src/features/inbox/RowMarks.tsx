@@ -104,7 +104,7 @@ export function RowApprovalMark({
   gate: readonly ApprovalGateLine[] | undefined;
 }): ReactNode {
   if (gate === undefined) return null;
-  const line = gate.find((line) => line.approval?.state !== "approved") ?? gate[gate.length - 1];
+  const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
   if (line === undefined) return null;
   const state = line.approval?.state ?? "draft";
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;

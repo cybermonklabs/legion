@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
 import { inboxReadsBack } from "../../api/inbox-read-back";
@@ -275,10 +275,10 @@ export function AskReplyComposer({
   const queryClient = useQueryClient();
   const inboxHost = useContext(InboxOwnSendContext);
   const [inInbox, setInInbox] = useState(false);
-  const [readBack, setReadBack] = useState<{ id: string; read: Promise<void> }>();
-  const landedReply = useRef<string | undefined>(undefined);
+  const [readBack, setReadBack] = useState<{ press: ReplyPress; read: Promise<void> }>();
+  const landedReply = useRef<ReplyPress | undefined>(undefined);
   const [, trackForm] = useSendFormRef({
-    landed: () => inInbox && landedReply.current === ask.id,
+    landed: () => inInbox && landedReply.current?.ask.id === ask.id,
     onAttach: (form) => setInInbox(inboxHost !== null && isInboxSendForm(form)),
   });
   const tooltips = useTooltips();
@@ -316,34 +316,43 @@ export function AskReplyComposer({
     // has drawn the composer for the next one names the question it answers.
     label: (press: ReplyPress) => `Reply on “${press.questionWords}”`,
     mutationKey,
-    onSuccess: (comment, press) => {
-      clearReplyDraft(press.ask.id, press.text);
-      if (!press.inboxSend || comment !== null) {
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      }
+    refreshesUnanswered: (press) => press.inboxSend,
+    onMutate: (press) => {
       if (!press.inboxSend) return;
-      const read = inboxReadsBack(queryClient);
+      landedReply.current = undefined;
+      setReadBack(undefined);
+      inboxHost?.onAskSendStart?.(press.ask.id, press);
+    },
+    onError: (_error, press) => {
+      if (press.inboxSend) inboxHost?.onAskSendRefused?.(press.ask.id, press);
+    },
+    onSuccess: (_comment, press, _result, _context, pressedAt) => {
+      clearReplyDraft(press.ask.id, press.text);
+      const threadKey = ["ask-thread", press.ask.id];
+      if (!press.inboxSend) {
+        void queryClient.invalidateQueries({ queryKey: threadKey });
+        return;
+      }
+      const read = inboxReadsBack(queryClient, pressedAt, [
+        threadKey,
+        inboxQuery().queryKey,
+        myRepliesKey,
+      ]);
       if (press.ask.id === ask.id) {
-        landedReply.current = press.ask.id;
-        setReadBack({ id: press.ask.id, read });
+        landedReply.current = press;
+        setReadBack({ press, read });
       }
-      inboxHost?.onReplied(press.ask.id, read);
-      if (comment !== null) {
-        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
-        void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-      }
+      inboxHost?.onAskSendLanded(press.ask.id, press, read);
     },
   });
-  const ownReply = inInbox && submit.variables?.ask.id === ask.id;
-  const replyHeld = useHeldUntilRead(
-    ownReply && (submit.isPending || submit.isSuccess) ? submit.submittedAt : undefined,
-    ownReply && submit.isSuccess && readBack?.id === ask.id ? readBack.read : undefined
+  const ownReply = submit.variables?.ask.id === ask.id;
+  const replyReadHeld = useHeldUntilRead(
+    inInbox && ownReply && !submit.isError && readBack?.press === submit.variables
+      ? readBack?.read
+      : undefined
   );
-  const held = inInbox ? (sending && !ownReply) || replyHeld : sending;
-  useHeldThroughAnswer(replyHeld);
-  useEffect(() => {
-    if (!replyHeld) landedReply.current = undefined;
-  }, [replyHeld]);
+  const held = sending || (ownReply && submit.isPending) || replyReadHeld;
+  useHeldThroughAnswer(inInbox && held);
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 
@@ -352,8 +361,6 @@ export function AskReplyComposer({
   // reply the picture would miss.
   const sendReply = () => {
     if (refusal !== null || held || uploading || (inInbox && sendingNow())) return;
-    landedReply.current = undefined;
-    setReadBack(undefined);
     submit.mutate({
       ask,
       inboxSend: inInbox,

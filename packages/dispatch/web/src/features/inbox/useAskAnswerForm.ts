@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type SetStateAction,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -55,8 +56,8 @@ import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { isInboxSendForm } from "./own-send-landing";
-import { invalidateOwnerReads } from "./owner-reads";
+import { InboxOwnSendContext, isInboxSendForm } from "./own-send-landing";
+import { invalidateOwnerReads, ownerReadKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
@@ -301,10 +302,13 @@ export function useAskAnswerForm({
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
+  const inboxHost = useContext(InboxOwnSendContext);
   const [inInbox, setInInbox] = useState(false);
   const onFormAttached = (form: HTMLFormElement) =>
-    setInInbox(onAnswered !== undefined && isInboxSendForm(form));
-  const landedAnswer = useRef<{ id: string; readBack: Promise<void> } | undefined>(undefined);
+    setInInbox((inboxHost !== null || onAnswered !== undefined) && isInboxSendForm(form));
+  const landedAnswer = useRef<{ press: AnswerPress; readBack: Promise<void> } | undefined>(
+    undefined
+  );
   const [answerReadBack, setAnswerReadBack] = useState<typeof landedAnswer.current>();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
@@ -394,10 +398,19 @@ export function useAskAnswerForm({
     write: (press: AnswerPress, bounds) => answer(press.ask.id, press.input, bounds),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
-    removesRow: (press) => !changesAnswer(press),
-    removeOnRead: (press) => press.inboxSend,
+    removal: (press) =>
+      changesAnswer(press) ? "none" : press.inboxSend ? "on_read" : "optimistic",
+    refreshesUnanswered: (press) => press.inboxSend,
+    onPress: (press) => {
+      if (!press.inboxSend) return;
+      if (drawnFor(press)) {
+        landedAnswer.current = undefined;
+        setAnswerReadBack(undefined);
+      }
+      if (!changesAnswer(press)) inboxHost?.onAskSendStart?.(press.ask.id, press);
+    },
     onError: (error, press) => {
-      if (landedAnswer.current?.id === press.ask.id) landedAnswer.current = undefined;
+      if (press.inboxSend) inboxHost?.onAskSendRefused?.(press.ask.id, press);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         if (drawnFor(press)) {
           setAskChanged(true);
@@ -435,7 +448,7 @@ export function useAskAnswerForm({
     onSettled: () => {
       submitGuard.release();
     },
-    onSuccess: (updatedAsk, press) => {
+    onSuccess: (updatedAsk, press, pressedAt) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
@@ -463,27 +476,35 @@ export function useAskAnswerForm({
                 }
           );
         }
-        if (!press.inboxSend || updatedAsk !== null) {
+      }
+      if (!press.inboxSend) {
+        if (changed || updatedAsk === null) {
           void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
           void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
         }
+        if (!changed) onAnswered?.(press.ask.id);
+        invalidateOwnerReads(queryClient, press.ask);
+        return;
       }
-      const readBack = press.inboxSend ? inboxReadsBack(queryClient) : undefined;
-      if (readBack !== undefined) {
-        const landing = { id: press.ask.id, readBack };
-        if (drawnFor(press)) {
-          landedAnswer.current = landing;
-          setAnswerReadBack(landing);
-        }
+      const keys = ownerReadKeys(press.ask);
+      keys.push(myRepliesKey);
+      // An answer on an issue document can also change the decision block's stored content.
+      const blockDocument = press.ask.block_artifact?.id;
+      if (press.ask.issue_key !== null && blockDocument !== undefined) {
+        keys.push(["artifact", blockDocument]);
+      }
+      if (changed || updatedAsk === null) {
+        keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
+      }
+      const readBack = inboxReadsBack(queryClient, pressedAt, keys);
+      if (drawnFor(press)) {
+        const landing = { press, readBack };
+        landedAnswer.current = landing;
+        setAnswerReadBack(landing);
       }
       if (!changed) {
-        if (readBack === undefined) onAnswered?.(press.ask.id);
-        else onAnswered?.(press.ask.id, readBack);
-      }
-      // A write taken without a response body already refreshed all active reads in the store.
-      if (!press.inboxSend || updatedAsk !== null) invalidateOwnerReads(queryClient, press.ask);
-      if (press.inboxSend && updatedAsk !== null) {
-        void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+        if (inboxHost === null) onAnswered?.(press.ask.id);
+        else inboxHost.onAskSendLanded(press.ask.id, press, readBack);
       }
     },
   });
@@ -575,16 +596,13 @@ export function useAskAnswerForm({
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
   const ownAnswer = inInbox && mutation.variables?.ask.id === ask.id;
-  const inboxAnswerHeld = useHeldUntilRead(
-    ownAnswer && (mutation.isPending || mutation.isSuccess) ? mutation.submittedAt : undefined,
-    ownAnswer && mutation.isSuccess && answerReadBack?.id === ask.id
-      ? answerReadBack.readBack
+  const answerReadHeld = useHeldUntilRead(
+    ownAnswer && !mutation.isError && answerReadBack?.press === mutation.variables
+      ? answerReadBack?.readBack
       : undefined
   );
+  const inboxAnswerHeld = ownAnswer && (mutation.isPending || answerReadHeld);
   useHeldThroughAnswer(inboxAnswerHeld);
-  useEffect(() => {
-    if (!inboxAnswerHeld) landedAnswer.current = undefined;
-  }, [inboxAnswerHeld]);
   const answerPending = inInbox ? inboxAnswerHeld : mutation.isPending;
   const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
@@ -627,8 +645,6 @@ export function useAskAnswerForm({
   const sendAnswer = (text: string) => {
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
-      landedAnswer.current = undefined;
-      setAnswerReadBack(undefined);
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
@@ -802,7 +818,11 @@ export function useAskAnswerForm({
     mutation,
     onFormAttached,
     otherSelected,
-    ownSendLanded: () => inInbox && landedAnswer.current?.id === ask.id,
+    ownSendLanded: () =>
+      inInbox &&
+      landedAnswer.current !== undefined &&
+      landedAnswer.current.press === mutation.variables &&
+      !mutation.isError,
     questionReads: question.reads,
     reasonFieldShownBefore,
     reasonRequired,

@@ -761,7 +761,7 @@ interface MentionComposerProps {
    *  when the thread opens again shows it, and the host decides where the reader goes. */
   readonly onCancelReply?: (draft: SentDraft) => void;
   readonly onClose: () => void;
-  readonly onSent: (() => void) | (() => PromiseLike<unknown>);
+  readonly onSent?: (sent: HeldSend) => void;
   /** Draws the composer as the issue page's box at the foot of its outline (`OutlineLook`), in
    *  place of its own look. A send that lands then calls `onSent` alone, since the box stays
    *  where it is and its host places the focus, and Escape ends the target or leaves the box
@@ -876,8 +876,12 @@ export function MentionComposer({
   // composer that mounts where a send is out, or was refused, shows that send and its draft.
   // `landed` and `replaceDraft` are declared below, and run only once a send settles.
   const outgoing = useComposerSend(mutationKey, {
-    landed: (sent) => landed(sent),
-    refused: (held) => replaceDraft(held.draft.draft),
+    landed: (sent, readBack) => landed(sent, readBack),
+    refused: (held) => {
+      sendLanded.current = false;
+      setReadBack(undefined);
+      replaceDraft(held.draft.draft);
+    },
   });
   const registerComposer = useComposerRegistry();
   /** This composer's send by name, which is what the margin looks it up by. */
@@ -908,10 +912,7 @@ export function MentionComposer({
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const sendLanded = useRef(false);
   const [formRef, trackForm] = useSendFormRef({ landed: () => heldSend && sendLanded.current });
-  const [readBack, setReadBack] = useState<{
-    pressedAt: number;
-    read: PromiseLike<unknown>;
-  }>();
+  const [readBack, setReadBack] = useState<Promise<void>>();
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1109,23 +1110,19 @@ export function MentionComposer({
    *  wrote. The draft is the composer's own, so it clears to what the channel it addresses now
    *  seeds. The issue page's line stays where it is, and its host moves the focus to what was
    *  sent, so it is not closed. */
-  const landed = ({ pressedAt, request: { edit: sentEdit } }: HeldSend) => {
+  const landed = (sent: HeldSend, read: Promise<void> | undefined) => {
     sendLanded.current = heldSend;
     clearDraft();
-    const read = onSent();
-    if (heldSend && read) setReadBack({ pressedAt, read });
-    if (!inline && sentEdit === undefined && !outlined) onClose();
+    onSent?.(sent);
+    if (heldSend) setReadBack(read);
+    if (!inline && sent.request.edit === undefined && !outlined) onClose();
   };
   const { refusal } = outgoing;
   const inboxSendHeld = useHeldUntilRead(
-    heldSend ? (outgoing.sending ? outgoing.held?.pressedAt : readBack?.pressedAt) : undefined,
-    outgoing.sending ? undefined : readBack?.read
+    heldSend && outgoing.held === undefined ? readBack : undefined
   );
-  const sending = heldSend ? inboxSendHeld : outgoing.sending;
-  useHeldThroughAnswer(inboxSendHeld);
-  useEffect(() => {
-    if (!sending) sendLanded.current = false;
-  }, [sending]);
+  const sending = outgoing.sending || inboxSendHeld;
+  useHeldThroughAnswer(heldSend && sending);
   // The kind a closed issue refuses: a suggestion or an ask. Its composer only finishes a send of
   // its own.
   const refusedKind = closed && kind !== "comment";

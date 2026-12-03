@@ -33,7 +33,7 @@ import {
 } from "./api";
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
-import { peekTrigger } from "./inbox-drawer";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import {
   agentRowId,
@@ -49,10 +49,6 @@ import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
-
-function drawer(page: Page) {
-  return page.getByRole("dialog", { name: "Inbox" });
-}
 
 /**
  * An approval request's own card, as the Inbox draws one.
@@ -1254,6 +1250,13 @@ async function issueWithThread(project: string, title: string, parent?: string) 
   return { issue, row: replyRowId(thread), spec: issue.primary_artifact_id };
 }
 
+function verificationOf(key: string) {
+  return createIssueArtifact(key, {
+    content: "# Verification\n\nOne check.\n",
+    name: "verification.md",
+  });
+}
+
 // SLOW(>=2s): eight issues seeded, each with a thread and its own approval history, then each of
 // five rows selected and its pane read, a card read in the drawer and one Approve waited on.
 test("the five approval states of an issue", async ({ browser }) => {
@@ -1261,11 +1264,6 @@ test("the five approval states of an issue", async ({ browser }) => {
   await createProject({ key: "STATES", name: "Five states" });
   await setGatedSteps("STATES", ["spec"]);
   const approve = (id: string) => reviewArtifact(id, { state: "approved" }, { login: "alice" });
-  const verificationOf = (key: string) =>
-    createIssueArtifact(key, {
-      content: "# Verification\n\nOne check.\n",
-      name: "verification.md",
-    });
 
   const approved = await issueWithThread("STATES", "Approved at its latest version");
   await approve(approved.spec);
@@ -1414,10 +1412,7 @@ test("the step that holds the gate", async ({ browser }) => {
     ]);
 
     // The Verification document approved, the spec still under request.
-    const verification = await createIssueArtifact(root.issue.key, {
-      content: "# Verification\n\nOne check.\n",
-      name: "verification.md",
-    });
+    const verification = await verificationOf(root.issue.key);
     await reviewArtifact(verification.artifact.id, { state: "approved" }, { login: "alice" });
     await expect(markOf(page, root.row)).toHaveText("Spec · Awaiting approval");
     await expectGateLines(page, [
@@ -1808,10 +1803,7 @@ test("the approval mark at phone width @phone @phone-only", async ({ browser }) 
     spec: "The plan.",
     title: "A root issue whose checks moved",
   });
-  const checks = await createIssueArtifact(wide.key, {
-    content: "# Verification\n\nOne check.\n",
-    name: "verification.md",
-  });
+  const checks = await verificationOf(wide.key);
   await reviewArtifact(checks.artifact.id, { state: "approved" }, { login: "alice" });
   await editArtifact(
     checks.artifact.id,

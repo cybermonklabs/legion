@@ -1,23 +1,28 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import { inboxQuery, inboxThreadsKey } from "./queries";
+import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
+import { waitingForPausedReads } from "./query-client";
 
-/** Waits for the legacy Inbox reads the write already asked for. The next task sees the write's
- * invalidations and any follow-up DispatchQueryClient queued behind a read already out. This
- * does not invalidate or refetch anything. The Send that waits on it has its own deadline. */
-export async function inboxReadsBack(client: QueryClient): Promise<void> {
-  const cache = client.getQueryCache();
-  const asksKey = inboxQuery().queryKey;
-  for (;;) {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 0);
-    await promise;
-    const queries = [
-      ...cache.findAll({ exact: true, fetchStatus: "fetching", queryKey: asksKey, type: "active" }),
-      ...cache.findAll({ fetchStatus: "fetching", queryKey: inboxThreadsKey, type: "active" }),
-    ];
-    const out = queries.flatMap((query) => (query.promise === undefined ? [] : [query.promise]));
-    if (out.length === 0) return;
-    await Promise.allSettled(out);
-  }
+/** Starts the write's existing invalidations once and shares their completion up to the
+ * write's deadline. Releasing the form does not cancel any of the shared queries. */
+export function inboxReadsBack(
+  client: QueryClient,
+  pressedAt: number,
+  keys: readonly QueryKey[]
+): Promise<void> {
+  const reads = waitingForPausedReads(client, () =>
+    keys.map((queryKey) => client.invalidateQueries({ queryKey }))
+  );
+  const remaining = pressedAt + SEND_DEADLINE_MS - Date.now();
+  if (remaining <= 0) return Promise.resolve();
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const finish = () => {
+    if (timer === undefined) return;
+    window.clearTimeout(timer);
+    timer = undefined;
+    resolve();
+  };
+  let timer: number | undefined = window.setTimeout(finish, remaining);
+  void Promise.allSettled(reads).then(finish);
+  return promise;
 }

@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
   Comment,
@@ -779,7 +779,7 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-test("an Agent reply refreshes both legacy Inbox reads once and keeps the phone reading view open", async () => {
+test("an Agent reply waits through early removal on a phone and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
     innerWidth: number;
@@ -796,7 +796,7 @@ test("an Agent reply refreshes both legacy Inbox reads once and keeps the phone 
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
   spy("getCredentialPending", { pending: [] });
   spy("listAgents", [session]);
-  spy("listAgentMessages", [
+  const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
     { message: message("message-2", "Question two"), replies: [] },
   ]);
@@ -808,12 +808,11 @@ test("an Agent reply refreshes both legacy Inbox reads once and keeps the phone 
     rows: input?.state === "inbox" ? served : [],
     total: input?.state === "inbox" ? served.length : 0,
   }));
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(async () => {
-    served = [next];
-    return message("own-reply", "Another thought", { in_reply_to: "message-1" });
-  });
-  restores.push(getInbox, listMyReplies, createAgentMessage);
-  const { unmount } = renderInbox();
+  const sent = Promise.withResolvers<Message>();
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(sent.promise);
+  restores.push(getInbox, listAgentMessages, listMyReplies, createAgentMessage);
+  const { queryClient, unmount } = renderInbox();
+  const invalidate = spyOn(queryClient, "invalidateQueries");
   const user = userEvent.setup();
   try {
     await waitFor(() => expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]));
@@ -824,7 +823,24 @@ test("an Agent reply refreshes both legacy Inbox reads once and keeps the phone 
     const view = within(await screen.findByTestId("inbox-reading-view"));
     await user.click(await view.findByRole("textbox", { name: "Comment" }));
     await user.paste("Another thought");
-    await user.click(view.getByRole("button", { name: "Send" }));
+    const send = view.getByRole("button", { name: "Send" });
+    await user.click(send);
+    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
+    served = [next];
+    await act(async () =>
+      queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
+    );
+    await waitFor(() => expect(rowIds()).toEqual(["agent:message-2"]));
+    expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
+      "data-inbox-reading-row",
+      "agent:message-1"
+    );
+    expect(send).toHaveFocus();
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
+    await act(async () =>
+      sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
+    );
 
     await waitFor(() =>
       expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
@@ -834,10 +850,18 @@ test("an Agent reply refreshes both legacy Inbox reads once and keeps the phone 
     );
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-2"]);
-    expect(getInbox).toHaveBeenCalledTimes(2);
-    expect(inboxThreadReads()).toBe(2);
+    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(inboxThreadReads()).toBe(3); // Initial read, live read, and the write's own read.
+    expect(
+      invalidate.mock.calls.filter(
+        ([filters]) =>
+          JSON.stringify(filters?.queryKey) ===
+          JSON.stringify(agentMessagesQuery(session.session_id).queryKey)
+      )
+    ).toHaveLength(1);
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
   } finally {
+    invalidate.mockRestore();
     unmount();
     phone.happyDOM.setViewport({ width: oldWidth });
   }

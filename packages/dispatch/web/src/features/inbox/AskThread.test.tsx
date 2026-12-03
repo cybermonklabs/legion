@@ -1,5 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -10,9 +16,16 @@ import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
-import { askThreadQuery, inboxQuery, inboxThreadsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  dismissedThreadsQuery,
+  inboxQuery,
+  inboxThreadsQuery,
+  myRepliesCountQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Ask,
@@ -361,18 +374,39 @@ const emptyReplies: MyRepliesResponse = {
 
 function renderInboxReply(createReply: CreateReply) {
   const askRead = Promise.withResolvers<InboxRow[]>();
+  const followUp = Promise.withResolvers<InboxRow[]>();
   const threadRead = Promise.withResolvers<MyRepliesResponse>();
   let askReads = 0;
   let threadReads = 0;
+  let dismissedReads = 0;
+  let countReads = 0;
   const replied: string[] = [];
   function InboxReads() {
     useQuery({
       ...inboxQuery(),
-      queryFn: () => (askReads++ === 0 ? Promise.resolve([]) : askRead.promise),
+      queryFn: () => {
+        askReads += 1;
+        if (askReads === 1) return Promise.resolve([]);
+        return askReads === 2 ? askRead.promise : followUp.promise;
+      },
     });
     useQuery({
       ...inboxThreadsQuery(),
       queryFn: () => (threadReads++ === 0 ? Promise.resolve(emptyReplies) : threadRead.promise),
+    });
+    useInfiniteQuery({
+      ...dismissedThreadsQuery(),
+      queryFn: async () => {
+        dismissedReads += 1;
+        return emptyReplies;
+      },
+    });
+    useQuery({
+      ...myRepliesCountQuery(),
+      queryFn: async () => {
+        countReads += 1;
+        return 0;
+      },
     });
     return null;
   }
@@ -383,7 +417,7 @@ function renderInboxReply(createReply: CreateReply) {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <InboxOwnSendContext value={{ onReplied: (id) => replied.push(id) }}>
+        <InboxOwnSendContext value={{ onAskSendLanded: (id) => replied.push(id) }}>
           <div data-testid="inbox-pane">
             <InboxReads />
             <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
@@ -392,46 +426,63 @@ function renderInboxReply(createReply: CreateReply) {
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { askRead, reads: () => [askReads, threadReads], replied, threadRead, view };
+  return {
+    askRead,
+    followUp,
+    queryClient,
+    reads: () => [askReads, threadReads],
+    relatedReads: () => [dismissedReads, countReads],
+    replied,
+    threadRead,
+    view,
+  };
 }
 
-test("an answered ask's Reply in an Inbox stays held until the Inbox is read again", async () => {
-  const user = userEvent.setup();
-  const sent: CreateCommentInput[] = [];
-  const { askRead, reads, replied, threadRead, view } = renderInboxReply(async (_issue, input) => {
-    sent.push(input);
-    return { ...reply, body: input.body ?? "", id: "reply-own" };
-  });
-  try {
-    await waitFor(() => expect(reads()).toEqual([1, 1]));
-    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
-    await user.click(field);
-    await user.paste("Shipping it today.");
-    const send = view.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
-    await user.click(send);
-    await waitFor(() => expect(reads()).toEqual([2, 2]));
-    await waitFor(() => expect(send.textContent).toBe("Reply"));
-    expect(sent).toEqual([{ ask_id: answeredAsk.id, body: "Shipping it today." }]);
-    expect(replied).toEqual([answeredAsk.id]);
-    expect(heldNotDisabled(send, "Reply")).toBe(true);
-    expect(send).toHaveFocus();
-    expect(field.readOnly).toBe(true);
-    await act(async () => askRead.resolve([]));
-    await user.type(field, "More");
-    expect(field).toHaveValue("");
-    expect(field.readOnly).toBe(true);
+test.each([false, true])(
+  "an answered ask's Reply in an Inbox stays held until the Inbox is read again (recovered: %s)",
+  async (recovered) => {
+    const user = userEvent.setup();
+    const sent: CreateCommentInput[] = [];
+    const { askRead, reads, relatedReads, replied, threadRead, view } = renderInboxReply(
+      async (_issue, input) => {
+        sent.push(input);
+        if (recovered) throw new ApiError(409, { code: "KEY_COMMITTED", error: "Already posted" });
+        return { ...reply, body: input.body ?? "", id: "reply-own" };
+      }
+    );
+    try {
+      await waitFor(() => expect(reads()).toEqual([1, 1]));
+      expect(relatedReads()).toEqual([1, 1]);
+      const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+      await user.click(field);
+      await user.paste("Shipping it today.");
+      const send = view.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
+      await user.click(send);
+      await waitFor(() => expect(reads()).toEqual([2, 2]));
+      await waitFor(() => expect(send.textContent).toBe("Reply"));
+      expect(sent).toEqual([{ ask_id: answeredAsk.id, body: "Shipping it today." }]);
+      expect(replied).toEqual([answeredAsk.id]);
+      expect(heldNotDisabled(send, "Reply")).toBe(true);
+      expect(send).toHaveFocus();
+      expect(field.readOnly).toBe(true);
+      await act(async () => askRead.resolve([]));
+      await user.type(field, "More");
+      expect(field).toHaveValue("");
+      expect(field.readOnly).toBe(true);
 
-    await act(async () => threadRead.resolve(emptyReplies));
-    await waitFor(() => expect(field.readOnly).toBe(false));
-    await user.type(field, "More");
-    expect(field).toHaveValue("More");
-    expect(heldNotDisabled(send, "Reply")).toBe(false);
-    expect(sent).toHaveLength(1);
-    expect(reads()).toEqual([2, 2]);
-  } finally {
-    view.unmount();
+      await act(async () => threadRead.resolve(emptyReplies));
+      await waitFor(() => expect(field.readOnly).toBe(false));
+      await user.type(field, "More");
+      expect(field).toHaveValue("More");
+      expect(heldNotDisabled(send, "Reply")).toBe(false);
+      expect(sent).toHaveLength(1);
+      expect(reads()).toEqual([2, 2]);
+      expect(relatedReads()).toEqual([2, 2]);
+    } finally {
+      view.unmount();
+    }
   }
-});
+);
 
 test("an answered ask's Reply in an Inbox is held no longer at the write deadline", async () => {
   jest.useFakeTimers();
@@ -461,5 +512,49 @@ test("an answered ask's Reply in an Inbox is held no longer at the write deadlin
   } finally {
     view.unmount();
     realClock();
+  }
+});
+
+test("the Inbox Reply waits for an offline read and its queued follow-up", async () => {
+  const user = userEvent.setup();
+  const wasOnline = onlineManager.isOnline();
+  const { askRead, followUp, queryClient, reads, replied, threadRead, view } = renderInboxReply(
+    async () => reply
+  );
+  const queryKey = inboxQuery().queryKey;
+  try {
+    await waitFor(() => expect(reads()).toEqual([1, 1]));
+    await waitFor(() => expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("idle"));
+    act(() => {
+      onlineManager.setOnline(false);
+      void queryClient.refetchQueries({ queryKey });
+    });
+    expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("paused");
+
+    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste("Shipping it today.");
+    const send = view.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
+    await user.click(send);
+    await waitFor(() => expect(replied).toEqual([answeredAsk.id]));
+    expect(send).toHaveFocus();
+    expect(field.readOnly).toBe(true);
+    expect(reads()).toEqual([1, 1]);
+
+    await act(async () => onlineManager.setOnline(true));
+    await waitFor(() => expect(reads()).toEqual([2, 2]));
+    await act(async () => {
+      askRead.resolve([]);
+      threadRead.resolve(emptyReplies);
+    });
+    await waitFor(() => expect(reads()).toEqual([3, 2]));
+    expect(heldNotDisabled(send, "Reply")).toBe(true);
+    expect(send).toHaveFocus();
+    await act(async () => followUp.resolve([]));
+    await waitFor(() => expect(field.readOnly).toBe(false));
+    expect(reads()).toEqual([3, 2]);
+  } finally {
+    view.unmount();
+    onlineManager.setOnline(wasOnline);
   }
 });

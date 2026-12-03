@@ -43,7 +43,7 @@ export function useComposerSend(
     landed,
     refused,
   }: {
-    readonly landed: (sent: HeldSend) => void;
+    readonly landed: (sent: HeldSend, readBack: Promise<void> | undefined) => void;
     /** A refusal hands back exactly the draft the request turned down, not a later edit. */
     readonly refused: (held: HeldSend) => void;
   }
@@ -57,9 +57,9 @@ export function useComposerSend(
   const id = useMemo(() => hashKey(key), [key]);
   useEffect(
     () =>
-      store.onOutcome(({ kind, send }) => {
+      store.onOutcome(({ kind, readBack, send }) => {
         if (hashKey(send.mutationKey) !== id) return;
-        if (kind === "landed") outcomes.current.landed(send);
+        if (kind === "landed") outcomes.current.landed(send, readBack);
         if (kind === "refused") outcomes.current.refused(send);
       }),
     [id, store]

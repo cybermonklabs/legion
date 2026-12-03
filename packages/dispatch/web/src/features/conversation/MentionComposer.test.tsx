@@ -1,7 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { DispatchWritingBox } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
-import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  type MutationKey,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a key and an edit into the control a send holds disabled, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -25,10 +30,12 @@ import {
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import type {
   Agent,
   AskRead,
   Comment,
+  InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
   ItemBlock,
@@ -36,6 +43,7 @@ import type {
   Message,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -148,7 +156,7 @@ interface ComposerOptions {
   mutationKey?: MutationKey;
   onCancelReply?: () => void;
   onKindChange?: (kind: "ask" | "comment" | "suggestion") => string | undefined;
-  onSent?: (() => void) | (() => PromiseLike<unknown>);
+  onSent?: () => void;
   /** Draws the composer as the issue page's box, in that host's words (`OutlineLook`). */
   outline?: OutlineLook;
   owner?: ComposerOwner;
@@ -191,7 +199,7 @@ function renderComposer(options: ComposerOptions = {}) {
           onCancelReply={props.onCancelReply}
           onClose={() => {}}
           onKindChange={props.onKindChange}
-          onSent={props.onSent ?? (() => {})}
+          onSent={props.onSent}
           outline={props.outline}
           owner={props.owner ?? { issueKey: "CORE-1", kind: "issue" }}
           replyParent={props.replyParent}
@@ -3712,57 +3720,68 @@ const stoppedText = new SendStoppedError().message;
 // is late the composer offers Stop trying: no attempt follows, the draft comes back with what a
 // Retry does - send it again under the same key, so it is delivered at most once - and Discard
 // drops it.
-test("a send kept failing shows Stop trying once late, which stops it for Retry or Discard", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+test.each([false, true])(
+  "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %s)",
+  async (inbox) => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer({
+      heldSend: inbox,
+      mutationKey: inbox ? [INBOX_THREAD_SEND, "agent-thread"] : undefined,
+      owner: { kind: "session", sessionId: "A" },
+    });
 
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.keyboard("{Control>}a{/Control}");
-    await user.paste("Status please");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await failToTheDeadline();
-    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
-    expect(createAgentMessage).toHaveBeenCalledTimes(5);
+    try {
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.keyboard("{Control>}a{/Control}");
+      await user.paste("Status please");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await failToTheDeadline();
+      expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+      expect(field.readOnly).toBe(true);
+      expect(composerHeld()).toBe(true);
+      await user.type(field, "Not taken");
+      expect(field.value).toBe("Status please");
+      expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    expect(screen.getByText(stoppedText)).toBeTruthy();
-    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
-    expect(field.value).toBe("Status please");
-    expect(composerHeld()).toBe(false);
-    expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
-    await jump(30 * 60_000);
-    expect(createAgentMessage).toHaveBeenCalledTimes(5);
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      expect(screen.getByText(stoppedText)).toBeTruthy();
+      expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
+      expect(field.value).toBe("Status please");
+      expect(composerHeld()).toBe(false);
+      expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
+      await jump(30 * 60_000);
+      expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    // Retry: the same message, under the same key.
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await tick(0);
-    expect(createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
+      // Retry: the same message, under the same key.
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(createAgentMessage).toHaveBeenCalledTimes(6);
+      expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 
-    // Still down: stopped again, and this time dropped.
-    await failToTheDeadline();
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    const tried = createAgentMessage.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Discard draft" }));
-    expect(field.value).toBe("");
-    expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    await jump(30 * 60_000);
-    expect(createAgentMessage).toHaveBeenCalledTimes(tried);
-  } finally {
-    realClock();
-    view.unmount();
-    createAgentMessage.mockRestore();
+      // Still down: stopped again, and this time dropped.
+      await failToTheDeadline();
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      const tried = createAgentMessage.mock.calls.length;
+      await user.click(screen.getByRole("button", { name: "Discard draft" }));
+      expect(field.value).toBe("");
+      expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      await jump(30 * 60_000);
+      expect(createAgentMessage).toHaveBeenCalledTimes(tried);
+    } finally {
+      realClock();
+      view.unmount();
+      createAgentMessage.mockRestore();
+    }
   }
-});
+);
 
 // A stopped send waits for the reader, and a day later Dispatch has forgotten the key its
 // attempts went out under: the Retry sends nothing under that key. The composer says what
@@ -4772,7 +4791,10 @@ test("a held Send comes back enabled with its error", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
   const user = userEvent.setup();
-  const { view } = renderComposer({ heldSend: true });
+  const { view } = renderComposer({
+    heldSend: true,
+    mutationKey: [INBOX_THREAD_SEND, "comment-thread"],
+  });
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
@@ -4801,12 +4823,22 @@ test("a held Send comes back enabled with its error", async () => {
   }
 });
 
-test("the hold ends at the write deadline", async () => {
+test("an already-landed Inbox Send releases its read hold at the write deadline", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const read = Promise.withResolvers<void>();
-  const { view } = renderComposer({ heldSend: true, onSent: () => read.promise });
+  const read = Promise.withResolvers<InboxRow[]>();
+  const { queryClient, view } = renderComposer({
+    heldSend: true,
+    mutationKey: [INBOX_THREAD_SEND, "comment-thread"],
+  });
+  const asks = new QueryObserver(queryClient, {
+    queryKey: inboxQuery().queryKey,
+    initialData: [],
+    queryFn: () => read.promise,
+    staleTime: Infinity,
+  });
+  const stop = asks.subscribe(() => {});
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
@@ -4833,7 +4865,13 @@ test("the hold ends at the write deadline", async () => {
     await user.paste("A second message");
     expect(heldNotDisabled(send, "Send")).toBe(false);
     expect(screen.queryByText("Your message is sent.")).not.toBeInTheDocument();
+    await act(async () => read.resolve([]));
+    await tick(20);
+    expect(field).toHaveValue("A second message");
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
   } finally {
+    stop();
     view.unmount();
     realClock();
     createComment.mockRestore();
