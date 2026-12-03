@@ -1142,6 +1142,7 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // (meanToEndPodOf), then sends the bare JSON patch of the mode (sendSuspended). An end with no
 // record reads as pod_end_not_ours, an end from outside the pod, which it is not. It takes no act,
 // so no patch it sends records the end in other words, or in none.
+// It returns the patched Sandbox, with the generation the controller must acknowledge.
 //
 // A repository cache's own suspension (reconcileCachePod) comes through here. Each suspension
 // that names nothing beside the mode and whose pod calls for no reset mark sends the same bare
@@ -1153,10 +1154,9 @@ const daemonDeletedAct = "the daemon deleted the pod's sandbox"
 // left Running records it under an act of its own, then sends the mode's operation
 // (suspendedMode) among the relabel's operations, in the relabel's one patch (ensureSandbox). The
 // two deletes write theirs (deleteSandbox, deleteFenced).
-func (r *Runtime) suspend(ctx context.Context, s *sandbox) error {
+func (r *Runtime) suspend(ctx context.Context, s *sandbox) (*sandbox, error) {
 	r.meanToEndPodOf(ctx, s, daemonSuspendedAct)
-	_, err := r.sendSuspended(ctx, s)
-	return err
+	return r.sendSuspended(ctx, s)
 }
 
 // suspendedMode is the JSON patch operation that sets a Sandbox Suspended. The bare JSON patch of

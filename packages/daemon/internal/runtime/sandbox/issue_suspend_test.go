@@ -745,8 +745,6 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 		return err == nil && s != nil && s.mode() == modeSuspended && s.Generation > running.Generation
 	})
 	// Require a wait check made with the new spec already in the store and no pod anywhere.
-	// The Running patch reactor fails the old code immediately instead of letting it miss the
-	// overlapping reconcile by chance.
 	g.step(fc, premature.Load)
 	if premature.Load() {
 		t.Fatal(testwait.Receive(t, "the premature launch result", resumed).err)

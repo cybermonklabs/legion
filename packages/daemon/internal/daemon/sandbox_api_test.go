@@ -193,16 +193,16 @@ func keptIssueSandbox(name, uid, tree, issue, mode string) map[string]any {
 
 // run starts the full controller stand-in until t ends.
 func (a *issueSandboxAPI) run(t *testing.T) {
-	a.runController(t, false)
+	a.loop(t, a.reconcile)
 }
 
 // runSuspensionOnly acknowledges suspension without creating pods. Its stop function also
 // waits for the last pass, so a test can stop the controller before editing the template.
 func (a *issueSandboxAPI) runSuspensionOnly(t *testing.T) func() {
-	return a.runController(t, true)
+	return a.loop(t, a.reportSuspensions)
 }
 
-func (a *issueSandboxAPI) runController(t *testing.T, suspensionOnly bool) func() {
+func (a *issueSandboxAPI) loop(t *testing.T, pass func()) func() {
 	t.Helper()
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -215,7 +215,7 @@ func (a *issueSandboxAPI) runController(t *testing.T, suspensionOnly bool) func(
 			case <-stop:
 				return
 			case <-tick.C:
-				a.reconcileController(suspensionOnly)
+				pass()
 			}
 		}
 	}()
@@ -227,12 +227,20 @@ func (a *issueSandboxAPI) runController(t *testing.T, suspensionOnly bool) func(
 	return stopController
 }
 
-// reconcile is one full pass of the controller stand-in.
-func (a *issueSandboxAPI) reconcile() {
-	a.reconcileController(false)
+// reportSuspensions acknowledges Suspended Sandboxes with no pod without reconciling pods or Services.
+func (a *issueSandboxAPI) reportSuspensions() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for name, object := range a.objects["sandboxes"] {
+		spec, _ := object["spec"].(map[string]any)
+		if _, hasPod := a.objects["pods"][name]; !hasPod && spec["operatingMode"] == "Suspended" {
+			a.reportSuspendedLocked(name, object)
+		}
+	}
 }
 
-func (a *issueSandboxAPI) reconcileController(suspensionOnly bool) {
+// reconcile is one full pass of the controller stand-in.
+func (a *issueSandboxAPI) reconcile() {
 	type work struct {
 		pod   string
 		uid   string
@@ -251,9 +259,6 @@ func (a *issueSandboxAPI) reconcileController(suspensionOnly bool) {
 		if mode == "Suspended" && !hasPod {
 			a.reportSuspendedLocked(name, object)
 		}
-		if suspensionOnly {
-			continue
-		}
 		switch {
 		case mode == "Running" && !hasPod:
 			uid := a.createPodLocked(name, object)
@@ -268,10 +273,6 @@ func (a *issueSandboxAPI) reconcileController(suspensionOnly bool) {
 				a.putLocked("services", name, controllerService(name, uid))
 			}
 		}
-	}
-	if suspensionOnly {
-		a.mu.Unlock()
-		return
 	}
 	for name := range a.objects["services"] {
 		if _, live := a.objects["sandboxes"][name]; !live {

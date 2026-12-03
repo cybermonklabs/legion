@@ -511,7 +511,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("mark its kept volume for the reset", err)
 			}
 		}
-		old, err := r.waitOutPod(bounded, s, replacement == "")
+		old, err := r.awaitPodGone(bounded, s, replacement == "")
 		if err != nil {
 			return fail("wait out its previous pod", err)
 		}
@@ -1615,21 +1615,14 @@ func (r *Runtime) unstrand(name string) {
 	r.strandedGen++
 }
 
-// awaitPodGone waits, bounded by the boot timeout, until no pod the Sandbox owns holds its name —
-// the store first, then one GET to confirm, since a store that has not yet seen a pod proves
-// nothing about it (decision 2). It returns every uid it saw holding the name, none of which is
-// the incarnation the relaunch will return.
-func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox) (map[types.UID]bool, error) {
-	return r.waitOutPod(ctx, s, false)
-}
-
-// waitOutPod also waits for the controller's acknowledgement when the launch will set the same
-// Sandbox Running again. An earlier Running reconcile can still create a pod after a GET found
-// none, and a Suspended reconcile can select it for deletion before the mode changes back. In
-// Agent Sandbox v1.0.3, reconciles of one Sandbox run in order; Suspended=True for the current
-// generation means the controller has reconciled that spec and found no pod. Check the API for
-// absence after that acknowledgement, still within the single boot timeout.
-func (r *Runtime) waitOutPod(ctx context.Context, s *sandbox, confirmSuspension bool) (map[types.UID]bool, error) {
+// awaitPodGone waits within one boot timeout for the Sandbox's pod to leave the store and
+// confirms its absence with a GET. It returns the UIDs of all owned pods it saw at that name.
+// Before setting the same Sandbox Running again, pass confirmSuspension and the Sandbox returned
+// by the suspension patch (or the current Sandbox if it was already Suspended). An earlier Running
+// reconcile can still create a pod after a GET finds none. Agent Sandbox v1.0.3 reconciles each
+// Sandbox in order. Suspended=True for the current generation means the controller found no pod
+// after those earlier reconciles. The confirming GET then checks that no owned pod remains.
+func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox, confirmSuspension bool) (map[types.UID]bool, error) {
 	suffix := " to be gone"
 	if confirmSuspension {
 		suffix = " to be gone and the controller to confirm its suspension"
