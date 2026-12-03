@@ -15,14 +15,14 @@ import (
 )
 
 // PriorityMemberDifference is one disagreement between priority_members and the recursive walk
-// over priority_tuples and issues.
+// over priority_tuples and issues: a pair one side holds and the other does not hold with the same
+// own and inherited, with the values of the side that holds it. A pair both sides hold with other
+// values is one difference in each direction, so the report shows both sides' values.
 type PriorityMemberDifference struct {
 	PriorityID string
 	IssueKey   string
 	Own        bool
 	Inherited  bool
-	OtherOwn   *bool
-	OtherInh   *bool
 }
 
 // PriorityMembersReport is the census of priority_members against the recursive walk over its two
@@ -81,37 +81,56 @@ func (r *PriorityMembersReport) Write(w io.Writer) {
 }
 
 // priorityMembersWalkCTE computes the authoritative `advances` membership from priority_tuples
-// and issues.parent_key using the downward walk (matching api/priority_queries.go's
-// priorityMemberTerms), over live and gone priorities alike and restricted to existing issues,
-// bounded by refs.IssueDepthCap (32).
+// and issues.parent_key with the priorities read's own downward walk
+// (prioritystore.AdvancesMemberWalk, which api/priority_queries.go's priorityMemberTerms splice),
+// over live and gone priorities alike and restricted to existing issues, bounded by
+// refs.IssueDepthCap (32).
 var priorityMembersWalkCTE = `
 with recursive member_children as materialized (
 	select parent_key, key from issues where parent_key is not null
 ),
 members_seed as (
-	select newest.from_id as issue_key, newest.to_id as priority_id
+	select newest.from_id as key, newest.to_id as priority
 	from (
 		` + prioritystore.AdvancesTupleRead(`, t.asserted`, ``) + `
 	) newest
 	join issues i on i.key = newest.from_id
 	where newest.asserted
 ),
-members_spread as (
-	select s.priority_id, s.issue_key, 0 as depth
-	from members_seed s
-	union all
-	select m.priority_id, c.key, m.depth + 1
-	from members_spread m
-	join member_children c on c.parent_key = m.issue_key
-	where m.depth < ` + strconv.Itoa(refs.IssueDepthCap) + `
-),
+` + prioritystore.AdvancesMemberWalk("member_children", refs.IssueDepthCap) + `,
 walk as materialized (
-	select priority_id,
-	       issue_key,
+	select priority as priority_id,
+	       key as issue_key,
 	       bool_or(depth = 0) as own,
 	       bool_or(depth > 0) as inherited
 	from members_spread
-	group by priority_id, issue_key
+	group by priority, key
+)`
+
+// priorityMembersDifferenceTerms follow priorityMembersWalkCTE: `tbl` is priority_members read
+// once, and `only_tbl` and `only_walk` are the rows each side holds that the other does not hold
+// with the same own and inherited, each with its own side's values. The census counts the
+// differences from these two terms and takes its samples from them, so the counts and the samples
+// read one predicate.
+const priorityMembersDifferenceTerms = `,
+tbl as materialized (
+	select priority_id, issue_key, own, inherited from priority_members
+),
+only_tbl as (
+	select t.priority_id, t.issue_key, t.own, t.inherited
+	from tbl t
+	left join walk w on w.priority_id = t.priority_id and w.issue_key = t.issue_key
+	where w.priority_id is null
+	   or t.own is distinct from w.own
+	   or t.inherited is distinct from w.inherited
+),
+only_walk as (
+	select w.priority_id, w.issue_key, w.own, w.inherited
+	from walk w
+	left join tbl t on t.priority_id = w.priority_id and t.issue_key = w.issue_key
+	where t.priority_id is null
+	   or w.own is distinct from t.own
+	   or w.inherited is distinct from t.inherited
 )`
 
 // CensusPriorityMembers compares priority_members against the recursive walk over priority_tuples
@@ -134,10 +153,7 @@ func CensusPriorityMembers(ctx context.Context, database *store.Store) (*Priorit
 // the same snapshot as other projections.
 func CensusPriorityMembersTx(ctx context.Context, tx pgx.Tx) (*PriorityMembersReport, error) {
 	var report PriorityMembersReport
-	if err := tx.QueryRow(ctx, priorityMembersWalkCTE+`,
-		tbl as materialized (
-			select priority_id, issue_key, own, inherited from priority_members
-		),
+	if err := tx.QueryRow(ctx, priorityMembersWalkCTE+priorityMembersDifferenceTerms+`,
 		tbl_summary as (
 			select count(*) as cnt,
 			       coalesce(
@@ -161,22 +177,6 @@ func CensusPriorityMembersTx(ctx context.Context, tx pgx.Tx) (*PriorityMembersRe
 			         md5('')
 			       ) as digest
 			from walk
-		),
-		only_tbl as (
-			select t.priority_id, t.issue_key
-			from tbl t
-			left join walk w on w.priority_id = t.priority_id and w.issue_key = t.issue_key
-			where w.priority_id is null
-			   or t.own is distinct from w.own
-			   or t.inherited is distinct from w.inherited
-		),
-		only_walk as (
-			select w.priority_id, w.issue_key
-			from walk w
-			left join tbl t on t.priority_id = w.priority_id and t.issue_key = w.issue_key
-			where t.priority_id is null
-			   or w.own is distinct from t.own
-			   or w.inherited is distinct from t.inherited
 		)
 		select (select cnt from tbl_summary),
 		       (select digest from tbl_summary),
@@ -196,30 +196,14 @@ func CensusPriorityMembersTx(ctx context.Context, tx pgx.Tx) (*PriorityMembersRe
 	}
 
 	if report.OnlyInTable > 0 {
-		diffs, err := readPriorityMemberDiffs(ctx, tx, priorityMembersWalkCTE+`
-			select t.priority_id, t.issue_key, t.own, t.inherited, w.own, w.inherited
-			from priority_members t
-			left join walk w on w.priority_id = t.priority_id and w.issue_key = t.issue_key
-			where w.priority_id is null
-			   or t.own is distinct from w.own
-			   or t.inherited is distinct from w.inherited
-			order by t.priority_id collate "C", t.issue_key collate "C"
-			limit `+strconv.Itoa(reportedDifferences))
+		diffs, err := readPriorityMemberDiffs(ctx, tx, "only_tbl")
 		if err != nil {
 			return nil, fmt.Errorf("read priority_members only_in_table samples: %w", err)
 		}
 		report.ReportedOnlyInTable = diffs
 	}
 	if report.OnlyInWalk > 0 {
-		diffs, err := readPriorityMemberDiffs(ctx, tx, priorityMembersWalkCTE+`
-			select w.priority_id, w.issue_key, w.own, w.inherited, t.own, t.inherited
-			from walk w
-			left join priority_members t on t.priority_id = w.priority_id and t.issue_key = w.issue_key
-			where t.priority_id is null
-			   or w.own is distinct from t.own
-			   or w.inherited is distinct from t.inherited
-			order by w.priority_id collate "C", w.issue_key collate "C"
-			limit `+strconv.Itoa(reportedDifferences))
+		diffs, err := readPriorityMemberDiffs(ctx, tx, "only_walk")
 		if err != nil {
 			return nil, fmt.Errorf("read priority_members only_in_walk samples: %w", err)
 		}
@@ -228,8 +212,14 @@ func CensusPriorityMembersTx(ctx context.Context, tx pgx.Tx) (*PriorityMembersRe
 	return &report, nil
 }
 
-func readPriorityMemberDiffs(ctx context.Context, tx pgx.Tx, query string) ([]PriorityMemberDifference, error) {
-	rows, err := tx.Query(ctx, query)
+// readPriorityMemberDiffs reads the first reportedDifferences rows of term, one of the two
+// difference terms of priorityMembersDifferenceTerms, in the order the report prints them.
+func readPriorityMemberDiffs(ctx context.Context, tx pgx.Tx, term string) ([]PriorityMemberDifference, error) {
+	rows, err := tx.Query(ctx, priorityMembersWalkCTE+priorityMembersDifferenceTerms+`
+		select priority_id, issue_key, own, inherited
+		from `+term+`
+		order by priority_id collate "C", issue_key collate "C"
+		limit `+strconv.Itoa(reportedDifferences))
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +227,7 @@ func readPriorityMemberDiffs(ctx context.Context, tx pgx.Tx, query string) ([]Pr
 	var diffs []PriorityMemberDifference
 	for rows.Next() {
 		var d PriorityMemberDifference
-		if err := rows.Scan(&d.PriorityID, &d.IssueKey, &d.Own, &d.Inherited, &d.OtherOwn, &d.OtherInh); err != nil {
+		if err := rows.Scan(&d.PriorityID, &d.IssueKey, &d.Own, &d.Inherited); err != nil {
 			return nil, err
 		}
 		diffs = append(diffs, d)
