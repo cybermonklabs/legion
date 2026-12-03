@@ -10,8 +10,13 @@ import {
 } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
-import { ACT_AS_YOU, signInScopeChoice } from "../settings/dispatch-scope-choices";
+import {
+  ACT_AS_YOU,
+  BOX_SIGN_IN_APPROVE,
+  signInScopeChoice,
+} from "../settings/dispatch-scope-choices";
 import { machineName } from "./logic/machineLogins";
+import { shortThumbprint } from "./logic/signins";
 
 const LIFETIME_UNITS: ReadonlyArray<{ seconds: number; unit: string }> = [
   { seconds: 86400, unit: "day" },
@@ -49,6 +54,34 @@ function Fact({ children, label }: { children: ReactNode; label: string }): Reac
   );
 }
 
+/** A scope's checkbox and the description of what the scope grants. */
+function ScopeCheckbox({
+  allows,
+  checked,
+  label,
+  onCheckedChange,
+}: {
+  allows: string;
+  checked: boolean;
+  label: string;
+  onCheckedChange: (checked: boolean) => void;
+}): ReactNode {
+  return (
+    <div>
+      <label className={`flex items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
+        <input
+          checked={checked}
+          className={`size-4 shrink-0 rounded ${checkboxAccent}`}
+          onChange={(event) => onCheckedChange(event.target.checked)}
+          type="checkbox"
+        />
+        {label}
+      </label>
+      <p className={`ml-6 text-xs ${textMutedOnCanvas}`}>{allows}</p>
+    </div>
+  );
+}
+
 /**
  * What a pending Dispatch sign-in asks its person to decide: a box for each scope it asked for, in
  * the order the broker lists them, a known scope in its Settings words and a word this build does
@@ -80,27 +113,20 @@ function DispatchSignInConsent({
           {asked.map((scope) => {
             const choice = signInScopeChoice(scope);
             return (
-              <div key={scope}>
-                <label className={`flex items-center gap-2 text-sm ${textPrimaryOnCanvas}`}>
-                  <input
-                    checked={ticked.includes(scope)}
-                    className={`size-4 shrink-0 rounded ${checkboxAccent}`}
-                    onChange={(event) =>
-                      onTickedChange(
-                        event.target.checked
-                          ? [...ticked, scope]
-                          : ticked.filter((held) => held !== scope)
-                      )
-                    }
-                    type="checkbox"
-                  />
-                  {choice?.label ?? scope}
-                </label>
-                <p className={`ml-6 text-xs ${textMutedOnCanvas}`}>
-                  {choice?.allows ??
-                    "This page does not know what this scope allows: tick it only if you do."}
-                </p>
-              </div>
+              <ScopeCheckbox
+                allows={
+                  choice?.allows ??
+                  "This page does not know what this scope allows: tick it only if you do."
+                }
+                checked={ticked.includes(scope)}
+                key={scope}
+                label={choice?.label ?? scope}
+                onCheckedChange={(checked) =>
+                  onTickedChange(
+                    checked ? [...ticked, scope] : ticked.filter((held) => held !== scope)
+                  )
+                }
+              />
             );
           })}
         </fieldset>
@@ -127,14 +153,17 @@ function DispatchSignInConsent({
  * agent sessions as them. A service (the Legion daemon) logs in with its own Kubernetes token,
  * which no person approves, so a pending service login a broker opened before that is one the
  * broker refuses to approve, and the sentence says so. `MachineLoginPage` is the one page that
- * renders this layout, above its decision controls, and the only records it holds are the machine
- * logins its code lookup returns (`POST /api/v1/credential-requests/machine-lookup`): the kind is
- * always `launcher_credential`, and the broker leaves such a record's enrollment and both of its
- * session ids empty, so neither has a fact of its own here.
+ * renders this layout, above its decision controls, for records its code lookup returns
+ * (`POST /api/v1/credential-requests/machine-lookup`). For `launcher_credential` the broker
+ * leaves the record's enrollment and both of its session ids empty, so neither has a fact of its
+ * own here.
  *
  * A record whose `dispatch_scopes` is a list is a Dispatch sign-in (`signInScopes`): a pending
  * one asks its person which of its scopes to approve (`DispatchSignInConsent`), where `ticked`
  * holds the boxes ticked now and `onTickedChange` takes the next set.
+ *
+ * A box-approve request shows the machine account and key the person compares with the CLI.
+ * Its single scope choice describes the powers of a box sign-in, not a personal token.
  */
 export function CredentialRecordFacts({
   onTickedChange,
@@ -149,21 +178,42 @@ export function CredentialRecordFacts({
   // the same way they do for any other, with nothing where the machine's name would be.
   const identifiers = record.identifiers ?? [];
   const askedDispatchScopes = signInScopes(record);
+  const boxApprove = record.kind === "person_signin_approve";
+  const thumbprint = record.thumbprint;
   return (
     <div className="space-y-4">
       <dl className="grid grid-cols-2 gap-3 text-sm">
         <Fact label="Kind">
-          {askedDispatchScopes === null ? "Machine login" : "Dispatch sign-in"}
+          {boxApprove
+            ? "Box sign-in approval"
+            : askedDispatchScopes === null
+              ? "Machine login"
+              : "Dispatch sign-in"}
         </Fact>
-        <Fact label="Identifiers">{identifiers.join(", ")}</Fact>
-        <Fact label="Lifetime">{formatLifetime(record.lifetime_seconds)}</Fact>
+        {boxApprove ? (
+          <>
+            <Fact label="Machine">{record.machine_account}</Fact>
+            {thumbprint == null ? null : (
+              <Fact label="Box key">
+                <span className="font-mono" title={thumbprint}>
+                  key {shortThumbprint(thumbprint)}
+                </span>
+              </Fact>
+            )}
+          </>
+        ) : (
+          <>
+            <Fact label="Identifiers">{identifiers.join(", ")}</Fact>
+            <Fact label="Lifetime">{formatLifetime(record.lifetime_seconds)}</Fact>
+          </>
+        )}
         <Fact label="Requested">
           <Timestamp at={record.requested_at} />
         </Fact>
         <Fact label="Expires">
           <Timestamp at={record.expires_at} />
         </Fact>
-        <Fact label="Policy version">{record.rules_version}</Fact>
+        {boxApprove ? null : <Fact label="Policy version">{record.rules_version}</Fact>}
         <Fact label="Approver">
           {record.approver === ANYONE_APPROVER ? "Anyone signed in to Dispatch" : record.approver}
         </Fact>
@@ -182,7 +232,14 @@ export function CredentialRecordFacts({
           </blockquote>
         </div>
       )}
-      {record.state !== "pending" ? null : askedDispatchScopes === null ? (
+      {record.state !== "pending" ? null : boxApprove ? (
+        <ScopeCheckbox
+          allows={BOX_SIGN_IN_APPROVE.allows}
+          checked={ticked.includes(BOX_SIGN_IN_APPROVE.id)}
+          label={BOX_SIGN_IN_APPROVE.label}
+          onCheckedChange={(checked) => onTickedChange(checked ? [BOX_SIGN_IN_APPROVE.id] : [])}
+        />
+      ) : askedDispatchScopes === null ? (
         <p className={`text-sm font-medium ${textPrimaryOnCanvas}`}>
           {record.service
             ? `${machineName({ host: identifiers[0] ?? "", service: record.service })} is a service's login from before services logged in with their own Kubernetes token, and no one can approve it any more: deny it, or let it expire.`

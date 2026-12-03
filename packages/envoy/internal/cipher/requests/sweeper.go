@@ -69,6 +69,10 @@ type Sweeper struct {
 	OAuth         *oauthstore.Store
 	Interval      time.Duration
 	Wake          func(ctx context.Context, enrollmentID, requestID, state string)
+	// Log is the logger the lines this Sweeper writes of its own go to, as Machine.Log is the
+	// machine's: nil is slog.Default(), read at each line (logger). A line a sweep has Machine
+	// write goes to Machine's Log.
+	Log *slog.Logger
 	// failing is, for each sweep, whether its last run failed (settle), which is the whole of
 	// what this Sweeper remembers between ticks: the rows are read fresh every tick.
 	failing [len(sweeps)]bool
@@ -101,14 +105,14 @@ func (s *Sweeper) Run(ctx context.Context) {
 func (s *Sweeper) Tick(ctx context.Context) {
 	ended, err := s.Enrollments.EndLapsed(ctx)
 	for _, e := range ended {
-		slog.Info("broker sweeper: ended an enrollment whose lease lapsed", "enrollment_id", e.ID, "kind", e.Kind,
+		s.logger().Info("broker sweeper: ended an enrollment whose lease lapsed", "enrollment_id", e.ID, "kind", e.Kind,
 			"runtime_id", e.RuntimeID, "slot", e.Slot, "lease_expired_at", e.LeaseExpires,
 			"grants_revoked", e.GrantsRevoked, "requests_cancelled", e.RequestsCancelled, "left_dormant", e.Dormant, "handed_to", e.HandedTo)
 	}
 	s.settle(ctx, sweepLapsedEnrollments, err)
 	carried, err := s.Enrollments.EndCarried(ctx)
 	for _, e := range carried {
-		slog.Info("broker sweeper: ended a dormant enrollment whose carry window passed", "enrollment_id", e.ID,
+		s.logger().Info("broker sweeper: ended a dormant enrollment whose carry window passed", "enrollment_id", e.ID,
 			"kind", e.Kind, "runtime_id", e.RuntimeID, "slot", e.Slot, "session_id", e.SessionID,
 			"dormant_since", e.DormantSince, "grants_revoked", e.GrantsRevoked, "requests_cancelled", e.RequestsCancelled)
 	}
@@ -136,7 +140,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	deleted, err := s.Machine.Store.DeleteExpiredBrowserSessions(ctx, now)
 	s.settle(ctx, sweepExpiredBrowserSessions, err)
 	if err == nil && deleted > 0 {
-		slog.Info("broker sweeper: deleted expired browser sessions", "count", deleted)
+		s.logger().Info("broker sweeper: deleted expired browser sessions", "count", deleted)
 	}
 	// The placeholders of a revoked or expired grant, which the table would otherwise keep for
 	// as long as the grant row lives. Deleting them is safe at the moment the grant ends,
@@ -148,7 +152,7 @@ func (s *Sweeper) Tick(ctx context.Context) {
 	deleted, err = s.Machine.deleteSpentPlaceholders(ctx)
 	s.settle(ctx, sweepEndedGrantPlaceholders, err)
 	if err == nil && deleted > 0 {
-		slog.Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
+		s.logger().Info("broker sweeper: deleted the placeholders of grants that have ended", "count", deleted)
 	}
 }
 
@@ -161,10 +165,19 @@ func (s *Sweeper) settle(ctx context.Context, sw sweep, err error) {
 	switch {
 	case ctx.Err() != nil:
 	case err != nil && !s.failing[sw]:
-		slog.Warn(sweeps[sw].failed, "sweep", sweeps[sw].name, "error", err)
+		s.logger().Warn(sweeps[sw].failed, "sweep", sweeps[sw].name, "error", err)
 		s.failing[sw] = true
 	case err == nil && s.failing[sw]:
-		slog.Info(SweepRecoveredMessage, "sweep", sweeps[sw].name)
+		s.logger().Info(SweepRecoveredMessage, "sweep", sweeps[sw].name)
 		s.failing[sw] = false
 	}
+}
+
+// logger is the logger of the lines this Sweeper writes of its own (Sweeper.Log): Log, or
+// slog.Default() when nil, read at each call.
+func (s *Sweeper) logger() *slog.Logger {
+	if s.Log == nil {
+		return slog.Default()
+	}
+	return s.Log
 }
