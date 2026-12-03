@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -307,20 +309,26 @@ func seedListCorpus(t *testing.T) listCorpus {
 	copySeededRows(t, database, "issues", seededIssueColumns, issues)
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, priorityRows)
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
-	for _, statement := range []string{
-		`update issues set
-			labels = case when number % 5 = 0 then array['Alpha'] when number % 7 = 0 then array['beta', 'ALPHA'] else '{}' end,
-			priority = case when number % 4 = 3 then null else (number % 4)::smallint end`,
-		`insert into user_issue_state (login, issue_key, pinned)
-			select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
-		`insert into issue_links (issue_key, kind, target_key)
-			select i.key, 'blocked_by', b.key from issues i
-			join issues b on b.project_key = i.project_key and b.number = i.number - 1
-			where i.number % 13 = 0`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("write the corpus's labels, priorities, pins and blockers: %v", err)
+	// Rewrites the 13,298 issues with statement_timeout off; the listings under test keep the role's default.
+	if err := withoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []string{
+			`update issues set
+				labels = case when number % 5 = 0 then array['Alpha'] when number % 7 = 0 then array['beta', 'ALPHA'] else '{}' end,
+				priority = case when number % 4 = 3 then null else (number % 4)::smallint end`,
+			`insert into user_issue_state (login, issue_key, pinned)
+				select 'alice', key, number % 11 = 0 from issues where number % 11 in (0, 5)`,
+			`insert into issue_links (issue_key, kind, target_key)
+				select i.key, 'blocked_by', b.key from issues i
+				join issues b on b.project_key = i.project_key and b.number = i.number - 1
+				where i.number % 13 = 0`,
+		} {
+			if _, err := tx.Exec(context.Background(), statement); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the corpus's labels, priorities, pins and blockers: %v", err)
 	}
 	settleSpeedCorpus(t, database)
 

@@ -56,13 +56,33 @@ func copySeededRows(t testing.TB, database *store.Store, table string, columns [
 	if len(rows) == 0 {
 		return
 	}
-	landed, err := database.Pool.CopyFrom(context.Background(), pgx.Identifier{table}, columns, pgx.CopyFromRows(rows))
-	if err != nil {
+	// Loads up to 13,298 issues in one COPY with statement_timeout off; the code under test keeps the role's default.
+	var landed int64
+	if err := withoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		var err error
+		landed, err = tx.CopyFrom(context.Background(), pgx.Identifier{table}, columns, pgx.CopyFromRows(rows))
+		return err
+	}); err != nil {
 		t.Fatalf("copy %d rows into %s: %v", len(rows), table, err)
 	}
 	if landed != int64(len(rows)) {
 		t.Fatalf("%d of %d rows landed in %s", landed, len(rows), table)
 	}
+}
+
+// withoutStatementTimeout runs write in a transaction of its own on db with its statement_timeout
+// off (store.NoStatementTimeout), transaction-local, so no pooled connection carries it on: for a
+// corpus's write of a size no statement of production's writes, which the role's default
+// (store.RoleStatementTimeout) would cut on a busy machine, while the code under test keeps it.
+func withoutStatementTimeout(ctx context.Context, db interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, write func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.NoStatementTimeout); err != nil {
+			return fmt.Errorf("turn the statement_timeout off: %w", err)
+		}
+		return write(tx)
+	})
 }
 
 // seededProject is one project row: its key, its default assignee, which every project names

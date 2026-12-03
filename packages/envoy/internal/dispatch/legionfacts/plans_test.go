@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -626,20 +627,27 @@ func TestEachDeletionOfStaleFactsReadsItsListOnce(t *testing.T) {
 	ctx := t.Context()
 	pool := factsDatabase(t)
 	const issues, build = 80000, "legion-envoy-running"
-	if _, err := pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
-		insert into issues (key, project_key, number, title, status, rank, created_by)
-		select 'PL-' || n, 'PL', n, 'An issue', 'triage', lpad(n::text, 8, '0'), '{"kind":"user","id":"alice"}'
-		from generate_series(1, 80000) as n;
-		insert into issue_facts (project_key, issue_key, opened_at, written_build)
-		select 'PL', 'PL-' || n, now() - make_interval(hours => n), 'legion-envoy-running' from generate_series(1, 80000) as n;
-		insert into issue_filings (issue_key, project_key, filed_at, filer_role, class, written_build)
-		select 'PL-' || n, 'PL', now() - make_interval(hours => n), 'architect', 'out_of_tree', 'legion-envoy-running'
-		from generate_series(1, 80000) as n;
-		analyze issues;
-		analyze issue_facts;
-		analyze issue_filings;
-	`); err != nil {
+	// Loads 80,000 issues, facts and filings with statement_timeout off; the deletions under test keep the role's default.
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, store.NoStatementTimeout); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('PL', 'Plans', 'alice');
+			insert into issues (key, project_key, number, title, status, rank, created_by)
+			select 'PL-' || n, 'PL', n, 'An issue', 'triage', lpad(n::text, 8, '0'), '{"kind":"user","id":"alice"}'
+			from generate_series(1, 80000) as n;
+			insert into issue_facts (project_key, issue_key, opened_at, written_build)
+			select 'PL', 'PL-' || n, now() - make_interval(hours => n), 'legion-envoy-running' from generate_series(1, 80000) as n;
+			insert into issue_filings (issue_key, project_key, filed_at, filer_role, class, written_build)
+			select 'PL-' || n, 'PL', now() - make_interval(hours => n), 'architect', 'out_of_tree', 'legion-envoy-running'
+			from generate_series(1, 80000) as n;
+			analyze issues;
+			analyze issue_facts;
+			analyze issue_filings;
+		`)
+		return err
+	}); err != nil {
 		t.Fatalf("seed the project's issues, rows and filings: %v", err)
 	}
 	keys := make([]string, issues)
