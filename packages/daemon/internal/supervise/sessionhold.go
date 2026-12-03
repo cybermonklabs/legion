@@ -714,7 +714,7 @@ func IsSessionHeldElsewhere(err error) bool {
 }
 
 // mayForget is nil when the claim may clear the session it records, and otherwise why not. A claim
-// holding its session, or recording none, forgets as before and asks nothing more (R9).
+// holding its session, or recording none, forgets and asks nothing more.
 //
 // A claim that records a session it does not hold is the one the outbox withholds its role's
 // messages from (HoldsItsSession), and only while it records that session: once the session is
