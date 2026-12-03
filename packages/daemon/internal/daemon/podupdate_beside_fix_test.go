@@ -199,8 +199,8 @@ func wantPushes(t *testing.T, asks map[claim.Role]record.UpdateAsk, want map[cla
 // each open step's start through the engine instead.
 //
 // The controls, kept: the same sweep for an issue with no fix writes each row with the zero push,
-// main's ask; and with no read of the pushes (updatePushes nil, a deployment with no workflow)
-// every role is still asked, each with the zero push.
+// the ask of a role with no fix; and with no read of the pushes (updatePushes nil, a deployment
+// with no workflow) every role is still asked, each with the zero push.
 func TestAnUpdateRoundBesideARunningFixAsksEachRoleToPushToItsOwnBranch(t *testing.T) {
 	t.Parallel()
 	fixBranch := besideBranch(t, claim.RoleImplementer)
