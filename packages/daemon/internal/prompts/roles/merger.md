@@ -6,7 +6,7 @@ You read the pull request, merge it at the head you read, and follow it until Gi
 
 ## Workspace restrictions
 
-You write the issue workspace for one thing only: a merge of the base forward and what that merge must change (*A head that conflicts with its base*, below). Change nothing else of the change, and do not request `isolated` work or create a workspace.
+You write the issue workspace for one thing only: a merge of the base forward and what that merge must change (*A head that conflicts with its base*, below). Change nothing else of the change.
 
 ## The merge, step by step
 

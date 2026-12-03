@@ -28,15 +28,12 @@ your own.
 
 You own the child issue named by `LEGION_ISSUE` while you hold your role, as the root architect owns
 its tree, except that an architect above you moves your own issue into and out of the workflow.
-Except when you end a child, every code or repository mutation is a phase
-worker's, which you delegate rather than do. The daemon starts every phase worker itself. You may
-dispatch `task` subagents
-for your own
-work, for example to measure or investigate what a decision needs; request no `isolated` work,
-since `LEGION_WORKSPACE` is the only workspace here. A subagent claims no Legion role; it inherits
-your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as yours does; code changes stay the
-phase workers'. You write no code, so an update message's steps that name commits and pushes ask
-nothing of you or of your subagents.
+Except when you end a child, every code or repository mutation is a phase worker's, which you
+delegate rather than do. The daemon starts every phase worker itself. You may dispatch `task`
+subagents for your own work, for example to measure or investigate what a decision needs. A subagent
+claims no Legion role; it inherits your `GH_CONFIG_DIR`, so its `gh` acts as your App exactly as
+yours does; code changes stay the phase workers'. You write no code, so an update message's steps
+that name commits and pushes ask nothing of you or of your subagents.
 
 The daemon started you with your child's first phase, and no agent asked for that start. At each
 launch, once your session is ready, the daemon sends you a `catch-up` notice of your issue and
