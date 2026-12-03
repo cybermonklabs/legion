@@ -4553,6 +4553,45 @@ describe("fix_prompt and beside_prompt", () => {
         .includes("skill-scenarios: rig-world.json names no CI job of fix-judge-nope"),
     }).toEqual({ code: 1, prompt: undefined, failed: true });
   });
+
+  // Catches: fix_task leaving its mktemp -d scratch behind when the overlay jq write fails under
+  // set -e (exiting before rm -rf), and a cleanup trap in fix_task that overwrites the caller's own
+  // EXIT trap (rig.sh's stop_run / stop_batch).
+  test("removes its scratch directory and keeps the caller's EXIT trap when the overlay write fails", () => {
+    const tmp = freshDir("fix-task-tmp");
+    const run = freshDir("prompt run");
+    writeFileSync(
+      path.join(run, "fixture.json"),
+      JSON.stringify({ title: "Retry a refused send", implement: { version: 2 } })
+    );
+    writeFileSync(path.join(run, "heads.json"), JSON.stringify({ "702": FIX_HEAD }));
+    const functions = ["fail", "fix_task", "fix_prompt"];
+    const result = bash(
+      [
+        "set -euo pipefail",
+        "trap 'echo outer-exit' EXIT",
+        ...functions.map(fn),
+        'jq() { case " $* " in *" --arg main "*) echo "planted overlay failure" >&2; return 1 ;; *) command jq "$@" ;; esac; }',
+        `R=$1 worker_key=LWEVAL-9 co=${root} ${WORLD_VARS}`,
+        "fix_prompt unrelated-test",
+      ].join("\n"),
+      [run],
+      { TMPDIR: tmp }
+    );
+    expect({
+      code: result.code,
+      stdout: result.stdout.trim(),
+      stderr: result.stderr.trim(),
+      leftover: readdirSync(tmp),
+      prompt: existsSync(path.join(run, "prompt.txt")),
+    }).toEqual({
+      code: 1,
+      stdout: "outer-exit",
+      stderr: "planted overlay failure",
+      leftover: [],
+      prompt: false,
+    });
+  });
 });
 
 /** What a launch file may do with the pane's lines, `vars`: read them, and export each one. */

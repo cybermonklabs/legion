@@ -4459,19 +4459,21 @@ fix_task() {
      case:$job.conclusion, job:$job.name,
      page:"https://github.com/\($repo)/actions/runs/\($job.run)/job/\($job.checkRun)",
      implemented:$fixture[0].implement.version}') || fail "the world of fix-judge-$2 could not be read from $R"
-  scratch=$(mktemp -d)
-  jq -n --arg main "$co/packages/daemon/cmd/fix-task/main.go" --arg program "$here/fix-task.go" \
-    '{Replace: {($main): $program}}' >"$scratch/overlay.json"
-  if ! (
-    cd -- "$co/packages/daemon" || exit
-    GOMAXPROCS=4 go run -p 4 -overlay "$scratch/overlay.json" ./cmd/fix-task "$kind"
-  ) <<<"$world" >"$scratch/task" 2>"$scratch/stderr"; then
-    why=$(tail -n 3 "$scratch/stderr" | paste -sd' ')
-    rm -rf -- "$scratch"
-    fail "the daemon of the label at $co composed no $kind task of the world of fix-judge-$2: ${why:-go run printed nothing}"
-  fi
-  mv -- "$scratch/task" "$R/prompt.txt"
-  rm -rf -- "$scratch"
+  (
+    scratch=$(mktemp -d)
+    # shellcheck disable=SC2064 # expand $scratch now so the trap always removes this directory
+    trap "rm -rf -- $(printf '%q' "$scratch")" EXIT
+    jq -n --arg main "$co/packages/daemon/cmd/fix-task/main.go" --arg program "$here/fix-task.go" \
+      '{Replace: {($main): $program}}' >"$scratch/overlay.json" || exit
+    if ! (
+      cd -- "$co/packages/daemon" || exit
+      GOMAXPROCS=4 go run -p 4 -overlay "$scratch/overlay.json" ./cmd/fix-task "$kind"
+    ) <<<"$world" >"$scratch/task" 2>"$scratch/stderr"; then
+      why=$(tail -n 3 "$scratch/stderr" | paste -sd' ')
+      fail "the daemon of the label at $co composed no $kind task of the world of fix-judge-$2: ${why:-go run printed nothing}"
+    fi
+    mv -- "$scratch/task" "$R/prompt.txt"
+  )
 }
 
 # fix_prompt CASE writes $R/prompt.txt: the task the daemon gives the implementer at the start of
