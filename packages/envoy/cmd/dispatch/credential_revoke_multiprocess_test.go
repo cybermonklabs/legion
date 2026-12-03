@@ -224,8 +224,11 @@ type revokeRow struct {
 }
 
 // revokeAtTheBroker ends token at the rig's broker as a relayed revocation does (POST
-// /v1/oauth/revoke, RFC 7009), presenting the account Dispatch's own server calls the broker as.
-func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) {
+// /v1/oauth/revoke, RFC 7009), presenting the account Dispatch's own server calls the broker as,
+// and confirms that the broker then reads the token as revoked. It answers when the broker
+// answered the revoke 200, taken before that confirming introspection, so a slow read back does
+// not move the row's revocation time.
+func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Time {
 	t.Helper()
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ExchangeClientID}}
 	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
@@ -238,6 +241,7 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) {
 	if err != nil {
 		t.Fatalf("revoke the token at the broker: %v", err)
 	}
+	answered := time.Now()
 	defer response.Body.Close()
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK {
@@ -246,6 +250,7 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) {
 	if read := rig.Introspect(t, token); read.Active {
 		t.Fatalf("the broker still reads the revoked token as live: %+v", read)
 	}
+	return answered
 }
 
 // c-c-revoke on the multiprocess suite: on B, a cookie opens a live socket and a document socket,
@@ -455,15 +460,16 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		row.bound = row.hold + time.Second
 		// The revoke goes revokeBrokerAfterOpen after the socket's open, still within
-		// revokeOpenBound. The verifier's kept answer began at the upgrade's introspection, just
-		// before the open, and B's checks run a second apart from the socket's start, so the check
+		// revokeOpenBound, and the row's revocation time is when the broker answered it 200, before
+		// revokeAtTheBroker's confirming introspection, which a loaded runner can stretch past that
+		// bound. The verifier's kept answer began at the upgrade's introspection, just before the
+		// open, and B's checks run a second apart from the socket's start, so the check
 		// that first finds the answer ended comes up to a second after the hold: sent at once, the
 		// revoke would leave the row's time from it at the hold and that second, at its bound with
 		// no slack, and a loaded runner's few milliseconds of latency past it. Sent half a second
 		// on, the row reads about the hold and half a second, against the same bound.
 		testwait.Pause(revokeBrokerAfterOpen - time.Since(row.sockets["live socket"].opened))
-		revokeAtTheBroker(t, rig, token)
-		row.revoked = time.Now()
+		row.revoked = revokeAtTheBroker(t, rig, token)
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
 		await(t, row)
 		check(t, row, true)
