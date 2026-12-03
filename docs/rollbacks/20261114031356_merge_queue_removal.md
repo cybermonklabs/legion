@@ -1,4 +1,6 @@
-20261114031356_merge_queue_removal, of dispatch://INFRA-3274, touches none of the six either, so the block holds over it too, and a rollback to a release before it follows [Rolling back the release that tells the merger of a merge-queue removal](#rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal).
+20261114031356_merge_queue_removal adds `merge_queue_read` and `merge_queue_removal` to the outbox kind check.
+It changes none of the columns that the phase entry's rollback drops.
+For a rollback to a release before it, also follow [Rolling back the release that tells the merger of a merge-queue removal](#rolling-back-the-release-that-tells-the-merger-of-a-merge-queue-removal).
 
 # Rolling back the release that tells the merger of a merge-queue removal
 

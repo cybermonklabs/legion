@@ -513,11 +513,10 @@ The guide-layout step's own files: its gate is the guide_layout filter, and a gu
 change has to select this job for it, since a job's `if:` tests one changes output and a
 step gate decides nothing in a job that was not selected.
 
-## guide_layout: The guides' layout step of the tooling-checks job (ci-job-test.yaml's
+## guide_layout: Guide layout and rollback carry tests
 
 The tooling-checks job's guide layout and rollback carry tests run in `ci-job-test.yaml`.
-The step is gated on exactly the files it
-reads, which the guide_layout_files group holds and the job's own filter names too.
+The `guide_layout_files` group lists the files the step reads and the job's filter selects them.
 The job's other steps read none of the guides, so a run that changed none of them skips
 that step.
 

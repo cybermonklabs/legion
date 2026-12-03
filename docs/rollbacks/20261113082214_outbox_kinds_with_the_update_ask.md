@@ -1,4 +1,6 @@
-20261113082214_outbox_kinds_with_the_update_ask, of cybermonklabs/legion#3982, touches none of the six either, so the block holds over it too, and a rollback to a release before it follows [Rolling back the release whose update round ends at its bound](#rolling-back-the-release-whose-update-round-ends-at-its-bound).
+20261113082214_outbox_kinds_with_the_update_ask, of cybermonklabs/legion#3982, adds `update_ask` to the outbox kind check.
+It changes none of the columns that the phase entry's rollback drops.
+For a rollback to a release before it, also follow [Rolling back the release whose update round ends at its bound](#rolling-back-the-release-whose-update-round-ends-at-its-bound).
 
 # Rolling back the release whose update round ends at its bound
 

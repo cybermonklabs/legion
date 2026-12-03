@@ -505,7 +505,10 @@ function splitGuideWithDestinations(
   for (const [path, procedure] of procedures) {
     const entry = files.get(path);
     if (entry === undefined) {
-      throw new Error(`${GUIDE}: ${path} has a rollback section but no migration entry`);
+      throw new Error(
+        `${GUIDE}: cannot move this rollback section to ${path} without its migration entry in the guide. ` +
+          "Move the section to that migration page by hand, keeping its entry."
+      );
     }
     files.set(path, `${entry.trimEnd()}\n\n${procedure}`);
   }
