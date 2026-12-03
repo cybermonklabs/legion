@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -74,23 +75,41 @@ func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	release := sync.OnceFunc(func() { close(source.release) })
 	defer release()
 	const legacy = `{"v":1,"kind":"message","seq":7}`
-	const replay = `{"v":1,"session_id":"` + plannerSessionID + `","frames":[` + legacy + `]}`
+	const replay = `{"v":1,"session_id":"` + plannerSessionID + `","frames":[{"v":1,"kind":"message","seq":6,"publishedAt":1,"relayedAt":2}]}`
 	source.SetReplay(plannerSessionID, agentstream.Frame(replay))
 	fake := clocktest.New(time.Now())
-	rig := newLiveSocketRig(t, testServerOptions{agentStream: source, clock: fake}, nil)
+	registry := metrics.New()
+	rig := newLiveSocketRig(t, testServerOptions{
+		agentStream: source, clock: fake, metrics: registry,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	writer := newIdleWriterHold(t)
+	rig.served.liveWriterBeforePick = writer.beforePick
+	writer.holdNext()
 	client := rig.dial(t, asUser("alice"))
+	writer.waitHeld(t)
+	socket := rig.sockets(t, 1)[0]
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	testwait.Receive(t, "the session's replay request", source.asked)
 
-	// Both live frames reach the relay while replay still holds the bridge. Move the clock
-	// before releasing replay so a stamp on receipt would differ from the stamp on send.
+	// Hold the writer while the replay and live output enter its queue, then move the relay clock.
 	source.Publish(plannerSessionID, agentstream.Frame(legacy))
 	publishedAt := fake.Now()
 	const body = `{"v":1,"kind":"message","seq":8,"message":{"at":50,"id":"reply","parts":[],"role":"assistant","streaming":true},"extra":{"number":9007199254740993}`
 	frame := fmt.Sprintf(`%s,"publishedAt":%d,"relayedAt":1}`, body, publishedAt.UnixMilli())
 	source.Publish(plannerSessionID, agentstream.Frame(frame))
-	fake.Set(publishedAt.Add(25 * time.Millisecond))
+	const tool = `{"v":1,"kind":"tool-result","seq":9,"publishedAt":%d}`
+	future := publishedAt.Add(time.Second).UnixMilli()
+	source.Publish(plannerSessionID, agentstream.Frame(fmt.Sprintf(tool, future)))
+	// This unstamped frame is a barrier after the timed writes and their observations.
+	const barrier = `{"v":1,"kind":"message","seq":10}`
+	source.Publish(plannerSessionID, agentstream.Frame(barrier))
 	release()
+	waitUntil(t, "the responder, replay and four live frames queued behind the writer", func() bool {
+		return len(socket.stream) == 6
+	})
+	fake.Set(publishedAt.Add(25 * time.Millisecond))
+	writer.release()
 
 	// Every view opens by saying whether the session is answering at all: an empty transcript
 	// means one thing for a session that answers and another for one nobody is listening for.
@@ -113,6 +132,18 @@ func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	want := fmt.Sprintf(`%s,"publishedAt":%d,"relayedAt":%d}`, body, publishedAt.UnixMilli(), fake.Now().UnixMilli())
 	if data := client.agentFrame(t, "agent", "frame"); data != want {
 		t.Fatalf("the timed live frame's data is %s, want %s", data, want)
+	}
+	want = fmt.Sprintf(`{"v":1,"kind":"tool-result","seq":9,"publishedAt":%d,"relayedAt":%d}`, future, fake.Now().UnixMilli())
+	if data := client.agentFrame(t, "agent", "frame"); data != want {
+		t.Fatalf("the future-stamped frame's data is %s, want the actual relay stamp %s", data, want)
+	}
+	if data := client.agentFrame(t, "agent", "frame"); data != barrier {
+		t.Fatalf("the last unstamped frame's data is %s, want %s", data, barrier)
+	}
+	samples := scrape(t, registry)
+	if !strings.Contains(samples, "\nenvoy_dispatch_agent_frame_relay_seconds_count 1\n") ||
+		!strings.Contains(samples, "\nenvoy_dispatch_agent_frame_relay_seconds_sum 0.025\n") {
+		t.Fatalf("the registry must count only the timed live write and its 25ms queue wait:\n%s", samples)
 	}
 }
 
@@ -149,14 +180,15 @@ func TestAgentStreamRelayOnlyMeasuresValidLiveTiming(t *testing.T) {
 			want:  `{"v":1,"kind":"message","publishedAt":{"relayedAt":950}}`,
 		},
 		{
-			name:  "ambiguous publish stamp",
+			name:  "duplicate publish stamp cannot be measured",
 			input: `{"v":1,"kind":"message","publishedAt":900,"published\u0041t":950}`,
 			want:  `{"v":1,"kind":"message","publishedAt":900,"published\u0041t":950}`,
 		},
 		{
-			name:  "publisher clock ahead",
-			input: `{"v":1,"kind":"message","publishedAt":1001}`,
-			want:  `{"v":1,"kind":"message","publishedAt":1001}`,
+			name:   "publisher clock ahead",
+			input:  `{"v":1,"kind":"message","publishedAt":1001}`,
+			want:   `{"v":1,"kind":"message","publishedAt":1001,"relayedAt":1000}`,
+			millis: -1,
 		},
 		{
 			name:     "only the relay can set its stamp",
@@ -172,7 +204,12 @@ func TestAgentStreamRelayOnlyMeasuresValidLiveTiming(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			got, millis, measured := wire.stamp([]byte(row.input), fake)
+			got, timing := wire.prepare([]byte(row.input))
+			var millis int64
+			var measured bool
+			if timing.closing != 0 {
+				got, millis, measured = timing.relay(got, fake.Now())
+			}
 			if string(got) != row.want || millis != row.millis || measured != row.measured {
 				t.Fatalf("got %s, %d ms, measured=%t; want %s, %d ms, measured=%t",
 					got, millis, measured, row.want, row.millis, row.measured)

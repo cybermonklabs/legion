@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch can serve Datadog Browser Real User Monitoring settings in the dashboard shell at runtime.
+  Direct Send logs name the message ID, and `/metrics` times delivery acceptance and live frame relay without identity labels.
+  Older agent and browser builds remain compatible.
+time: 2026-12-03T06:14:42Z
+custom:
+  Issue: dispatch-rum

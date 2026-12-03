@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -99,6 +100,8 @@ type AppContext struct {
 	// now is the clock the end of /api/v1 is read against on each request (endAPIV1): nil for
 	// time.Now, and a test's own clock where it moves the time past the end.
 	now func() time.Time
+	// rumScript is an inert configuration element for the index shell alone; nil runs no RUM.
+	rumScript []byte
 }
 
 // AppContextOptions is the explicit-injection bundle main.go assembles
@@ -108,6 +111,7 @@ type AppContextOptions struct {
 	SigningKey auth.SigningKeys
 	WebDistDir string
 	AssetStore AssetStore
+	RUM        *RUMConfig
 	// DashboardEntry is the entry chunk of the dashboard build at WebDistDir, which main read
 	// when it published the build (dashboard.Publish); "" when it serves none. See
 	// api.DepsInput.
@@ -238,6 +242,15 @@ type AppContextOptions struct {
 	TrustedProxyRanges []netip.Prefix
 }
 
+// RUMConfig is the runtime browser configuration Dispatch serves in its dashboard shell.
+type RUMConfig struct {
+	ApplicationID string `json:"applicationId"`
+	ClientToken   string `json:"clientToken"`
+	Site          string `json:"site"`
+	Env           string `json:"env"`
+	Proxy         string `json:"proxy,omitempty"` // Local capture only, fenced at boot.
+}
+
 // BuildAppContext bundles the shared HTTP-handler state.
 func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if opts.SigningKey.Empty() {
@@ -325,6 +338,16 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if apiDeps.Store == nil {
 		eventHead = func(context.Context) (int64, error) { return 0, errNoEventLog }
 	}
+	var rumScript []byte
+	if opts.RUM != nil {
+		// Marshal escapes HTML-sensitive characters even in this inert script's raw text.
+		data, err := json.Marshal(opts.RUM)
+		if err != nil {
+			return nil, fmt.Errorf("BuildAppContext: could not encode RUM configuration")
+		}
+		rumScript = append([]byte(`<script id="dispatch-rum-config" type="application/json">`), data...)
+		rumScript = append(rumScript, "</script>\n"...)
+	}
 	return &AppContext{
 		SigningKey:      opts.SigningKey,
 		WebDistDir:      opts.WebDistDir,
@@ -344,6 +367,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		eventHead:       eventHead,
 		lifetime:        opts.Lifetime,
 		apiV1End:        opts.APIV1End,
+		rumScript:       rumScript,
 	}, nil
 }
 
@@ -734,8 +758,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	candidate := filepath.Join(r.ctx.WebDistDir, normalized)
 	info, err := os.Stat(candidate)
 	if err == nil && !info.IsDir() {
+		if normalized == "/index.html" {
+			servePage(w, req, candidate, r.ctx.rumScript)
+			return
+		}
 		if filepath.Ext(candidate) == ".html" {
-			servePage(w, req, candidate)
+			servePage(w, req, candidate, nil)
 			return
 		}
 		if isReservedPath(normalized, assetRoots) {
@@ -763,7 +791,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusNotFound, "not found", codeStaticNotFound)
 		return
 	}
-	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"))
+	servePage(w, req, filepath.Join(r.ctx.WebDistDir, "index.html"), r.ctx.rumScript)
 }
 
 // isMissingFile reports whether os.Stat's err means no file is there: the path does not exist,
@@ -969,7 +997,7 @@ func isReservedPath(normalized string, roots []string) bool {
 // so a revalidation answered by If-Modified-Since could keep one build's page in front of another
 // build's assets. The page carries an ETag of its bytes and no Last-Modified, so a browser holding
 // another build's page, or one cached before this, gets the page this server has.
-func servePage(w http.ResponseWriter, req *http.Request, path string) {
+func servePage(w http.ResponseWriter, req *http.Request, path string, head []byte) {
 	page, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeCodeError(w, http.StatusNotFound, "dashboard build not found", codeDashboardNotBuilt)
@@ -979,23 +1007,28 @@ func servePage(w http.ResponseWriter, req *http.Request, path string) {
 		writeCodeError(w, http.StatusInternalServerError, "read failed", codeStaticReadFailed)
 		return
 	}
+	if len(head) != 0 {
+		at := bytes.LastIndex(page, []byte("</head>"))
+		if at < 0 {
+			at = len(page) // The browser also accepts an inert script in a minimal index.
+		}
+		page = slices.Insert(page, at, head...)
+	}
 	w.Header().Set("Content-Type", contentType(path))
 	w.Header().Set("Cache-Control", pageCacheControl)
 	w.Header().Set("ETag", `"`+pageTag(page)+`"`)
 	http.ServeContent(w, req, path, time.Time{}, bytes.NewReader(page))
 }
 
-// pageTag names a page by its bytes: lowercase hex of the first 16 bytes of their SHA-256. It is
-// servePage's ETag value and DashboardBuild's name for the build.
+// pageTag is the first 16 bytes of the page's SHA-256 in lowercase hex, used on the served bytes
+// for revalidation and on the compiled bytes for build identity.
 func pageTag(page []byte) string {
 	sum := sha256.Sum256(page)
 	return hex.EncodeToString(sum[:16])
 }
 
-// DashboardBuild names the dashboard build served from webDistDir (processes.Instance): the
-// pageTag of its index.html, the page every dashboard route answers, so two processes report one
-// build exactly when they answer one page with one ETag. It is "" when there is no dashboard to
-// serve: no directory, no index.html, or one this process cannot read.
+// DashboardBuild names the dashboard build (processes.Instance): the pageTag of the compiled
+// index.html, independent of any runtime configuration. It is "" when there is no readable index.
 func DashboardBuild(webDistDir string) string {
 	if webDistDir == "" {
 		return ""

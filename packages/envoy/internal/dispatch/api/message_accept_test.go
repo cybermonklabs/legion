@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -174,6 +175,69 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	}
 	if len(acceptedEvents(t, database, root.ID)) != 1 {
 		t.Fatal("a refused accept appended a message.accepted event")
+	}
+}
+
+func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
+	// Not parallel: it swaps the default logger.
+	logged := captureLog(t)
+	registry := metrics.New()
+	live := true
+	var sent []map[string]any
+	listener := sessionListener(t, &live, &sent)
+	t.Cleanup(listener.Close)
+	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, metrics: registry})
+	const body = "The private body of the test Send"
+	var sum float64
+	for _, apiVersion := range []string{"v1", "v2"} {
+		sendPath := "/api/" + apiVersion + "/agents/s1/messages"
+		response := dispatchRequest(t, handler, http.MethodPost, sendPath, map[string]any{
+			"body": body, "delivery": "steer",
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the %s direct Send answered %d, want 201", apiVersion, response.Code)
+		}
+		root := decodeBody[model.Message](t, response)
+		line := logged.Lines("path=" + sendPath + " ")
+		if root.ID == "" || strings.Count(line, "message_id=") != 1 ||
+			!strings.Contains(line, "message_id="+root.ID) || !strings.Contains(line, "status=201 ") ||
+			!strings.Contains(line, "caller_kind=user caller=alice ") || strings.Contains(line, body) {
+			t.Errorf("the %s Send's request line must carry the response id once, the caller and status, and no body", apiVersion)
+		}
+
+		path := "/api/" + apiVersion + "/messages/" + root.ID + "/deliveries/1/"
+		method := http.MethodPost
+		state := map[string]any{"actor": map[string]any{"kind": "session", "id": "s1"}}
+		repeatStatus := http.StatusConflict
+		if apiVersion == "v2" {
+			path += "state"
+			method = http.MethodPut
+			state["state"] = "accepted"
+			repeatStatus = http.StatusOK
+		} else {
+			path += "accept"
+		}
+		accepted := bearerRequest(t, handler, method, path, state)
+		if accepted.Code != http.StatusOK {
+			t.Fatalf("the %s accept answered %d, want 200: %s", apiVersion, accepted.Code, accepted.Body.String())
+		}
+		delivery := decodeBody[acceptedDelivery](t, accepted)
+		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
+			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
+		}
+		line = logged.Lines("path=" + path + " ")
+		if !strings.Contains(line, "status=200 ") || strings.Contains(line, body) {
+			t.Errorf("the %s accept's request line must name the message in its path and carry no body", apiVersion)
+		}
+		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
+		if repeat := bearerRequest(t, handler, method, path, state); repeat.Code != repeatStatus {
+			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
+		}
+	}
+	samples := scrape(t, registry)
+	if !strings.Contains(samples, "\nenvoy_dispatch_delivery_accept_seconds_count 2\n") ||
+		!strings.Contains(samples, fmt.Sprintf("\nenvoy_dispatch_delivery_accept_seconds_sum %g\n", sum)) {
+		t.Fatalf("the registry must count only the two new accept commits, using the delivery timestamps:\n%s", samples)
 	}
 }
 

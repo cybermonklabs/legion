@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -125,19 +126,20 @@ func (s *server) relayAgentConversation(ctx context.Context, stream liveStreamer
 	}()
 	clk := s.clock()
 	var wire agentFrameWire
-	// A session's bytes that are not JSON would close the socket, so they are skipped and counted.
-	// Stamp live output before it enters the socket's send queue. False means the subscription ended.
+	// Count and skip invalid JSON here rather than letting it close the socket's writer. For live
+	// output, prepare the stamp here but take the relay time only once the writer is ready.
 	send := func(event string, data []byte) bool {
+		frame := liveAgentFrame(sub, event, data)
 		if event == agentEventFrame {
-			data, _, _ = wire.stamp(data, clk)
+			frame.Data, frame.timing = wire.prepare(data)
 		} else if !json.Valid(data) {
-			data = nil
+			frame.Data = nil
 		}
-		if data == nil {
+		if frame.Data == nil {
 			skipped++
 			return true
 		}
-		return stream.SendWait(ctx, liveAgentFrame(sub, event, data)) == nil
+		return stream.SendWait(ctx, frame) == nil
 	}
 	// answer says whether anyone is listening on the session's control subject, which says whether
 	// it can stream at all - every plugin release that can answers, and one that predates the live
@@ -260,9 +262,18 @@ type agentFrameWire struct {
 	decoder jsontext.Decoder
 }
 
-// stamp returns the JSON to send (nil for invalid JSON), the publish-to-relay time in
-// milliseconds, and whether that time was measured. Zero is a valid measurement.
-func (w *agentFrameWire) stamp(data []byte, clk clock.Clock) ([]byte, int64, bool) {
+// agentFrameTiming is the publish stamp and the offset of the JSON object's closing brace. A
+// zero offset means this frame has no usable stamp.
+type agentFrameTiming struct {
+	publishedAt int64
+	closing     int
+}
+
+const maxEpochMillis = 1<<53 - 1 // largest integer JavaScript can represent exactly
+
+// prepare returns the JSON to send (nil for invalid JSON), with any forged relay stamp removed,
+// and the metadata the writer needs to stamp a live output frame without decoding it again.
+func (w *agentFrameWire) prepare(data []byte) ([]byte, agentFrameTiming) {
 	w.reader = *bytes.NewBuffer(data)
 	d := &w.decoder
 	d.Reset(&w.reader, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
@@ -273,15 +284,14 @@ func (w *agentFrameWire) stamp(data []byte, clk clock.Clock) ([]byte, int64, boo
 	}()
 	if d.PeekKind() != '{' {
 		if json.Valid(data) {
-			return data, 0, false
+			return data, agentFrameTiming{}
 		}
-		return nil, 0, false
+		return nil, agentFrameTiming{}
 	}
 	if _, err := d.ReadToken(); err != nil {
-		return nil, 0, false
+		return nil, agentFrameTiming{}
 	}
 	opening := int(d.InputOffset())
-	const maxEpochMillis = 1<<53 - 1 // largest integer that JavaScript can represent exactly
 	var output, hasPublishedAt bool
 	publishedAt := int64(-1)
 	type span struct{ start, end int }
@@ -290,13 +300,13 @@ func (w *agentFrameWire) stamp(data []byte, clk clock.Clock) ([]byte, int64, boo
 		start := int(d.InputOffset())
 		key, err := d.ReadToken()
 		if err != nil {
-			return nil, 0, false
+			return nil, agentFrameTiming{}
 		}
 		name := key.String()
 		if name == "kind" && d.PeekKind() == '"' {
 			kind, err := d.ReadToken()
 			if err != nil {
-				return nil, 0, false
+				return nil, agentFrameTiming{}
 			}
 			switch kind.String() {
 			case "message", "tool-result":
@@ -308,7 +318,7 @@ func (w *agentFrameWire) stamp(data []byte, clk clock.Clock) ([]byte, int64, boo
 		}
 		value, err := d.ReadValue()
 		if err != nil {
-			return nil, 0, false
+			return nil, agentFrameTiming{}
 		}
 		switch name {
 		case "kind":
@@ -333,45 +343,50 @@ func (w *agentFrameWire) stamp(data []byte, clk clock.Clock) ([]byte, int64, boo
 		}
 	}
 	if token, err := d.ReadToken(); err != nil || token.Kind() != '}' {
-		return nil, 0, false
+		return nil, agentFrameTiming{}
 	}
 	closing := int(d.InputOffset()) - 1
 	if len(bytes.Trim(data[closing+1:], " \t\r\n")) != 0 {
-		return nil, 0, false
+		return nil, agentFrameTiming{}
 	}
 	if !output {
-		return data, 0, false
+		publishedAt = -1
 	}
-
-	relayedAt := int64(-1)
-	if publishedAt >= 0 {
-		if now := clk.Now().UnixMilli(); now >= publishedAt && now <= maxEpochMillis {
-			relayedAt = now
+	if len(relayFields) == 0 {
+		if publishedAt < 0 {
+			return data, agentFrameTiming{}
 		}
+		return data, agentFrameTiming{publishedAt: publishedAt, closing: closing}
 	}
-	if relayedAt < 0 && len(relayFields) == 0 {
-		return data, 0, false
-	}
-	capacity := len(data)
-	const relayMember = `,"relayedAt":`
-	if relayedAt >= 0 {
-		capacity += len(relayMember) + 16 // the stamp has at most 16 decimal digits
-	}
-	stamped := make([]byte, 0, capacity)
+	clean := make([]byte, 0, len(data))
 	copied := 0
 	for _, field := range relayFields {
-		stamped = append(stamped, data[copied:field.start]...)
+		clean = append(clean, data[copied:field.start]...)
 		copied = field.end
 		if field.start == opening {
 			// The removed prefix had no leading comma, so cut the one before the next member.
 			copied += bytes.IndexByte(data[copied:closing], ',') + 1
 		}
 	}
-	stamped = append(stamped, data[copied:closing]...)
-	if relayedAt < 0 {
-		return append(stamped, data[closing:]...), 0, false
+	clean = append(clean, data[copied:closing]...)
+	timing := agentFrameTiming{}
+	if publishedAt >= 0 {
+		timing = agentFrameTiming{publishedAt: publishedAt, closing: len(clean)}
 	}
-	stamped = append(stamped, relayMember...)
+	return append(clean, data[closing:]...), timing
+}
+
+// relay stamps the actual relay time even when the publisher's wall clock is ahead. A negative
+// publish-to-relay duration never enters the histogram.
+func (t agentFrameTiming) relay(data []byte, at time.Time) ([]byte, int64, bool) {
+	relayedAt := at.UnixMilli()
+	if relayedAt < 0 || relayedAt > maxEpochMillis {
+		return data, 0, false
+	}
+	const member = `,"relayedAt":`
+	stamped := make([]byte, 0, len(data)+len(member)+16)
+	stamped = append(stamped, data[:t.closing]...)
+	stamped = append(stamped, member...)
 	stamped = strconv.AppendInt(stamped, relayedAt, 10)
-	return append(stamped, data[closing:]...), relayedAt - publishedAt, true
+	return append(stamped, data[t.closing:]...), relayedAt - t.publishedAt, relayedAt >= t.publishedAt
 }

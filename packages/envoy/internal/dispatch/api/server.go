@@ -755,7 +755,9 @@ type server struct {
 	// register mounts has one, and only a server a test builds directly (directServer) has none.
 	deliveryHub *deliveryHub
 	// liveSockets is every open GET /ws/live socket, which the test hooks close.
-	liveSockets liveSocketSet
+	liveSockets            liveSocketSet
+	deliveryAcceptLatency  *metrics.Histogram
+	agentFrameRelayLatency *metrics.Histogram
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
@@ -1205,6 +1207,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	if registry := deps.Metrics; registry != nil {
+		s.deliveryAcceptLatency = registry.NewHistogram(
+			"envoy_dispatch_delivery_accept_seconds", "Seconds from a Dispatch delivery attempt's creation to acceptance.",
+			[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60})
+		s.agentFrameRelayLatency = registry.NewHistogram(
+			"envoy_dispatch_agent_frame_relay_seconds", "Seconds from a session publishing live output to Dispatch relaying it over a live socket.",
+			[]float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
+	}
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)

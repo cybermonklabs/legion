@@ -142,6 +142,86 @@ func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
+func rumFixtureSettings() map[string]string {
+	return map[string]string{
+		"DISPATCH_RUM_APPLICATION_ID": rand.Text(),
+		"DISPATCH_RUM_CLIENT_TOKEN":   rand.Text(),
+		"DISPATCH_RUM_SITE":           "datadog.example",
+		"DISPATCH_RUM_ENV":            "fixture-" + rand.Text(),
+	}
+}
+
+func rumSettingReachesShell(setting, field string) func(*testing.T) {
+	return func(t *testing.T) {
+		values := rumFixtureSettings()
+		boot, err := resolveBootConfig(bootEnvironment(values))
+		if err != nil {
+			t.Fatal("boot refused a complete RUM configuration")
+		}
+		if got := rumShellConfig(t, boot); len(got) != 4 || got[field] != values[setting] {
+			t.Errorf("%s did not reach the dashboard shell alone as %s", setting, field)
+		}
+		missing := withOverrides(values, map[string]string{setting: " "})
+		assertRUMRefusal(t, bootEnvironment(missing), values, setting)
+	}
+}
+
+func rumTestProxyReachesOnlyTheLocalShell(t *testing.T) {
+	const proxy = "http://127.0.0.1:7777/capture"
+	const setting = "DISPATCH_TEST_RUM_PROXY"
+	values := rumFixtureSettings()
+	values[setting] = proxy
+	values["DISPATCH_LISTEN_HOST"] = "127.0.0.1"
+	boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(values)))
+	if err != nil {
+		t.Fatal("a trusted-header server on loopback refused the loopback proxy")
+	}
+	if got := rumShellConfig(t, boot); len(got) != 5 || got["proxy"] != proxy {
+		t.Fatal("the proxy did not reach the local dashboard shell")
+	}
+	assertRUMRefusal(t, bootEnvironment(values), values, setting)
+	public := withOverrides(values, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0"})
+	assertRUMRefusal(t, envGetter(headerIdentityEnvironment(public)), public, setting)
+	for _, invalid := range []string{
+		"http://example.net:7777/capture",
+		"https://127.0.0.1:7777/capture",
+		"http://user:password@127.0.0.1:7777/capture",
+		"http://127.0.0.1:7777/capture?query",
+		"http://127.0.0.1:7777/capture#fragment",
+	} {
+		wrong := withOverrides(values, map[string]string{setting: invalid})
+		assertRUMRefusal(t, envGetter(headerIdentityEnvironment(wrong)), wrong, setting)
+	}
+}
+
+func assertRUMRefusal(t *testing.T, env settingValues, values map[string]string, setting string) {
+	t.Helper()
+	_, err := resolveBootConfig(env)
+	if err == nil || !strings.Contains(err.Error(), setting) {
+		t.Fatalf("boot did not refuse the RUM configuration by naming %s", setting)
+	}
+	for name, value := range values {
+		if strings.Contains(err.Error(), value) {
+			t.Errorf("boot refusal exposed the value of %s", name)
+		}
+	}
+}
+
+func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
+	t.Helper()
+	path := writeFile(t, "index.html", "<!doctype html><html><head></head><body></body></html>")
+	handler := routerFor(t, boot, routes.AppContextOptions{WebDistDir: filepath.Dir(path)})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/", nil))
+	_, after, open := strings.Cut(response.Body.String(), `<script id="dispatch-rum-config" type="application/json">`)
+	data, _, close := strings.Cut(after, "</script>")
+	var config map[string]string
+	if response.Code != http.StatusOK || !open || !close || json.Unmarshal([]byte(data), &config) != nil {
+		t.Fatal("dashboard shell did not hold an inert RUM configuration")
+	}
+	return config
+}
+
 // listenerBearers serves GET /api/v1/agents with Dispatch resolved from overrides against a listener
 // stand-in that answers 401 to every bearer but taken, and returns every Authorization it received.
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
@@ -1859,6 +1939,11 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				t.Errorf("web dist = %q, %v", dir, err)
 			}
 		},
+		"DISPATCH_RUM_APPLICATION_ID": rumSettingReachesShell("DISPATCH_RUM_APPLICATION_ID", "applicationId"),
+		"DISPATCH_RUM_CLIENT_TOKEN":   rumSettingReachesShell("DISPATCH_RUM_CLIENT_TOKEN", "clientToken"),
+		"DISPATCH_RUM_SITE":           rumSettingReachesShell("DISPATCH_RUM_SITE", "site"),
+		"DISPATCH_RUM_ENV":            rumSettingReachesShell("DISPATCH_RUM_ENV", "env"),
+		"DISPATCH_TEST_RUM_PROXY":     rumTestProxyReachesOnlyTheLocalShell,
 		"DISPATCH_API_V1_END": func(t *testing.T) {
 			// The instant as time.RFC3339 reads it, its offset kept and whitespace at either end
 			// ignored; unset or empty, /api/v1 has no end.

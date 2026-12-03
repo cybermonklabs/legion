@@ -101,8 +101,8 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields, which can be recorded from another goroutine, and read
-	// there too (Caller), while the handler is still writing.
+	// mu guards the caller, message and search fields, which can be recorded from another
+	// goroutine and read there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -110,6 +110,7 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential string
+	messageID  string
 	// Search fields record the request hash, the primary statement and any fallback.
 	searchKey      string
 	searchShape    string
@@ -316,6 +317,16 @@ func Note(ctx context.Context, kind, id string) {
 	rec.mu.Unlock()
 }
 
+// NoteMessageID names the stored message on a direct Send's request line. The id is assigned
+// by the server; no message content is recorded.
+func NoteMessageID(ctx context.Context, id string) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.mu.Lock()
+		rec.messageID = id
+		rec.mu.Unlock()
+	}
+}
+
 // Caller is whom the authentication layer noted on ctx's request (Note), as the request's line
 // names them: the kind and the id of the last noting, the id as it was noted, before the line's
 // cut (Clip). A search's record reads it, so the record of a search and the line of its request
@@ -451,6 +462,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	messageID := rec.messageID
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -489,6 +501,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)
+	}
+	if messageID != "" {
+		attrs = append(attrs, "message_id", messageID)
 	}
 	if searchKey != "" {
 		attrs = append(attrs, "search_key", searchKey)

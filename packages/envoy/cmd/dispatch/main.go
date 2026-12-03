@@ -364,6 +364,8 @@ type bootConfig struct {
 	// WebDist is DISPATCH_WEB_DIST: the dashboard directory to serve, or empty to find it from
 	// the binary (defaultWebDistDir).
 	WebDist string
+	// RUM is the browser configuration served in the dashboard shell, nil when RUM is off.
+	RUM *routes.RUMConfig
 	// APIV1End is DISPATCH_API_V1_END, the instant /api/v1 ends, which the router holds the
 	// /api/v1 paths to (routes.AppContextOptions.APIV1End); zero, unset, is no end.
 	APIV1End time.Time
@@ -2183,6 +2185,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if iapAudience != "" && boot.IAPAudience == "" {
 		return bootConfig{}, errors.New("DISPATCH_IAP_AUDIENCE is read only with DISPATCH_IDENTITY=iap; unset it, or set DISPATCH_IDENTITY=iap")
 	}
+	if boot.RUM, err = resolveRUMConfig(env, boot.IdentityHeader != "" && routes.LoopbackHostPort(boot.ListenAddr)); err != nil {
+		return bootConfig{}, err
+	}
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))
 	if envoyURL == "" {
 		envoyURL = defaultEnvoyURL
@@ -2257,6 +2262,34 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		boot.DevSignIn = true
 	}
 	return boot, nil
+}
+
+// resolveRUMConfig does not return any setting value in a refusal.
+func resolveRUMConfig(env settingValues, localHeaderServer bool) (*routes.RUMConfig, error) {
+	config := routes.RUMConfig{
+		ApplicationID: strings.TrimSpace(env.get("DISPATCH_RUM_APPLICATION_ID")),
+		ClientToken:   strings.TrimSpace(env.get("DISPATCH_RUM_CLIENT_TOKEN")),
+		Site:          strings.TrimSpace(env.get("DISPATCH_RUM_SITE")),
+		Env:           strings.TrimSpace(env.get("DISPATCH_RUM_ENV")),
+		Proxy:         strings.TrimSpace(env.get("DISPATCH_TEST_RUM_PROXY")),
+	}
+	if (config == routes.RUMConfig{}) {
+		return nil, nil
+	}
+	if config.ApplicationID == "" || config.ClientToken == "" || config.Site == "" || config.Env == "" {
+		return nil, errors.New("set all four RUM settings together: DISPATCH_RUM_APPLICATION_ID, DISPATCH_RUM_CLIENT_TOKEN, DISPATCH_RUM_SITE and DISPATCH_RUM_ENV")
+	}
+	if config.Proxy != "" {
+		if !localHeaderServer {
+			return nil, errors.New("DISPATCH_TEST_RUM_PROXY requires trusted-header identity and a loopback listener")
+		}
+		proxy, err := url.Parse(config.Proxy)
+		if err != nil || proxy.Scheme != "http" || !routes.LoopbackName(proxy.Hostname()) ||
+			proxy.User != nil || proxy.RawQuery != "" || proxy.ForceQuery || strings.Contains(config.Proxy, "#") {
+			return nil, errors.New("DISPATCH_TEST_RUM_PROXY must be a loopback HTTP URL with no credentials, query or fragment")
+		}
+	}
+	return &config, nil
 }
 
 // specRootsSetting is DISPATCH_SPEC_ROOTS as the server and the backfill commands read it: the
@@ -2643,6 +2676,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
+	built.RUM = boot.RUM
 	return built
 }
 
