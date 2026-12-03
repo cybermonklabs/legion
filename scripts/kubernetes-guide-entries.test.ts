@@ -878,7 +878,7 @@ test(
   GIT_DEADLINE
 );
 
-test.each(["separate", "shared"])(
+test.each(["separate", "shared", "later migration"])(
   "the carry restores an inline edit and its link with %s canonical procedure pages",
   async (layout) => {
     const firstMigration = "20990101000003_third";
@@ -890,17 +890,25 @@ test.each(["separate", "shared"])(
     const firstBody = `Undo this release, then see [the other rollback](#${secondAnchor}).`;
     const branchBody = `Undo this release on the branch, then see [the other rollback](#${secondAnchor}).`;
     const secondBody = "Undo the related release.";
+    const firstEntry = `${firstMigration} adds a third column.`;
+    const laterMigration = layout === "later migration";
     const base = OLD.replace(
       "### Pinning a release that drops what a running pod still uses",
       `#### ${firstTitle}\n\n${firstBody}\n\n#### ${secondTitle}\n\n${secondBody}\n\n### Pinning a release that drops what a running pod still uses`
     ).replace(
       IDENTIFIER,
-      `${firstMigration} adds a third column.\n${secondMigration} adds a fourth column.\n${IDENTIFIER}`
+      `${laterMigration ? "" : `${firstEntry}\n`}${secondMigration} adds a fourth column.\n${IDENTIFIER}`
     );
     const repo = await scratchRepo("canonical-destinations");
     await repo.commit(base, "base has inline carried procedures");
 
     git(repo.directory, "checkout", "-q", "-b", "canonical");
+    if (laterMigration) {
+      await Bun.write(
+        join(repo.directory, GUIDE),
+        base.replace(IDENTIFIER, `${firstEntry}\n${IDENTIFIER}`)
+      );
+    }
     repo.split("canonical split");
     const firstPage = `docs/rollbacks/${firstMigration}.md`;
     const secondPage = layout === "shared" ? firstPage : `docs/rollbacks/${secondMigration}.md`;
@@ -932,6 +940,7 @@ test.each(["separate", "shared"])(
 
     expect(carried.exitCode).toBe(0);
     const staged = git(repo.directory, "show", `:${firstPage}`).stdout;
+    expect(staged.split("\n")[0]).toBe(firstEntry);
     expect(staged).toContain(`Undo this release on the branch, then see ${link}.`);
     const related = git(repo.directory, "show", `:${secondPage}`).stdout;
     expect(related).toContain(`# ${secondTitle}\n\n${secondBody}`);

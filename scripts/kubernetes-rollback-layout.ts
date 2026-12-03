@@ -279,6 +279,16 @@ function migrationAt(path: string): string | undefined {
   )?.[1];
 }
 
+/** A completed migration page starts with the entry for the migration it names. */
+export function assertCarryMigrationEntry(path: string, text: string): void {
+  const migration = posix.dirname(path) === MIGRATIONS_DIR ? migrationAt(path) : undefined;
+  if (migration !== undefined && MIGRATION_ENTRY.exec(text)?.[0] !== migration) {
+    throw new Error(
+      `${path}: the merge would leave a migration page without its entry. Nothing was written`
+    );
+  }
+}
+
 function fallbackSectionPath(
   anchor: string,
   knownMigrations: ReadonlySet<string>,
@@ -566,7 +576,8 @@ export function splitGuideLeavingStrays(
 function splitGuideWithDestinations(
   guide: string,
   stubbed: ReadonlySet<string>,
-  destinations: ReadonlyMap<string, string>
+  destinations: ReadonlyMap<string, string>,
+  carry = false
 ): { layout: Layout; strays: string[] } {
   const lines = guide.split("\n");
   const inFence = fenced(lines);
@@ -582,7 +593,7 @@ function splitGuideWithDestinations(
   separateSharedMigrationEntries(files);
   for (const [path, procedure] of procedures) {
     const entry = files.get(path);
-    if (entry === undefined) {
+    if (entry === undefined && !carry) {
       throw new Error(
         `${GUIDE}: cannot move this rollback section to ${path} without its migration entry in the guide. ` +
           "Move the section to that migration page by hand, keeping its entry."
@@ -860,7 +871,7 @@ export function normalizeRollbackLayout(
   const normalizedGuide = normalizeLegacyGuide(guide, destinations);
   let layout: Layout;
   try {
-    const split = splitGuideWithDestinations(normalizedGuide, STUBBED, destinations);
+    const split = splitGuideWithDestinations(normalizedGuide, STUBBED, destinations, true);
     if (edited && split.strays.length > 0) {
       throw new Error(`${GUIDE}: ${strayRefusal(split.strays)}`);
     }
@@ -908,8 +919,6 @@ export function normalizeRollbackLayout(
     const installed = files.get(path);
     const migration = posix.dirname(path) === MIGRATIONS_DIR;
     if (installed === undefined) {
-      if (migration)
-        throw new Error(`${rev}'s ${path} has a rollback section but no migration entry`);
       put(path, text, source);
       continue;
     }
@@ -924,7 +933,11 @@ export function normalizeRollbackLayout(
         `${rev} maps ${sources.get(path)} and ${source} to ${path} with different text`
       );
     }
-    if (migration && !MIGRATION_ENTRY.test(installed)) {
+    if (
+      migration &&
+      !MIGRATION_ENTRY.test(installed) &&
+      legacyRollbackAnchor(sources.get(path) ?? "") === undefined
+    ) {
       throw new Error(`${rev}'s ${path} has no migration entry before its rollback section`);
     }
     files.set(path, appendProcedure(installed, text));

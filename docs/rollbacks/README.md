@@ -15,6 +15,7 @@ The entry may run on for more lines, up to the first blank line, including what 
 
 A `Rolling back …` or `Rolling out and rolling back …` section may follow an entry in any migration page or stand on a page under `sections/`.
 Distinct sections can share one page when their headings have different anchors.
+If an older branch has a procedure but predates its migration entry, `--carry` merges the procedure with the entry from the target.
 Different migration pages may link to one shared procedure.
 Migrations from one commit do not require a shared procedure, heading, or migration page: controller publication and controller-publication recovery are distinct procedures.
 An anchor is the heading in lower case, each space a hyphen, and every character but a letter, a digit, a hyphen and an underscore dropped.

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  assertCarryMigrationEntry,
   GUIDE,
   guideBaseForCarry,
   type Layout,
@@ -223,7 +224,9 @@ async function carry(root: string): Promise<boolean> {
     }
   }
   for (const { path, text, conflict } of planned) {
-    if (path !== GUIDE || conflict || text === undefined) continue;
+    if (conflict || text === undefined) continue;
+    assertCarryMigrationEntry(path, text);
+    if (path !== GUIDE) continue;
     const { strays } = splitGuideLeavingStrays(text);
     if (strays.length > 0) {
       throw new Error(
