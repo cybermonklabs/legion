@@ -7411,10 +7411,11 @@ Each item below names a path with its method and identity, then its purpose.
   An own basis omits it.
   A branch's `merge_commit` names the merge a result there must hold.
   Each result carries `commit_stands`, where its own commit stands against those, `check_words_moved`, and `retracted` where a retraction stands against it.
-  Each check carries `repo`, the repository of its own issue as the read resolves it: the issue's own repository, the nearest one above it, or its project's default, under the canonical name of the rename pairs (`comparisonReader.repositoryOf`), the repository an own basis omits.
-  So a client reads each check's repository from this answer, and reads no owner issue.
-  `repo` is left out where the issue resolves to no repository, where the resolve did not answer, and at a cut.
-  Each check of `GET /api/v2/issues/{key}/checks`, which pages the same read, carries it too.
+
+  - Each check carries `repo`, the repository of its own issue as the read resolves it: the issue's own repository, the nearest one above it, or its project's default, under the canonical name of the rename pairs (`comparisonReader.repositoryOf`), the repository an own basis omits.
+    So a client reads each check's repository from this answer, and reads no owner issue.
+    `repo` is left out where the issue resolves to no repository, where the resolve did not answer, and at a cut.
+    Each check of `GET /api/v2/issues/{key}/checks`, which pages the same read, carries it too.
 
   - A `before_merge` check compares results with every open or merged head attributed or linked to its issue.
     Each result can stand only at a head in its own repository.
@@ -7546,13 +7547,14 @@ Each item below names a path with its method and identity, then its purpose.
   A read at a commit (`?at=`) also checks that commit, in each repository where it heads an open or a merged pull request of the issue; a commit that heads none reads `not_derived_at` (below), and an issue with no open or merged pull request head at all reads `no_head` instead.
   A merged set without an order reads unknown.
   The read asks every distinct head's check runs once, whichever checks read that head, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
-  Of the runs named exactly as `ci_check` says, by the App whose run counts for that name, the one of the highest id decides.
-  A run counts only where its App is the one the CI checks map of the head's repository gives its name (`cichecks.Map.AppOf`): the App the map's `apps` names for it, else the map's `app_id`, else GitHub Actions, App 15368; a run of the same name by any other App proves nothing, and where it is the only run of the name the case is `absent` and the `detail` names its App.
-  The map is the newest version of the repository's `.dispatch/ci-checks.yaml` that the architecture import keeps in `ci_check_maps`, read for every repository of the read's heads in one statement, and only where a head is read (`readCIChecksMaps`); a repository with no row reads as the empty map.
-  Where a head holds no run of the name and the map gives the name other names in its place, their runs decide the check there (`ciMappedAnswerOf`): a fail where one failed, `not_completed` where one has not concluded, `absent` naming each name with no run, no result for the first `neutral`, `skipped` or `cancelled` in the file's order, and a pass only where each passed.
-  A head that holds a run of the check's own name is decided by it, so a head made before a rename reads the same before and after the map names the new ones.
-  The rules filter the pages the read takes and ask GitHub for no page more.
-  An issue holding no such check makes no read of check runs at all.
+
+  - Of the runs named exactly as `ci_check` says, by the App whose run counts for that name, the one of the highest id decides.
+    A run counts only where its App is the one the CI checks map of the head's repository gives its name (`cichecks.Map.AppOf`): the App the map's `apps` names for it, else the map's `app_id`, else GitHub Actions, App 15368; a run of the same name by any other App proves nothing, and where it is the only run of the name the case is `absent` and the `detail` names its App.
+    The map is the newest version of the repository's `.dispatch/ci-checks.yaml` that the architecture import keeps in `ci_check_maps`, read for every repository of the read's heads in one statement, and only where a head is read (`readCIChecksMaps`); a repository with no row reads as the empty map.
+    Where a head holds no run of the name and the map gives the name other names in its place, their runs decide the check there (`ciMappedAnswerOf`): a fail where one failed, `not_completed` where one has not concluded, `absent` naming each name with no run, no result for the first `neutral`, `skipped` or `cancelled` in the file's order, and a pass only where each passed.
+    A head that holds a run of the check's own name is decided by it, so a head made before a rename reads the same before and after the map names the new ones.
+    The rules filter the pages the read takes and ask GitHub for no page more.
+    An issue holding no such check makes no read of check runs at all.
 
   - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
     Each choice above is made among those pull requests alone: the open heads there, or with none open there the final head of the one that merged last there (`delivery.AttributedHead.NewestMergedInRepo`), and `read_failed` where those merges cannot be ordered.

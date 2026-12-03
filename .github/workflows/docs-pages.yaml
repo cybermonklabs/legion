@@ -227,6 +227,7 @@ on:
       - 'packages/envoy/internal/dispatch/asof/*'
       - 'packages/envoy/internal/dispatch/auth/**'
       - 'packages/envoy/internal/dispatch/bytelru/**'
+      - 'packages/envoy/internal/dispatch/cichecks/**'
       - 'packages/envoy/internal/dispatch/cipher/**'
       - 'packages/envoy/internal/dispatch/cireconcile/**'
       - 'packages/envoy/internal/dispatch/config/**'
