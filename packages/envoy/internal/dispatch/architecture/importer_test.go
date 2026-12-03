@@ -2044,8 +2044,8 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 	client := newGitHubClient(t, fake.handler())
 	database := storetest.Open(t)
 	// One multi-statement Exec takes no parameters, so the commit is spelled into the text.
-	// Seed ci_check_maps so the source is past its first post-deploy map read and takes the
-	// unchanged-head shortcut.
+	// Seed a ci_check_maps version and the head row that names it, so the source is past its
+	// first post-deploy map read and takes the unchanged-head shortcut.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by, last_sync_at, last_commit, last_tree_sha)
@@ -2055,6 +2055,8 @@ func TestTheLegacySourceResyncsThroughTheUnchangedHeadShortcut(t *testing.T) {
 			('CORE', 'legacy', 'Legacy', 'From before.', 700, 0), ('CORE', 'other', 'Other', 'Also.', 700, 0);
 		insert into ci_check_maps (repo, commit_sha, blob_sha, apps, entries) values
 			('legion/arch', '`+commitOne+`', '', '{}', '{}');
+		insert into ci_check_map_heads (repo, map_id, commit_sha)
+			select repo, id, commit_sha from ci_check_maps where repo = 'legion/arch';
 	`); err != nil {
 		t.Fatalf("seed the legacy source: %v", err)
 	}

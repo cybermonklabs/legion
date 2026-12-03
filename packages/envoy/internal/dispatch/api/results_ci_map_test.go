@@ -1,14 +1,16 @@
 // results_ci_map_test.go holds the results read to the resolution of R3 of
 // dispatch://INFRA-7388/spec, and to R5: at a head of repository R, a check CI proves whose
 // ci_check is N is decided by the run named N by its App where the head holds one (rule 1), else
-// by the runs of the names R's newest CI checks map gives N in its place, each by its own App,
-// which pass only where each of them passed (rule 2), else it reads absent (rule 3). The maps are
-// read in one statement for each results read that reads a head, and no GitHub request is added.
-// Each version of a map is a row of ci_check_maps, which these tests write by SQL: the importer
-// that writes them is not under test here.
+// by the runs of the names the CI checks map in force for R gives N in its place, each by its own
+// App, which pass only where each of them passed (rule 2), else it reads absent (rule 3). The maps
+// are read in one statement for each results read that reads a head, and no GitHub request is
+// added. Each version of a map is a row of ci_check_maps, and the version in force for R is the
+// one R's row of ci_check_map_heads names; these tests write both by SQL: the importer that
+// writes them is not under test here.
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -41,8 +43,11 @@ const ciMapCommit = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 var ciMapCheck = ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`)
 
 // storeCIChecksMap stores the version of repo's .dispatch/ci-checks.yaml the architecture
-// importer read at commit, as the row of ci_check_maps the importer writes: its app_id, nil where
-// the file names none, its apps and its checks, an empty object where either is nil.
+// importer read at commit as the importer writes it, and makes it the version in force: a row of
+// ci_check_maps with its app_id, nil where the file names none, its apps and its checks, an empty
+// object where either is nil, under a blob id of its own for each distinct text, unless the table
+// holds that text already, and repo's row of ci_check_map_heads pointed at it, at commit. So each
+// later call is the version in force.
 func storeCIChecksMap(t *testing.T, database *store.Store, repo, commit string, appID *int64, apps map[string]int64, checks map[string][]string) {
 	t.Helper()
 	if apps == nil {
@@ -50,6 +55,10 @@ func storeCIChecksMap(t *testing.T, database *store.Store, repo, commit string, 
 	}
 	if checks == nil {
 		checks = map[string][]string{}
+	}
+	appIDJSON, err := json.Marshal(appID)
+	if err != nil {
+		t.Fatalf("encode the app_id of %s's CI checks map: %v", repo, err)
 	}
 	appsJSON, err := json.Marshal(apps)
 	if err != nil {
@@ -59,11 +68,21 @@ func storeCIChecksMap(t *testing.T, database *store.Store, repo, commit string, 
 	if err != nil {
 		t.Fatalf("encode the checks of %s's CI checks map: %v", repo, err)
 	}
+	blob := fmt.Sprintf("blob-%x", sha256.Sum256(fmt.Appendf(nil, "%s\x00%s\x00%s", appIDJSON, appsJSON, entriesJSON)))
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into ci_check_maps (repo, commit_sha, blob_sha, app_id, apps, entries)
 		values ($1, $2, $3, $4, $5, $6)
-	`, repo, commit, "blob-of-"+commit, appID, appsJSON, entriesJSON); err != nil {
+		on conflict (repo, blob_sha) do nothing
+	`, repo, commit, blob, appID, appsJSON, entriesJSON); err != nil {
 		t.Fatalf("store the CI checks map of %s at %s: %v", repo, commit, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into ci_check_map_heads (repo, map_id, commit_sha)
+		select repo, id, $3::text from ci_check_maps where repo = $1 and blob_sha = $2
+		on conflict (repo) do update
+		set map_id = excluded.map_id, commit_sha = excluded.commit_sha, updated_at = now()
+	`, repo, blob, commit); err != nil {
+		t.Fatalf("point the CI checks map head of %s at its version at %s: %v", repo, commit, err)
 	}
 }
 
@@ -148,7 +167,7 @@ func TestACICheckResolvesToItsExactRunWhenTheHeadHasIt(t *testing.T) {
 
 // TestARenamedJobResolvesThroughTheMapAtANewHead: rule 2 of R3. CI renamed the check's job, so a
 // new head holds no run of the old name. While the repository's CI checks map names no new name
-// for it, the check reads absent there; once the newest map gives the old name the new one, the
+// for it, the check reads absent there; once the map in force gives the old name the new one, the
 // new job's run decides the check, through the one result made of that run, and the check's ci
 // still names the old name.
 func TestARenamedJobResolvesThroughTheMapAtANewHead(t *testing.T) {
@@ -357,13 +376,14 @@ func countGitHubRequests(t *testing.T, options *testServerOptions) *gitHubReques
 	return counted
 }
 
-// ciMapReads is how many statements counter recorded since mark that read ci_check_maps.
+// ciMapReads is how many statements counter recorded since mark that read the CI checks maps:
+// each statement that names ci_check_map_heads or ci_check_maps.
 func ciMapReads(counter *statementCounter, since int) int {
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
 	reads := 0
 	for _, statement := range counter.sent[since:] {
-		if strings.Contains(statement.sql, "from ci_check_maps") {
+		if strings.Contains(statement.sql, "ci_check_map") {
 			reads++
 		}
 	}
@@ -372,14 +392,14 @@ func ciMapReads(counter *statementCounter, since int) int {
 
 // TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead: R5. A results read of an issue
 // whose check CI proves is read at two heads, of two repositories, reads the CI checks maps of
-// both in one statement, the one statement of the read that reads ci_check_maps, whether or not
-// either holds a map: the read sends one statement more than the same read with the map read
-// taken out. Its GitHub requests, counted at a proxy in front of the stand-in, are those of the
-// same read of the same heads before any map was stored: one page of each head's check runs, as
-// every read made before the rules once the token is minted, though the map then gives the
-// check's name two others, whose runs decide it. An issue whose check is no check CI proves, and
-// one whose check CI proves has no head, send no statement that reads ci_check_maps and read no
-// check run.
+// both in one statement, the one statement of the read that reads ci_check_map_heads or
+// ci_check_maps, whether or not either holds a map: the read sends one statement more than the
+// same read with the map read taken out. Its GitHub requests, counted at a proxy in front of the
+// stand-in, are those of the same read of the same heads before any map was stored: one page of
+// each head's check runs, as every read made before the rules once the token is minted, though
+// the map then gives the check's name two others, whose runs decide it. An issue whose check is
+// no check CI proves, and one whose check CI proves has no head, send no statement that reads
+// either table and read no check run.
 func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T) {
 	t.Parallel()
 	github := newCIEachHeadGitHub()
@@ -411,7 +431,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	}
 	unmapped, mapReads, unmappedRequests := read(issue.Key)
 	if mapReads != 1 {
-		t.Errorf("the read with no map stored sent %d statements that read ci_check_maps, want 1 for both repositories", mapReads)
+		t.Errorf("the read with no map stored sent %d statements that read the CI checks maps, want 1 for both repositories", mapReads)
 	}
 	if ci := checkOf(t, unmapped, "c1").CI; ci.Case != ciCaseAbsent {
 		t.Errorf("with no map stored, c1 reads %+v at #70, want absent: no run there is named go-checks", *ci)
@@ -422,7 +442,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	widgets, infra := github.requests("acme/widgets", ciEachHeadH1), github.requests("acme/infra", ciEachHeadH3)
 	mapped, mapReads, mappedRequests := read(issue.Key)
 	if mapReads != 1 {
-		t.Errorf("the read with both maps stored sent %d statements that read ci_check_maps, want 1 for both repositories", mapReads)
+		t.Errorf("the read with both maps stored sent %d statements that read the CI checks maps, want 1 for both repositories", mapReads)
 	}
 	if mappedRequests != unmappedRequests || mappedRequests != 2 {
 		t.Errorf("the read with both maps stored sent GitHub %d requests, want the %d of the same read with none: one page of each head's check runs",
@@ -440,7 +460,7 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 
 	for _, key := range []string{plain, headless} {
 		if _, mapReads, _ := read(key); mapReads != 0 {
-			t.Errorf("the read of %s sent %d statements that read ci_check_maps, want none", key, mapReads)
+			t.Errorf("the read of %s sent %d statements that read the CI checks maps, want none", key, mapReads)
 		}
 	}
 	if runs := github.requests("acme/widgets", ciEachHeadH2); runs != 0 {

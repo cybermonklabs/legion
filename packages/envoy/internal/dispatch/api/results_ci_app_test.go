@@ -111,13 +111,13 @@ func TestASameNamedRunOfAnotherAppProvesNoCICheck(t *testing.T) {
 }
 
 // TestTheMapsAppIsTheCIAppOfItsRepository: a run counts for a name only where it is by the App
-// the newest CI checks map of the head's repository gives that name (R2). At a head holding the
+// the CI checks map in force for the head's repository gives that name (R2). At a head holding the
 // 143 runs of af56a33c, a check naming CodeQL reads absent while the repository holds no map,
 // naming App 57789, whose run the read left out. Once a map names App 57789 for CodeQL in apps,
 // that App's run proves the check, with that App's slug as its actor, and the check naming
-// go-test still counts GitHub Actions' run. A newer map whose app_id names App 4242 makes 4242 the
-// CI App of every name its apps does not name: the check naming go-test is then decided by 4242's
-// run, which failed, and the one naming CodeQL still by App 57789's.
+// go-test still counts GitHub Actions' run. A later map in force whose app_id names App 4242 makes
+// 4242 the CI App of every name its apps does not name: the check naming go-test is then decided
+// by 4242's run, which failed, and the one naming CodeQL still by App 57789's.
 func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)

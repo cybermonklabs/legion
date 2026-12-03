@@ -58,9 +58,54 @@ func ciChecksMapRows(t *testing.T, database *store.Store) []storedCIChecksMap {
 	return out
 }
 
-// Three pushes (file added, file unchanged at a new commit, file changed) store
-// two rows, in order, with the parsed content; an import of an unmoved head
-// stores nothing.
+// storedCIChecksMapHead is a row of ci_check_map_heads: the repository, the ci_check_maps row of
+// the version that the newest read of its file found, and the commit that read was at.
+type storedCIChecksMapHead struct {
+	repo      string
+	mapID     int64
+	commitSHA string
+}
+
+// ciChecksMapHeads is every row of ci_check_map_heads, by repository.
+func ciChecksMapHeads(t *testing.T, database *store.Store) []storedCIChecksMapHead {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select repo, map_id, commit_sha
+		from ci_check_map_heads
+		order by repo
+	`)
+	if err != nil {
+		t.Fatalf("read ci_check_map_heads: %v", err)
+	}
+	defer rows.Close()
+	var out []storedCIChecksMapHead
+	for rows.Next() {
+		var head storedCIChecksMapHead
+		if err := rows.Scan(&head.repo, &head.mapID, &head.commitSHA); err != nil {
+			t.Fatalf("scan ci_check_map_heads: %v", err)
+		}
+		out = append(out, head)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate ci_check_map_heads: %v", err)
+	}
+	return out
+}
+
+// requireCIChecksMapHead fails t unless ci_check_map_heads holds one row, repo's, naming the
+// ci_check_maps row mapID at commit.
+func requireCIChecksMapHead(t *testing.T, database *store.Store, repo string, mapID int64, commit string) {
+	t.Helper()
+	want := []storedCIChecksMapHead{{repo: repo, mapID: mapID, commitSHA: commit}}
+	if got := ciChecksMapHeads(t, database); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ci_check_map_heads = %+v, want %+v", got, want)
+	}
+}
+
+// Three pushes (file added, file unchanged at a new commit, file changed) store two rows, one for
+// each distinct text, in order, with the parsed content, and the head row names the version of
+// the last push, at its commit; the unchanged file moves the head row nowhere, and an import of
+// an unmoved head stores nothing.
 func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
@@ -79,11 +124,16 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 		t.Fatalf("push 1 sync: %v", err)
 	}
 
-	// Push 2: new commit, file unchanged.
+	// Push 2: new commit, file unchanged: no row, and the head row still names v1 at commitOne.
 	fake.commit = commitTwo
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("push 2 sync: %v", err)
 	}
+	afterPush2 := ciChecksMapRows(t, database)
+	if len(afterPush2) != 1 {
+		t.Fatalf("ci_check_maps after push 2 has %d rows, want 1: %#v", len(afterPush2), afterPush2)
+	}
+	requireCIChecksMapHead(t, database, "cybermonklabs/arch", afterPush2[0].id, commitOne)
 
 	// Push 3: file changed.
 	fake.commit = commitThree
@@ -124,6 +174,7 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	if got[1].repo != "cybermonklabs/arch" || got[1].commitSHA != commitThree || got[1].blobSHA != ciChecksBlobSHA(v2) || !reflect.DeepEqual(got[1].parsed, wantV2) {
 		t.Fatalf("row 1 = %#v, want repo cybermonklabs/arch commit %s blob %s map %#v", got[1], commitThree, ciChecksBlobSHA(v2), wantV2)
 	}
+	requireCIChecksMapHead(t, database, "cybermonklabs/arch", got[1].id, commitThree)
 
 	var imported []map[string]any
 	for _, line := range logtest.JSONLines(t, logged.String()) {
@@ -134,18 +185,18 @@ func TestTheImportStoresEachVersionOfTheCIChecksMap(t *testing.T) {
 	if len(imported) != 2 {
 		t.Fatalf("logged %d imported lines, want 2: %s", len(imported), logged.String())
 	}
-	if imported[0]["repo"] != "cybermonklabs/arch" || imported[0]["commit"] != commitOne || imported[0]["old_names"] != float64(1) {
-		t.Errorf("imported log 0 = %v, want repo=cybermonklabs/arch commit=%s old_names=1", imported[0], commitOne)
+	if imported[0]["repo"] != "cybermonklabs/arch" || imported[0]["commit"] != commitOne || imported[0]["old_names"] != float64(1) || imported[0]["new"] != true {
+		t.Errorf("imported log 0 = %v, want repo=cybermonklabs/arch commit=%s old_names=1 new=true", imported[0], commitOne)
 	}
-	if imported[1]["repo"] != "cybermonklabs/arch" || imported[1]["commit"] != commitThree || imported[1]["old_names"] != float64(2) {
-		t.Errorf("imported log 1 = %v, want repo=cybermonklabs/arch commit=%s old_names=2", imported[1], commitThree)
+	if imported[1]["repo"] != "cybermonklabs/arch" || imported[1]["commit"] != commitThree || imported[1]["old_names"] != float64(2) || imported[1]["new"] != true {
+		t.Errorf("imported log 1 = %v, want repo=cybermonklabs/arch commit=%s old_names=2 new=true", imported[1], commitThree)
 	}
 }
 
 // Each rule of .dispatch/ci-checks.yaml (the six rules, plus an unknown member
-// and a duplicate key) refuses the file, stores no row, logs the refusal line
-// naming the rule, keeps the stored row, and still imports the architecture
-// notes of the same sync.
+// and a duplicate key) refuses the file, stores no row, moves no head row, logs
+// the refusal line naming the rule, keeps the stored row, and still imports the
+// architecture notes of the same sync.
 func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
@@ -160,6 +211,8 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	if len(storedBefore) != 1 {
 		t.Fatalf("initial ci_check_maps count = %d, want 1", len(storedBefore))
 	}
+	requireCIChecksMapHead(t, database, archRepo, storedBefore[0].id, commitOne)
+	headsBefore := ciChecksMapHeads(t, database)
 
 	tooManyApps := func() string {
 		var buf bytes.Buffer
@@ -289,9 +342,12 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 					t.Errorf("blob reads = %d, want 1 (the note only, not the oversized map blob)", blobsAfter-blobsBefore)
 				}
 			}
-			// The stored valid row stays unchanged.
+			// The stored valid row stays unchanged, and the head row still names it.
 			if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, storedBefore) {
 				t.Fatalf("ci_check_maps changed to %#v, want original %#v", got, storedBefore)
+			}
+			if got := ciChecksMapHeads(t, database); !reflect.DeepEqual(got, headsBefore) {
+				t.Fatalf("ci_check_map_heads changed to %+v, want original %+v", got, headsBefore)
 			}
 			// Refusal log line was written with repo, commit and reason naming the rule.
 			var refused []map[string]any
@@ -316,8 +372,8 @@ func TestAMalformedCIChecksMapIsRefusedAndTheStoredOneStays(t *testing.T) {
 	}
 }
 
-// A sync whose write another write overtook (errSuperseded) stores no row for
-// the commit it read.
+// A sync whose write another write overtook (errSuperseded) stores no row and
+// moves no head row for the commit it read.
 func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -360,11 +416,12 @@ func TestASupersededSyncStoresNoVersionOfTheMap(t *testing.T) {
 	if got[0].commitSHA != commitTwo || !reflect.DeepEqual(got[0].parsed, wantV2) {
 		t.Fatalf("stored row = %#v, want commit %s with %#v", got[0], commitTwo, wantV2)
 	}
+	requireCIChecksMapHead(t, database, archRepo, got[0].id, commitTwo)
 }
 
 // A source whose last_commit already equals the head and whose repository has
-// no row reads the file once and stores a row; the next sync of the same head
-// reads nothing more.
+// no head row reads the file once and stores a row and the head row that names
+// it; the next sync of the same head reads nothing more.
 func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -373,7 +430,7 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	fake := &fakeSource{t: t, files: files, commit: commitOne, ciChecks: new(mapYAML)}
 	importer, database := newImporterFixture(t, fake)
 
-	// Seed the source as if it was already synced at commitOne before ci_check_maps existed.
+	// Seed the source as if it was already synced at commitOne before the CI checks map tables existed.
 	existingTreeSHA := archTreeSHA(commitOne, files, false)
 	if _, err := database.Pool.Exec(ctx, `
 		update architecture_sources
@@ -383,7 +440,7 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 		t.Fatalf("seed pre-deploy source state: %v", err)
 	}
 
-	// First sync after deploy: unmoved head, no ci_check_maps row yet.
+	// First sync after deploy: unmoved head, no head row yet.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("first sync at unmoved head: %v", err)
 	}
@@ -395,6 +452,7 @@ func TestTheFirstSyncReadsTheMapOfAnUnmovedHead(t *testing.T) {
 	if len(rows) != 1 || rows[0].commitSHA != commitOne || rows[0].blobSHA != ciChecksBlobSHA(mapYAML) {
 		t.Fatalf("ci_check_maps after first sync = %#v, want 1 row at %s", rows, commitOne)
 	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
 
 	// Second sync at the same head: reads nothing more and stores no second row.
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
@@ -434,15 +492,19 @@ func TestAnImportOfAMovedHeadWithNothingChangedMakesOneGitHubListing(t *testing.
 	if gotTrees, gotBlobs := treesAfter-treesBefore, blobsAfter-blobsBefore; gotTrees != 1 || gotBlobs != 0 {
 		t.Fatalf("moved head with unchanged .dispatch made %d tree listings and %d blob reads, want 1 and 0", gotTrees, gotBlobs)
 	}
-	if rows := ciChecksMapRows(t, database); len(rows) != 1 {
+	rows := ciChecksMapRows(t, database)
+	if len(rows) != 1 {
 		t.Fatalf("ci_check_maps has %d rows, want 1", len(rows))
 	}
+	// The unchanged file moves the head row nowhere: it names the version at the commit that found it.
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
 }
 
-// A refused .dispatch/ci-checks.yaml stores no row, so the importer keeps the refused blob: a
-// moved head that lists the same refused file reads no blob, as a moved head with nothing changed
-// does, and a sync of the unmoved head of a repository that holds no row lists nothing more,
-// since its first sync was the read of that head. A fixed file at a later head is read and stored.
+// A refused .dispatch/ci-checks.yaml stores no row and moves no head row, so the importer keeps
+// the refused blob: a moved head that lists the same refused file reads no blob, as a moved head
+// with nothing changed does, and a sync of the unmoved head of a repository that has no head row
+// lists nothing more, since its first sync was the read of that head. A fixed file at a later head
+// is read and stored, and the head row names it.
 func TestARefusedCIChecksMapIsReadOncePerBlob(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -471,20 +533,26 @@ func TestARefusedCIChecksMapIsReadOncePerBlob(t *testing.T) {
 	if rows := ciChecksMapRows(t, database); len(rows) != 0 {
 		t.Fatalf("ci_check_maps holds %d rows after two refusals, want none: %#v", len(rows), rows)
 	}
+	if heads := ciChecksMapHeads(t, database); len(heads) != 0 {
+		t.Fatalf("ci_check_map_heads holds %+v after two refusals, want no row", heads)
+	}
 
 	fake.commit = commitThree
 	fake.ciChecks = new("app_id: 15368\n")
 	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
 		t.Fatalf("sync of the fixed map: %v", err)
 	}
-	if rows := ciChecksMapRows(t, database); len(rows) != 1 || rows[0].commitSHA != commitThree {
+	rows := ciChecksMapRows(t, database)
+	if len(rows) != 1 || rows[0].commitSHA != commitThree {
 		t.Fatalf("ci_check_maps after the fixed map = %#v, want one row at %s", rows, commitThree)
 	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitThree)
 }
 
 // A commit with no .dispatch/ci-checks.yaml stores one row whose blob_sha is empty
-// and does not store a second row when a later commit also holds no file; a
-// failed GitHub read of the file fails the sync rather than silently skipping.
+// and the head row that names it, and does not store a second row or move the
+// head row when a later commit also holds no file; a failed GitHub read of the
+// file fails the sync rather than silently skipping, and moves no head row.
 func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -499,6 +567,7 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	if len(rows) != 1 || rows[0].blobSHA != "" || rows[0].parsed.AppID != nil || len(rows[0].parsed.Apps) != 0 || len(rows[0].parsed.Checks) != 0 {
 		t.Fatalf("rows after absent file = %#v, want 1 empty row with blob_sha ''", rows)
 	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
 
 	// Commit 2: still no file -> stores no second row.
 	fake.commit = commitTwo
@@ -508,6 +577,7 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	if rows2 := ciChecksMapRows(t, database); len(rows2) != 1 {
 		t.Fatalf("rows after second absent commit = %d, want 1", len(rows2))
 	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
 
 	// Commit 3: file added, but GitHub returns 500 on its blob read -> sync fails.
 	fake.commit = commitThree
@@ -522,6 +592,63 @@ func TestAnAbsentCIChecksMapStoresOnceAndAGitHubReadFailureFailsTheSync(t *testi
 	}
 	if rows3 := ciChecksMapRows(t, database); len(rows3) != 1 {
 		t.Fatalf("rows after failed blob read = %d, want 1", len(rows3))
+	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
+}
+
+// A branch that moves from A, whose file maps the old job to two jobs, to C, whose file maps it
+// to one, and back to A, names A's version again: the move back stores no row, since the table
+// holds A's text already, reads no blob of A's file, and points the head row at A's row, at
+// commit A, which it logs as a version that is not new.
+func TestABranchThatMovesBackNamesTheVersionOfItsCommitAgain(t *testing.T) {
+	// Not parallel: it replaces the process's default logger (logtest.Swap).
+	ctx := context.Background()
+	atA := "app_id: 15368\nchecks:\n  test / test:\n    - go / unit\n    - go / race\n"
+	atC := "app_id: 15368\nchecks:\n  test / test:\n    - go / unit\n"
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(atA)}
+	importer, database := newImporterFixture(t, fake)
+
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("sync at A: %v", err)
+	}
+	fake.commit, fake.ciChecks = commitTwo, new(atC)
+	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("sync at C: %v", err)
+	}
+	rows := ciChecksMapRows(t, database)
+	if len(rows) != 2 || rows[0].commitSHA != commitOne || rows[0].blobSHA != ciChecksBlobSHA(atA) ||
+		rows[1].commitSHA != commitTwo || rows[1].blobSHA != ciChecksBlobSHA(atC) {
+		t.Fatalf("ci_check_maps after A and C = %#v, want A's row at %s and C's at %s", rows, commitOne, commitTwo)
+	}
+	requireCIChecksMapHead(t, database, archRepo, rows[1].id, commitTwo)
+
+	// The branch moves back to A.
+	fake.commit, fake.ciChecks = commitOne, new(atA)
+	_, blobsBefore := fake.reads()
+	logged := &logtest.Buffer{}
+	restore := logtest.Swap(t, slog.NewJSONHandler(logged, nil))
+	_, err := importer.Sync(ctx, "CORE", archRepo)
+	restore()
+	if err != nil {
+		t.Fatalf("sync back at A: %v", err)
+	}
+	if _, blobsAfter := fake.reads(); blobsAfter != blobsBefore {
+		t.Fatalf("the sync back at A made %d blob reads, want none: the table holds A's version", blobsAfter-blobsBefore)
+	}
+	if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, rows) {
+		t.Fatalf("ci_check_maps after the move back = %#v, want the two rows %#v", got, rows)
+	}
+	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitOne)
+	var imported []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == ciChecksImportedMessage {
+			imported = append(imported, line)
+		}
+	}
+	if len(imported) != 1 || imported[0]["repo"] != archRepo || imported[0]["commit"] != commitOne ||
+		imported[0]["old_names"] != float64(1) || imported[0]["new"] != false {
+		t.Fatalf("the sync back at A logged %v, want one %q line with repo=%s commit=%s old_names=1 new=false:\n%s",
+			imported, ciChecksImportedMessage, archRepo, commitOne, logged.String())
 	}
 }
 

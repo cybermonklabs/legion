@@ -275,15 +275,16 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, nil)
 	}
 	mapRepo := i.Renames.RepoKey(source.Repo)
-	lastMapBlob, err := i.latestCIChecksMapBlob(ctx, mapRepo)
+	headMapBlob, err := i.ciChecksMapHeadBlob(ctx, mapRepo)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	// A source whose repository has no ci_check_maps row yet still lists .dispatch once so the
-	// first sync after deploy stores a row even when the branch head has not moved. A file this
-	// process refused at this very head stores no row, and that one listing was its read.
+	// A source whose repository has no ci_check_map_heads row yet still lists .dispatch once so
+	// the first sync after deploy stores a version and a head row even when the branch head has
+	// not moved. A file this process refused at this very head stores no row, and that one
+	// listing was its read.
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit &&
-		(lastMapBlob != nil || i.refusedAtCommit(mapRepo, commit)) {
+		(headMapBlob != nil || i.refusedAtCommit(mapRepo, commit)) {
 		return i.touch(ctx, source, commit, nil)
 	}
 	dispatchListing, importErr := i.github.Dir(ctx, token, owner, name, commit, dispatchDir, isDispatchEntry)
@@ -305,10 +306,26 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if archEntry != nil {
 		archTreeSHA = archEntry.SHA
 	}
-	mapWrite, importErr := i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, lastMapBlob)
-	if importErr != nil {
-		githubreads.NoteFailure(ctx, importErr)
-		return i.failed(ctx, parent, source, importErr, nil)
+	// The listed file, or no file (the empty blob id), where it is another version than the head
+	// row names: the version of its blob id that the table holds, with no GitHub read, else the
+	// file itself, read and checked.
+	mapBlob := ""
+	if mapEntry != nil {
+		mapBlob = mapEntry.SHA
+	}
+	var mapWrite *ciChecksMapWrite
+	if headMapBlob == nil || *headMapBlob != mapBlob {
+		mapWrite, err = i.storedCIChecksMap(ctx, mapRepo, commit, mapBlob)
+		if err != nil {
+			return model.ArchitectureSource{}, err
+		}
+		if mapWrite == nil {
+			mapWrite, importErr = i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry)
+			if importErr != nil {
+				githubreads.NoteFailure(ctx, importErr)
+				return i.failed(ctx, parent, source, importErr, nil)
+			}
+		}
 	}
 	if source.LastError == nil && source.LastTreeSha != nil && *source.LastTreeSha == archTreeSHA {
 		return i.touch(ctx, source, commit, mapWrite)
@@ -354,32 +371,26 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	return updated, importErr
 }
 
-// readCIChecksMap reads and validates .dispatch/ci-checks.yaml when its blob id differs from the
-// blob of the repository's newest stored version, lastMapBlob, or where the repository has none
-// (nil). A commit holding no file returns an empty map write with an empty blob id once, when the
-// newest stored version is not already of no file. A file that violates cichecks's rules
-// (including exceeding notes.MaxFileSize) is logged and skipped so the rest of the sync proceeds,
-// and the blob this process refused last for the repository is skipped again with no read and no
-// log (Importer.refusedMaps). A failed GitHub blob read is returned as an error to fail the sync.
+// readCIChecksMap reads and validates .dispatch/ci-checks.yaml, the file at commit that mapEntry
+// lists, as a new version of mapRepo's CI checks map: syncOnce calls it only where the file is
+// another version than the repository's head row names and the table holds no version of its
+// blob id. A commit holding no file (a nil mapEntry) is an empty map with an empty blob id. A file
+// that violates cichecks's rules (including exceeding notes.MaxFileSize) is logged and skipped so
+// the rest of the sync proceeds, and the blob this process refused last for the repository is
+// skipped again with no read and no log (Importer.refusedMaps). A failed GitHub blob read is
+// returned as an error to fail the sync.
 func (i *Importer) readCIChecksMap(
 	ctx context.Context,
 	token, owner, name, mapRepo, commit string,
 	mapEntry *githubapp.DirFile,
-	lastMapBlob *string,
 ) (*ciChecksMapWrite, error) {
 	if mapEntry == nil {
-		if lastMapBlob != nil && *lastMapBlob == "" {
-			return nil, nil
-		}
 		return &ciChecksMapWrite{
 			repo:      mapRepo,
 			commitSHA: commit,
 			blobSHA:   "",
 			parsed:    cichecks.Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
 		}, nil
-	}
-	if lastMapBlob != nil && *lastMapBlob == mapEntry.SHA {
-		return nil, nil
 	}
 	if i.refusedBlob(mapRepo, mapEntry.SHA) {
 		i.keepRefusedMap(mapRepo, commit, mapEntry.SHA)

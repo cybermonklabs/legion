@@ -92,7 +92,8 @@ func (r Renames) Canonical(repo string) string {
 // repo in the form Dispatch stores one it reads (ParseExternalRepo, where repo has that shape),
 // under its canonical name (Canonical), lower-cased. The results read keys each head of a check
 // CI proves by it, and the architecture importer each version of a repository's CI checks map
-// (ci_check_maps.repo), so the read finds the map its import stored.
+// (ci_check_maps.repo) and the row that names the version in force (ci_check_map_heads.repo), so
+// the read finds the map its import stored.
 func (r Renames) RepoKey(repo string) string {
 	if parsed, ok := ParseExternalRepo(repo); ok {
 		repo = parsed

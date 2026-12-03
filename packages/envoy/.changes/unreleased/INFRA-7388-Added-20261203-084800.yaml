@@ -1,15 +1,22 @@
 kind: Added
 body: |-
   The architecture importer lists `.dispatch` first at each moved head (and once at an unmoved
-  head whose repository has no stored row yet), reads `.dispatch/ci-checks.yaml` when its blob
-  changes, validates it through the new `internal/dispatch/cichecks` package, and keeps each
-  version in the new `ci_check_maps` table under the source row's lock and row-version guard. A
+  head whose repository has no head row yet). Where the listed `.dispatch/ci-checks.yaml` blob
+  differs from the version the repository's head row names, it takes the version of that blob:
+  the stored row where the new `ci_check_maps` table holds one, with no GitHub read, else the
+  file, which it reads, validates through the new `internal/dispatch/cichecks` package and stores
+  as a new row. `ci_check_maps` keeps one row for each distinct text of the file, and the new
+  `ci_check_map_heads` names, for each repository, the version the newest read of its file found;
+  the importer writes both under the source row's lock and row-version guard, so a branch that
+  moves back to a commit imported before names that commit's version again and stores no row. A
   moved head whose `.dispatch` entries did not change still makes one GitHub listing and no blob
-  read. A malformed file stores no row, logs `dispatch: refused the CI checks map` with the
-  repository, commit and reason, keeps the previously stored version, and lets the architecture
-  notes of the same sync import; a process reads and logs a refused file once, and lists the
-  same refused blob again with no read. A stored version logs `dispatch: imported the CI checks map`.
-  A failed GitHub read of the file fails the sync so the next trigger reads that commit again.
+  read. A malformed file stores no row and moves no head row, logs
+  `dispatch: refused the CI checks map` with the repository, commit and reason, keeps the version
+  in force, and lets the architecture notes of the same sync import; a process reads and logs a
+  refused file once, and lists the same refused blob again with no read. A moved head row logs
+  `dispatch: imported the CI checks map` with the repository, commit, count of old names and
+  whether the version is `new`. A failed GitHub read of the file fails the sync so the next
+  trigger reads that commit again.
   This repository also gains `.dispatch/ci-checks.yaml`: it names GitHub Actions (`app_id: 15368`),
   and maps each of the six aggregate Go check names that #6578 removed (`daemon-go / daemon-go`,
   `daemon-go / daemon-go-race`, `envoy-go / envoy-go`, `envoy-go-race / envoy-go-race`,

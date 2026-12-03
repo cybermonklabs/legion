@@ -1,18 +1,19 @@
 kind: Changed
 body: |-
   The results read counts a check run for a check CI proves only where the run's App is the CI
-  App of that check-run name in the head's repository: the App the repository's newest
-  `.dispatch/ci-checks.yaml` (as `ci_check_maps` keeps it) names for the name in `apps`, else its
-  `app_id`, else GitHub Actions (App 15368). A run of the same name by any other App proves
-  nothing, and where it is the head's only run of that name the check reads `absent`, with a
-  detail that names the App of each run the read left out. A check whose `ci_check` names a run
-  the head does not hold now resolves through that map: where the newest map gives the name
-  other check-run names in its place, their runs decide it, each by its own App. They fail the
-  check where one concluded a fail, read `not_completed` where one has not concluded, `absent`
-  where one has no run (naming each missing name), no result for the first `neutral`, `skipped`
-  or `cancelled` in the file's order, and pass only where each passed. A pass or a fail through
-  the map derives one result, `ci-run:` and the runs' ids in the file's order joined with `+`,
-  made of the mapped runs that concluded, while the check's `ci` keeps the name the check wrote.
+  App of that check-run name in the head's repository: the App the version of the repository's
+  `.dispatch/ci-checks.yaml` in force (the one its row of `ci_check_map_heads` names, which the
+  newest read of the file found) names for the name in `apps`, else its `app_id`, else GitHub
+  Actions (App 15368). A run of the same name by any other App proves nothing, and where it is
+  the head's only run of that name the check reads `absent`, with a detail that names the App of
+  each run the read left out. A check whose `ci_check` names a run the head does not hold now
+  resolves through that map: where it gives the name other check-run names in its place, their
+  runs decide it, each by its own App. They fail the check where one concluded a fail, read
+  `not_completed` where one has not concluded, `absent` where one has no run (naming each missing
+  name), no result for the first `neutral`, `skipped` or `cancelled` in the file's order, and
+  pass only where each passed. A pass or a fail through the map derives one result, `ci-run:` and
+  the runs' ids in the file's order joined with `+`, made of the mapped runs that concluded, while
+  the check's `ci` keeps the name the check wrote.
   A head that holds a run of the check's own name is decided by that run, as before, so an old
   head reads the same answer before and after the map. The read takes the maps of every
   repository it reads heads of in one database statement, only where it reads a head, and sends

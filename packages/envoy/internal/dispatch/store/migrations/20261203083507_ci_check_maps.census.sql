@@ -1,2 +1,2 @@
--- A new table refuses and rewrites no existing row.
+-- Two new tables refuse and rewrite no existing row.
 select 0;

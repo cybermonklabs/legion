@@ -28,12 +28,13 @@ import (
 // (delivery.NewestPullRequestHead), reads each such commit's check runs from GitHub once, in the
 // repository of that pull request's own row, and derives a result at each from the run its
 // `ci_check` names, counting a run only where it is by the App the CI checks map of that
-// repository gives the name (.dispatch/ci-checks.yaml, whose versions ci_check_maps keeps); where
-// the head holds no such run, the runs of the names the map gives it in its place decide it
-// (ciAnswerAt). A check that names the repository its CI runs in (`ci_repo`) takes those heads
-// from the issue's pull requests in that repository alone, compared without case (R3), and no
-// check run of another repository is read for it. The derived results go through the same
-// comparisonReader a recorded result does, so one rule judges where both kinds stand.
+// repository gives the name (.dispatch/ci-checks.yaml: the version of it that the repository's
+// row of ci_check_map_heads names, of those ci_check_maps keeps); where the head holds no such
+// run, the runs of the names the map gives it in its place decide it (ciAnswerAt). A check that
+// names the repository its CI runs in (`ci_repo`) takes those heads from the issue's pull
+// requests in that repository alone, compared without case (R3), and no check run of another
+// repository is read for it. The derived results go through the same comparisonReader a recorded
+// result does, so one rule judges where both kinds stand.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
 // token mints and every page together: the route is read inside a role's turn and inside the
@@ -518,13 +519,14 @@ func ciWantedApps(names map[string]struct{}, ciMap cichecks.Map) map[string]int6
 }
 
 // readCIChecksMaps is the CI checks map of the repository of each of heads, at the index of its
-// head: the newest version of the repository's .dispatch/ci-checks.yaml the architecture importer
-// kept (ci_check_maps), read for every repository among heads in one statement, and the empty Map,
-// whose CI App is GitHub Actions and which gives no name another, for a repository with no row. A
-// head's repository is keyed as the importer keys each row, by refs.Renames.RepoKey
-// (ciRepoScopeOf): under its canonical name under this deployment's rename pairs, lower-cased, so
-// a row names the repository however a pull request row spells it. A row the
-// importer stored is one cichecks.Parse took, so one that does not decode is a failed read of
+// head: the version of the repository's .dispatch/ci-checks.yaml that the newest read of the file
+// by the architecture importer found, which the repository's row of ci_check_map_heads names among
+// the versions ci_check_maps keeps, read for every repository among heads in one statement, and
+// the empty Map, whose CI App is GitHub Actions and which gives no name another, for a repository
+// with no head row. A head's repository is keyed as the importer keys each row, by
+// refs.Renames.RepoKey (ciRepoScopeOf): under its canonical name under this deployment's rename
+// pairs, lower-cased, so a row names the repository however a pull request row spells it. A row
+// the importer stored is one cichecks.Parse took, so one that does not decode is a failed read of
 // Dispatch's own database.
 func (s *server) readCIChecksMaps(ctx context.Context, heads []delivery.NewestHead) ([]cichecks.Map, error) {
 	keys := make([]string, len(heads))
@@ -536,15 +538,15 @@ func (s *server) readCIChecksMaps(ctx context.Context, heads []delivery.NewestHe
 		}
 	}
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select distinct on (repo) repo, app_id, apps, entries
-		from ci_check_maps
-		where repo = any($1)
-		order by repo, id desc
+		select h.repo, m.app_id, m.apps, m.entries
+		from ci_check_map_heads h
+		join ci_check_maps m on m.id = h.map_id
+		where h.repo = any($1)
 	`, repos)
 	if err != nil {
 		return nil, err
 	}
-	newest := make(map[string]cichecks.Map, len(repos))
+	inForce := make(map[string]cichecks.Map, len(repos))
 	var (
 		repo          string
 		appID         *int64
@@ -555,14 +557,14 @@ func (s *server) readCIChecksMaps(ctx context.Context, heads []delivery.NewestHe
 		if err != nil {
 			return fmt.Errorf("the CI checks map of %s: %w", repo, err)
 		}
-		newest[repo] = ciMap
+		inForce[repo] = ciMap
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 	maps := make([]cichecks.Map, len(heads))
 	for index, key := range keys {
-		maps[index] = newest[key]
+		maps[index] = inForce[key]
 	}
 	return maps, nil
 }

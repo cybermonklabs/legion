@@ -1,25 +1,44 @@
 -- 20261203083507_ci_check_maps.up.sql
 --
--- Versioned CI check maps imported from each repository's .dispatch/ci-checks.yaml
--- (dispatch://INFRA-7388/spec#b-r-name-map). Each row is one version of the file:
---   id          record order; the newest row by id for a repository is the active map.
---   repo        the repository's canonical owner/name, lower-cased (the form
---               ciRepoScopeOf keys heads by).
---   commit_sha  the commit the importer read.
---   blob_sha    the file's git blob id, or '' where the commit holds no file.
---   app_id      the numeric id of the repository's CI GitHub App, or null where the
---               file names none (defaulting to GitHub Actions, 15368).
---   apps        JSON object mapping check-run name to numeric App id ({} where none).
---   entries     JSON object mapping old check-run name to an ordered array of mapped
---               check-run names ({} where none).
---   imported_at when the row was written.
--- Nothing updates or deletes a row: the importer inserts a row only when the file's
--- blob changes (or once with blob_sha '' when a commit holds no file).
+-- The CI checks maps imported from each repository's .dispatch/ci-checks.yaml
+-- (dispatch://INFRA-7388/spec#b-r-name-map), in two tables.
 --
--- A new table: nothing existing is read, locked or rewritten, and the release before
--- this one neither reads nor writes it, so it rolls beside this one
--- (cmd/dispatch/README.md, "Database migrations"). The census answers 0, and rolling
--- back past it is an image rollback alone.
+--   ci_check_maps
+--                 one row for each distinct text of a repository's file:
+--     id          the row's identity, which ci_check_map_heads.map_id names.
+--     repo        the repository's canonical owner/name, lower-cased (refs.Renames.RepoKey, the
+--                 form ciRepoScopeOf keys heads by).
+--     commit_sha  the first commit at which the import read this version.
+--     blob_sha    the file's git blob id, or '' where the commit holds no file.
+--     app_id      the numeric id of the repository's CI GitHub App, or null where the
+--                 file names none (defaulting to GitHub Actions, 15368).
+--     apps        JSON object mapping check-run name to numeric App id ({} where none).
+--     entries     JSON object mapping old check-run name to an ordered array of mapped
+--                 check-run names ({} where none).
+--     imported_at when the row was written.
+--                 The architecture importer inserts a row where a read finds a text the table
+--                 does not hold for the repository (on conflict (repo, blob_sha) do nothing), so
+--                 a commit whose file holds a text stored already adds none, and a commit with
+--                 no file takes the one row whose blob_sha is ''. Nothing updates or deletes a
+--                 row.
+--
+--   ci_check_map_heads
+--                 one row for each repository, naming the version of its file that the newest
+--                 read of the file found:
+--     repo        the primary key, in the form of ci_check_maps.repo.
+--     map_id      the ci_check_maps row of that version.
+--     commit_sha  the commit at which that read found it.
+--     updated_at  when the row last named another version.
+--                 The architecture importer upserts a repository's row, in the transaction of
+--                 the write that ends the sync, only where its read finds another version than
+--                 the row names, so a branch that moves back to a commit imported before names
+--                 that commit's version again. The results read takes each head's map from it
+--                 (api's readCIChecksMaps). Nothing deletes a row.
+--
+-- The migration only adds tables: nothing existing is read, locked or rewritten, and the release
+-- before this one neither reads nor writes them, so it reads and writes the schema as before and
+-- rolls beside this one (cmd/dispatch/README.md, "Database migrations"). The census answers 0, and
+-- rolling back past it is an image rollback alone.
 create table ci_check_maps (
     id bigint generated always as identity primary key,
     repo text not null,
@@ -29,8 +48,13 @@ create table ci_check_maps (
     apps jsonb not null,
     entries jsonb not null,
     imported_at timestamptz not null default now(),
-    unique (repo, commit_sha)
+    -- The lookup of a version by its blob id, and the key that keeps one row for each text.
+    unique (repo, blob_sha)
 );
 
--- The read: the newest imported version of one repository's CI checks map.
-create index ci_check_maps_repo_id on ci_check_maps (repo, id desc);
+create table ci_check_map_heads (
+    repo text primary key,
+    map_id bigint not null references ci_check_maps (id),
+    commit_sha text not null,
+    updated_at timestamptz not null default now()
+);
