@@ -160,14 +160,14 @@ func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
 func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
-	const filename = "private-attachment-name.txt"
+	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
 	base := "/api/v1/agents/" + agentSession + "/artifacts"
 
 	checkLine := func(t *testing.T, line string, want []string) {
 		t.Helper()
-		for _, forbidden := range []string{filename, fileText, unknownSource, "agent-token", "File-Picker"} {
+		for _, forbidden := range []string{filenamePrefix, fileText, unknownSource, "agent-token", "File-Picker"} {
 			if strings.Contains(line, forbidden) {
 				t.Errorf("access-log line %q carries %q", line, forbidden)
 			}
@@ -197,7 +197,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 		replay              bool
 	}{
 		{name: "paste or drop", replay: true},
-		{name: "picker replaces the file", field: "upload_source", source: "file-picker", picked: true, replay: true},
+		{name: "picker", field: "upload_source", source: "file-picker", picked: true, replay: true},
 		{name: "unrecognized source", field: "upload_source", source: unknownSource},
 		{name: "wrong case", field: "upload_source", source: "File-Picker"},
 		{name: "misspelled field", field: "upload-source", source: "file-picker"},
@@ -206,6 +206,8 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 		{name: "refused markdown", field: "upload_source", source: "file-picker", refused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			filename := fmt.Sprintf("%s%d.txt", filenamePrefix, at)
+			key := fmt.Sprintf("upload-%d", at)
 			fields := map[string]string{"name": filename}
 			if row.field != "" {
 				fields[row.field] = row.source
@@ -220,7 +222,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			if row.refused {
 				mime, wantStatus = "text/markdown", http.StatusBadRequest
 			}
-			encode := func(t *testing.T) (*bytes.Buffer, string) {
+			encode := func(t *testing.T, fields map[string]string) (*bytes.Buffer, string) {
 				t.Helper()
 				body, contentType, err := apitest.MultipartUpload(fields, filename, mime, []byte(fileText))
 				if err != nil {
@@ -228,7 +230,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				}
 				return body, contentType
 			}
-			send := func(t *testing.T, body *bytes.Buffer, contentType string) (*httptest.ResponseRecorder, string) {
+			send := func(t *testing.T, body *bytes.Buffer, contentType, key string) (*httptest.ResponseRecorder, string) {
 				t.Helper()
 				logged := captureLog(t)
 				r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body.Bytes()))
@@ -242,7 +244,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				if row.bearer {
 					r.Header.Set("Authorization", "Bearer agent-token")
 				} else {
-					r.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("upload-%d", at))
+					r.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, r)
@@ -251,8 +253,18 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				}
 				return response, oneAccessLogLine(t, logged)
 			}
-			body, contentType := encode(t)
-			response, line := send(t, body, contentType)
+			var unmarked *bytes.Buffer
+			var unmarkedType string
+			if row.picked {
+				unmarked, unmarkedType = encode(t, map[string]string{"name": filename})
+				first, line := send(t, unmarked, unmarkedType, key+"-first")
+				if first.Code != http.StatusCreated {
+					t.Fatalf("seed file: status=%d, want 201: %s", first.Code, first.Body)
+				}
+				checkLine(t, line, nil)
+			}
+			body, contentType := encode(t, fields)
+			response, line := send(t, body, contentType, key)
 			if response.Code != wantStatus {
 				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
 			}
@@ -260,6 +272,9 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			var want []string
 			if row.picked {
 				created = decodeBody[artifactUploadResponse](t, response)
+				if created.Version.Number != 2 {
+					t.Fatalf("picker upload stored version %d, want version 2", created.Version.Number)
+				}
 				want = []string{
 					"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
 					"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
@@ -267,10 +282,18 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				}
 			}
 			checkLine(t, line, want)
+			if row.picked {
+				// The replay must report the picker version, not the newest version.
+				newer, line := send(t, unmarked, unmarkedType, key+"-next")
+				if newer.Code != http.StatusCreated {
+					t.Fatalf("replace picker upload: status=%d, want 201: %s", newer.Code, newer.Body)
+				}
+				checkLine(t, line, nil)
+			}
 			if row.replay {
 				t.Run("same-key replay", func(t *testing.T) {
 					// Reuse the encoded form. MultipartUpload does not fix the order of its fields.
-					again, line := send(t, body, contentType)
+					again, line := send(t, body, contentType, key)
 					if again.Code != http.StatusCreated || !replayed(again) || !bytes.Equal(again.Body.Bytes(), response.Body.Bytes()) {
 						t.Fatalf("same-key upload did not replay the original 201: %d %s", again.Code, again.Body)
 					}
@@ -288,26 +311,28 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 
 			t.Run("same key without the marker", func(t *testing.T) {
 				delete(fields, row.field)
-				changed, changedType := encode(t)
-				refusal, line := send(t, changed, changedType)
+				changed, changedType := encode(t, fields)
+				refusal, line := send(t, changed, changedType, key)
 				if refusal.Code != http.StatusUnprocessableEntity || responseCode(t, refusal) != "KEY_REUSED" || replayed(refusal) {
 					t.Fatalf("same-key upload without the marker = %d %s, want 422 KEY_REUSED without replay", refusal.Code, refusal.Body)
 				}
 				checkLine(t, line, nil)
 			})
 
-			var id, content string
-			var version, versions int
+			var id, originalContent string
+			var latest, versions int
 			if err := database.Pool.QueryRow(t.Context(), `
-				select a.id::text, v.number, convert_from(v.content, 'UTF8'), count(*) over ()
+				select a.id::text, max(v.number),
+				       max(convert_from(v.content, 'UTF8')) filter (where v.number = $3), count(*)
 				from artifacts a join artifact_versions v on v.artifact_id = a.id
-				where a.session_id = $1 and a.name = $2 order by v.number desc limit 1
-			`, agentSession, filename).Scan(&id, &version, &content, &versions); err != nil {
+				where a.session_id = $1 and a.name = $2
+				group by a.id
+			`, agentSession, filename, created.Version.Number).Scan(&id, &latest, &originalContent, &versions); err != nil {
 				t.Fatalf("read stored upload: %v", err)
 			}
-			if id != created.Artifact.ID || version != 2 || version != created.Version.Number || content != fileText || versions != 2 {
-				t.Fatalf("after the retries, stored upload is %s version %d of %d with content %q, want %s version %d of 2 with content %q",
-					id, version, versions, content, created.Artifact.ID, created.Version.Number, fileText)
+			if id != created.Artifact.ID || latest != 3 || versions != 3 || originalContent != fileText {
+				t.Fatalf("after the retries, artifact %s has %d versions, newest %d, and picker content %q; want %s with 3 versions, newest 3, and picker content %q",
+					id, versions, latest, originalContent, created.Artifact.ID, fileText)
 			}
 		})
 	}

@@ -197,9 +197,10 @@ What a misspelled key cannot do is pass as the key it misspells: a precondition 
 For `POST /api/v1/agents/{session_id}/artifacts`, `multipartArtifactUpload` reads the `upload_source` field from the multipart body, not from the query or a header.
 It recognizes the marker only when the field has exactly one value and it equals `file-picker`.
 The v2 upload route does not recognize this marker.
-The request body digest includes this field. Keep the field unchanged when you retry with the same `Idempotency-Key`.
-After `storeArtifact` commits a marked upload, the access log names the artifact ID and version on a signed-in person's `201` response.
-A successful replay of the stored `201` logs `file-picker` and the original ID and version if Dispatch kept the upload's log metadata.
+The request body digest includes this field.
+After a marked upload commits, `storeArtifact` records its artifact ID and version with `accesslog.NoteFilePickerUpload`.
+`settleRequestKey` reads those facts from the request recorder and stores them as private metadata with the kept response.
+A successful replay restores the recorded facts from the kept answer, not from the artifact's latest version.
 
 For direct session messages on v1 and v2, `sendAgentMessage` and `replayAgentMessage` record the stored message ID on a `201` response.
 The request must have exactly one `Dispatch-Message-Source` value equal to `live-view` to mark the send.

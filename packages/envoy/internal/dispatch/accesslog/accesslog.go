@@ -70,12 +70,6 @@ const (
 // the previous-shared-token warning's message starts with the same words.
 const Message = "dispatch: request"
 
-// FilePickerUploadSource is the only upload source the request line can name.
-const FilePickerUploadSource = "file-picker"
-
-// LiveViewMessageSource is the only message source the request line can name.
-const LiveViewMessageSource = "live-view"
-
 // RefusedRoute is the route the line of a request refused before any route read it names
 // (Refused), as an unmatched path's line names the router's own "unmatched".
 const RefusedRoute = "refused"
@@ -100,14 +94,6 @@ const StatusClientClosed = 499
 // A nil *recorder under it masks the request's recorder (Detached).
 type callerKey struct{}
 
-type conversationAction uint8
-
-const (
-	actionFilePickerUpload conversationAction = iota + 1
-	actionDirectMessage
-	actionLiveViewMessage
-)
-
 // recorder is one request's response writer and its line's facts. It wraps the server's writer
 // rather than replacing it, and carries through the three interfaces Dispatch's handlers take it
 // for: Flusher for the body drain's flush of an answer (api.drainingWriter), Hijacker for the
@@ -129,9 +115,10 @@ type recorder struct {
 	searchFallback string
 
 	// These identify successful conversation writes, never request body fields.
-	actionID        string
-	artifactVersion int
-	action          conversationAction
+	uploadArtifactID      string
+	uploadArtifactVersion int
+	directMessageID       string
+	liveViewMessage       bool
 
 	status  int
 	written int64
@@ -389,27 +376,37 @@ func NoteSearch(ctx context.Context, key, shape string) {
 // NoteFilePickerUpload records the ID and version Dispatch committed for a marked upload
 // to a conversation. The line names them only on a signed-in person's successful request.
 func NoteFilePickerUpload(ctx context.Context, artifactID string, version int) {
-	noteConversationAction(ctx, actionFilePickerUpload, artifactID, version)
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.uploadArtifactID, rec.uploadArtifactVersion = artifactID, version
+	rec.mu.Unlock()
+}
+
+// FilePickerUpload returns the recorded artifact ID and version for a keyed response to keep.
+// It returns an empty ID and zero version if the request recorded no file picker upload.
+func FilePickerUpload(ctx context.Context) (artifactID string, version int) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return "", 0
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	return rec.uploadArtifactID, rec.uploadArtifactVersion
 }
 
 // NoteDirectMessage records the stored message ID a direct Send answers. liveView reports
 // the fixed source marker, never the raw header. The line names them only on a signed-in
 // person's successful request.
 func NoteDirectMessage(ctx context.Context, messageID string, liveView bool) {
-	action := actionDirectMessage
-	if liveView {
-		action = actionLiveViewMessage
-	}
-	noteConversationAction(ctx, action, messageID, 0)
-}
-
-func noteConversationAction(ctx context.Context, action conversationAction, id string, artifactVersion int) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
-	rec.action, rec.actionID, rec.artifactVersion = action, id, artifactVersion
+	rec.directMessageID, rec.liveViewMessage = messageID, liveView
 	rec.mu.Unlock()
 }
 
@@ -497,7 +494,8 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
-	action, actionID, artifactVersion := rec.action, rec.actionID, rec.artifactVersion
+	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
+	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -549,14 +547,14 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
 	}
-	if kind == KindUser && status == http.StatusCreated && !aborted && actionID != "" {
-		switch action {
-		case actionFilePickerUpload:
-			attrs = append(attrs, "upload_source", FilePickerUploadSource, "artifact_id", actionID, "artifact_version", artifactVersion)
-		case actionDirectMessage, actionLiveViewMessage:
-			attrs = append(attrs, "dispatch_message_id", actionID)
-			if action == actionLiveViewMessage {
-				attrs = append(attrs, "message_source", LiveViewMessageSource)
+	if kind == KindUser && status == http.StatusCreated && !aborted {
+		if uploadArtifactID != "" {
+			attrs = append(attrs, "upload_source", contracts.DispatchFilePickerUploadSource, "artifact_id", uploadArtifactID, "artifact_version", uploadArtifactVersion)
+		}
+		if directMessageID != "" {
+			attrs = append(attrs, "dispatch_message_id", directMessageID)
+			if liveViewMessage {
+				attrs = append(attrs, "message_source", contracts.DispatchLiveViewMessageSource)
 			}
 		}
 	}

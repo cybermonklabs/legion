@@ -473,6 +473,18 @@ export const DISPATCH_LOGIN_HEADER = "Dispatch-Login";
  *  caller's: nothing ran. The page drops every write that login pressed. */
 export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 
+/** The request header that marks a direct session message from the live view. */
+export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
+
+/** The exact value of `DISPATCH_MESSAGE_SOURCE_HEADER` that Dispatch recognizes. */
+export const DISPATCH_LIVE_VIEW_MESSAGE_SOURCE = "live-view";
+
+/** The multipart field that marks a file picker upload to a v1 session conversation. */
+export const DISPATCH_UPLOAD_SOURCE_FIELD = "upload_source";
+
+/** The exact value of `DISPATCH_UPLOAD_SOURCE_FIELD` that Dispatch recognizes. */
+export const DISPATCH_FILE_PICKER_UPLOAD_SOURCE = "file-picker";
+
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a

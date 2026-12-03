@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -138,10 +139,8 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 	s.sendAgentMessage(w, r, actor, input)
 }
 
-const messageSourceHeader = "Dispatch-Message-Source"
-
 func hasLiveViewMessageSource(r *http.Request) bool {
-	return slices.Equal(r.Header.Values(messageSourceHeader), []string{accesslog.LiveViewMessageSource})
+	return slices.Equal(r.Header.Values(contracts.DispatchMessageSourceHeader), []string{contracts.DispatchLiveViewMessageSource})
 }
 
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as

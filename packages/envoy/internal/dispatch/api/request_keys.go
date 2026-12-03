@@ -1160,8 +1160,8 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
 	}
-	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	held.linkValues = takeSuccessorValues(held.headers)
+	held.filePickerUpload = takeFilePickerUpload(held.headers)
 	return held, true, nil
 }
 
@@ -1389,7 +1389,7 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		recordStoredSuccessorValues(r, held.linkValues)
 		maps.Copy(w.Header(), held.headers)
 		w.WriteHeader(*held.status)
-		if _, err := w.Write(held.response); err == nil && *held.status == http.StatusCreated && held.filePickerUpload.artifactID != "" {
+		if _, err := w.Write(held.response); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1587,9 +1587,11 @@ func (s *server) settleRequestKey(ctx context.Context, r *http.Request, claim re
 	bookkeeping, cancel := context.WithTimeout(context.WithoutCancel(ctx), keyedBookkeeping)
 	defer cancel()
 	headers := withSuccessorValues(r, answer.Header())
-	if upload := answer.filePickerUpload; upload.artifactID != "" && status == http.StatusCreated && response != nil {
-		headers = maps.Clone(headers)
-		headers[storedFilePickerUpload] = []string{upload.artifactID, strconv.Itoa(upload.version)}
+	if response != nil {
+		if artifactID, version := accesslog.FilePickerUpload(r.Context()); artifactID != "" && version > 0 {
+			headers = maps.Clone(headers)
+			headers[storedFilePickerUpload] = []string{artifactID, strconv.Itoa(version)}
+		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
@@ -1808,12 +1810,11 @@ func replayRecovered[T recoveryPoint](
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
 // (ErrNotSupported) and every byte waits for the key.
 type keyedAnswer struct {
-	w                http.ResponseWriter
-	header           http.Header
-	status           int
-	body             bytes.Buffer
-	passed           bool
-	filePickerUpload filePickerUpload
+	w      http.ResponseWriter
+	header http.Header
+	status int
+	body   bytes.Buffer
+	passed bool
 }
 
 func (a *keyedAnswer) Header() http.Header {
