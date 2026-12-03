@@ -99,11 +99,11 @@ var checkKinds = map[string]checkClass{
 	"related_checks.related_checks_search_check":                               words("api.RelatedCheckSearchModes", goWords(&api.RelatedCheckSearchModes), true),
 	"search_items.search_items_kind_check":                                     words("store's search item sources (searchItemSources)", store.SearchItemKindsForTest, false),
 	"search_records.search_records_fallback_reason_check":                      words("api.SearchRecordFallbackReasons", goWords(&api.SearchRecordFallbackReasons), true),
-	"search_records.search_records_source_check":                               words("searchorigin's route and answerer sources", searchSources, false),
+	"search_records.search_records_source_check":                               words("searchorigin.Sources", searchorigin.Sources, false),
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
 	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
 	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
-	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadRecorded and specresults.ReadRefused", readOutcomes, false),
+	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                        testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -262,8 +262,8 @@ var checkKinds = map[string]checkClass{
 	"session_titles.session_titles_title_check":                                       canonicalText,
 	"session_titles_backfill.session_titles_backfill_singleton_check":                 singleton,
 	"spec_check_run_reads.spec_check_run_reads_attempt_check":                         numericInvariant,
-	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                        onlySQL("specresults.claimRead writes the head commit its caller gives, and no Go check of the commit's grammar runs before a refused read is written"),
-	"spec_check_run_reads.spec_check_run_reads_reason":                                rowInvariant,
+	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                        onlySQL("specresults.claimRead writes the head commit its caller gives, and neither a refused read nor a recorded read with no rows checks it; its callers RecordRead and RefuseRead have no caller outside tests, so no Go code decides the stored commit"),
+	"spec_check_run_reads.spec_check_run_reads_reason":                                onlySQL("the check pairs the outcome with the code, the reason and the result count, and holds the code to ^[A-Z][A-Z0-9_]*$ and the reason to non-empty text; specresults.RefuseRead writes the code and the words its caller gives, and no Go code applies the code pattern"),
 	"spec_check_run_reads.spec_check_run_reads_repository_check":                      canonicalText,
 	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
 	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
@@ -305,18 +305,6 @@ func stringsOf[S ~string](values []S) []string {
 		words[i] = string(value)
 	}
 	return words
-}
-
-func searchSources() []string {
-	return []string{
-		searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(),
-		searchorigin.V2SearchResults.String(), searchorigin.AnswererSource,
-	}
-}
-
-// readOutcomes is every outcome claimRead writes: RecordRead's and RefuseRead's.
-func readOutcomes() []string {
-	return []string{specresults.ReadRecorded, specresults.ReadRefused}
 }
 
 func ciRunNumberRows(column string) func() []storetest.CheckRow {

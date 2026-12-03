@@ -50,6 +50,13 @@ var (
 // String is the route's path, the source its searches record, and "" for the zero Route.
 func (r Route) String() string { return r.path }
 
+// Sources is every source a search's record may hold: the three routes' paths and
+// AnswererSource. search_records_source_check admits the same set, which store's
+// TestEveryEnumerationCheckMatchesItsGoSet holds to this list.
+func Sources() []string {
+	return []string{V1Search.String(), V1SearchResults.String(), V2SearchResults.String(), AnswererSource}
+}
+
 // Origin is where one search came from: its source, its caller's kind and id, and its client.
 // The zero Origin names no source and is not Valid. Go lets any package write Origin{}, so the
 // type alone cannot keep one from runSearch; runSearch refuses it at run time, before any

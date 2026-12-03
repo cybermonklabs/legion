@@ -28,6 +28,10 @@ const (
 	ReadRefused  = "refused"
 )
 
+// ReadOutcomes is every outcome a read of a run records. spec_check_run_reads_outcome_check admits
+// the same set, which store's TestEveryEnumerationCheckMatchesItsGoSet holds to this list.
+var ReadOutcomes = []string{ReadRecorded, ReadRefused}
+
 // ReadSession is the session of every result Dispatch writes from its own read of a CI-results
 // run (model.SpecCheckRecorder). A results token's session is ci-results:<repository>/<path>
 // (exchange.ResultSession), so no result a token wrote carries this one.
