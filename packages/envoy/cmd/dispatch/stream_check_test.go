@@ -82,7 +82,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			}
 			if tc.held {
 				if resp, err := http.Get(p.url("/healthz")); err == nil {
-					resp.Body.Close()
+					_ = resp.Body.Close()
 					t.Errorf("/healthz answered %s after the refused start", resp.Status)
 				}
 			}
@@ -171,7 +171,7 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/interests/planner":
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"session_id":"planner","topics":["notifications.dispatch.issue.STOP-1.>"]}`)
+			_, _ = fmt.Fprint(w, `{"session_id":"planner","topics":["notifications.dispatch.issue.STOP-1.>"]}`)
 		case "POST /v1/interests/unsubscribe":
 			http.Error(w, "the session's interest is still present", http.StatusInternalServerError)
 		default:
