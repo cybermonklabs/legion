@@ -1,5 +1,5 @@
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { Artifact, DisplayTree } from "../../api/types";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -17,7 +17,6 @@ import {
   holdEditorAtBlock,
   holdEditsToBlock,
   loadEditsHold,
-  selectInEditor,
   selectionIntoBlock,
   tabStopsFrom,
 } from "./node-caret";
@@ -34,13 +33,20 @@ export interface RowEditor {
   readonly view: EditorView;
 }
 
-/** What the page hands a row's editor to (`OnEditing`). */
-export type OnEditor = (editor: RowEditor | undefined) => void;
+/** What the page hands a row's editor to (`OnEditing`), one handler for each time the document
+ *  hands it over (`doc/ProofDocument.tsx`'s `onEditorConstructed` and `onEditorHandle`):
+ *  `constructed`, the editor as it is constructed, before its build draws a block; and `handle`,
+ *  the same view again once its build has drawn the document into it, and `undefined` as it is
+ *  torn down. */
+export interface RowEditorHandlers {
+  readonly constructed: (editor: RowEditor) => void;
+  readonly handle: (editor: RowEditor | undefined) => void;
+}
 
 /** How the tree tells the page which document a row is being edited in - `undefined` while none
- *  is - so the page draws that document's one editor, and how the page hands the row that editor:
- *  `onEditor`, with the editor as it is made, and with `undefined` as it is torn down. */
-export type OnEditing = (artifactId: string | undefined, onEditor?: OnEditor) => void;
+ *  is - so the page draws that document's one editor, and how the page hands the row that editor
+ *  (`RowEditorHandlers`). */
+export type OnEditing = (artifactId: string | undefined, handlers?: RowEditorHandlers) => void;
 
 /** One row the reader is editing in: the document its node's text lives in, the block of that
  *  document the node is, and the key of the row holding the editor (`rowKeyOf`), which is what
@@ -101,14 +107,14 @@ export function nodeEditable(
  * does. That act is the reader's latest press, or a key pressed after that press had ended: a key
  * pressed while a press is held is part of the press, and a key after it - Tab out, `j` - or a
  * press in the tree moves on from the row.
- * The editor's own redrawing can drop that caret before the reader has done anything, and this
- * puts it back until they have. From then on, a focus the editor drops while the reader writes
- * goes back to the caret they had, or to the node's block where the editor has redrawn the text
- * that caret was in, and stays where it fell where that block is gone too. Every edit stays
- * inside the node's block while the row holds the editor: the page hands the row its editor as
- * the editor is made (`onEditing`), and the row holds that editor's own edits to the block
- * (`node-caret.ts`'s `holdEditsToBlock`), and its caret (`confineKey`): the editor is the
- * document's whole editor, and free editing of the whole document stays on the document page.
+ * The editor can drop that caret, or move it out of the node's block, before the reader has done
+ * anything - an editor made again in the row's place, its own selection written over a caret it
+ * has not read yet - and this puts it back until they have. Every edit stays inside the node's
+ * block while the row holds the editor: the page hands the row its editor as the editor is
+ * constructed, before its build draws a block (`onEditing`), and the row holds that editor's own
+ * edits to the block (`node-caret.ts`'s `holdEditsToBlock`), and its caret (`confineKey`): the
+ * editor is the document's whole editor, and free editing of the whole document stays on the
+ * document page.
  * That hold is the caret's precondition: no caret goes in, and no key that could edit reaches
  * the editor, until it is on, and the focus stays on the row till then. Where it cannot go on -
  * what it is built of did not load, or the page handed the row no editor - the editing ends, and
@@ -241,27 +247,48 @@ export function useNodeEditing({
   // read as each edit is made.
   const ownEdit = useRef({ onOwnEdit, row: editingRow });
   ownEdit.current = { onOwnEdit, row: editingRow };
-  const onEditor = useCallback((editor: RowEditor | undefined) => {
-    letGo.current?.();
-    letGo.current = undefined;
-    hold.current = "awaited";
-    editorView.current = editor?.view;
-    const parts = load.current?.parts;
-    if (editor === undefined || parts === undefined) return;
-    hold.current = "loading";
-    letGo.current = holdEditsToBlock(
-      editor.view,
-      () => heldBlock.current,
-      parts,
-      () => {
-        hold.current = "on";
-        holdChanged.current?.();
+  const handlers = useMemo<RowEditorHandlers>(() => {
+    // Takes the hold off the editor handed over last and puts it on `editor`, where one is
+    // handed over and what the hold is built of has been asked for.
+    const take = (editor: RowEditor | undefined) => {
+      letGo.current?.();
+      letGo.current = undefined;
+      hold.current = "awaited";
+      editorView.current = editor?.view;
+      const parts = load.current?.parts;
+      if (editor === undefined || parts === undefined) return;
+      hold.current = "loading";
+      letGo.current = holdEditsToBlock(
+        editor.view,
+        () => heldBlock.current,
+        parts,
+        () => {
+          hold.current = "on";
+          holdChanged.current?.();
+        },
+        (block) => {
+          const { onOwnEdit: heard, row } = ownEdit.current;
+          if (row !== undefined) heard(row, block);
+        }
+      );
+    };
+    return {
+      // The page hands the row its editor as it is constructed, so the hold stands before the
+      // build draws a block of the document: the editor takes the reader's edits from its first
+      // batch.
+      constructed: take,
+      // And again, the same view, once it is built: that one keeps the hold on it as it stands.
+      handle: (editor) => {
+        if (
+          editor !== undefined &&
+          editor.view === editorView.current &&
+          letGo.current !== undefined
+        ) {
+          return;
+        }
+        take(editor);
       },
-      (block) => {
-        const { onOwnEdit: heard, row } = ownEdit.current;
-        if (row !== undefined) heard(row, block);
-      }
-    );
+    };
   }, []);
   // What reports, read as a report is made, so the effect that places the caret runs once for
   // a row whatever the page hands the tree to report with.
@@ -281,11 +308,11 @@ export function useNodeEditing({
         holdChanged.current?.();
       });
     }
-    onEditing(editingArtifact, onEditor);
+    onEditing(editingArtifact, handlers);
     // The outline going - a document opened in its place - takes the row's editing with it, so
     // the page holds no editor for a row that is no longer drawn.
     return () => onEditing(undefined);
-  }, [editingArtifact, onEditing, onEditor]);
+  }, [editingArtifact, handlers, onEditing]);
 
   // The tree going takes the hold off the editor with it, whatever the page does with that editor.
   useEffect(
@@ -356,21 +383,21 @@ export function useNodeEditing({
     // the node's block.
     //
     // The row is watched on after the caret is placed, until the reader's first act, for two
-    // things the editor does to the caret before the reader has done anything. It changes its
-    // plugins after it has drawn the text - Dispatch's own block views as it binds
-    // (`doc/editor.ts`'s `installTypedBlocks`), its collaborators' cursors once the room has
-    // synced (`@legion/proof-editor`'s `lib.ts`) - and ProseMirror then makes every plugin's view
-    // again, Milkdown's among them, which takes the editable out of the box it wraps it in and
-    // wraps it in a new one. The browser drops the focus to the page as the editable leaves it:
-    // measured in Chromium, a `focusout` with no related target 45 ms after the caret was placed,
-    // and the focus on the page's body after, with the caret moved out to where the editable
-    // stood. So while the reader has not acted, a focus fallen to nothing and a caret moved out
-    // of the node's block go back to the block, while the editor still draws it, which the
-    // editor takes as its own in the same task (`caretInBlock`); from their first act the focus
-    // and the caret are theirs, inside the node's block: an end of the selection moved out of
-    // it - a press on another block of the editor, a drag, a key's move the guard below does
-    // not name - goes back to the block's nearer end (`selectionIntoBlock`), and a focus that
-    // comes back to the editor from outside it comes back at the caret the editor kept (below).
+    // things the editor does to the caret before the reader has done anything. An editor is made
+    // again in the row's place: `doc/ProofDocument.tsx`'s teardown runs as its effect runs again
+    // and as the server refuses a socket, and the next connection's editor follows. The old
+    // editable leaves the page, and the focus falls to the page's body; the caret goes back in the
+    // new editor's block once that editor's own hold is on (`place`). And ProseMirror writes its
+    // own selection over a caret it has not read yet - its focus handler, 20 ms after the focus
+    // (`prosemirror-view`'s `handlers.focus`), and its redraws (`node-caret.ts`'s
+    // `selectInEditor`) - which moves the caret out of the node's block. While the reader has not
+    // acted, a focus that falls to nothing and a caret moved out of the block go back to the
+    // block, while the editor still draws it, which the editor takes as its own in the same task
+    // (`caretInBlock`); from their first act the focus and the caret are theirs, inside the node's
+    // block: an end of the selection moved out of it - a press on another block of the editor, a
+    // drag, a key's move the guard below does not name - goes back to the block's nearer end
+    // (`selectionIntoBlock`), and a focus that comes back to the editor from outside it comes back
+    // at the caret the editor kept (below).
     const rowSelector = rowSelectorOf(rowKey);
     let settled: (() => void) | undefined;
     // The row is looked at apart from the editor's drawing as well, until the caret is placed:
@@ -465,10 +492,10 @@ export function useNodeEditing({
     // hold cannot go on.
     let putOff = false;
     // Whether the page has handed the row no editor to hold, read a task after the node's block
-    // is first seen drawn with none handed over. A page hands its editor over in the task the
-    // editor is made in (`doc/ProofDocument.tsx`'s `onEditorHandle`), and an editor made for a
-    // document the room already holds has drawn it by then - y-prosemirror draws as its plugin
-    // goes on - some microtasks before it is handed over, where a look at the row can fall.
+    // is first seen drawn with none handed over. A page hands its editor over as it constructs
+    // it, before its build draws a block (`doc/ProofDocument.tsx`'s `onEditorConstructed`), in
+    // the task the editor is made in; the read waits a task, so an editor handed over some
+    // microtasks after it drew the block is still the row's.
     let unhanded = false;
     let handing: number | undefined;
     // Ends the editing with no caret placed - the reader moved on from the row first, or the
@@ -610,79 +637,6 @@ export function useNodeEditing({
       settled?.();
     };
   }, [container, editing, stopEditing]);
-
-  useEffect(() => {
-    const box = container.current;
-    if (editingRow === undefined || box === null) return;
-    // The editor goes on changing its plugins after the reader's first act - its collaborators'
-    // cursors go in once the room's mapping is ready, which it tries for up to 120 frames
-    // (`@legion/proof-editor`'s `lib.ts`) - and each change makes its plugins' views again,
-    // Milkdown's among them, which takes the editable out of the page and puts it back: the
-    // focus falls to the page's body while the reader writes, and the keys they press next go
-    // nowhere. So the editable losing the focus to nothing (a `focusout` naming no element)
-    // gets it back on the next frame, at the caret it held as it lost it, which the editor takes
-    // as its own at once (`selectInEditor`), where it is still in the row and nothing else has
-    // taken the focus by then. The caret is kept as its points, since a range is moved out of a
-    // node the page takes out. The editor can redraw its text while it has no focus, and the
-    // points are gone then: the caret goes to the start of the node's block instead
-    // (`caretInBlock`), which the editor takes as its own at once too. An editable focused with
-    // no caret put in it takes the next key where the browser puts its caret - in Chromium, the
-    // editable's start, outside the node's block - so where that block is gone as well
-    // `caretInBlock` focuses nothing, and the focus stays where it fell. A press is the reader's
-    // own: one on blank space takes the focus to nothing in the same task as its `pointerdown`
-    // and `mousedown`, and leaves it there. Escape focuses the row, so it takes nothing back
-    // either.
-    const rowSelector = rowSelectorOf(editingRow);
-    const listening = new AbortController();
-    const options = { capture: true, signal: listening.signal };
-    let pressed = false;
-    let pressEnding: number | undefined;
-    let frame: number | undefined;
-    const press = () => {
-      pressed = true;
-      window.clearTimeout(pressEnding);
-      pressEnding = window.setTimeout(() => {
-        pressed = false;
-      }, 0);
-    };
-    const dropped = (event: FocusEvent) => {
-      const editable = event.target;
-      if (event.relatedTarget !== null || pressed || !(editable instanceof HTMLElement)) return;
-      if (editable !== box.querySelector(rowSelector)?.querySelector('[contenteditable="true"]')) {
-        return;
-      }
-      const selection = window.getSelection();
-      const anchor = selection?.anchorNode ?? null;
-      const anchorOffset = selection?.anchorOffset ?? 0;
-      const focus = selection?.focusNode ?? null;
-      const focusOffset = selection?.focusOffset ?? 0;
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (!focusOnDocument()) return;
-        const row = box.querySelector<HTMLElement>(rowSelector);
-        if (row === null || !row.contains(editable)) return;
-        if (
-          anchor !== null &&
-          focus !== null &&
-          pointIn(editable, anchor, anchorOffset) &&
-          pointIn(editable, focus, focusOffset)
-        ) {
-          editable.focus({ preventScroll: true });
-          selectInEditor([anchor, anchorOffset], [focus, focusOffset]);
-        } else {
-          caretInBlock(row, editingBlock);
-        }
-      });
-    };
-    window.addEventListener("pointerdown", press, options);
-    window.addEventListener("mousedown", press, options);
-    box.addEventListener("focusout", dropped, options);
-    return () => {
-      listening.abort();
-      window.clearTimeout(pressEnding);
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-  }, [container, editingBlock, editingRow]);
 
   useEffect(() => {
     const box = container.current;
@@ -908,11 +862,4 @@ function holdsRowsFocus(row: HTMLElement): boolean {
   const active = document.activeElement;
   if (active === row) return true;
   return inEditorBox(row, active);
-}
-
-/** Whether `offset` in `node` is still a place in `editable` a caret can be put: the editor can
- *  redraw its text while it has no focus. */
-function pointIn(editable: HTMLElement, node: Node, offset: number): boolean {
-  const length = node instanceof CharacterData ? node.length : node.childNodes.length;
-  return editable.contains(node) && offset <= length;
 }
