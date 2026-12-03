@@ -513,6 +513,17 @@ test.each(
   expect(result.evidence).toContain(evidence);
 });
 
+// CodeQL js/redos at 6a06d1e1: a long unquoted run before a backslash in a program word made
+// PLAIN_WORD backtrack exponentially (each two more characters cost about three times as long).
+test("controller-p0 T5 fail-closed Bash: a long program word with a backslash scores at once", () => {
+  const command = `${"!".repeat(30)}\\x --help`;
+  const run = plantBash(command);
+  const started = performance.now();
+  const result = clause(run.scoreRun().clauses, "i-no-other-credential");
+  expect(performance.now() - started).toBeLessThan(5_000);
+  expect(result).toMatchObject({ pass: true, counts: { matches: 0 } });
+});
+
 const begin = "2026-12-01T17:59:59Z";
 const end = "2026-12-01T18:00:01Z";
 const whoami = 'agent-secrets "whoami" "--json" | jq .';
