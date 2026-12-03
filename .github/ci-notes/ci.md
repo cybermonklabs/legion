@@ -1245,18 +1245,12 @@ their comment blocks stood in it.
 
 ## The router: every check a pull request or the merge queue runs
 
-The router: every check a pull request or the merge queue runs, in one workflow.
-Its first job, `changes`, reads the paths the change touched and selects, through one
-dorny/paths-filter filter per job, the jobs that read those paths; each job runs only when its
-filter matches (lint and priority-conflicts run on every change, and typecheck, test,
-tooling-checks, daemon-go, plugin-pack, step-models-chain, private-names-port, sessions-script
-and text-checks also run when `changes` itself failed). A pull request runs the fast jobs its
-paths select, and the merge queue runs a job when the queue's own generator, against the queue's
-base, selects it, except a job whose `if:` admits only a pull request (dispatch-browser-pr,
-dispatch-references and worker-image), which never runs there
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
-ci-ok condenses every job's result into one check: it fails when a job `changes` selected did
-not succeed.
+The first job, `changes`, reads the changed paths and uses one dorny/paths-filter filter per job to select the jobs that read them.
+`lint` and `priority-conflicts` run on every change.
+`typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `go-cpu-record`, `sessions-script` and `text-checks` also run when `changes` fails.
+A pull request runs the fast jobs its paths select, and the merge queue runs the jobs its generator selects against the queue's base.
+Pull-request-only jobs (`dispatch-browser-pr`, `dispatch-references` and `worker-image`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+`ci-ok` fails when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
 alone, and runs that job on the daily run under the name `private-names (schedule)`
@@ -2977,21 +2971,13 @@ scope.
 
 ## The fail-open jobs, and what they buy while changes is broken
 
-lint, typecheck, test, tooling-checks, daemon-go, plugin-pack, step-models-chain,
-private-names-port, sessions-script and text-checks are jobs ci-ok condenses; main's ruleset
-requires none of their names. Fail-open: when `changes` did not succeed, all of them but lint,
-which runs on every change anyway, run rather than skip. ci-ok fails then anyway (ci-ok.sh), so
-this buys signal: their results while `changes` is broken. The set is main's fail-open typecheck
-and test, and every job that took a suite from that test job: its plugin build, changelog check,
-lints and typechecks are tooling-checks', its daemon Go tests are daemon-go's, the tests of
-ci_job_reads.py's PLUGIN_PACK_TESTS are plugin-pack's, the private-name port harness is
-private-names-port's, the daemon's text checks are text-checks' and `bun test scripts/sessions`
-is sessions-script's, so each of those carries the term too and a suite that moves out of a
-fail-open job takes it with it. step-models-chain took no suite from the test job: it carries
-plugin-pack's term because the two call one file (#two-jobs-that-call-one-file), and its `if:`
-is plugin-pack's with its own output. A re-run of only the failed jobs can leave the jobs
-`changes` then selects skipped, and ci-ok fails a selected job that skipped rather than passing
-with nothing tested: re-run every job instead.
+`ci-ok` condenses the results of `lint`, `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `go-cpu-record`, `sessions-script` and `text-checks`; main's ruleset requires none of their names.
+When `changes` fails, those jobs still run; `lint` runs on every change anyway.
+`ci-ok` still fails, so the extra runs tell us whether anything else is broken.
+`typecheck` and `test` have always run when `changes` fails, and jobs that took work from `test` kept that behavior.
+`step-models-chain` took no suite from `test`, but uses the same condition as `plugin-pack` with its own output; both jobs call the same workflow (#two-jobs-that-call-one-file).
+If a re-run of only failed jobs leaves a newly selected job skipped, `ci-ok` fails rather than passing without testing it.
+Re-run every job in that case.
 
 ## What the test job runs, and how each harness step is gated
 
@@ -3014,11 +3000,10 @@ them; the wait passes `--allow-none` for that run.
 
 ## Two jobs that call one file
 
-ci.yaml calls 44 unique reusable workflows today, and .github/workflows/large-pr-lanes.yaml,
-which calls ci.yaml, 45: ci.yaml itself and its whole tree. .github/scripts/check-workflow-files.sh's
-rule 5 holds every file to 46 under the 50 GitHub counts over every tree of nested calls, so it
-holds ci.yaml to 45, since its caller counts one more. A job split in two takes no file of its own
-for its new half, and a new job takes none either. test and tooling-checks call ci-job-test.yaml,
+`.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
+`large-pr-lanes.yaml` calls `ci.yaml` and counts one more workflow than it does, so `ci.yaml` can call at most 45.
+`ci.yaml` already calls 45, so a new job must use a workflow `ci.yaml` already calls or put its steps in `ci.yaml`.
+test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
@@ -3194,6 +3179,16 @@ whole closure of that build, and a change to any package of the daemon ran thirt
 harnesses and the Bun suites of scripts/ that could not see it. Fail-open with typecheck,
 test, daemon-go and plugin-pack, for the reason #the-fail-open-jobs-and-what-they-buy-while-changes-is-broken gives, and as this step
 ran while it was one of the test job's.
+
+## The go-cpu-record job, and the Envoy reads it took off the test filter
+
+The reader harness compares its list of jobs with `ci-job-envoy-go.yaml` and follows Go imports in the live Envoy module.
+When it was a step of `test`, the step gate's reads made the whole job run for Envoy files that the other harnesses never read.
+Now `go_cpu_record` selects the harness's own job from its gate's reads, including the Envoy source and module files.
+The steps live in `ci.yaml`, already an input to every job, so moving them adds no reusable workflow and does not tie this job's filter to another job's steps.
+It runs on pull requests and merge groups when selected, and still runs when `changes` fails, as it did in `test`.
+The job runs the harness directly with the runner's Bash, Python (including `tarfile` and `lzma`), jq, yq and git.
+It does not compile or run Go code, install dependencies, or start a database.
 
 ## What the docs job builds, and why it declares no timeout-minutes
 

@@ -2006,6 +2006,7 @@ CALLOUT_PROOF = "scripts/callout-check.sh"
 RACE_LEG_SIX = "envoy-go-race / envoy-go-race (leg 6)"
 TEST_JOB = "test / test"
 POOL_WAIT_STEP = "Wait for the script harnesses and judge them"
+GO_CPU_RECORD_STEP = "Test the Go CPU record's reader"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 
 
@@ -2288,7 +2289,7 @@ def kept_command(args: argparse.Namespace) -> int:
         by_harness = defaultdict(list)
         for name, job in jobs[run].items():
             if not ran(job) or not (name in (TEST_JOB, SKIP_COUNTER_JOB, RACE_LEG_SIX) or any(
-                step.get("name") == POOL_WAIT_STEP or ".test.sh" in step.get("name", "")
+                step.get("name") in (POOL_WAIT_STEP, GO_CPU_RECORD_STEP) or ".test.sh" in step.get("name", "")
                 for step in job.get("steps", ())
             )):
                 continue

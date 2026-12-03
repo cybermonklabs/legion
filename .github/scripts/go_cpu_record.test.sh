@@ -2243,6 +2243,32 @@ awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ { missing=1 }
 mv "$log.new" "$log"
 kept_read "$kept_variant" "$kept_changed_shell"
 kept_expect "a changed harness not run at head fails by name" 1 'no job ran harness .github/scripts/go_cpu_record.test.sh'
+
+# Leave the router harness in test and serve the CPU reader's same verdicts as a direct step.
+k_change "$kept_variant/jobs-93002-all-p1.json" \
+  '.jobs += [{id: 93026, run_id: 93002, run_attempt: 1, name: "go-cpu-record",
+              status: "completed", conclusion: "success",
+              steps: [{name: "Test the Go CPU record\u0027s reader", conclusion: "success"}]}] |
+    .total_count=(.jobs|length)'
+direct_log="$kept_variant/logs/93026.txt"
+awk '/##\[group\]\.github\/scripts\/go_cpu_record\.test\.sh:/ {
+    print $1 " ##[group]Run .github/scripts/go_cpu_record.test.sh"
+    print $1 " ##[endgroup]"
+    keep=1
+    next
+  }
+  keep && /##\[endgroup\]/ { exit }
+  keep { print }' "$kept_shell/logs/$shell_job.txt" > "$direct_log"
+kept_read "$kept_variant" "$kept_changed_shell"
+check "the CPU reader can move from test's pool to a direct step in go-cpu-record" \
+  "$(is "$status:$(pick 'kept jobs' "id=$shell_job" job):$(pick 'kept jobs' id=93026 job)" \
+    '0:test / test:go-cpu-record')"
+grep -vF 'PASS: four runs exit 2' "$direct_log" > "$direct_log.new"
+mv "$direct_log.new" "$direct_log"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a pooled base verdict missing from the direct step fails by name" 1 \
+  '.github/scripts/go_cpu_record.test.sh::four runs exit 2:1: absent'
+
 kept_variant="$work/kept-skipped-base-test-job"
 cp -R "$kept_shell" "$kept_variant"
 k_change "$kept_variant/jobs-93001-all-p1.json" '.jobs[0].conclusion="skipped"'
