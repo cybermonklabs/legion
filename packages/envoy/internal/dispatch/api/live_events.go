@@ -344,8 +344,8 @@ func (s *server) sendReadable(ctx context.Context, stream liveStreamer, sub stri
 // sendRun sends sub each event of run that its caller may read; false once the subscription has
 // ended. A sight that moved since the subscription started ends it (behind) first. A viewer that
 // sees every project is sent the whole run as the relay encoded it, reading nothing; any other is
-// sent the relay's frame of each event row security passes for the viewer the socket holds now
-// (readableEventIDs).
+// sent each event row security passes for the viewer the socket holds now (readableEventIDs), as
+// that viewer reads it (maskRelayedEvents): the relay's frame where the read masks nothing of it.
 func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, sight liveSight, run []relayedEvent) bool {
 	if len(run) == 0 {
 		return true
@@ -376,7 +376,7 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	}
 	sent, err = s.maskRelayedEvents(viewing, sent)
 	if err != nil {
-		s.endEventsAfterFailure(ctx, stream, sub, "read which delivery sessions the caller sees", err)
+		s.endEventsAfterFailure(ctx, stream, sub, "read which issues and delivery sessions the caller sees", err)
 		return false
 	}
 	for _, event := range sent {
@@ -387,14 +387,14 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	return true
 }
 
-// maskRelayedEvents is run as the viewer ctx carries reads it (maskDeliveryEvents): the relay's
+// maskRelayedEvents is run as the viewer ctx carries reads it (maskEventsForReader): the relay's
 // own encoding of each event it leaves as it is, and an encoding of its own for each it rewrites.
 func (s *server) maskRelayedEvents(ctx context.Context, run []relayedEvent) ([]relayedEvent, error) {
 	events := make([]model.Event, len(run))
 	for index, event := range run {
 		events[index] = event.Event
 	}
-	masked, changed, err := s.maskDeliveryEvents(ctx, s.deps.Store.Pool, events)
+	masked, changed, err := s.maskEventsForReader(ctx, s.deps.Store.Pool, events)
 	if err != nil || changed == nil {
 		return run, err
 	}
