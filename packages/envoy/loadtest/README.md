@@ -18,6 +18,7 @@ same step before and after its change, and compares the two rows.
 | `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
+| `seed_asks.go` | `loadgen seed-asks`: plan the ask, comment, reader and inbound-reference populations, write them through Dispatch and verify them through their read routes |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
@@ -981,7 +982,11 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
      cite nothing and get none.
    - The whole plan comes from one generator seeded 650, so every seed writes the same documents
      with the same writers. `refs_test.go` pins it.
-4. `loadgen seed-finish` (`seedfinish.go`) runs while Dispatch still runs. It reaches Postgres
+4. With `--asks-census FILE`, `loadgen seed-asks` adds the populations for the ask and inbound
+   references read limits (log: `$LOADTEST_ROOT/logs/seed-asks.log`). It runs before `seed-finish`,
+   so every reset gets the same data. The seed metadata records the census's SHA-256; a different
+   census or missing ID files require `--force` before the stack replaces the template.
+5. `loadgen seed-finish` (`seedfinish.go`) runs while Dispatch still runs. It reaches Postgres
    directly, not through the proxy. It waits until the outbox publishes every seed event (at most
    900 s). Then it waits until Dispatch's block-index backfill owes nothing
    (`document_block_versions` with a null version and `block_grammar_owed` both empty, at most
@@ -993,10 +998,10 @@ more for the references (2,232 s for the whole seed on 2026-10-29). It does thes
    than a day would delete about 19,800 rows inside the window of every step on a seed older than
    that. Then it runs `vacuum analyze` and installs the commit-time trigger (`commit-trigger.sql`,
    which `loadgen trigger-sql` prints). `cluster.sh seed` runs the same command.
-5. It stops Dispatch.
-6. With `--min-events N`, it extends the event log to N rows (below), then runs `vacuum analyze`:
+6. It stops Dispatch.
+7. With `--min-events N`, it extends the event log to N rows (below), then runs `vacuum analyze`:
    the clones are written after `seed-finish`'s own analyze, so they need their own.
-7. It writes `seed.meta.json` and renames the database to `dispatch_seed`, the template.
+8. It writes `seed.meta.json` and renames the database to `dispatch_seed`, the template.
 
 The seed content does not depend on the clock. Each issue's text comes from a generator seeded by
 its project and number.
@@ -1054,6 +1059,41 @@ row are within 25% of 231. It prints `PASS` or `FAIL` and exits 1 on a failure.
 
 `refs-fetch` writes one TSV row per seeded issue, in key order: key, status, ETag, body sha256 and
 bytes. Two builds' answers compare row by row.
+
+## `seed-asks`
+
+`loadgen seed-asks --census FILE` writes to the local stack. Use `stack.sh seed --asks-census FILE`
+to run it after `seed-refs` and keep its data in the reset template. Pass `--seed FILE` only when
+the issue list is not at `$LOADTEST_ROOT/seed.json`.
+
+The dated `asks-census-2026-12-03.json` holds production counts and sizes, not production
+identifiers or text. Each population's observed percentiles apply to the number of members in
+the stack, not to production's member count: the plan keeps the observed share of zero-count
+members, pins the nearest ranks and the maximum, and interpolates the counts in between.
+The plan comes from a fixed generator seed. `--plan-only` prints seeded and census member counts,
+population totals and the number of Dispatch requests without connecting to the stack.
+The production source is [the census output](dispatch://INFRA-7291/artifact/census-output-txt);
+the largest response sizes are from [the baseline day](dispatch://INFRA-7291/artifact/planner-measurements-md@v1).
+`comment_body_bytes` is the aggregate of ask-reply and thread bodies. The seed uses the two
+separate distributions to choose body lengths; their interpolation does not also reproduce the
+aggregate distribution exactly. It writes one byte where the census counted a legacy empty
+comment the API can no longer create.
+
+The `references` field must contain `ordinary` (the same distribution shape) and `largest`
+(exactly twenty `{"edges":[{"kind":"comment","count":123}]}` rows) sorted by total inbound edge
+count, greatest first. Use the source kind from the API's `edges[].from.kind`, not the relation
+name in `edges[].kind`. The committed census contains `null` until these counts are measured;
+the writer and `--plan-only --require-references` refuse it. A plain `--plan-only` can report
+the measured portion and says explicitly that its request total does not include references.
+If a combination of source kinds needs edges to different target types, the planner reports it
+instead of substituting a different kind.
+
+The write produces `seed-ask-ids.json` and `seed-readers.txt` beside `seed.json`. The first holds
+the route targets, the largest reader's login, and each member's expected counts and answer
+sizes. The second has one login per line for `loadgen run --readers`. After resetting the stack,
+run `loadgen seed-asks --verify` before driving the mix. Verification reads every largest case
+and up to 200 ordinary members per population, checks exact counts, and rejects answers below
+90% of the seeded text lengths or below the production byte minimum for a largest object.
 
 ## The spec loop's seed
 
@@ -1596,10 +1636,10 @@ One route per line. Blank lines and lines that start with `#` are skipped.
   - `{ask_id}`, `{comment_id}` and `{doc_id}`: a random ask, comment thread root or unlinked
     project document, respectively. `{largest_ask_id}`, `{largest_comment_id}` and
     `{largest_asks_key}` name the largest ask, comment thread and issue ask list, respectively.
-    A baseline seed supplies these IDs in `seed-ask-ids.json` beside `seed.json`: `ask_ids`,
-    `comment_ids` and `doc_ids` are arrays of ID strings, and `largest_ask_id`,
-    `largest_comment_id` and `largest_asks_key` are strings. The file is read only when a route
-    uses one of these placeholders. A loop seed does not fill them.
+    `{ref_target}` draws an ordinary inbound-reference address and `{largest_ref_1}` through
+    `{largest_ref_20}` name the twenty largest, in falling order. The renderer URL-escapes them
+    for the `to=` query. These placeholders read `seed-ask-ids.json` beside `seed.json`, written
+    by `loadgen seed-asks`. A stack seeded without `--asks-census` or a loop seed does not fill them.
 
 `loadgen run` refuses the file, with its line number, before any request when a line has:
 

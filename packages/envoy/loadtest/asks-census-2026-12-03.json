@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-03",
+  "populations": {
+    "ask_replies": {"members": 13714, "with_none": 8556, "p10": 0, "p25": 0, "p50": 0, "p75": 2, "p90": 4, "p99": 14, "max": 299},
+    "ask_rewordings": {"members": 13714, "with_none": 11304, "p10": 0, "p25": 0, "p50": 0, "p75": 0, "p90": 1, "p99": 8, "max": 46},
+    "ask_answers": {"members": 13714, "with_none": 4713, "p10": 0, "p25": 0, "p50": 1, "p75": 1, "p90": 1, "p99": 1, "max": 4},
+    "issue_asks": {"members": 17663, "with_none": 15279, "p10": 0, "p25": 0, "p50": 0, "p75": 0, "p90": 1, "p99": 15, "max": 324},
+    "document_asks": {"members": 3166, "with_none": 3140, "p10": 0, "p25": 0, "p50": 0, "p75": 0, "p90": 0, "p99": 0, "max": 7},
+    "thread_replies": {"members": 202271, "with_none": 166862, "p10": 0, "p25": 0, "p50": 0, "p75": 0, "p90": 1, "p99": 6, "max": 427},
+    "reader_threads_inbox": {"members": 13, "with_none": 5, "p10": 0, "p25": 0, "p50": 3, "p75": 14, "p90": 20, "p99": 352, "max": 352},
+    "reader_threads_unread": {"members": 13, "with_none": 6, "p10": 0, "p25": 0, "p50": 1, "p75": 4, "p90": 12, "p99": 18, "max": 18},
+    "reader_threads_dismissed": {"members": 13, "with_none": 8, "p10": 0, "p25": 0, "p50": 0, "p75": 33, "p90": 919, "p99": 4725, "max": 4725},
+    "comment_body_bytes": {"members": 307521, "with_none": 49, "p10": 194, "p25": 531, "p50": 947, "p75": 1545, "p90": 2394, "p99": 7730, "max": 354018},
+    "ask_reply_body_bytes": {"members": 18248, "with_none": 3, "p10": 68, "p25": 183, "p50": 537, "p75": 1077, "p90": 1714, "p99": 3412, "max": 18112},
+    "thread_body_bytes": {"members": 289273, "with_none": 46, "p10": 240, "p25": 556, "p50": 970, "p75": 1570, "p90": 2445, "p99": 7910, "max": 354018},
+    "ask_question_bytes": {"members": 13715, "with_none": 0, "p10": 341, "p25": 543, "p50": 758, "p75": 1162, "p90": 1677, "p99": 3005, "max": 21678},
+    "answer_text_bytes": {"members": 9040, "with_none": 4607, "p10": 0, "p25": 0, "p50": 0, "p75": 150, "p90": 438, "p99": 1614, "max": 6626},
+    "answer_bytes": {"members": 9040, "with_none": 0, "p10": 104, "p25": 106, "p50": 134, "p75": 264, "p90": 598, "p99": 1724, "max": 6733},
+    "ask_inbound_links": {"members": 13715, "with_none": 4006, "p10": 0, "p25": 0, "p50": 2, "p75": 6, "p90": 13, "p99": 50, "max": 478}
+  },
+  "open_asks": {"total": 162, "waiting_on_human": 153, "waiting_on_agent": 9, "people_waited_on": 9, "projects": 14},
+  "largest_answer_bytes": {"ask": 66753, "comment_thread": 360319, "issue_asks": 1261786, "inbox": 216856, "me_replies": 167836},
+  "references": null
+}

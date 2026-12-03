@@ -61,10 +61,16 @@ func (e *routeMixError) Error() string {
 
 // routePlaceholders are the template placeholders a route may use, in the order the refusal
 // lists them.
-var routePlaceholders = []string{"key", "project", "artifact_id", "key_ref",
-	"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
-	"search_term", "status_term",
-	"ask_id", "comment_id", "doc_id", "largest_ask_id", "largest_comment_id", "largest_asks_key"}
+var routePlaceholders = func() []string {
+	names := []string{"key", "project", "artifact_id", "key_ref",
+		"part_artifact_id", "part_slug", "review_page_artifact_id", "review_index_artifact_id",
+		"search_term", "status_term",
+		"ask_id", "comment_id", "doc_id", "largest_ask_id", "largest_comment_id", "largest_asks_key", "ref_target"}
+	for i := range largestReferenceCount {
+		names = append(names, "largest_ref_"+strconv.Itoa(i+1))
+	}
+	return names
+}()
 
 // loopPlaceholders are the placeholders the loop's own seed fills from the proposal a request
 // lands on, each with what it needs of that proposal: a route that uses one is drawn onto a
@@ -271,7 +277,7 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
 	if len(r.holes) == 0 {
 		return r.Template
 	}
-	var ask, comment, doc string
+	var ask, comment, doc, ref string
 	var b strings.Builder
 	b.Grow(len(r.Template))
 	for i, hole := range r.holes {
@@ -306,6 +312,15 @@ func (r route) render(is seedIssue, project string, rng *rand.Rand) string {
 			b.WriteString(r.seedIDs.LargestCommentID)
 		case "largest_asks_key":
 			b.WriteString(r.seedIDs.LargestAsksKey)
+		case "ref_target":
+			if ref == "" {
+				ref = url.QueryEscape(pickRouteSeedID(r.seedIDs.RefTargets, rng))
+			}
+			b.WriteString(ref)
+		default:
+			if index, ok := largestRefIndex(hole); ok {
+				b.WriteString(url.QueryEscape(r.seedIDs.LargestRefTargets[index]))
+			}
 		}
 	}
 	b.WriteString(r.lits[len(r.holes)])

@@ -1,0 +1,199 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
+	body, err := os.ReadFile("asks-census-2026-12-03.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeAsksCensus(body, false); err == nil || !strings.Contains(err.Error(), "references") {
+		t.Fatalf("incomplete census: %v, want references refusal", err)
+	}
+	c, err := decodeAsksCensus(body, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Date != "2026-12-03" || c.Populations["ask_replies"].Max != 299 || c.Populations["issue_asks"].Members != 17663 || c.Populations["thread_body_bytes"].Max != 354018 || c.Open.Total != 162 || c.Open.Agent != 9 || c.Largest.Issue != 1261786 {
+		t.Fatalf("wrong census values: %+v", c)
+	}
+	for _, row := range []struct{ name, old, replacement, refusal string }{
+		{"missing", `"references": null`, `"unknown": null`, "references"},
+		{"unknown", `"references": null`, `"references": null, "unknown": 1`, "unknown"},
+		{"missing nested", `"members": 13714,`, ``, "members"},
+		{"unknown nested", `"members": 13714,`, `"members": 13714, "unknown": 1,`, "unknown"},
+		{"null number", `"members": 13714,`, `"members": null,`, "members"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := decodeAsksCensus([]byte(strings.Replace(string(body), row.old, row.replacement, 1)), true)
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("got %v, want refusal naming %s", err, row.refusal)
+			}
+		})
+	}
+	var full map[string]json.RawMessage
+	if err := json.Unmarshal(body, &full); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := json.Marshal(referenceCensus{Ordinary: censusDistribution{Members: 200, WithNone: 20, P25: 1, P50: 2, P75: 3, P90: 4, P99: 5, Max: 6}, Largest: slices.Repeat([]referenceCensusNode{{Edges: []referenceKindCount{{Kind: "comment", Count: 6}}}}, 20)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	full["references"] = ref
+	complete, err := json.Marshal(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = decodeAsksCensus(complete, false)
+	if err != nil || len(c.References.Largest) != 20 || c.References.Ordinary.Max != 6 {
+		t.Fatalf("complete census: %+v, %v", c, err)
+	}
+	p, err := makeAskSeedPlan(c, previewAskSeed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.ordinaryRefs) != 200 || len(p.largestRefs) != 20 || p.issues[len(p.issues)-1].count.count != 324 {
+		t.Fatalf("plan: %d ordinary references, %d largest references, %d asks on largest issue",
+			len(p.ordinaryRefs), len(p.largestRefs), p.issues[len(p.issues)-1].count.count)
+	}
+}
+
+func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
+	d := censusDistribution{Members: 1000, WithNone: 30, P10: 2, P25: 4, P50: 8, P75: 16, P90: 24, P99: 52, Max: 100}
+	for _, population := range append(slices.Clone(askCensusPopulations), "references") {
+		for _, n := range []int{200, 1000} {
+			t.Run(fmt.Sprintf("%s/%d", population, n), func(t *testing.T) {
+				got, err := censusRanks(d, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != n || !slices.IsSorted(got) || got[n-1] != 100 || slices.IndexFunc(got, func(count int) bool { return count != 0 }) != 30*n/1000 {
+					t.Fatalf("bad size, order, zeros or maximum: %v", got)
+				}
+				for _, q := range []struct{ pct, want int }{{10, 2}, {25, 4}, {50, 8}, {75, 16}, {90, 24}, {99, 52}, {100, 100}} {
+					if count := got[(q.pct*n+99)/100-1]; count != q.want {
+						t.Errorf("p%d = %d, want %d", q.pct, count, q.want)
+					}
+				}
+				if count := got[n*3/8-1]; count != 6 {
+					t.Errorf("between p25 and p50: got %d, want 6", count)
+				}
+			})
+		}
+	}
+	counts, err := censusRanks(d, 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenLargestOnly := func(i, count int) int {
+		if i >= len(counts)-10 {
+			return count
+		}
+		return 0
+	}
+	for _, row := range []struct {
+		name, population, refusal string
+		actual                    func(int, int) int
+		bytes                     int
+		largestBytes              int
+	}{
+		{"right maximum, ordinary short", "thread_replies", "thread_replies", func(i, count int) int {
+			if i == 199 {
+				return count
+			}
+			return max(0, count-1)
+		}, 500, 0},
+		{"ten largest threads only", "thread_replies", "thread_replies", tenLargestOnly, 500, 0},
+		{"ten largest asks only", "ask_replies", "ask_replies", tenLargestOnly, 500, 0},
+		{"ten largest issues only", "issue_asks", "issue_asks", tenLargestOnly, 500, 0},
+		{"right counts, short bodies", "ask_replies", "bytes", func(i, count int) int { return count }, 1, 0},
+		{"short largest thread", "thread_replies", "360319", func(i, count int) int { return count }, 500, 360319},
+		{"right twenty largest references, short p90", "references", "p90", func(i, count int) int {
+			if i == 179 {
+				return count - 1
+			}
+			return count
+		}, 500, 0},
+		{"all ordinary at p99", "references", "references", func(i, count int) int {
+			if i == 199 {
+				return count
+			}
+			return 52
+		}, 500, 0},
+		{"one wrong node", "references", "member-91", func(i, count int) int {
+			if i == 91 {
+				return count + 1
+			}
+			return count
+		}, 500, 0},
+		{"at census quantiles", "references", "", func(i, count int) int { return count }, 500, 0},
+		{"empty sample", "references", "empty", nil, 500, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var sample []seedObservation
+			if row.actual != nil {
+				for i, count := range counts {
+					check := askSeedCheck{Member: fmt.Sprintf("member-%d", i), Counts: []seedCount{{Population: row.population, Field: "replies", Want: count, Rank: i + 1, Members: len(counts)}}, TextBytes: 500}
+					if i == len(counts)-1 {
+						check.MinBytes = row.largestBytes
+					}
+					sample = append(sample, seedObservation{Check: check, Counts: []int{row.actual(i, count)}, Bytes: 500, TextBytes: row.bytes})
+				}
+			}
+			if row.name == "right twenty largest references, short p90" {
+				for i := range 20 {
+					check := askSeedCheck{Member: fmt.Sprintf("largest-%d", i), Largest: true,
+						Counts: []seedCount{{Population: "references", Field: "edges", Want: 100}}}
+					sample = append(sample, seedObservation{Check: check, Counts: []int{100}, Bytes: 500})
+				}
+			}
+			err := checkSeedSample(sample)
+			if row.refusal == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("got %v, want refusal naming %s", err, row.refusal)
+			}
+		})
+	}
+}
+
+func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/asks/ask-largest" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"ask":{"id":"ask-largest","question":"x"},"replies":[{"body":"x"},{"body":"x"}],"edits":[],"answers":[]}`)
+	}))
+	defer srv.Close()
+	err := verifySeedAsks(context.Background(), newAPI(srv.URL, "test", 1), []askSeedCheck{{
+		Member: "ask-largest", Path: "/api/v1/asks/ask-largest", Largest: true,
+		Counts: []seedCount{{Population: "ask_replies", Field: "replies", Want: 3}},
+	}})
+	for _, want := range []string{"ask-largest", "ask_replies", "got 2", "want 3"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want refusal naming %s", err, want)
+		}
+	}
+	// JSON framing is more than 27 bytes by itself. It must not hide three one-byte texts.
+	err = verifySeedAsks(context.Background(), newAPI(srv.URL, "test", 1), []askSeedCheck{{
+		Member: "ask-largest", Path: "/api/v1/asks/ask-largest", TextBytes: 30,
+		Counts: []seedCount{{Population: "ask_replies", Field: "replies", Want: 2}},
+	}})
+	if err == nil || !strings.Contains(err.Error(), "got 3 answer text bytes, want at least 27") {
+		t.Fatalf("got %v, want short text refusal despite sufficient total response bytes", err)
+	}
+}

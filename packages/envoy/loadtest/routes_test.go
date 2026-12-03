@@ -309,7 +309,8 @@ func TestAMixLineNamesAnAskACommentAndADocument(t *testing.T) {
 1 cli agent GET /api/v2/artifacts/{doc_id}/asks
 1 browser person GET /api/v2/asks/{largest_ask_id} trees
 1 cli agent GET /api/v2/comments/{largest_comment_id}
-1 cli agent GET /api/v1/issues/{largest_asks_key}/asks?thread=1`
+1 cli agent GET /api/v1/issues/{largest_asks_key}/asks?thread=1
+1 cli agent GET /api/v1/references?to={largest_ref_1}`
 	mix, err := parseRouteMix("test", text)
 	if err != nil {
 		t.Fatal(err)
@@ -319,7 +320,8 @@ func TestAMixLineNamesAnAskACommentAndADocument(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "seed-ask-ids.json"), []byte(`{
 		"ask_ids": ["ask-1"], "comment_ids": ["root-1"], "doc_ids": ["doc-1"],
-		"largest_ask_id": "ask-9", "largest_comment_id": "root-9", "largest_asks_key": "LGA-9"
+		"largest_ask_id": "ask-9", "largest_comment_id": "root-9", "largest_asks_key": "LGA-9",
+		"largest_ref_targets": ["dispatch://LGA-9/artifact/ref-target#b-1"]
 	}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +343,7 @@ func TestAMixLineNamesAnAskACommentAndADocument(t *testing.T) {
 		{"/api/v2/asks/ask-9", "1"},
 		{"/api/v2/comments/root-9", ""},
 		{"/api/v1/issues/LGA-9/asks?thread=1", ""},
+		{"/api/v1/references?to=dispatch%3A%2F%2FLGA-9%2Fartifact%2Fref-target%23b-1", ""},
 	} {
 		rt := mix.Routes[i]
 		path := rt.render(seedIssue{ArtifactID: "issue-spec-id"}, "LGA", rng)

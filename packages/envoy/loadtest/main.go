@@ -20,6 +20,7 @@ commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
+  seed-asks        add census-sized asks, threads and inbound references, or verify the seed
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   server-latency   reduce a Dispatch access log by route for the step's request window
@@ -96,6 +97,8 @@ func main() {
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
 		err = runSeedRefs(os.Args[2:])
+	case "seed-asks":
+		err = runSeedAsks(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

@@ -14,13 +14,14 @@
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
-#   stack.sh seed [--force] [--min-events N]
+#   stack.sh seed [--force] [--min-events N] [--asks-census FILE]
 #                           seed through Dispatch, then its production-shaped references (37 to 50 min
 #                           on 2 vCPU in all), drain the outbox, vacuum, install the commit-time trigger,
 #                           write seed.meta.json and keep the result as the template database
 #                           dispatch_seed. --force drops an existing seed first.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
+#                           --asks-census FILE adds the ask and references read populations.
 #   stack.sh reset [LOG]    what run-step.sh does before each step: stop Dispatch and the listener,
 #                           recreate database dispatch from dispatch_seed, restart NATS on a fresh store
 #                           and the listener, start Dispatch (its log to LOG) and wait for /healthz.
@@ -962,7 +963,7 @@ extend_events() {
 seed_counts() { sql "$1" "$SEED_COUNTS_SQL"; }
 
 cmd_seed() {
-  local force=false min_events=""
+  local force=false min_events="" asks_census="" asks_sha=""
   while [ $# -gt 0 ]; do
     case $1 in
       --force) force=true ;;
@@ -971,13 +972,30 @@ cmd_seed() {
         min_events=$2
         shift
         ;;
-      *) die "seed takes only --force and --min-events N, not '$1'" ;;
+      --asks-census)
+        [ -n "${2:-}" ] || die "--asks-census takes a census JSON file"
+        asks_census=$2
+        shift
+        ;;
+      *) die "seed takes only --force, --min-events N, and --asks-census FILE, not '$1'" ;;
     esac
     shift
   done
   need_stack
   running postgres || die "Postgres is not running; stack.sh start first"
+  if [ -n "$asks_census" ]; then
+    [[ $asks_census = /* ]] || asks_census=$PWD/$asks_census
+    loadgen seed-asks --census "$asks_census" --plan-only --require-references ||
+      die "cannot seed asks from $asks_census"
+    asks_sha=$(sha256sum -- "$asks_census")
+    asks_sha=${asks_sha%% *}
+  fi
   if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
+    if [ -n "$asks_census" ]; then
+      [ "$(jq -r '.asks_census_sha256 // ""' "$SEED_META")" = "$asks_sha" ] &&
+        [ -f "$ROOT/seed-ask-ids.json" ] && [ -f "$ROOT/seed-readers.txt" ] ||
+        die "existing dispatch_seed does not match $asks_census; use stack.sh seed --force --asks-census FILE"
+    fi
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
     if [ -z "$min_events" ] || ((have >= min_events)); then
@@ -1007,7 +1025,7 @@ cmd_seed() {
   stop_one dispatch
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
-  rm -f -- "$SEED_META" "$ROOT/seed.json"
+  rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
   sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
   LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
@@ -1017,6 +1035,11 @@ cmd_seed() {
 
   note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
+
+  if [ -n "$asks_census" ]; then
+    note "writing census-sized asks, threads and inbound references; log $LOGS/seed-asks.log"
+    loadgen seed-asks --census "$asks_census" --seed "$ROOT/seed.json" 2>&1 | tee "$LOGS/seed-asks.log" >&2
+  fi
 
   # loadgen seed-finish (seedfinish.go), while Dispatch still runs: it waits until the outbox has
   # published every seed event, then until Dispatch's block-index backfill owes nothing (each wait
@@ -1052,12 +1075,14 @@ cmd_seed() {
     --argjson dirty "$(build_dirty)" \
     --argjson counts "$(seed_counts dispatch)" --arg at "$(date -u +%FT%TZ)" --arg pg "$("$PGBIN/postgres" --version)" \
     --argjson seconds "$((SECONDS - started))" --argjson extension "$extension" \
+    --arg asks_sha "$asks_sha" \
     --slurpfile build "$BIN/envoy-dispatch.json" \
     '$build[0] as $b |
      {migration: $migration, migrations: $migrations, build_commit: $commit, build_dirty: $dirty,
       dispatch_commit: $b.dispatch_commit, dispatch_binary_sha256: $b.dispatch_binary_sha256,
       dispatch_build: $b, created_at: $at,
-      seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension}' >"$SEED_META"
+      seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension}
+      + (if $asks_sha == "" then {} else {asks_census_sha256: $asks_sha} end)' >"$SEED_META"
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }
