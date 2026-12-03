@@ -46,6 +46,9 @@ import (
 // statement is the concatenation of its pieces in the order the package's builders join them,
 // so every statement is still a constant whose every byte is in this file.
 //
+// The one piece that is not main's text is the headline's columns (mainHeadlineColumns), since
+// the columns a hit carries grew and headlineOptions ($5) no longer holds the sentinels.
+//
 // These are not the main* oracles of document_search_oracle_test.go, which are the release
 // before document_search and keep their names; the mainAt4975 and mainAt588a prefixes say whose
 // these are. They are frozen: they never follow an edit to the package's statements, since that
@@ -56,6 +59,16 @@ import (
 // corpus whose word matches more items of each kind than any arm's limit.
 // TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's two statements at a cut
 // to main's at 588af9ce over a corpus written through the routes, so a cut has events to read.
+
+// mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
+// U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
+// them, and after them the three columns this change adds: the hit's sentinel pair and whether it
+// is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
+// holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
+// wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
+const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
+         'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
+       src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null`
 
 // mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
 // to its comparison with the acting credential: the read of the node's graph_nodes row and the
@@ -194,7 +207,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ` + searchHeadlineSelectSQL + `
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -220,7 +233,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-` + searchSentinelLateralSQL + `  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -727,7 +740,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ` + searchHeadlineSelectSQL + `
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -753,7 +766,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-` + searchSentinelLateralSQL + `  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -1375,7 +1388,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ` + searchHeadlineSelectSQL + `
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -1401,7 +1414,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-` + searchSentinelLateralSQL + `  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -1889,7 +1902,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ` + searchHeadlineSelectSQL + `
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
@@ -1915,7 +1928,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-` + searchSentinelLateralSQL + `  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its
@@ -2220,7 +2233,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text, r.owner_name,
        ar.slug, ar.name, coalesce(ar.is_primary, false), r.id, r.block_id, hit.block_id, r.score::float8,
-       ` + searchHeadlineSelectSQL + `
+       ` + mainHeadlineColumns + `
   from totals t cross join q
   left join (page r left join artifacts ar on ar.id = r.artifact_id) on true
   -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut,
@@ -2240,7 +2253,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-` + searchSentinelLateralSQL + `  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
+  -- The block of r.covers that matched, if the row carries a window. Each covered block's own
   -- text comes from the table its indexer writes it to: a document's, a comment's and an ask's
   -- block texts are kept per version or revision, the latest being the current text. A message
   -- records no revisions, so it keeps no text table (refs/item_blocks.go's table map) and its

@@ -141,7 +141,7 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // own lateral over artifact_versions reads the page's documents' markdown for the snippet, and
 // tests no tsquery.
 //
-// Two output columns are not main's. Where the package's page names the block a meaning hit
+// Some output columns are not main's. Where the package's page names the block a meaning hit
 // matched (hit.block_id, INFRA-370), this writes a literal null. The package computes that column
 // in a lateral over r.covers, and no row either body here hands this page carries any: a keyword
 // leg writes null for covers, and so do main's meaning arms, which know no windows. unnest of no
@@ -150,10 +150,10 @@ var mainSearchKeywordLegsSQL = mainSearchKeywordLegs(func(searchColumn string) s
 // lateral's twenty-five lines are not copied into a place where they could only ever answer
 // null. The statements whose rows can carry covers are this release's own meaning ones, and
 // they are held against main's meaning statements as search_oracle_test.go freezes them, whose
-// page carries that lateral. The other is the text the headline is cut from and its free sentinel
-// pair, which the package selects beside the headline for the snippet's reading
-// (pmdoc.SearchSnippet); both are copied here as the package writes them, laterals the headline
-// reads too, since their values are a row's own.
+// page carries that lateral. The others are the text the headline is cut from, which the package
+// selects beside the headline for the snippet's reading (pmdoc.SearchSnippet), copied here as the
+// package writes it, a lateral the headline reads too, since its value is a row's own, and the
+// hit's sentinel pair and whether it is free, written as mainHeadlineColumns says.
 func mainSearchPageAndTailSQL(legsSource string) string {
 	return fmt.Sprintf(`page as (
   select l.*, f.score
@@ -204,8 +204,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
              then substr(txt.text, greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500), 4000)
              else left(txt.text, 4000) end) as text
   ) src on true
-%s order by r.score desc, r.updated_at desc, r.id
-`, legsSource, searchHeadlineSelectSQL, searchSentinelLateralSQL)
+ order by r.score desc, r.updated_at desc, r.id
+`, legsSource, mainHeadlineColumns)
 }
 
 // mainSearchQOpener is main's searchQOpener, its own_key as the one-key array the legs above

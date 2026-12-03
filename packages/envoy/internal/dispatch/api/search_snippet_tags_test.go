@@ -194,7 +194,7 @@ func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 		source, "zqai", headlineOptionsFor(markStart, markEnd)).Scan(&headline); err != nil {
 		t.Fatalf("cut the headline of %q: %v", source, err)
 	}
-	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source, markStart, markEnd)
+	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source)
 	if err != nil {
 		t.Fatalf("query the headline row: %v", err)
 	}

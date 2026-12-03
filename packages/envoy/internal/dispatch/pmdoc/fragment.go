@@ -185,14 +185,13 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
-	return searchSnippet(headline, source, start, stop, func(markdown, start, stop string) displayPlaces {
+	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, start, stop)
 	})
 }
 
-// searchSnippet is SearchSnippet with read for its display reads, which a test counts, handed the
-// sentinels the read counts its tree's matches by.
-func searchSnippet(headline, source, start, stop string, read func(markdown, start, stop string) displayPlaces) string {
+// searchSnippet is SearchSnippet with read for its display reads, which a test counts.
+func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) string {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -232,8 +231,8 @@ func searchSnippet(headline, source, start, stop string, read func(markdown, sta
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
 			return headline
 		}
-		if drawn := read(balanced, start, stop); drawn.drawsCode() || drawn.marks < marks {
-			if held := read(headline, start, stop); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
+		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
+			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
 				return headline
 			}
 		}
@@ -254,7 +253,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown, sta
 	readWhole := func() {
 		if whole == "" {
 			whole = source[:at] + headline + source[end:]
-			held = read(whole, start, stop).in(setBack.pieces(nil, 0, 0, len(source)))
+			held = read(whole).in(setBack.pieces(nil, 0, 0, len(source)))
 		}
 	}
 	// answer is the snippet the hit answers, unless it draws code where source draws none or its
@@ -299,7 +298,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown, sta
 	// else where the answer draws some code or marks fewer matches than the headline; the answer;
 	// and the run, where the answer draws code where the source draws none or marks fewer matches
 	// than the source.
-	drawn := read(answer, start, stop)
+	drawn := read(answer)
 	if !drawn.drawsCode() && drawn.marks >= marks {
 		return answer
 	}
@@ -309,7 +308,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown, sta
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run := source[from:at] + headline + source[end:to]
-		if ran := read(run, start, stop); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
+		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
 			return run
 		}
 	}

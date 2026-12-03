@@ -101,9 +101,13 @@ const (
 	// per request or per corpus; a corpus whose true matches cluster lower would need a new floor
 	// chosen the same way.
 	searchMeaningFloor = 0.25
-	markStart          = "\uE000" // the first sentinel pair of searchSentinelLateralSQL, and the duplicate check's
+	markStart          = "\uE000" // the duplicate check's sentinels (duplicateHeadlineOptions), and a search row's first pair
 	markEnd            = "\uE001"
-	headlineOptions    = "MaxWords=24, MinWords=12, MaxFragments=1" // after the row's StartSel and StopSel (searchHeadlineSelectSQL)
+	// headlineOptions is ts_headline's options after the row's StartSel and StopSel
+	// (searchHeadlineSelectSQL). A headline that a comment here or in pmdoc says was measured with
+	// headlineOptions was cut with them after StartSel=markStart and StopSel=markEnd, as the tests'
+	// headlineOptionsFor writes them.
+	headlineOptions = "MaxWords=24, MinWords=12, MaxFragments=1"
 	// searchWindowCandidates is how many nearest windows one window arm takes before its
 	// `distinct on (id)` keeps the nearest window of each item. Every arm is held to
 	// contracts.SearchKindDepth items afterwards (ranked), but a window is not an item: one
@@ -484,24 +488,24 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
 `
 
 // searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the page the pair of
-// private-use characters its headline is cut and read with: the first of eight pairs, U+E000 and
-// U+E001 (markStart and markEnd) to U+E00E and U+E00F, of which src.text, the text ts_headline
-// reads, holds neither character, so no character of that text is read as a match. The pair is
-// selected beside the headline and src.text for scanSearchRows. Where src.text holds a character
-// of every pair, or is null, sel's two columns are null: ts_headline cuts with markStart and
-// markEnd, and scanSearchRows reads the headline alone.
+// private-use characters its headline is cut and read with, selected beside the headline and
+// src.text for scanSearchRows: the first of eight pairs, U+E000 and U+E001 to U+E00E and U+E00F,
+// of which src.text, the text ts_headline reads, holds neither character (is_free), so no
+// character of that text is read as a match. Where src.text holds a character of every pair, or
+// is null, the pair is the first and is_free is false, and scanSearchRows reads the headline
+// alone.
 const (
-	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq, 'StartSel=' || coalesce(sel.start_sel, U&'\E000')
-         || ', StopSel=' || coalesce(sel.stop_sel, U&'\E001') || ', ' || $5) as headline,
-       src.text, sel.start_sel, sel.stop_sel`
-	searchSentinelLateralSQL = `  -- The first pair of private-use characters src.text holds neither of (searchHeadlineSelectSQL).
+	searchHeadlineSelectSQL = `ts_headline('english', src.text, q.tsq,
+         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free`
+	searchSentinelLateralSQL = `  -- The pair of private-use characters the headline is cut and read with (searchHeadlineSelectSQL).
   left join lateral (
-    select p.start_sel, p.stop_sel
+    select p.start_sel, p.stop_sel,
+           coalesce(strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0, false) as is_free
       from (values (1, U&'\E000', U&'\E001'), (2, U&'\E002', U&'\E003'), (3, U&'\E004', U&'\E005'),
                    (4, U&'\E006', U&'\E007'), (5, U&'\E008', U&'\E009'), (6, U&'\E00A', U&'\E00B'),
                    (7, U&'\E00C', U&'\E00D'), (8, U&'\E00E', U&'\E00F')) as p(ord, start_sel, stop_sel)
-     where strpos(src.text, p.start_sel) = 0 and strpos(src.text, p.stop_sel) = 0
-     order by p.ord
+     order by is_free desc, p.ord
      limit 1
   ) sel on true
 `
@@ -2426,7 +2430,9 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 	response := model.SearchResponse{Results: []model.SearchResult{}, Limit: limit, Offset: offset}
 	for rows.Next() {
 		var result model.SearchResult
-		var kind, ownerKind, id, headline, source, sentinelStart, sentinelStop *string
+		var kind, ownerKind, id, headline, source *string
+		var start, stop string
+		var pairFree bool
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -2453,8 +2459,9 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			&rank,
 			&headline,
 			&source,
-			&sentinelStart,
-			&sentinelStop,
+			&start,
+			&stop,
+			&pairFree,
 		); err != nil {
 			return model.SearchResponse{}, err
 		}
@@ -2492,18 +2499,17 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 		headlineText := deref(headline)
 		// The snippet is the headline set back into the text ts_headline read and widened to the
 		// constructs it cut into (pmdoc.SearchSnippet), read once for both the HTML snippet and its
-		// tree, so the two show the same text, with the row's own free sentinel pair. Where no
-		// listed pair was free (sentinelStart or sentinelStop is null), the snippet is the
-		// headline alone, read with the first pair. The hit is read in the mode of the text it was
-		// cut from (texttrees.ModeOfKind), by the snippet's check of where it draws code as by its
-		// tree, so the check reads the tree the reader is shown.
+		// tree, so the two show the same text, with the row's own sentinel pair. Where no pair was
+		// free (pairFree is false, searchSentinelLateralSQL), the text holds a character of the
+		// pair, so the headline is read alone, with no text to set it back into. The hit is read in
+		// the mode of the text it was cut from (texttrees.ModeOfKind), by the snippet's check of
+		// where it draws code as by its tree, so the check reads the tree the reader is shown.
 		mode := texttrees.ModeOfKind(result.Kind)
-		start, stop := markStart, markEnd
-		snippet := headlineText
-		if sentinelStart != nil && sentinelStop != nil {
-			start, stop = *sentinelStart, *sentinelStop
-			snippet = pmdoc.SearchSnippet(headlineText, deref(source), start, stop, mode)
+		setBackInto := deref(source)
+		if !pairFree {
+			setBackInto = ""
 		}
+		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
 		result.Snippet = markSnippet(snippet, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone

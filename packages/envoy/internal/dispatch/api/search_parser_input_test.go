@@ -211,7 +211,7 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		// A statement's own call to search_vector has search_vector outermost.
 		{"the related-item picker", relatedTermsSQL, []any{"PARSE", text, "", nil, "Parser input"}, []string{"search_vector"}},
 		// The issue's own title, so the issue is a candidate and its spec is compared.
-		{"the duplicate check", duplicateEqualLexemesQuery, []any{"PARSE", "Parser input, retitled", text, []string{}, headlineOptions}, []string{"search_vector"}},
+		{"the duplicate check", duplicateEqualLexemesQuery, []any{"PARSE", "Parser input, retitled", text, []string{}, duplicateHeadlineOptions}, []string{"search_vector"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			take()
