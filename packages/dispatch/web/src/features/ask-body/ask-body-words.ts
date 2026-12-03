@@ -203,6 +203,31 @@ export const ASK_DECLINE_WORDS = Object.freeze({
   stopped: Object.freeze({ done: "made", what: "your decline" } as const),
 } as const);
 
+/** The thread's head over an ask's replies (`inbox/AskThread.tsx`): how many replies it holds,
+ *  and the order control's two words, which the Inbox's View menu and Threads draw too
+ *  (`threads/thread-order.ts`'s `THREAD_ORDER_LABELS` reads them here, so the words the page
+ *  draws stand in one list). A thread drawn folded says the count with what follows it. */
+export const ASK_THREAD_WORDS = Object.freeze({
+  newest_first: "Newest first",
+  oldest_first: "Oldest first",
+  /** "1 reply": the count, then this word. */
+  reply: "reply",
+  /** "3 replies": the count, then this word. */
+  replies: "replies",
+  /** "3 replies, then the answer", the folded thread's own control. */
+  then_the_answer: ", then the answer",
+} as const);
+
+/** The word for `count` replies: the head draws the count itself, as a value of its own. */
+export function repliesWord(count: number): string {
+  return count === 1 ? ASK_THREAD_WORDS.reply : ASK_THREAD_WORDS.replies;
+}
+
+/** How many replies a thread holds, in one run: the count, then the word for it. */
+export function repliesCount(count: number): string {
+  return `${count} ${repliesWord(count)}`;
+}
+
 /** A settled ask's record: its answer and the earlier ones, its options, how it closed, and the
  *  question's earlier wordings. */
 export const ASK_RECORD_WORDS = Object.freeze({

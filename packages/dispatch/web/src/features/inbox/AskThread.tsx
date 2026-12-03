@@ -16,7 +16,7 @@ import type {
 import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { textPrimaryOnSurface, unreadDotBg } from "../../theme/classes";
 import {
@@ -31,6 +31,7 @@ import {
 } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
+import { ASK_THREAD_WORDS, repliesCount, repliesWord } from "../ask-body/ask-body-words";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -88,6 +89,10 @@ function AskReply({
   // (`AskCard`'s palette): its byline quiet, its words the ink, its avatar the page's tile
   // (dispatch://INFRA-3940 R13, the design's Part 2, 9.2 row 8).
   const tooltips = useTooltips();
+  // Inside `NoTooltips` every text carries one of the page's two marks (R21): a reply's words
+  // are a value, and the "·" between its author and its time is the page's own, as the card's
+  // byline draws it (`ask-body/AskBody.tsx`).
+  const page = usePageWords();
   return (
     // No fill and no indent around a reply: the thread is a run of bylines on the card's own
     // ground, each reply under the one before it in time order (CR-4).
@@ -116,7 +121,9 @@ function AskReply({
         <span className="min-w-0" data-reply-byline="">
           <AgentName actor={comment.author} inline />
           <ThreadOn owner={threadOn} />
-          <span className="whitespace-nowrap"> · </span>
+          <span className="whitespace-nowrap" {...page?.pageChrome}>
+            {" · "}
+          </span>
           <Timestamp at={comment.created_at} />
           <EditedMark at={comment.edited_at} deleted={postDeletion(comment)} />
         </span>
@@ -128,7 +135,10 @@ function AskReply({
           <CopyRefButton className="ds-control ml-auto h-7 min-h-0! max-md:h-9" route={reference} />
         )}
       </p>
-      <div className={`mt-1 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}>
+      <div
+        className={`mt-1 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+        {...page?.authorText}
+      >
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}
@@ -518,6 +528,9 @@ export function AskThread({
   repliesWhileOpen = false,
   threadOn,
 }: AskThreadProps): ReactNode {
+  // Inside `NoTooltips` the head's count of replies and its order control are the page's own
+  // words, not the asker's (R21).
+  const page = usePageWords();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, foldedUnread, shown } = threadLayout({
@@ -690,8 +703,14 @@ export function AskThread({
         // The order control stands beside "N replies", not at the far end of the head: at
         // 3840 px the two stood 2,282 px apart (CR-9).
         <div className="flex flex-wrap items-center gap-2" data-thread-head="">
-          <span className={`text-xs font-semibold ${pageQuietText}`}>
-            {replies.length === 1 ? "1 reply" : `${replies.length} replies`}
+          {/* Each label carries the page's mark itself, not the line around them: a mark on a
+              box that holds two labels runs their words together into one the page's list does
+              not declare (`issue-page/page-words.ts`'s `DECLARED_WORDS`). */}
+          <span className={`text-xs font-semibold ${pageQuietText}`} {...page?.pageChrome}>
+            {/* The count is a value, so it carries the page's other mark: a number inside the
+                page's own words is a word its list cannot declare (R21). */}
+            <span {...page?.authorText}>{replies.length}</span>
+            {` ${repliesWord(replies.length)}`}
           </span>
           <button
             aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
@@ -699,6 +718,7 @@ export function AskThread({
             data-thread-order={order}
             onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
             type="button"
+            {...page?.pageChrome}
           >
             <OrderIcon />
             {THREAD_ORDER_LABELS[order]}
@@ -738,7 +758,7 @@ export function AskThread({
               onClick={() => sendFoot?.scrollIntoView({ block: "end" })}
               type="button"
             >
-              {`${replies.length === 1 ? "1 reply" : `${replies.length} replies`}, then the answer`}
+              {`${repliesCount(replies.length)}${ASK_THREAD_WORDS.then_the_answer}`}
             </button>
           )
         : null}

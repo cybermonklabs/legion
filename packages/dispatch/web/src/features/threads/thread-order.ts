@@ -13,15 +13,18 @@
  * choice, not worth dropping to a rename.
  */
 
+import { ASK_THREAD_WORDS } from "../ask-body/ask-body-words";
 import { useUserPreference } from "../shell/userPreference";
 
 export const THREAD_ORDERS = ["oldest", "newest"] as const;
 export type ThreadOrder = (typeof THREAD_ORDERS)[number];
 
-/** What each order is called in the View menu. */
+/** What each order is called in the View menu and on a thread's head. The words are the ask
+ *  card's (`ask-body/ask-body-words.ts`'s `ASK_THREAD_WORDS`), so the page's own word list
+ *  holds every word a thread draws (`issue-page/page-words.ts`'s `DECLARED_WORDS`). */
 export const THREAD_ORDER_LABELS: Record<ThreadOrder, string> = {
-  newest: "Newest first",
-  oldest: "Oldest first",
+  newest: ASK_THREAD_WORDS.newest_first,
+  oldest: ASK_THREAD_WORDS.oldest_first,
 };
 
 /** The reader's thread order, kept for their browser. */

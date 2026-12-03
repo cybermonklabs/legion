@@ -1018,8 +1018,10 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
     // The daemon is an `AgentName`, its whole id in a link inside the sentence.
     expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
     expect(card.section.textContent).not.toContain("Withdrawn by the close");
-    // The record names who asked and how it ended, so the header does not repeat either.
-    expect(card.header.queryByText("Resolved")).not.toBeInTheDocument();
+    // The block's header names the state once, and the record says in words how the question
+    // ended: the card a block hosts draws no head of its own, so the block's frame is the one
+    // place that can name it (`ask-body/AskHeader.tsx`; the design's Part 2, 9.6).
+    expect(card.header.getAllByText("Resolved")).toHaveLength(1);
     expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
     expect(getAsk).not.toHaveBeenCalled();
   } finally {

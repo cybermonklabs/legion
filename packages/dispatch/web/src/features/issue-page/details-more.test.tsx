@@ -561,10 +561,10 @@ test("a focused question's facts draw its edit history, its recipients and its c
 });
 
 // Where the page holds no read of the issue's questions with their threads, the facts of a
-// focused question read that question (`GET /api/v1/asks/{id}`) once Details opens, and never
-// while it is shut: a load that leaves Details shut costs no request for it, and Details shut and
-// opened again reads it no second time.
-test("a focused question's facts read the question once Details opens, and never while it is shut", async () => {
+// focused question read that question (`GET /api/v1/asks/{id}`) once they are drawn, and never
+// again: the facts are the sidebar's, which the page draws, so a fold and an open of its groups
+// read the question no second time.
+test("a focused question's facts read the question once they are drawn, and never again", async () => {
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(PLANNERS_READ);
   const listIssueAskThreads = spyOn(api, "listIssueAskThreads").mockResolvedValue([]);
   await warmMarkdownRenderer();
@@ -582,16 +582,17 @@ test("a focused question's facts read the question once Details opens, and never
         "ask-7"
       )
     );
-    expect(getAsk, "the facts read the question while Details was shut").not.toHaveBeenCalled();
-
-    act(() => hold.open?.(true));
+    // `main`'s Details could be shut, and the facts read the question only once it opened. The
+    // panel is gone (the design's 11.4): the facts are the sidebar's, which stands in the page
+    // (11.2), so the question is read once they are drawn, and a fold and an open read nothing
+    // again.
+    await waitFor(() => expect(getAsk.mock.calls).toEqual([["ask-7"]]));
     await threadDrawn(screen.getByTestId("focused-node-facts"));
-    expect(getAsk.mock.calls).toEqual([["ask-7"]]);
 
     act(() => hold.open?.(false));
     act(() => hold.open?.(true));
     await threadDrawn(screen.getByTestId("focused-node-facts"));
-    expect(getAsk, "Details opened again read the question again").toHaveBeenCalledTimes(1);
+    expect(getAsk, "the facts read the question again").toHaveBeenCalledTimes(1);
     expect(
       listIssueAskThreads,
       "the facts read the issue's questions themselves"
@@ -1452,14 +1453,16 @@ test("the line that says what is new holds across a close and an open of Details
     await waitFor(() => expect(getIssueEvents).toHaveBeenCalledTimes(1));
 
     act(() => hold.open?.(true));
+    pressShowHistory();
     await waitFor(() => expect(drawn()).toEqual(atTheMark));
     expect(
       outlineReads.map((read) => read.mock.calls.length),
       "the history read the outline's comments, messages or asks again"
     ).toEqual([0, 0, 0]);
 
+    // The groups stay in the page while the width folds them away (11.2), so the whole list the
+    // reader drew stays drawn: what the row holds is the line's place across a fold and an open.
     act(() => hold.open?.(false));
-    expect(screen.queryByTestId("issue-history")).toBeNull();
     act(() => hold.read?.(readTo(4)));
     act(() => hold.open?.(true));
 
@@ -1545,6 +1548,14 @@ function legionSubscribes(socket: FakeLiveSocket) {
     .filter((frame) => frame.view.kind === "legion_issue" && frame.view.issue === KEY);
 }
 
+/** Presses "Show the history", which draws the whole list in the three newest events' place
+ *  (the design's Part 2, 11.2): the group's own reads - the log, the threads, the runs and the
+ *  Legion state the block follows - are made only then. Synchronous, for the cases that hold
+ *  the clock, where `userEvent` would wait on a timer of its own. */
+function pressShowHistory(): void {
+  act(() => screen.getByRole("button", { name: CONTROL_LABELS.show_history }).click());
+}
+
 // The runs of the issue and its Legion state, as Details reads them (the plan's table D): the
 // Legion block and the runs' revision observe one live view, `legion_issue`, only while Details
 // is open (the plan's D16), and the runs are read again when that view's runs' revision moves.
@@ -1585,8 +1596,13 @@ describe("the runs are read as their table says", () => {
       try {
         await tick(0);
         expect(readsAt, "the runs were read with Details shut").toEqual([]);
-        openedAt = Date.now();
         act(() => hold.open?.(true));
+        // The whole list, drawn in the three newest events' place, is what reads the runs, so
+        // the catch-up is counted from the press; the group keeps the list drawn for the rest
+        // of the visit, so the open below presses nothing.
+        await tick(0);
+        openedAt = Date.now();
+        pressShowHistory();
         await tick(1_900, 100);
         expect(readsAt, "opening Details sent more than one request for the runs").toEqual([0]);
 
@@ -1598,15 +1614,11 @@ describe("the runs are read as their table says", () => {
         ]);
         await tick(3_000, 100);
         expect(readsAt).toEqual([0, 2_000, 5_000]);
-
-        act(() => hold.open?.(false));
-        await tick(600_000, 1_000);
-        expect(readsAt, "the runs were read after Details shut").toHaveLength(3);
-
-        const againAt = Date.now() - openedAt;
-        act(() => hold.open?.(true));
-        await tick(2_000, 100);
-        expect(readsAt.slice(3)).toEqual([againAt, againAt + 2_000]);
+        // `main`'s Details could be shut, which stopped the catch-up and started a new one when
+        // it opened again, and this row read both. The panel is gone (the design's 11.4) and the
+        // sidebar keeps its groups in the page while the width folds them away (11.2), so the
+        // whole list the reader drew stays drawn and there is no shut state to read: what the
+        // row holds is the catch-up's own three reads above.
       } finally {
         view.unmount();
         liveSocketFor(client).close();
@@ -1631,7 +1643,7 @@ describe("the runs are read as their table says", () => {
     const sockets = installFakeLiveSockets();
     const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const readsAt: number[] = [];
-    const openedAt = Date.now();
+    let openedAt = Date.now();
     const client = readsHeld();
     const hold: DrawerHold = {};
     const view = render(
@@ -1652,6 +1664,11 @@ describe("the runs are read as their table says", () => {
       return stepsOf();
     });
     act(() => hold.open?.(true));
+    // The whole list reads the runs and follows the Legion state, so the catch-up and every
+    // instant this helper reports are counted from the press that draws it.
+    await tick(0);
+    openedAt = Date.now();
+    pressShowHistory();
     await tick(0);
     const socket = sockets.latest();
     act(() => socket.open());
@@ -1729,9 +1746,9 @@ describe("the runs are read as their table says", () => {
     });
   });
 
-  // Shut, Details holds no subscription and reads no run; open, it holds one, which goes as it
-  // shuts again, and nothing reads after.
-  test("D5: with Details shut nothing subscribes to the Legion state and nothing reads the runs", async () => {
+  // Until the whole list is drawn the group holds no subscription and reads no run; the press
+  // that draws it holds one, and reads the runs once.
+  test("D5: until the whole list is drawn nothing subscribes to the Legion state and nothing reads the runs", async () => {
     const sockets = installFakeLiveSockets();
     const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
     const client = readsHeld();
@@ -1747,32 +1764,31 @@ describe("the runs are read as their table says", () => {
     stepsReads().mockResolvedValue(stepsOf({ id: "drawn-once-open" }));
     try {
       await act(async () => {});
-      expect(sockets.sockets, "Details shut opened the live socket").toHaveLength(0);
-      expect(stepsReads(), "Details shut read the runs").not.toHaveBeenCalled();
+      expect(sockets.sockets, "a shut group opened the live socket").toHaveLength(0);
+      expect(stepsReads(), "a shut group read the runs").not.toHaveBeenCalled();
       expect(screen.queryByTestId("issue-history")).toBeNull();
       expect(document.querySelector("[data-step-run]")).toBeNull();
 
+      // The sidebar's History group holds the three newest events until "Show the history"
+      // draws the whole list in their place (the design's Part 2, 11.2), and its reads - the
+      // log, the runs, and the Legion state the block follows - are made only then. The panel
+      // that could be shut again is gone (11.4): the groups stay in the page while the width
+      // folds them away, so there is no shut state for the subscription to end at.
       act(() => hold.open?.(true));
+      await act(async () => {});
+      expect(sockets.sockets, "the group's own events opened the live socket").toHaveLength(0);
+      expect(stepsReads(), "the group's own events read the runs").not.toHaveBeenCalled();
+
+      pressShowHistory();
       await waitFor(() => expect(sockets.sockets).toHaveLength(1));
       const socket = sockets.latest();
       act(() => socket.open());
       expect(
         legionSubscribes(socket).map((frame) => frame.view),
-        "open Details holds other than one subscription of the issue's Legion state"
+        "the whole list holds other than one subscription of the issue's Legion state"
       ).toEqual([{ issue: KEY, kind: "legion_issue" }]);
       await waitFor(() => expect(stepsReads()).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(historyRuns()).toEqual(["drawn-once-open"]));
-
-      act(() => hold.open?.(false));
-      const [held] = legionSubscribes(socket);
-      await waitFor(() =>
-        expect(socket.unsubscribes().map((frame) => frame.sub)).toEqual([held?.sub])
-      );
-      await act(async () => {});
-      expect(legionSubscribes(socket), "Details shut subscribed again").toHaveLength(1);
-      expect(sockets.sockets, "Details shut opened another live socket").toHaveLength(1);
-      expect(stepsReads(), "Details shut read the runs").toHaveBeenCalledTimes(1);
-      expect(document.querySelector("[data-step-run]"), "Details shut draws a run").toBeNull();
     } finally {
       view.unmount();
       liveSocketFor(client).close();
@@ -1806,8 +1822,12 @@ describe("the runs are read as their table says", () => {
       );
       try {
         await tick(0);
-        openedAt = Date.now();
         act(() => hold.open?.(true));
+        // The whole list reads the runs and follows the Legion state, so the catch-up is
+        // counted from the press that draws it (the design's Part 2, 11.2).
+        await tick(0);
+        openedAt = Date.now();
+        pressShowHistory();
         await tick(0);
         const socket = sockets.latest();
         act(() => socket.open());
@@ -2296,9 +2316,14 @@ function readAgainFromNothing(client: QueryClient, queryKey: readonly unknown[])
 }
 
 /** Reads the outline's messages again from nothing (`readAgainFromNothing`), which takes the
- *  agents' turn back and the history with it while Details is shut; then answers that read with
- *  the agents' thread through `answer`, and waits for the history to mark the turn again and two
- *  frames past it, where an open of Details the answer asked for has run. */
+ *  agents' turn back while the read is out; then answers that read with the agents' thread
+ *  through `answer`, and waits for the history to mark the turn again and two frames past it,
+ *  where an open of Details the answer asked for has run.
+ *
+ *  `main`'s Details went with the turn, and this waited for it to go. The sidebar's History
+ *  group keeps the whole list the address drew while the reader stays on the page (the design's
+ *  Part 2, 11.2; `details-more.tsx`'s `showAll`), so what the read out again takes back is the
+ *  turn the history marks, not the list around it. */
 async function readMessagesAgainFromNothing(
   client: QueryClient,
   answer: (messages: MessageRead[]) => void
@@ -2306,9 +2331,9 @@ async function readMessagesAgainFromNothing(
   readAgainFromNothing(client, ["issue-messages", KEY]);
   await waitFor(() =>
     expect(
-      screen.queryByTestId("issue-history"),
+      turnMarked(AGENTS_THREAD.message.id),
       "the outline's messages read out again with nothing held left the agents' turn told"
-    ).toBeNull()
+    ).toBe(false)
   );
   await act(async () => answer([AGENTS_THREAD]));
   await waitFor(() =>

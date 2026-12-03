@@ -78,7 +78,7 @@ function OptionText({
   const page = usePageWords();
   const tones = TONES[palette];
   return (
-    <span className="min-w-0" {...page?.authorText}>
+    <span className="min-w-0 [overflow-wrap:anywhere]" {...page?.authorText}>
       <span className={`font-medium ${tones.label}`}>
         {renderText({
           markdown: option.label,

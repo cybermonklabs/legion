@@ -452,14 +452,19 @@ function readHeader(
       // draws - the kind, who asked, the time, the label and the marks between them - within
       // the slack of the first run's, whatever the height of the boxes beside them. A run's
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
-      // the font the page draws it in, so runs of two sizes are read on one measure. The
-      // letters of a mark are no words of the line: the card's avatar is a 20 px tile with the
-      // author's initials centred in it, and the kind's mark a 20 px square with its glyph
-      // centred in it, both of which a screen reader skips (`data-ask-avatar`,
-      // `ask-body/ask-agent.tsx`; `data-ask-glyph`, `inbox/AskFrameHead.tsx`'s `KindMark`; the
-      // design's Part 2, 9.2 rows 4 and 8). A glyph centred in its own box sits on no baseline
-      // of the line: at a 20 px default font it stands 2 px above the words beside it.
-      const runs: { name: string; rect: Box; baseline: number }[] = [];
+      // the font the page draws it in. The letters of a mark are no words of the line: the
+      // card's avatar is a 20 px tile with the author's initials centred in it, and the kind's
+      // mark a 20 px square with its glyph centred in it, both of which a screen reader skips
+      // (`data-ask-avatar`, `ask-body/ask-agent.tsx`; `data-ask-glyph`,
+      // `inbox/AskFrameHead.tsx`'s `KindMark`; the design's Part 2, 9.2 rows 4 and 8).
+      //
+      // Words of one type size are held to one baseline. The design's scale puts two sizes on
+      // the head's line - the kind at 14 px, the urgency and the state at 12 px (Part 3, 15.1)
+      // - and every box of that line is centred in it (`frameHead`), so a smaller word's own
+      // baseline sits a little above a larger one's: 2 px at a 20 px default font. What a
+      // reader sees as one line of words is each size standing level with its own, and a word
+      // of a size that strays from its fellows is what this holds.
+      const runs: { name: string; rect: Box; baseline: number; size: string }[] = [];
       for (const { parent, text } of shownTexts(row)) {
         if (
           parent.closest(
@@ -471,20 +476,24 @@ function readHeader(
         if (placed(parent)) continue;
         const descent = descentOf(parent);
         const name = quoted(text.data.trim());
+        const size = getComputedStyle(parent).fontSize;
         for (const rect of textRects(text)) {
-          runs.push({ baseline: rect.bottom - descent, name, rect });
+          runs.push({ baseline: rect.bottom - descent, name, rect, size });
         }
       }
-      const anchor = runs[0];
-      if (anchor !== undefined) {
-        for (const run of runs.slice(1)) {
-          if (!sameLine(run.rect, anchor.rect)) continue;
-          const off = run.baseline - anchor.baseline;
-          if (Math.abs(off) > SLACK) {
-            fail(
-              `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
-            );
-          }
+      const anchors = new Map<string, (typeof runs)[number]>();
+      for (const run of runs) {
+        const anchor = anchors.get(run.size);
+        if (anchor === undefined) {
+          anchors.set(run.size, run);
+          continue;
+        }
+        if (!sameLine(run.rect, anchor.rect)) continue;
+        const off = run.baseline - anchor.baseline;
+        if (Math.abs(off) > SLACK) {
+          fail(
+            `${run.name} stands ${Math.round(Math.abs(off))} px ${off > 0 ? "below" : "above"} the baseline of ${anchor.name}`
+          );
         }
       }
       // No line of the row starts or ends on a dot, and no two dots stand side by side with

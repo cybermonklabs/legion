@@ -78,6 +78,7 @@ import {
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
   ASK_SNOOZE_WORDS,
+  ASK_THREAD_WORDS,
 } from "../ask-body/ask-body-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
@@ -1651,6 +1652,7 @@ const ASK_CARD_SOURCES: readonly unknown[] = freeze([
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
   ASK_SNOOZE_WORDS,
+  ASK_THREAD_WORDS,
 ]);
 
 /**

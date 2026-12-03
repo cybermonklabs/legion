@@ -5639,8 +5639,12 @@ describe("an address lands as its table says", () => {
     handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 60)]);
     const page = drawAtAddress(`/issues/${KEY}`);
     try {
-      // No drawer to open: the history is the sidebar's History group (11.2, 11.4), and its
-      // handoffs are read once that group is on screen.
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4), which holds
+      // the three newest events until "Show the history" draws the whole list in their place
+      // (as T6 presses it), and its handoffs are read once that list is on screen.
+      await userEvent.click(
+        await screen.findByRole("button", { name: CONTROL_LABELS.show_history })
+      );
       await showHandoffs(page.near);
       await waitFor(() => expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true"));
       await userEvent.click(handoffFold(ADDRESSED));

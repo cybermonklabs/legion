@@ -650,7 +650,9 @@ test("the header keeps state actions available while approval awaits", async () 
     expect(pin).toHaveAttribute("aria-pressed", "false");
 
     const stateActions = screen.getByTestId("issue-state-actions");
-    expect(within(stateActions).getByRole("combobox", { name: "Status" })).not.toBeNull();
+    // The status select says the status it holds in its own name ("Status Todo"), so a screen
+    // reader hears the value with the field (`IssuePropertiesRow`, the design's 11.1).
+    expect(within(stateActions).getByRole("combobox", { name: /^Status\b/ })).not.toBeNull();
     expect(
       within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
     ).not.toBeNull();
@@ -829,7 +831,7 @@ test("the header draws no character the page's typeface lacks", async () => {
     expect(
       within(header).getByRole("button", { name: CONTROL_LABELS.issue_actions })
     ).toBeInTheDocument();
-    expect(within(header).getByRole("combobox", { name: "Status" })).toHaveValue("in_progress");
+    expect(within(header).getByRole("combobox", { name: /^Status\b/ })).toHaveValue("in_progress");
     const offenders: string[] = [];
     let read = 0;
     const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
@@ -1314,7 +1316,7 @@ test("s is off while the status select is aria-disabled", async () => {
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
     const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
-      name: "Status",
+      name: /^Status\b/,
     });
     expect(keyApplies("status"), "s is off while the status select takes a press").toBe(true);
     act(() => status.setAttribute("aria-disabled", "true"));
@@ -1615,7 +1617,7 @@ test.each(["waits on the reader", "is answered"])(
 
     try {
       const stateActions = await screen.findByTestId("issue-state-actions");
-      const status = within(stateActions).getByRole("combobox", { name: "Status" });
+      const status = within(stateActions).getByRole("combobox", { name: /^Status\b/ });
       const review = await screen.findByTestId("issue-review");
       // The group draws its chip and its actions once the page's reads have gone quiet, or at
       // the bound of the place it stands in (`IssueSidebarGroups`'s `useSettledAboveIt`), so
@@ -1677,7 +1679,7 @@ test("the title's heading takes no Tab stop, and Tab reaches Edit title, a butto
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
     expect(heading).not.toHaveAttribute("tabindex");
     const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
-      name: "Status",
+      name: /^Status\b/,
     });
     // Every Tab stop from the page's start to the Status, which the header draws after the title.
     const stops: Element[] = [];
@@ -3112,7 +3114,7 @@ test("the actions group closes once a focus moved by code goes to a control outs
   try {
     const { control, group } = await openIssueActionsByKey(user);
     const status = within(screen.getByTestId("issue-state-actions")).getByRole("combobox", {
-      name: "Status",
+      name: /^Status\b/,
     });
     act(() => status.focus());
     expect(status).toHaveFocus();
@@ -3188,7 +3190,7 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
+    const status = await screen.findByRole("combobox", { name: /^Status\b/ });
     await user.selectOptions(status, "in_progress");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
     expect(status).toHaveValue("in_progress");
@@ -3225,7 +3227,7 @@ test("a status pick whose dry run is refused for another reason says why, and th
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
+    const status = await screen.findByRole("combobox", { name: /^Status\b/ });
     await user.selectOptions(status, "in_progress");
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
@@ -3257,7 +3259,7 @@ test("a second status pick while the first one's dry run is out shows at once, a
   const view = renderHeader();
 
   try {
-    const status = await screen.findByRole("combobox", { name: "Status" });
+    const status = await screen.findByRole("combobox", { name: /^Status\b/ });
     await user.selectOptions(status, "testing");
     expect(status).toHaveValue("testing");
     await user.selectOptions(status, "needs_review");
