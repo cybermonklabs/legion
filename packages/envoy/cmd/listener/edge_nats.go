@@ -30,8 +30,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// connectListenerBus opens the listener's main client. Its start, every listener's, an edge one's
-// included, waits out a refusal of its credential for up to start's wait (natsStart.options,
+// connectListenerBus opens the listener's main client as instance. Its start, every listener's, an
+// edge one's included, waits out a refusal of its credential for up to start's wait (natsStart.options,
 // bus.WithCredentialWait), handing each refusal to start, which /healthz answers 503 naming while
 // it lasts and which forgets it once the connect has got in (natsStart.admitted). Every listener
 // but an edge one (edge nil) owns the stream (bus.ConnectOwningStream, listenerStreamOptions): it
@@ -44,18 +44,17 @@ import (
 // an authorization error), are waited out; a stream the server does not hold, a read that timed
 // out (edgeStreamRead, on the start's clock), or any other error ends the start at once, naming
 // the stream. A try that failed closed its client, which stops everything it ran. Its grant
-// creates and raises no bucket's stream either, and no listener creates a bucket it copies, so
-// each bucket is found at its open: a copied bucket the server lacks holds the start, as it does
-// any listener's (awaitCopiedBuckets), but for the known-session bucket, which no start waits for
-// (optionalCopiedBucket), and any other bucket the server lacks, or a bucket it holds at fewer
-// copies than ENVOY_NATS_REPLICAS, ends the open (bus.EnsureKeyValue) naming the create or raise
-// the server refused; no keeper raises a bucket after.
-func connectListenerBus(cfg config.Service, edge *edgeGrant, start *natsStart) (*bus.Client, error) {
+// creates and raises no bucket's stream either, and no listener creates a bucket it copies.
+// A missing copied bucket holds the start (awaitCopiedBuckets), except the known-session bucket
+// (optionalCopiedBucket). For other buckets, a refused create or replica increase ends the open
+// (bus.EnsureKeyValue); no keeper raises a bucket later.
+func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart) (*bus.Client, error) {
+	name := bus.WithName("envoy-listener " + instance)
 	if edge == nil {
-		return bus.ConnectOwningStream(cfg.NATSURLs, append(listenerStreamOptions(cfg), start.options()...)...)
+		return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
-	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), readStream), start.options()...)...)
+	return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithSilentCutDetection(), name, readStream), start.options()...)...)
 }
 
 // edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock

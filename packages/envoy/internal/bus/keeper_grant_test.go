@@ -33,14 +33,14 @@ func keeperTestClock() *steppedClock {
 // which may be the denied one, with its own clock and the log captured.
 type deniedKeeper struct {
 	js     nats.JetStreamContext
-	relay  *unansweredRelay
+	relay  *testnats.UnansweredRelay
 	clock  *steppedClock
 	client *Client
 	logs   *capturedLogs
 }
 
-// startDeniedKeeper creates buckets on a three-member cluster as an admin, then starts a keeper of
-// them as a user denied denied, through a relay that counts the sends of counted (startUnansweredRelayOn).
+// startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
+// given subject. The relay counts sends to counted.
 func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
 	t.Helper()
 	seed, user := testnats.User(t)
@@ -55,9 +55,9 @@ func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) 
 		cluster.CreateKeyValue(t, adminConn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
 	}
 	k.logs = captureLogs()
-	k.relay = startUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
+	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
 	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := ConnectOwningStream([]string{k.relay.url}, WithReplicas(3), WithKeptBuckets(buckets...),
+	client, err := ConnectOwningStream([]string{k.relay.URL()}, WithReplicas(3), WithKeptBuckets(buckets...),
 		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))
 	if err != nil {
 		t.Fatalf("start the keeper's client: %v", err)
@@ -95,18 +95,18 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEach
 		}
 		awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
 	}
-	first := k.relay.sent()
+	first := k.relay.Sent()
 	keeperPasses(t, keepers, 4)
-	held := k.relay.sent()
+	held := k.relay.Sent()
 	if first == 0 || held != first {
 		t.Fatalf("sends of %s: %d after the granted bucket's three raises, %d after four passes more; want at least one and then none: one ask per backoff, not one per pass", refusedRead, first, held)
 	}
 
 	k.clock.Advance(keeperNoGrantBackoff)
 	keeperPasses(t, keepers, 2)
-	again := k.relay.sent()
+	again := k.relay.Sent()
 	keeperPasses(t, keepers, 4)
-	if after := k.relay.sent(); again <= held || after != again {
+	if after := k.relay.Sent(); again <= held || after != again {
 		t.Fatalf("sends of %s: %d before the backoff passed, %d two passes after it, %d four passes later; want more once it passed and then no more", refusedRead, held, again, after)
 	}
 	t.Logf("sends of %s: %d in the first backoff over the granted bucket's three raises and four passes, %d after the second ask", refusedRead, held, again)
@@ -150,10 +150,10 @@ func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
 		t.Fatalf("raise %s to three copies as an operator: %v", stream, err)
 	}
 	awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
-	before := k.relay.sent()
+	before := k.relay.Sent()
 	k.clock.Advance(keeperNoGrantBackoff)
 	testwait.Until(t, "the keeper to read "+stream+" again once the backoff passed", func() (int, bool) {
-		sent := k.relay.sent()
+		sent := k.relay.Sent()
 		return sent, sent > before
 	})
 	keeperPasses(t, []*Client{k.client}, 2)

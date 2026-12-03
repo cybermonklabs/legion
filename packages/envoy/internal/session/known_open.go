@@ -79,11 +79,10 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // opens the bucket on this attempt rather than leaving the store to write nothing until a retry
 // does.
 //
-// The handle it returns is opened on a context with the wait every other store of the listener
-// gives its bucket calls, since the store's writes and its cache watcher go through that handle
-// and must not give up on a cluster that is merely slow: a write is bounded by its caller's own
-// context (RecordWithin, bus.Bounded), and the open's short wait is for the attempt a start waits
-// on, not for the work that follows it.
+// The handle it returns uses the same wait as the listener's other stores, so writes and watches
+// do not give up on a cluster that is merely slow. The caller's context and loss of the
+// connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
+// shorter wait is for the attempt a start waits on, not the work that follows.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int) (bus.KeyValue, error) {
 	opening, err := knownJetStream(conn)
 	if err != nil {

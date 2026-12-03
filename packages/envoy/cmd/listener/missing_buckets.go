@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A listener never creates a bucket its watchers copy (bus.CopiedBuckets). A bucket deleted while
@@ -156,25 +157,25 @@ func (m *missingBuckets) err() error {
 	return &bucketsMissingError{buckets: names}
 }
 
-// writeMissingBuckets answers /healthz for a running listener whose copied buckets a read found
-// missing: 200 "degraded", naming them in "error" and listing them in "missing_buckets", with what
-// issuers answers (writeHealth). Degraded and not 503: a running listener still serves every route
-// that needs no missing bucket, reads from its copy within the stale bound included, and answers
-// each write to a missing bucket its 503, but for optionalCopiedBucket, whose store writes nothing;
-// a 503 here would take it out of a load balancer's rotation, and have ECS replace the task with
+// missingBucketHealth is /healthz's answer when a running listener finds copied buckets
+// missing: 200 "degraded", naming them in "error" and listing them in "missing_buckets".
+// Degraded and not 503: a running listener still serves routes that need no missing bucket,
+// including reads from its copy within the stale bound. Writes to a missing bucket answer 503,
+// except for optionalCopiedBucket, whose store writes nothing.
+// A 503 here would take it out of a load balancer's rotation and have ECS replace the task with
 // one that waits at its start for the same bucket and serves nothing.
-func writeMissingBuckets(w http.ResponseWriter, names []string, issuers func() map[string]any) {
-	writeHealth(w, http.StatusOK, map[string]any{
-		"status":          "degraded",
-		"error":           (&bucketsMissingError{buckets: names}).Error(),
-		"missing_buckets": names,
-	}, issuers)
+func missingBucketHealth(names []string) healthAnswer {
+	return healthAnswer{http.StatusOK, listenerwire.Health{
+		Status:         listenerwire.HealthDegraded,
+		Error:          (&bucketsMissingError{buckets: names}).Error(),
+		MissingBuckets: names,
+	}}
 }
 
-// writeWaitingForBuckets answers /healthz while the start waits for copied buckets it found
+// waitingForBuckets is /healthz's answer while the start waits for copied buckets it found
 // missing (awaitCopiedBuckets), optionalCopiedBucket never among them: 503 "waiting", naming them
-// in "error" and listing them in "missing_buckets", with what issuers answers (writeHealth). The
-// wait comes before both starting gates open (openWebhooks, openV1Routes), so every webhook and /v1
+// in "error" and listing them in "missing_buckets".
+// The wait comes before both starting gates open (openWebhooks, openV1Routes), so every webhook and /v1
 // route answers 503 "service starting" until they exist: the listener serves nothing, and each
 // reader of /healthz's status is told so:
 //   - GKE's readiness probe (curl -fsS, infra/gcp) takes the pod out of service, and a rollout
@@ -188,12 +189,12 @@ func writeMissingBuckets(w http.ResponseWriter, names []string, issuers func() m
 //
 // None of them can repair the wait: only the operator's `envoy-infra buckets create` does, and the
 // ERROR the wait logs for each bucket (missingBuckets.report) pages for it.
-func writeWaitingForBuckets(w http.ResponseWriter, names []string, issuers func() map[string]any) {
-	writeHealth(w, http.StatusServiceUnavailable, map[string]any{
-		"status":          "waiting",
-		"error":           (&bucketsMissingError{buckets: names}).Error() + "; the listener's start waits for it and serves no route until it exists",
-		"missing_buckets": names,
-	}, issuers)
+func waitingForBuckets(names []string) healthAnswer {
+	return healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
+		Status:         listenerwire.HealthWaiting,
+		Error:          (&bucketsMissingError{buckets: names}).Error() + "; the listener's start waits for it and serves no route until it exists",
+		MissingBuckets: names,
+	}}
 }
 
 // bucketsMissingError is copied buckets found missing. The self-health monitor never takes it for
