@@ -19,33 +19,10 @@
         "questionsForController.*.writes.*.exit",
         "questionsForController.*.writes.*.repository",
         "questionsForController.*.writes.*.seq"
-      ],
-      "addValues": {
-        "questionsForController.*.role": [
-          "architect",
-          "implementer",
-          "merger",
-          "planner",
-          "reviewer",
-          "tester"
-        ]
-      }
+      ]
     }
   ],
   "routes": [],
   "answerRows": [],
-  "enumeratedRows": [
-    {
-      "answer": "state",
-      "keyPath": "questionsForController.*.role",
-      "values": [
-        "architect",
-        "implementer",
-        "merger",
-        "planner",
-        "reviewer",
-        "tester"
-      ]
-    }
-  ]
+  "enumeratedRows": []
 }

@@ -792,11 +792,14 @@ const legionQuestionWrite = z.object({
   exit: z.number().int().nullable().optional(),
 });
 
-/** `api.QuestionForController` — a question the answer loop passed to the controller. */
+/** `api.QuestionForController` — a question the answer loop passed to the controller. Its `role`
+ * is read by the role grammar (`stepRole`), as every role of this state is since the deployment
+ * roles' contract entry, so a question an agent of a role the deployment defines was asked reaches
+ * this build. */
 const legionQuestionForController = z.object({
   id: nonEmptyString.optional(),
   issue: issueKey.optional(),
-  role: z.enum(LEGION_ROLES).optional(),
+  role: stepRole.optional(),
   session: nonEmptyString.optional(),
   asker: z.string().optional(),
   ref: z.string().optional(),
