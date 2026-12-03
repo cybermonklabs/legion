@@ -19,7 +19,9 @@ writePage({
     for (const [pkg, rows] of byPackage) {
       lines.push(`## \`${pkg}\``, "", "| Name | Value | What it bounds |", "| --- | --- | --- |");
       for (const row of rows) {
-        lines.push(`| ${inline(`\`${row.name}\``, true)} | ${inline(`\`${row.value}\``, true)} | ${inline(row.bounds, true)} |`);
+        lines.push(
+          `| ${inline(`\`${row.name}\``, true)} | ${inline(`\`${row.value}\``, true)} | ${inline(row.bounds, true)} |`
+        );
       }
       lines.push("");
     }
