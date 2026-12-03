@@ -1,18 +1,24 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { renderHook } from "@testing-library/react";
+import { createElement, type ReactNode, useRef, useState } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { landingReadOf } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
 import { parseInboxSearch } from "../refs/routes";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 import {
   type FoldedByGrouping,
   type FoldStore,
   foldedBands,
   storedFoldsByLogin,
 } from "./folded-groups";
-import { inboxBands, inboxCandidates, inboxOpenRow, inboxShown } from "./inbox-list";
+import { LATER_GROUP_KEY } from "./grouping";
+import { drawnRows, inboxBands, inboxCandidates, inboxShown } from "./inbox-list";
+import { type PlacedRow, usePaneSelection } from "./pane-selection";
+import { sectionOf } from "./sections";
 
 /** One Inbox address, the folds a browser keeps and the rows its two reads answer; the landing
  *  query the page sends for them, and the row the Inbox opens there, null for none. */
@@ -31,8 +37,8 @@ interface InboxOpenRowEntry {
 /** The one table of those rows, read from where the server's tests read it
  *  (`TestInboxOpenRowMatchesTheSharedTable` in `api/inbox_pick_test.go`): the landing names the
  *  row the Inbox opens by the server's pick from the query the page sends, and the page opens the
- *  row its own pick answers, so a row the two pick differently is a row the landing names in
- *  vain. */
+ *  row its reading column selects as it lands (`usePaneSelection`), so a row the two pick
+ *  differently is a row the landing names in vain. */
 const INBOX_OPEN_ROWS: readonly InboxOpenRowEntry[] = JSON.parse(
   readFileSync(
     fileURLToPath(
@@ -44,6 +50,10 @@ const INBOX_OPEN_ROWS: readonly InboxOpenRowEntry[] = JSON.parse(
     "utf8"
   )
 );
+
+/** What a landing draws of every band: its first page, and no write out. */
+const FIRST_PAGES: ReadonlyMap<string, number> = new Map();
+const NO_WRITES: ReadonlySet<string> = new Set();
 
 /** A browser's store holding `folds` as each login's preference writes them. */
 function storeOf(folds: Readonly<Record<string, FoldedByGrouping>>): FoldStore {
@@ -58,6 +68,75 @@ function storeOf(folds: Readonly<Record<string, FoldedByGrouping>>): FoldStore {
   };
 }
 
+/**
+ * The row the Inbox's reading column selects as the page lands on `entry`'s address with
+ * `folded` shut, beside the list: the column's own selection (`usePaneSelection`), handed what
+ * `Inbox.tsx` hands it - the address it is on, which the selection writes its pick into, the
+ * rows it draws of each band from the two reads (`drawnRows`: a landing's first page of each and
+ * no write out) and every row the bands hold, and the band it opens for a row the address names
+ * in the folded Later (`openFoldedBand`) - and read once its effects have settled.
+ */
+function landedSelection(
+  entry: InboxOpenRowEntry,
+  folded: ReadonlySet<string>
+): string | undefined {
+  const now = Date.parse(entry.now);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(MemoryRouter, { initialEntries: [`/${entry.search}`] }, children);
+  const { result, unmount } = renderHook(
+    () => {
+      const route = parseInboxSearch(useLocation().search);
+      const [shut, setShut] = useState(folded);
+      const presented = useRef<readonly PlacedRow[]>([]);
+      const listRef = useRef<HTMLElement>(null);
+      const candidates = inboxCandidates(
+        route,
+        { asks: entry.asks, threads: entry.threads.map((thread) => ({ kind: "thread", thread })) },
+        now
+      );
+      const shown = inboxShown(candidates, route, entry.viewer, () => false);
+      const bands = inboxBands(shown, route, entry.viewer, now);
+      const selection = usePaneSelection({
+        bulkSnoozing: 0,
+        candidates,
+        columns: true,
+        filter: route,
+        leftByReader: () => false,
+        listRef,
+        onOpenRowLeft: () => {},
+        openFoldedBand: () =>
+          setShut((current) => new Set([...current].filter((key) => key !== LATER_GROUP_KEY))),
+        pane: true,
+        presented,
+        rowsReady: true,
+        snoozing: NO_WRITES,
+      });
+      // Every row the bands hold, each under its band and in its turn band, and of them the rows
+      // the list draws, which are the rows the reader can see.
+      const listed: PlacedRow[] = bands.flatMap((band) =>
+        band.rows.map((row) => ({ group: band.key, row, section: sectionOf(row, now) ?? "human" }))
+      );
+      const drawn = new Set(
+        bands.flatMap((band) =>
+          drawnRows(band.key, band.rows, {
+            dismissed: route.show === "dismissed",
+            folded: shut,
+            pages: FIRST_PAGES,
+            snoozing: NO_WRITES,
+          })
+        )
+      );
+      presented.current = listed.filter((placed) => drawn.has(placed.row));
+      selection.showing(listed);
+      return selection.id;
+    },
+    { wrapper }
+  );
+  const opened = result.current;
+  unmount();
+  return opened;
+}
+
 test("the shared Inbox open-row table has entries", () => {
   expect(INBOX_OPEN_ROWS.length).toBeGreaterThan(0);
 });
@@ -66,24 +145,10 @@ test.each(INBOX_OPEN_ROWS.map((entry) => [entry.name, entry] as const))("%s", (_
   const store = storeOf(entry.folds);
   // The landing read the page sends from the address and the folds this browser keeps.
   expect(landingReadOf("/", entry.search, store)).toEqual(entry.query);
-  // And the row the page's own pick opens on the bands it draws from the two reads.
-  const route = parseInboxSearch(entry.search);
-  const now = Date.parse(entry.now);
-  const candidates = inboxCandidates(
-    route,
-    { asks: entry.asks, threads: entry.threads.map((thread) => ({ kind: "thread", thread })) },
-    now
-  );
-  const shown = inboxShown(candidates, route, entry.viewer, () => false);
-  const bands = inboxBands(shown, route, entry.viewer, now);
+  // And the row the page's reading column selects as it lands there, with those folds.
   const folded = foldedBands(
     storedFoldsByLogin(store).get(entry.viewer) ?? {},
-    route.group ?? "priority"
+    parseInboxSearch(entry.search).group ?? "priority"
   );
-  const opened = inboxOpenRow(bands, {
-    dismissed: route.show === "dismissed",
-    folded,
-    item: route.item,
-  });
-  expect(opened ?? null).toBe(entry.opened);
+  expect(landedSelection(entry, folded) ?? null).toBe(entry.opened);
 });

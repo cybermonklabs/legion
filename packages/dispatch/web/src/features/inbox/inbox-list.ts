@@ -1,28 +1,20 @@
 /**
  * The Inbox's list as one rule over the two reads it is drawn from: the rows its address keeps,
- * narrowed, sorted and banded, and the row its reading column opens on those bands. The page
- * draws its list through these (`Inbox.tsx`), and the landing answers the row the Inbox opens by
- * the same rule (`inbox_pick.go` in `packages/envoy/internal/dispatch/api`), the two held to one
- * table of addresses and the rows they open (`inbox-open-row.test.ts`). Nothing here reads a
- * clock, a store or the page: the clock, the reader and the rows a live write keeps are the
- * caller's.
+ * narrowed, sorted and banded, and the rows of each band the page draws. The page draws its list
+ * through these (`Inbox.tsx`) and its reading column opens a row of those bands
+ * (`pane-selection.ts`), and the landing answers the row the Inbox opens by the same rule
+ * (`inbox_pick.go` in `packages/envoy/internal/dispatch/api`), the two held to one table of
+ * addresses and the rows they open (`inbox-open-row.test.ts`). Nothing here reads a clock, a
+ * store or the page: the clock, the reader and the rows a live write keeps are the caller's.
  */
 
 import type { InboxRow } from "../../api/types";
 import { INBOX_FILTER_FIELDS, type InboxRoute } from "../refs/page-routes";
 import { waitingOnHuman } from "./BlockedOnYou";
-import {
-  ALL_GROUP_KEY,
-  group,
-  type InboxGroup,
-  inFieldFilter,
-  LATER_GROUP_KEY,
-  sortRows,
-} from "./grouping";
+import { ALL_GROUP_KEY, group, type InboxGroup, inFieldFilter, sortRows } from "./grouping";
 import { GROUP_PAGE } from "./InboxGroups";
 import { inboxWords, matchesInboxSearch } from "./inbox-search";
-import { type InboxListRow, rowId } from "./list-row";
-import { columnDefaultRow } from "./pane-selection";
+import type { InboxListRow } from "./list-row";
 import { inAssigneeFilter, sectionTitles } from "./sections";
 
 /** What the list is drawn from: the two reads the page holds. */
@@ -54,10 +46,7 @@ export function askedBy(ask: InboxRow, agent: string): boolean {
 }
 
 /** The asks the session `agent` asked, or every ask where the address names no agent. */
-function asksOfAgent(
-  asks: readonly InboxRow[],
-  agent: string | undefined
-): readonly InboxRow[] {
+function asksOfAgent(asks: readonly InboxRow[], agent: string | undefined): readonly InboxRow[] {
   return agent === undefined ? asks : asks.filter((ask) => askedBy(ask, agent));
 }
 
@@ -159,48 +148,4 @@ export function drawnRows(
   // more** reads the next 200 rather than revealing rows already here.
   if (view.dismissed) return rows;
   return rows.slice(0, (view.pages.get(key) ?? 1) * GROUP_PAGE);
-}
-
-/** What a landing draws of every band: its first page, and no write out. */
-const FIRST_PAGES: ReadonlyMap<string, number> = new Map();
-const NO_WRITES: ReadonlySet<string> = new Set();
-
-/**
- * The id of the row the reading column opens on `bands` as the page lands on them, or undefined
- * where it opens none: the row `item` names where the bands hold it, else the first row the
- * reader can see, the column's own rule (`columnDefaultRow`). `folded` is the reader's folds of
- * the grouping the address names. A landing draws each band's first page and holds no write.
- *
- * An `item` the bands hold out of the reader's sight is selected, and the page opens Later for it
- * (`openFoldedBand`, `usePaneSelection`): a row deferred into a folded Later is in sight then and
- * stays open. Any other such row - in a band the reader folded, or past its band's first page -
- * is still out of sight, so the column takes the first row the reader can see then, Later open.
- */
-export function inboxOpenRow(
-  bands: readonly InboxGroup[],
-  {
-    dismissed,
-    folded,
-    item,
-  }: { dismissed: boolean; folded: ReadonlySet<string>; item: string | undefined }
-): string | undefined {
-  const listed = bands.flatMap((band) => band.rows.map((row) => ({ row })));
-  const inSight = (shut: ReadonlySet<string>) =>
-    bands.flatMap((band) =>
-      drawnRows(band.key, band.rows, {
-        dismissed,
-        folded: shut,
-        pages: FIRST_PAGES,
-        snoozing: NO_WRITES,
-      }).map((row) => ({ row }))
-    );
-  const visible = inSight(folded);
-  const pick = columnDefaultRow(listed, visible, item, undefined);
-  if (pick === undefined || visible.some(({ row }) => rowId(row) === pick)) return pick;
-  const opened = new Set(folded);
-  opened.delete(LATER_GROUP_KEY);
-  const reopened = inSight(opened);
-  return reopened.some(({ row }) => rowId(row) === pick)
-    ? pick
-    : columnDefaultRow(listed, reopened, item, item);
 }

@@ -151,18 +151,7 @@ const threads: MyRepliesResponse = {
 
 /** An ask's thread as `GET /api/v1/asks/{id}` answers it: the ask, and a thread with nothing in it
  *  yet. */
-const askThread: AskRead = {
-  answers: [],
-  ask: issueAsk({ id: "ask-thread" }),
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-};
+const askThread: AskRead = { ask: issueAsk({ id: "ask-thread" }), ...issueAsk().thread };
 
 /** A message the reader sent session `s1`, with the session's reply under it, as a session's
  *  conversations and an issue's message threads list it: on no issue for an Agent row's thread,
@@ -524,17 +513,7 @@ const planArtifact: Artifact = {
 };
 
 /** A thread with nothing in it yet, as an ask read with its thread carries one. */
-const emptyThread: IssueAskThreadRow["thread"] = {
-  answers: [],
-  claimant: null,
-  edits: [],
-  followers: [],
-  replies: [],
-  route: null,
-  route_holder: null,
-  route_status: null,
-  route_status_reason: null,
-};
+const emptyThread: IssueAskThreadRow["thread"] = issueAsk().thread;
 
 test("a landing at the Plan tab seeds the plan as the issue landing seeds the spec", async () => {
   const planText = {

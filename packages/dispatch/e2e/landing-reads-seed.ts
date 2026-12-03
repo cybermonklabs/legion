@@ -1,7 +1,8 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
 
-import type { GraphReferences, InboxRow, LandingResponse, Message } from "../web/src/api/types";
+import type { GraphReferences, LandingResponse, Message } from "../web/src/api/types";
+import { rowLastActivityAt } from "../web/src/features/inbox/list-row";
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
@@ -34,6 +35,7 @@ import { documentEditor } from "./editor";
 import { inboxPane } from "./inbox-pane";
 import {
   asSession,
+  indexedRow,
   seedAskThread,
   seedCommentThread,
   seedMessageThread,
@@ -57,7 +59,7 @@ import { LANDING_PATH } from "./landing";
  */
 
 /** The bound on each issue landing, the outline reader's included: at most this many reads. */
-export const ISSUE_READ_BOUND = 12;
+const ISSUE_READ_BOUND = 12;
 
 /** The landings, in the order the row drives them. The assertion names the same list, so a
  *  landing dropped from here fails the row rather than quietly shrinking what "every page"
@@ -138,7 +140,7 @@ export interface Landing {
 }
 
 /** What the seed left behind for the landings to open. */
-export interface World {
+interface World {
   readonly inboxAsk: InboxAsk;
   /** The Inbox of each reader of their own, opened on a thread of theirs. */
   readonly inboxComment: InboxThread;
@@ -419,7 +421,12 @@ export async function seedWorld(): Promise<World> {
       `${INBOX_ASK_QUESTION}\n\n- Until the list shows\n- Until the pane shows\n:::\n`,
     title: "Count the Inbox's waves",
   });
-  const inboxAsk = await indexedAsk(decided.key);
+  // A question written as a block is indexed a moment after the spec is written, and only then
+  // is it a row.
+  const inboxAsk = await indexedRow(
+    (row) => row.issue_key === decided.key && row.block_id === INBOX_ASK_BLOCK,
+    `the question of ${decided.key}'s block #${INBOX_ASK_BLOCK} never reached the Inbox`
+  );
   return {
     ...threads,
     ...documents,
@@ -631,25 +638,6 @@ async function seedTabs(
   };
 }
 
-/** The Inbox's row for the question `issue`'s spec asks in `INBOX_ASK_BLOCK`. A question written
- *  as a block is indexed a moment after the spec is written, and only then is it a row. */
-async function indexedAsk(issue: string): Promise<InboxRow> {
-  const found: { row?: InboxRow } = {};
-  await expect
-    .poll(
-      async () => {
-        found.row = (await getInbox()).find(
-          (row) => row.issue_key === issue && row.block_id === INBOX_ASK_BLOCK
-        );
-        return found.row !== undefined;
-      },
-      { message: `the question of ${issue}'s block #${INBOX_ASK_BLOCK} never reached the Inbox` }
-    )
-    .toBe(true);
-  if (found.row === undefined) throw new Error(`the question of ${issue} was never indexed`);
-  return found.row;
-}
-
 /** What the Inbox opens on, read back from the Inbox's own route: one line naming the question,
  *  and a fault where it is not an open decision block waiting on the reader, or where another of
  *  the reader's questions has a priority too, since the priority is what makes it the row the
@@ -729,12 +717,12 @@ export async function inboxThreadSeed(shape: InboxThread, cited: string): Promis
   }
   const others = [
     ...asks.map((ask) => ({
-      at: ask.last_reply?.created_at ?? ask.created_at,
+      at: rowLastActivityAt({ ask, kind: "ask" }),
       id: ask.id,
       priority: ask.priority ?? ask.resolved_priority,
     })),
     ...threads.map((thread) => ({
-      at: thread.reply.created_at,
+      at: rowLastActivityAt({ kind: "thread", thread }),
       id: thread.thread_id,
       priority: thread.priority ?? thread.resolved_priority,
     })),

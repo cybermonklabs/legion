@@ -8,13 +8,14 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { api } from "../../api/client";
+import type { Agent } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED, type PublishedReferences } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
-import { AppProviders } from "./slots/stage-fixtures";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { AppProviders } from "./slots/stage-fixtures";
 
 /**
  * A row's words as the page draws them from the server's reading (`RowText`), read through the
@@ -40,12 +41,17 @@ const MARKED_REFERENCE = "[the **spec** rule](dispatch://CORE-1/spec)";
 
 /** The page's outline of one comment of alice's whose words are `text`, under the page's own
  *  providers and its `issue` scope, with `published` published as the page publishes its batched
- *  read (`useIssueTree.ts`). */
-function drawComment(text: string, published: PublishedReferences = NOTHING_PUBLISHED): RenderResult {
+ *  read (`useIssueTree.ts`), and `agents`, where given, as the registry's answer. */
+function drawComment(
+  text: string,
+  published: PublishedReferences = NOTHING_PUBLISHED,
+  agents?: readonly Agent[]
+): RenderResult {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  if (agents !== undefined) client.setQueryData(["agents"], agents);
   const root = issueTree([
     node({
       author: { id: "alice", kind: "user" },
@@ -209,6 +215,39 @@ test("a row's dashboard address of an issue is named from the page and reads no 
     expect(getIssueSummary).toHaveBeenCalledTimes(0);
   } finally {
     getIssueSummary.mockRestore();
+    view.unmount();
+  }
+});
+
+/** A session the registry lists as Planner, renamed since a mention of it was written. */
+const planner: Agent = {
+  capabilities: [],
+  dir: "/workspaces/planner",
+  host: "host-a",
+  last_activity: null,
+  last_seen: 1_700_000_000_000,
+  machine_id: "host-a",
+  open_asks: 0,
+  roles: [],
+  session_id: "planner-session",
+  state: "live",
+  title: "Planner",
+};
+
+// A mention is a link whose words are the mention sign and a name, so its party is cited by the
+// link's address alone: the row reads the party from there, as it reads one its words write, and
+// the link draws the mention by the party's current name rather than the words written.
+test("a row's mention reads as its party's current name", async () => {
+  const view = drawComment(
+    "Ask [@Old](dispatch://agent/planner-session) first.",
+    NOTHING_PUBLISHED,
+    [planner]
+  );
+  try {
+    const row = await commentRow(view);
+    const mention = await within(row).findByRole("link", { name: "@Planner" });
+    expect(mention.getAttribute("href")).toBe("/agents/planner-session/live");
+  } finally {
     view.unmount();
   }
 });

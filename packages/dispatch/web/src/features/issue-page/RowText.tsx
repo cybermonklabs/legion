@@ -14,13 +14,18 @@ import type { DisplayTree } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { type HeldReferenceName, HeldReferenceNames } from "../refs/RefLink";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
+import { isPartyRoute } from "../refs/party-references";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
+import { type HeldReferenceName, HeldReferenceNames } from "../refs/RefLink";
 import { useKnownReferences } from "../refs/reference-names";
-import { buildDispatchReference, type DispatchReferenceRoute, parseNodeReference } from "../refs/routes";
+import {
+  buildDispatchReference,
+  type DispatchReferenceRoute,
+  parseNodeReference,
+} from "../refs/routes";
 import type { TextSource } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { joinSplitLinks } from "./joined-links";
@@ -211,9 +216,11 @@ interface RowNames {
  * document by the page's word for it alone, since a chip never draws a document's name, which a
  * link and every plain line read it by (decision 39). Until the store has that line, a document
  * is drawn by the word the store's rule gives it by its address and `issue`
- * (`rowReferenceWords`).
+ * (`rowReferenceWords`). A party a link of the words names by its address alone, as a mention
+ * does, is named the same way, from `linked`, the addresses of the words' links one to a line
+ * (`linkAddresses`).
  */
-function useRowNames(words: string, issue: string | undefined): RowNames {
+function useRowNames(words: string, linked: string, issue: string | undefined): RowNames {
   const {
     ambiguous,
     cited,
@@ -224,7 +231,17 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
   } = useKnownReferences();
   const { author } = useAgentText();
   const issues = useMemo(() => knownIssueKeys(known), [known]);
-  const found = useMemo(() => rowReferences(words, issues, ambiguous), [ambiguous, issues, words]);
+  // A mention is a link whose words are the mention sign and a name, so its party is cited by
+  // the link's address and by none of the words: the row reads it from there, by its own read as
+  // a party its words write, and the body's link draws the mention by that name
+  // (`HeldReferenceNames`).
+  const found = useMemo(
+    () => [
+      ...rowReferences(words, issues, ambiguous),
+      ...rowReferences(linked, NO_KEYS, ambiguous).filter((one) => isPartyRoute(one.route)),
+    ],
+    [ambiguous, issues, linked, words]
+  );
   // A document's own read would answer only the name its chip never draws.
   const addresses = useMemo(
     () => [
@@ -266,6 +283,25 @@ function useRowNames(words: string, issue: string | undefined): RowNames {
     [edited, found, issue, names]
   );
   return { ambiguous, deleted, drawn, edited, issues, names, reads };
+}
+
+/** No issue keys: a link's address names no bare key. */
+const NO_KEYS: readonly string[] = [];
+
+/** The address of each link `tree` holds, once, one to a line. */
+function linkAddresses(tree: DisplayTree): string {
+  const addresses = new Set<string>();
+  const read = (node: DisplayTree): void => {
+    for (const mark of Array.isArray(node.marks) ? (node.marks as readonly DisplayTree[]) : []) {
+      const href = (mark.attrs as { readonly href?: unknown } | undefined)?.href;
+      if (mark.type === "link" && typeof href === "string") addresses.add(href);
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content as readonly DisplayTree[]) read(child);
+    }
+  };
+  read(tree);
+  return [...addresses].join("\n");
 }
 
 /** Calls `onRedrawn` after each commit, past the first, in which `drawn`, the words a row's
@@ -552,8 +588,13 @@ function DrawnText({
   // What the reading's words cite, read from the reading itself: a block's stored text is an
   // excerpt, or plain words with its link targets left out (`TreeNode.text`).
   const words = useMemo(() => wordsOf(tree), [tree]);
+  const linked = useMemo(() => linkAddresses(tree), [tree]);
   const issue = source?.issue;
-  const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(words, issue);
+  const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(
+    words,
+    linked,
+    issue
+  );
   // After every paint of the reading, and again when the references take their names. The
   // row's pass takes its links out of the tab order as it makes them; a view with tab stops
   // puts them back.
@@ -581,9 +622,9 @@ function DrawnText({
   }, [ambiguous, deleted, edited, issue, issues, names, tabStops]);
   useLayoutEffect(link, [link]);
   // A link the paint drew to a reference - a dashboard address it autolinked, a Markdown link to
-  // a Dispatch address - is named from the row's names, as the row's pass names a bare one, so it
-  // reads no target of its own; where the row holds no name, `rowReferenceWords` answers the
-  // words written, here none, and the link keeps its author's words.
+  // a Dispatch address, a mention - is named from the row's names, as the row's pass names a bare
+  // one, so it reads no target of its own; where the row holds no name, `rowReferenceWords`
+  // answers the words written, here none, and the link keeps its author's words.
   const held = useCallback(
     (route: DispatchReferenceRoute): HeldReferenceName | undefined => {
       const reference = buildDispatchReference(route);
