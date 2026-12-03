@@ -11,12 +11,11 @@
 // Every credential comes from the role's `github_apps.<role>` credential field, the one source
 // lib/app-logins.ts reads too, and each is run as the daemon runs it (internal/appauth,
 // runTokenCommand; internal/config, executePrivateKeyCommand): `sh -c`, stdin closed, the
-// environment less the NATS seed variables, with LEGION_GITHUB_OWNER the owner the token is for
-// and LEGION_GITHUB_READ_ONLY set for a read-only one where the field is a `token_command`, and
-// none of them touched where it is a `private_key_command`, which reads a key no installation
-// narrows. A release's token stays in this process, and so does a key and the App JWT it signs:
-// none is printed, written or handed on, and a command's stderr reaches this process's stderr
-// with every GitHub token form replaced (lib/app-logins.ts, redactTokens).
+// environment less the NATS seed variables. A `token_command` also drops every inherited
+// LEGION_GITHUB_ variable, then gets LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY for this
+// request. A `private_key_command` keeps its inherited LEGION_GITHUB_ variables and reads a key
+// no installation narrows. Releases, keys and App JWTs stay in this process. A command's stderr
+// reaches this process's stderr with GitHub tokens masked.
 // From a release, `GET /installation/repositories` under the owner's own installation token names
 // exactly the repositories the installation is on. From a key, the JWT's
 // `GET /app/installations` names the owner's installation and
@@ -30,86 +29,14 @@ import {
   type AppRole,
   appCredentialSources,
   appJwt,
-  commandLimitMs,
   firstInstallationToken,
+  githubRead,
   member,
-  natsSeedVariables,
-  outputLimit,
-  redactTokens,
+  runCredentialCommand,
 } from "./app-logins";
 
 const usage =
   "usage: bun scripts/e2e/lib/app-installation.ts --roles <role>[,<role>] <legion.yaml> <owner/repo> [<GitHub API URL>]";
-
-/** Runs one App's credential command for `owner` and returns its stdout, the secrets broker's
- * release or, for a `private_key_command`, the App's PEM. A failure names the field and the
- * command's exit code, then its stderr when it wrote any; the stdout, which is the credential, is
- * never quoted. */
-async function runCredentialCommand(
-  field: string,
-  command: string,
-  kind: AppCredentialSource["kind"],
-  owner: string,
-  readOnly: boolean
-): Promise<string> {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const name of natsSeedVariables) delete env[name];
-  // The daemon narrows a token command with these two and sets none of them for a key command,
-  // which reads a key the installation does not narrow.
-  if (kind === "token_command") {
-    env.LEGION_GITHUB_OWNER = owner;
-    env.LEGION_GITHUB_READ_ONLY = readOnly ? "1" : "";
-  }
-  // detached: the command leads a process group of its own, which a kill ends whole.
-  const child = Bun.spawn(["sh", "-c", command], {
-    env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    detached: true,
-  });
-  let ended = "";
-  const end = (why: string) => {
-    if (ended !== "") return;
-    ended = why;
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      child.kill("SIGKILL");
-    }
-  };
-  const deadline = setTimeout(
-    () => end(`did not finish within ${commandLimitMs / 60000} minutes`),
-    commandLimitMs
-  );
-  const read = async (stream: ReadableStream<Uint8Array>, overflow: string): Promise<string> => {
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    for await (const chunk of stream) {
-      size += chunk.length;
-      if (size > outputLimit) {
-        end(overflow);
-        continue;
-      }
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks).toString("utf8");
-  };
-  const [out, err, status] = await Promise.all([
-    read(child.stdout, `printed more than ${outputLimit} bytes, which no release is`),
-    read(child.stderr, `wrote more than ${outputLimit} bytes to stderr`),
-    child.exited,
-  ]);
-  clearTimeout(deadline);
-  const relayed = redactTokens(err);
-  if (relayed !== "") process.stderr.write(relayed.endsWith("\n") ? relayed : `${relayed}\n`);
-  if (ended !== "") throw new Error(`${field} ${ended}`);
-  if (status !== 0) {
-    const failed = `${field} failed (exit ${status})`;
-    throw new Error(relayed.trim() === "" ? failed : `${failed}: ${relayed.trim()}`);
-  }
-  return out;
-}
 
 /** One installation of a release: the account it is on, its id, and its token. */
 export interface AppInstallation {
@@ -121,6 +48,8 @@ export interface AppInstallation {
 /** The default GitHub API, the one the daemon calls. */
 const defaultApi = "https://api.github.com";
 
+const apiHeaders = { "X-GitHub-Api-Version": "2022-11-28" };
+
 /** What a read-only installation token may do, the four the daemon narrows a read lease to
  * (internal/appauth, readPermissions). A mint asks for what the installation is granted of them
  * and leaves the rest out (exchangeGranted), so an installation whose account has not granted
@@ -131,30 +60,6 @@ const readPermissions: Record<string, string> = {
   actions: "read",
   metadata: "read",
 };
-
-/** One read of GitHub under `credential`, in the scheme the route takes — `token` for an
- * installation token, `Bearer` for an App JWT: the parsed body, or a throw naming `read` and
- * GitHub's status, never the credential. */
-async function githubRead(
-  read: string,
-  url: string,
-  credential: string,
-  init: RequestInit = {},
-  scheme: "token" | "Bearer" = "token"
-): Promise<unknown> {
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      authorization: `${scheme} ${credential}`,
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!response.ok) throw new Error(`${read} answered ${response.status}`);
-  return await response.json();
-}
 
 /** The installation `owner` holds of the key-configured App `source` names, and a token of it,
  * minted as the daemon mints one from the key its private_key_command prints: the command's
@@ -173,9 +78,7 @@ async function keyInstallationFor(
   const app = `the ${role} App (app_id ${source.appId})`;
   const field = `github_apps.${role}.${source.kind}`;
   const base = api.replace(/\/+$/, "");
-  const key = (
-    await runCredentialCommand(field, source.command, source.kind, owner, readOnly)
-  ).trim();
+  const key = (await runCredentialCommand(field, source.command, source.kind)).trim();
   if (key === "") throw new Error(`${field} produced empty output`);
   const jwt = appJwt(key, source.appId, new Date(), app, field);
   const read = `GET /app/installations as ${app}`;
@@ -183,14 +86,16 @@ async function keyInstallationFor(
   const login = owner.toLowerCase();
   let entry: unknown;
   for (let page = 1; ; page++) {
-    const listed = await githubRead(
+    const { answer: listed, head } = await githubRead(
       read,
       `${base}/app/installations?per_page=${pageSize}&page=${page}`,
       jwt,
-      {},
+      { headers: apiHeaders },
       "Bearer"
     );
-    if (!Array.isArray(listed)) throw new Error(`${read} answered no list of installations`);
+    if (!Array.isArray(listed)) {
+      throw new Error(`${read} answered no list of installations: ${head}`);
+    }
     entry = listed.find(
       (installation) =>
         String(member(member(installation, "account"), "login")).toLowerCase() === login
@@ -214,16 +119,20 @@ async function keyInstallationFor(
           Object.entries(readPermissions).filter(([name]) => member(granted, name) !== undefined)
         );
   const mint = `POST /app/installations/${id}/access_tokens as ${app}`;
-  const minted = await githubRead(
+  const { answer: minted, head } = await githubRead(
     mint,
     `${base}/app/installations/${encodeURIComponent(String(id))}/access_tokens`,
     jwt,
-    { method: "POST", ...(readOnly ? { body: JSON.stringify({ permissions }) } : {}) },
+    {
+      method: "POST",
+      headers: apiHeaders,
+      ...(readOnly ? { body: JSON.stringify({ permissions }) } : {}),
+    },
     "Bearer"
   );
   const token = member(minted, "token");
   if (typeof token !== "string" || token === "") {
-    throw new Error(`${mint} answered no installation token`);
+    throw new Error(`${mint} answered no installation token: ${head}`);
   }
   return {
     token,
@@ -269,11 +178,9 @@ type Installation =
   | { installed: true; installation: number; account: string }
   | { installed: false; reason: string };
 
-/** Whether the App `source` names is installed on `repo`: its owner's installation token lists
- * exactly the repositories the installation is on (`GET /installation/repositories`), which a
- * public repository outside the installation is not, and which the token's own
- * `GET /repos/<owner>/<repo>` answers 200 for. Any answer that is not 2xx is a throw naming the
- * read and GitHub's status, never a token. */
+/** Whether the App `source` names is installed on `repo`: `GET /installation/repositories`
+ * under its owner's installation token lists membership, even when a public repository
+ * outside the installation can be read with that token. */
 async function installationOn(
   role: AppRole,
   source: AppCredentialSource,
@@ -291,23 +198,18 @@ async function installationOn(
   let page = 1;
   let seen = 0;
   for (;;) {
-    const read = `GET /installation/repositories?page=${page}`;
-    const response = await fetch(`${api}/installation/repositories?per_page=100&page=${page}`, {
-      headers: {
-        authorization: `Bearer ${installation.token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-      },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-      throw new Error(`${read} answered ${response.status} for the ${role} App on ${owner}`);
-    }
-    const body = await response.json();
+    const read = `GET /installation/repositories?page=${page} for the ${role} App on ${owner}`;
+    const { answer: body, head } = await githubRead(
+      read,
+      `${api}/installation/repositories?per_page=100&page=${page}`,
+      installation.token,
+      { headers: apiHeaders },
+      "Bearer"
+    );
     const total = member(body, "total_count");
     const listed = member(body, "repositories");
     if (typeof total !== "number" || !Array.isArray(listed)) {
-      throw new Error(`${read} named no repositories for the ${role} App on ${owner}`);
+      throw new Error(`${read} named no repositories: ${head}`);
     }
     for (const entry of listed) {
       if (String(member(entry, "full_name")).toLowerCase() === repo.toLowerCase()) {

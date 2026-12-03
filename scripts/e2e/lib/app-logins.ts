@@ -124,23 +124,17 @@ export function appCredentialSources(
 
 /** The variables holding a NATS nkey seed's value, which no command the daemon starts sees
  * (internal/runtime, natsSeedVariables). */
-export const natsSeedVariables = ["NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"] as const;
+const natsSeedVariables = ["NATS_NKEY_SEED", "NATS_DAEMON_NKEY_SEED"] as const;
 
-/** Runs one App's credential command — the token_command the daemon runs for every installation,
- * or the private_key_command it runs once to read a key — and returns its stdout. The command's
- * stderr is passed through to this process's stderr as it is written, so an operator sees what
- * `agent-secrets` prints while it waits for a person's grant (the request's id). A failure is
- * named as the daemon names it: its field and exit code, then the command's stderr when it wrote
- * any; its stdout is never quoted, since it is the credential. */
 /** The most a credential command may print on either stream: a release of a few installations,
  * like a PEM, is a few kilobytes, as the daemon bounds a release (internal/appauth,
  * releaseLimit). */
-export const outputLimit = 1 << 20;
+const outputLimit = 1 << 20;
 /** How long one credential command may run here: a deployment may hold a role's github-app
  * secret at human tier, whose release waits on a person and which `agent-secrets` waits 30
  * minutes for by default, and an operator's key command may read a store that waits on a person
  * too. */
-export const commandLimitMs = 35 * 60 * 1000;
+const commandLimitMs = 35 * 60 * 1000;
 /** How long the command's output may go on after the command itself has exited, before the run
  * gives up on a descendant that is holding the pipes open. What it bounds is the time since the
  * exit that this process does not spend blocked writing that output on: the relay writes
@@ -173,7 +167,7 @@ const loginPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/;
 const unknownSecretPattern = /UNKNOWN_SECRET|no agent secret has this name/;
 
 /** `text` with every GitHub token in it replaced. */
-export function redactTokens(text: string): string {
+function redactTokens(text: string): string {
   return text.replace(tokenPattern, "[redacted]");
 }
 
@@ -223,28 +217,29 @@ function writeAll(fd: number, text: string): void {
   }
 }
 
-async function runCredentialCommand(
+/** Runs one App's credential command with stdin closed and no NATS seeds. A token command
+ * gets the caller's owner and read-only flag (`1` or empty) and no value it inherited under a
+ * `LEGION_GITHUB_` name, as the daemon's mint runs it (internal/appauth, runTokenCommand), so it
+ * reads nothing a daemon mint would not give it. A key command keeps those values, as the daemon's
+ * key read does (internal/config, executePrivateKeyCommand). Returns stdout (a release or PEM)
+ * without logging it. Relays masked stderr as the command writes it, so an operator sees what
+ * `agent-secrets` prints while it waits for a person's grant. On a nonzero exit, reports the
+ * field, exit code and masked stderr. */
+export async function runCredentialCommand(
   field: string,
   command: string,
-  kind: AppCredentialSource["kind"]
+  kind: AppCredentialSource["kind"],
+  owner = "",
+  readOnly = false
 ): Promise<string> {
   const env: Record<string, string | undefined> = { ...process.env };
   for (const name of natsSeedVariables) delete env[name];
-  // A token command is run with the two narrowing variables this runner sets and with no value it
-  // inherited under any LEGION_GITHUB_ name, because the daemon drops what it inherited under the
-  // two it sets (internal/appauth, runTokenCommand: slices.DeleteFunc over os.Environ before it
-  // appends its own), and a command reading an inherited third would read something no daemon mint
-  // ever gives it. Both are set empty, which is AppLogin's own ask - the release of every
-  // installation - where a daemon mint names its owner.
-  // A key command reads a key no installation narrows and the daemon sets neither variable for it
-  // (internal/config, executePrivateKeyCommand), so it sees whatever this process's environment
-  // holds under those names, as the daemon's would.
   if (kind === "token_command") {
     for (const name of Object.keys(env)) {
       if (name.startsWith("LEGION_GITHUB_")) delete env[name];
     }
-    env.LEGION_GITHUB_OWNER = "";
-    env.LEGION_GITHUB_READ_ONLY = "";
+    env.LEGION_GITHUB_OWNER = owner;
+    env.LEGION_GITHUB_READ_ONLY = readOnly ? "1" : "";
   }
   let child: Bun.Subprocess<"ignore", "pipe", "pipe">;
   try {
@@ -424,11 +419,11 @@ export function firstInstallationToken(output: string, field: string, now: Date)
   return member(member(installations, owners[0]), "token") as string;
 }
 
-/** One GitHub read under `credential`, sent in the scheme GitHub asks for it — `token` for an
- * installation token, `Bearer` for an App JWT: the parsed JSON body, or a throw naming `read`,
- * GitHub's status and the head of its body, never the credential, whichever of the two it is.
- * An App JWT is a credential like a token, so GitHub's body is masked of it the same way. */
-async function githubRead(
+/** Sends a GitHub request under `credential` in the requested auth scheme. Returns the parsed
+ * JSON (or undefined if the body is not JSON) and the first 300 characters of the body after
+ * masking credentials. Reports a transport failure separately from a non-2xx status, which
+ * includes the masked body head. */
+export async function githubRead(
   read: string,
   url: string,
   credential: string,
@@ -438,14 +433,14 @@ async function githubRead(
   let response: Response;
   let body: string;
   try {
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `${scheme} ${credential}`);
+    headers.set("Accept", "application/vnd.github+json");
+    headers.set("User-Agent", "legion-e2e");
+    if (init.body !== undefined) headers.set("Content-Type", "application/json");
     response = await fetch(url, {
       ...init,
-      headers: {
-        Authorization: `${scheme} ${credential}`,
-        Accept: "application/vnd.github+json",
-        "User-Agent": "legion-e2e",
-        ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
+      headers,
       signal: AbortSignal.timeout(30_000),
     });
     body = await response.text();
