@@ -3984,7 +3984,16 @@ type RoleClaim struct {
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
-	Pending   *supervise.Delivery
+	// LastTurnStart is when the claim's agent last began a turn, and zero when none has begun.
+	LastTurnStart time.Time
+	// MessageMarkAt is when a wake for a waiting Envoy message marked the claim, and zero for none.
+	MessageMarkAt time.Time
+	// SilentReportedAt is when a silence report was last recorded on a child architect claim, and
+	// zero when none stands.
+	SilentReportedAt time.Time
+	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row.
+	ProviderErrorRun int
+	Pending          *supervise.Delivery
 }
 
 // HeldForCyberPolicy is whether the claim is held for OpenAI's cyber-policy refusal, by the rule
@@ -3992,6 +4001,15 @@ type RoleClaim struct {
 // itself launches its agent again.
 func (c RoleClaim) HeldForCyberPolicy() bool {
 	return supervise.CyberPolicyHolds(c.State, c.FailureCause)
+}
+
+// ReportedSilent is whether a silence report stands on this claim: a report was recorded and the
+// claim has started no turn at or after it.
+func (c RoleClaim) ReportedSilent() bool {
+	if c.SilentReportedAt.IsZero() {
+		return false
+	}
+	return c.SilentReportedAt.After(c.LastTurnStart) && c.SilentReportedAt.After(c.Step.TurnStartedAt)
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

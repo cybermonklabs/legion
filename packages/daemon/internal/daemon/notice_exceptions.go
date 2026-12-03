@@ -251,6 +251,9 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
 			return err
 		}
+		if err := r.tellControllerOfSilentChildArchitect(ctx, row.Issue, row.ID, notice, key, architect, ended); err != nil {
+			return err
+		}
 		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
 		return nil
@@ -571,7 +574,7 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			if err != nil {
 				return err
 			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.holdsItsRole); err == nil && slices.Contains(architects, owner) {
+			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.routesToArchitect(route)); err == nil && slices.Contains(architects, owner) {
 				released = append(released, row)
 			}
 		}

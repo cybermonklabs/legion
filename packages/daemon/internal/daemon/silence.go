@@ -55,6 +55,15 @@ func workerBackgroundEventID(token claim.Token, generation uint64, reported time
 	return fmt.Sprintf("worker-background:%s:%d:%s", token, generation, reported.UTC().Format(time.RFC3339Nano))
 }
 
+// childArchitectSilentEventID is the identity of one run of silence of a child issue's own
+// architect claim: the claim token, the claim's launch and when its last turn started (zero when
+// none has). A claim that stays silent through relaunches keeps one report, since the report
+// stands until a turn starts and the sweep passes over a claim it stands on; a turn starts a new
+// run with a new id, and so does a claim that retired and started again, whose launch moved.
+func childArchitectSilentEventID(token claim.Token, launch uint64, lastTurn time.Time) string {
+	return fmt.Sprintf("child-architect-silent:%s:%d:%s", token, launch, lastTurn.UTC().Format(time.RFC3339Nano))
+}
+
 // tellSilentPhaseWorkers applies, over the claims the orphan sweep already read, one
 // intake.WorkerSilent for each claim that is up and between turns, in no update round, with its
 // last step past this deployment's bound (config.Config.WorkerSilence) and no report of its
@@ -111,10 +120,15 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 	var judged []judgedClaim
 	var silentIssues []string
 	var owners []supervise.Claim
+	var childArchitects []supervise.Claim
 	for i := range claims {
 		c := &claims[i]
 		if c.Issue == "" || c.Role == "" {
 			continue
+		}
+		if c.Role == claim.RoleArchitect && c.Tree != "" && !claim.IsTreeRoot(c.Issue, c.Tree) &&
+			workflow.ChildArchitectSilenceEligible(c.State, c.SuspendedBy) && !c.ReportedSilent() {
+			childArchitects = append(childArchitects, *c)
 		}
 		if c.State != supervise.StateReady && c.State != supervise.StateIdle {
 			continue
@@ -151,6 +165,7 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 		}
 	}
 	facts = append(facts, s.ownersSilent(ctx, owners, bound, now, waiting)...)
+	facts = append(facts, s.childArchitectsSilent(ctx, childArchitects, bound, now)...)
 	if len(facts) == 0 {
 		return
 	}
@@ -198,6 +213,29 @@ func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim
 			ID: ownerSilentEventID(c.Token, c.Generation, since, run),
 			Fact: intake.WorkerSilent{Issue: c.Issue, Role: c.Role, Generation: c.ServingRun(),
 				LastStep: last, Bound: bound},
+		})
+	}
+	return facts
+}
+
+// childArchitectsSilent mints one intake.ChildArchitectSilent for each candidate child issue
+// architect claim that belongs to a running issue in a live tree and has started no turn past
+// bound since the earliest notice, message or task the daemon owes it.
+func (s *supervision) childArchitectsSilent(ctx context.Context, candidates []supervise.Claim, bound time.Duration, now time.Time) []sweptFact {
+	if len(candidates) == 0 || s.silentChildArchitects == nil {
+		return nil
+	}
+	findings, err := s.silentChildArchitects(ctx, candidates, bound, now)
+	if err != nil {
+		s.log.Warn("the silence sweep could not read the owed work of the child architects; none is reported and the next sweep reads again",
+			"claims", len(candidates), "error", err)
+		return nil
+	}
+	facts := make([]sweptFact, 0, len(findings))
+	for _, found := range findings {
+		facts = append(facts, sweptFact{
+			ID:   childArchitectSilentEventID(found.Token, found.Launch, found.LastTurnStart),
+			Fact: intake.ChildArchitectSilent{Issue: found.Issue, LastTurnStart: found.LastTurnStart, Bound: bound},
 		})
 	}
 	return facts

@@ -2575,6 +2575,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 // moment (Claim.LastTurnStart), as startTurn dates every other start.
 func (m *Machine) busyTurnBegun(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
+	m.claim.SilentReportedAt = time.Time{}
 	if delivery != "" {
 		m.turnsDelivery = delivery
 	}

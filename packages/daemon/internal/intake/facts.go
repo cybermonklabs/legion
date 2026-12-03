@@ -2274,6 +2274,17 @@ type WorkerBackgroundStalled struct {
 
 func (f WorkerBackgroundStalled) namedIssue() (string, bool) { return f.Issue, true }
 
+// ChildArchitectSilent is a child issue's own architect claim the silence sweep found with owed
+// work and no turn started past Bound (config.Config.WorkerSilence). The sweep applies it from the
+// live claims and owed records, and its handler decides in the fact's own transaction.
+type ChildArchitectSilent struct {
+	Issue         string
+	LastTurnStart time.Time
+	Bound         time.Duration
+}
+
+func (f ChildArchitectSilent) namedIssue() (string, bool) { return f.Issue, true }
+
 // Handler changes the workflow record inside the caller-owned transaction.
 type Handler interface {
 	Apply(context.Context, pgx.Tx, Fact) (Result, error)

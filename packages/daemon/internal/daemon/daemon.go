@@ -2320,6 +2320,11 @@ type supervision struct {
 	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
 	// a run that starts later is a new fact, and a run that has not started mints none.
 	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
+	// silentChildArchitects reads, for the candidate child issue architect claims the silence
+	// sweep found, each one whose issue runs in a live tree and whose earliest owed notice,
+	// message or task has had no turn past bound (workflowRuntime.silentChildArchitects); nil in
+	// a deployment with no workflow.
+	silentChildArchitects func(ctx context.Context, candidates []supervise.Claim, bound time.Duration, now time.Time) ([]workflow.ChildArchitectSilenceFinding, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records

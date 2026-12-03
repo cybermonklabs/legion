@@ -4006,6 +4006,12 @@ func designReview(decision DecisionKind) bool {
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
 // (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+//
+// `child-architect-silent` tells the architect above a child issue, or the project's controller
+// where no architect above the child holds its role, that the child's own architect claim has
+// started no turn past `worker_silence_minutes` after the daemon owed it a notice, a message or
+// a task (workflow's childArchitectSilent). While the report stands, the routing of the child's
+// notices treats the claim as not holding its role until the claim starts a turn.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-blocked", "pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -4018,7 +4024,7 @@ var validNoticeKinds = []NoticeKind{
 	"task-stopped", "plan-not-taken", "retro-held",
 	WorkspaceKeptNotice, WorkspaceTakenNotice,
 	HookPromptUndeliveredNotice,
-	OwnerStepNotice, BaseMergedNotice,
+	OwnerStepNotice, BaseMergedNotice, ChildArchitectSilentNotice,
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
@@ -4033,6 +4039,11 @@ const OwnerStepNotice NoticeKind = "owner-step"
 // BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
 // is based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
+
+// ChildArchitectSilentNotice reports a child issue's own architect claim that started no turn past
+// worker_silence_minutes after the daemon owed it a notice, a message or a task (validNoticeKinds
+// says when it is written).
+const ChildArchitectSilentNotice NoticeKind = "child-architect-silent"
 
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).

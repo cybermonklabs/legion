@@ -1,0 +1,23 @@
+-- 20261203120000_child_architect_silent.up.sql — the mark of a silence report standing on a
+-- child issue's own architect claim.
+--
+-- claims.silent_reported_at is when the daemon last reported a silent child architect claim, and
+-- null when no report stands. The silence handler writes it in the same transaction as the report
+-- notice (store.MarkClaimSilentReportedTx). No machine write sets it (store.PutClaim), which clears
+-- it when the claim starts a turn at or after the report or when the claim retires. A report stands
+-- while silent_reported_at is later than last_turn_start (supervise.Claim.ReportedSilent), so the
+-- routing of the child's notices treats the claim as one that does not hold its role until the
+-- claim starts a turn, including across a daemon restart.
+--
+-- An earlier release names its columns in every write, so it runs over the migrated database, but
+-- it decodes outbox notices strictly and refuses the child-architect-silent notice kind, and it
+-- never clears silent_reported_at. The way back below deletes any unsent child-architect-silent
+-- notices and clears every standing mark. It drops no column and deletes no version row, so a roll
+-- forward finds the column and applies nothing. Run it with every daemon that shares the database
+-- stopped, before the earlier release starts.
+--
+-- delete from outbox where kind in ('notice', 'controller_notice')
+--   and payload->>'kind' = 'child-architect-silent';
+-- update claims set silent_reported_at = null where silent_reported_at is not null;
+
+alter table claims add column silent_reported_at timestamptz;

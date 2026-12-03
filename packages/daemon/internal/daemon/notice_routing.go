@@ -107,6 +107,9 @@ type noticeRoute struct {
 	project string
 	root    record.Issue
 	issues  map[string]record.Issue
+	// silentReported holds the standing silence report timestamp for each non-root architect claim
+	// in the tree whose silence report has not yet been ended by a turn start.
+	silentReported map[claim.Token]time.Time
 }
 
 // treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
@@ -230,6 +233,29 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	var ok bool
 	if route.root, ok = route.issues[recorded.Tree]; !ok {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
+	}
+	var childTokens []claim.Token
+	for key := range route.issues {
+		if claim.IsTreeRoot(key, route.root.Key) {
+			continue
+		}
+		if token, err := claim.NewToken(route.project, key, claim.RoleArchitect); err == nil {
+			childTokens = append(childTokens, token)
+		}
+	}
+	if len(childTokens) > 0 {
+		held, err := r.records.RoleClaims(ctx, tx, childTokens)
+		if err != nil {
+			return record.Issue{}, noticeRoute{}, err
+		}
+		for token, c := range held {
+			if c != nil && c.ReportedSilent() {
+				if route.silentReported == nil {
+					route.silentReported = map[claim.Token]time.Time{}
+				}
+				route.silentReported[token] = c.SilentReportedAt
+			}
+		}
 	}
 	routes[recorded.Tree] = route
 	return route.issues[key], route, nil
@@ -355,6 +381,23 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 // (record.OwningArchitect).
 func (r *outbox) holdsItsRole(token claim.Token) bool {
 	return holdsRole(r.supervisedClaim(token))
+}
+
+// routesToArchitect is the owner walk's runs predicate for routing notices over route: it holds
+// holdsItsRole and also treats any child architect claim with a standing silence report (no turn
+// started at or after the report) as not holding its role, without changing supervise.HoldsRole.
+func (r *outbox) routesToArchitect(route noticeRoute) func(claim.Token) bool {
+	return func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		if !holdsRole(held) {
+			return false
+		}
+		if reported, ok := route.silentReported[token]; ok &&
+			reported.After(held.LastTurnStart) && reported.After(held.Step.TurnStartedAt) {
+			return false
+		}
+		return true
+	}
 }
 
 // architectEnded says why nobody will hold the role of the owning architect, in state, for a

@@ -1519,6 +1519,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: ClaimWriteRefusedNotice, Role: claim.RoleImplementer,
 			Reason: "The daemon did not keep the new state of the implementer claim of LEGION-208 at generation 3, because the store refused the claim write. " +
 				"The store call was PutClaim. The state in the store is idle, and the refused state was suspended."},
+		{Kind: ChildArchitectSilentNotice, Role: claim.RoleArchitect, Phase: phase.Implementing,
+			Reason: "The architect claim of LEGION-209 (released) has started no turn for 35m0s (past worker_silence_minutes, 30m0s) since the daemon owed it a notice at 2026-10-29T09:00:00Z."},
 		{Kind: "task-stopped", Role: claim.RoleReviewer, Phase: phase.Reviewing, StoppedBy: "legion-legion-legion-208-architect",
 			Reason: "task a of LEGION-208 was stopped by its owner, the architect legion-legion-legion-208-architect"},
 		{Kind: "plan-not-taken", Role: claim.RoleArchitect,

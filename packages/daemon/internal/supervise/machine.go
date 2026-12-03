@@ -573,6 +573,13 @@ type Claim struct {
 	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
 	// its role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
+	// SilentReportedAt is when the daemon last reported a silent child issue's own architect
+	// claim, and the zero time when no report stands. The silence handler writes it in the store
+	// beside the report notice, and a machine write clears it when the claim starts a turn at or
+	// after it or when the claim retires. The report stands while it is later than LastTurnStart
+	// (Claim.ReportedSilent), so notice routing treats the claim as not holding its role until
+	// the claim starts a turn.
+	SilentReportedAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round
 	// (runtime.AwaitingPodRound), and the claim records no process (Locator is nil) until a later
@@ -931,6 +938,15 @@ func (c Claim) OpenTurn() (start time.Time, open bool) {
 // reads it (WakeQueue), and so does the line a message wake writes as it runs (wakeRan).
 func (c Claim) MessageMarked() bool {
 	return !c.MessageMarkAt.IsZero() && c.MessageMarkAt.After(c.LastTurnStart)
+}
+
+// ReportedSilent is whether a silence report stands on this claim: a report was recorded and the
+// claim has started no turn at or after it.
+func (c Claim) ReportedSilent() bool {
+	if c.SilentReportedAt.IsZero() {
+		return false
+	}
+	return c.SilentReportedAt.After(c.LastTurnStart) && c.SilentReportedAt.After(c.Step.TurnStartedAt)
 }
 
 // RuleMayResume says whether the rule may resume this suspended claim: every suspension but one
@@ -3644,6 +3660,7 @@ func (m *Machine) logTurn(line, delivery string) {
 // A turn under a compaction writes its end line at its end (turnEnded).
 func (m *Machine) startTurn(delivery string) {
 	m.claim.LastTurnStart = m.deps.Clock.Now()
+	m.claim.SilentReportedAt = time.Time{}
 	m.turnsDelivery = delivery
 	m.logTurn(turnStartedLine, delivery)
 }

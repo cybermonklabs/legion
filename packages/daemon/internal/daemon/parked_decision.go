@@ -150,6 +150,10 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 // runs and however many copies carry it.
 const keptPodControllerSource = "workspace-kept-controller"
 
+// silentChildArchitectControllerSource is the processed_events source under which an undelivered
+// child-architect-silent notice is handed over to the project's controller once.
+const silentChildArchitectControllerSource = "child-architect-silent-controller"
+
 // diskNotice is whether kind is a notice of an issue pod's disk that must not finish with nobody
 // told: a pod the daemon keeps for its disk (record.WorkspaceKeptNotice), or a replacement that
 // still took a disk that may hold work (record.WorkspaceTakenNotice, R7 of #5285).
@@ -198,6 +202,40 @@ func (r *outbox) tellControllerOfKeptPod(ctx context.Context, issue string, row 
 				return
 			}
 			r.log.Info("outbox disk notice sent to the controller: no architect will hear it", args...)
+		})
+		if !fresh {
+			return nil
+		}
+		return r.records.Enqueue(ctx, tx, copied)
+	}); err != nil {
+		return fmt.Errorf("send the controller the %s notice of %s: %w", notice.Kind, issue, err)
+	}
+	return nil
+}
+
+// tellControllerOfSilentChildArchitect hands a child-architect-silent notice whose owning
+// architect above the child ended before delivery to the project's controller once under key.
+func (r *outbox) tellControllerOfSilentChildArchitect(ctx context.Context, issue string, row int64, notice record.Notice, key string,
+	architect claim.Token, why string) error {
+	if notice.Kind != record.ChildArchitectSilentNotice {
+		return nil
+	}
+	copied, err := record.NewOutboxRow(issue, record.ControllerNotice(notice), r.now().UTC())
+	if err != nil {
+		return fmt.Errorf("the controller's copy of the %s notice of %s is a row the outbox refuses: %w", notice.Kind, issue, err)
+	}
+	args := []any{"row", row, "kind", notice.Kind, "issue", issue, "architect", architect, "because", why, "key", key}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, silentChildArchitectControllerSource, key)
+		if err != nil {
+			return err
+		}
+		store.OnCommit(ctx, func() {
+			if !fresh {
+				r.log.Info("outbox child-architect-silent notice handed to the controller before under this key", args...)
+				return
+			}
+			r.log.Info("outbox child-architect-silent notice sent to the controller: no architect above will hear it", args...)
 		})
 		if !fresh {
 			return nil

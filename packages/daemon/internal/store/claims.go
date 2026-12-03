@@ -61,7 +61,7 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 	c.agent_secrets_enrollment, c.agent_secrets_enrollment_incarnation, c.suspended_by,
 	c.plugin_contract, c.plugin_relaunch_for, c.agent_resume_generation,
 	coalesce(c.review_launch_head, ''), coalesce(c.review_launch_generation, 0), c.delivered_rows,
-	c.last_turn_start, c.last_turn_end, c.message_mark_at,
+	c.last_turn_start, c.last_turn_end, c.message_mark_at, c.silent_reported_at,
 	c.last_death_cause, c.last_death_at, c.last_death_digest,
 	c.last_start_failure, c.last_start_failure_at, c.last_start_failure_digest, c.last_ready,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.session_run,
@@ -88,6 +88,11 @@ const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.gener
 // claim it holds in memory, so a mark written here would undo one made since that machine read
 // the claim, and MarkClaimMessageTx alone writes it. The one thing this write does to the mark is
 // clear it as the claim retires, since a retired claim takes none (MarkClaimMessageTx).
+//
+// It never writes the claim's silence report (claims.silent_reported_at) either, for the same
+// reason, and MarkClaimSilentReportedTx alone writes it. This write clears the report when the
+// claim retires or its last turn start is at or after the report, so the report ends where the
+// claim starts a turn.
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 	var wrote error
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -110,6 +115,20 @@ func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
 // once the caller's transaction commits.
 func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	return s.putClaim(ctx, tx, c)
+}
+
+// MarkClaimSilentReportedTx records that a silence report stands on token's claim at at
+// (claims.silent_reported_at). The report stands while it is later than the claim's last turn
+// start (supervise.Claim.ReportedSilent), and PutClaim clears it when the claim starts a turn at
+// or after it or retires. It is the only write of the column beside that clear, so a machine's
+// write of the claim it holds in memory never erases a report made since it last read.
+func MarkClaimSilentReportedTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
+	if _, err := tx.Exec(ctx, `update claims set silent_reported_at = $2
+		where token = $1 and state <> $3 and (last_turn_start is null or $2 > last_turn_start)`,
+		string(token), at, string(supervise.StateRetired)); err != nil {
+		return fmt.Errorf("mark %s reported silent: %w", token, err)
+	}
+	return nil
 }
 
 // PutClaimActivity writes the four activity columns of token's claim row and nothing else: what
@@ -609,6 +628,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 			from unnest(claims.delivered_rows || excluded.delivered_rows) as delivered),
 		last_turn_start = excluded.last_turn_start, last_turn_end = excluded.last_turn_end,
 		message_mark_at = case when excluded.state = 'retired' then null else claims.message_mark_at end,
+		silent_reported_at = case when excluded.state = 'retired'
+			or (excluded.last_turn_start is not null and claims.silent_reported_at is not null and excluded.last_turn_start >= claims.silent_reported_at)
+			then null else claims.silent_reported_at end,
 		last_death_cause = excluded.last_death_cause, last_death_at = excluded.last_death_at,
 		last_death_digest = excluded.last_death_digest,
 		last_start_failure = excluded.last_start_failure, last_start_failure_at = excluded.last_start_failure_at,
@@ -1175,6 +1197,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		lastSendError               *string
 		turnStart, turnEnd          *time.Time
 		messageMark                 *time.Time
+		silentReported              *time.Time
 		lastReady                   *time.Time
 		deathAt, startFailureAt     *time.Time
 		deathDigest, failureDigest  []byte
@@ -1208,7 +1231,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&servingCheckLook, &servingCheckOpened, &servingRetroRun,
 		&enrollmentID, &enrollmentIC, &by,
 		&c.PluginContract, &c.PluginRelaunchFor, &agentResumeGeneration, &c.ReviewLaunchHead, &reviewLaunchGeneration, &c.DeliveredRows,
-		&turnStart, &turnEnd, &messageMark,
+		&turnStart, &turnEnd, &messageMark, &silentReported,
 		&c.LastDeathCause, &deathAt, &deathDigest, &c.LastStartFailure, &startFailureAt, &failureDigest, &lastReady,
 		&outcomes, &abandoned, &endedWork, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
@@ -1274,6 +1297,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	}
 	c.LastTurnStart, c.LastTurnEnd, c.LastReady = orZero(turnStart), orZero(turnEnd), orZero(lastReady)
 	c.MessageMarkAt = orZero(messageMark)
+	c.SilentReportedAt = orZero(silentReported)
 	// A cause's time is read only beside a cause whose digest is the one stored with the time
 	// (causeTime), and a start failure's time before last_ready is read as none, since this
 	// release drops the start failure with its time at every ready; the migration's header

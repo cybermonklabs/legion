@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+    A child issue's own architect claim that starts no turn for `worker_silence_minutes` after the
+    daemon owes it a notice, a role message or a task, while its issue runs, is reported once for
+    each run of its silence, in a `child-architect-silent` notice to the architect above the child,
+    or to the project's controller where no architect above the child holds its role. The silence
+    sweep reads such a claim in every state but `working`, `failed` and `retired`, and a suspended
+    one only where the idle release suspended it. Until the claim starts a turn, the daemon sends
+    each notice of the child to the architect above it, as it does while the claim does not hold its
+    role, and a restart of the daemon keeps that: the report stands in `claims.silent_reported_at`
+    (migration `20261203120000`). Before this, a child architect that started no turn for more than
+    a day reported nothing, and its notices waited on it. A rollback to the release before deletes
+    the unsent `child-architect-silent` rows first; the migration's header carries the statements.
+time: 2026-12-03T15:00:00Z
+custom:
+    Issue: INFRA-6630

@@ -38,8 +38,8 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // A child's close or status change is for the architect above it to act on: that architect
 // decides what the rest of the tree does. A pr-merged-into-base also starts at the parent,
 // because this merge does not close the issue and the architect above the child can end it.
-// A worker-died, a worker-stalled, a provider-errors or a
-// claim-write-refused about an issue's own architect (role is claim.RoleArchitect): the notice is
+// A worker-died, a worker-stalled, a provider-errors, a claim-write-refused or a
+// child-architect-silent about an issue's own architect (role is claim.RoleArchitect): the notice is
 // about that architect, so the architect above it must hear it, and the tree root's own
 // architect, which has none above it, hears its own worker-died and worker-stalled (the walk from
 // the root ends at the root, OwningIssue); the daemon writes no architect row for the root
@@ -55,7 +55,8 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // lands. On a root each walk ends at the root, as every walk from the root does.
 func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 	aboutItsArchitect := role == claim.RoleArchitect &&
-		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice || kind == ClaimWriteRefusedNotice)
+		(kind == "worker-died" || kind == "worker-stalled" || kind == ProviderErrorsNotice ||
+			kind == ClaimWriteRefusedNotice || kind == ChildArchitectSilentNotice)
 	return aboutItsArchitect || kind == "child-closed" || kind == "child-status" || kind == PRMergedIntoBaseNotice
 }
 
@@ -64,8 +65,9 @@ func NoticeStartsAtParent(kind NoticeKind, role claim.Role) bool {
 // (issue.Tree), whose architect is the tree's own claim. The daemon starts a child's architect
 // with the child's first phase, and starts a failed one again at the child's next phase start.
 // While a child's architect does not hold its role, which supervise.HoldsRole decides (and the
-// daemon's holdsRole over the machine's live view), the child's notices go on up to the architect
-// above it.
+// daemon's holdsRole over the machine's live view), or stands reported silent (Claim.ReportedSilent,
+// which the daemon's routesToArchitect reads), the child's notices go on up to the architect above
+// it.
 // An issue whose key makes no claim token has no architect and owns nothing (TreeByKey), so a walk
 // that starts at one ends at the tree root.
 //
