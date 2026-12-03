@@ -536,7 +536,7 @@ func runPGStatements(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writePGJSON(*out, f); err != nil {
+	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
 	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
@@ -608,7 +608,7 @@ func runPGSize(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writePGJSON(*out, f); err != nil {
+	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "loadgen pg-size: wrote %s: %s of %s is %d bytes (%.0f MiB)\n",
@@ -638,16 +638,6 @@ func pgSizeRecord(path, phase, database string, size int64, at time.Time) (pgSiz
 	}
 	f.EndAt, f.EndBytes = new(at), new(size)
 	return f, nil
-}
-
-// writePGJSON writes one of these files: indented JSON with a final newline, as every other file
-// of a step directory is written.
-func writePGJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
 }
 
 // --- the window read of pg_stat_statements (Part D of dispatch://INFRA-7159's plan) -------------

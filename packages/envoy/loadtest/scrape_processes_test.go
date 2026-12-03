@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -67,7 +68,10 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 		return []string{addrA, addrB}, nil
 	}
 	tick := winStart
+	var nowMu sync.Mutex
 	now := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
 		at := tick
 		tick = tick.Add(judgeScrapeInterval)
 		return at
@@ -120,5 +124,31 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	}
 	if b.Ended || b.FinalLog != "" || !b.StartTime.IsZero() {
 		t.Errorf("pod B, absent from -pods, did not keep a zero start and empty final log: %+v", b)
+	}
+}
+
+// TestRoundScrapesAddressesConcurrently: one slow address does not shift a later address's scrape
+// time, because a round scrapes every address at once. Seen failing first: round scraped the
+// addresses one after another, so the fast address's At trailed the slow one's whole read.
+func TestRoundScrapesAddressesConcurrently(t *testing.T) {
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		_, _ = io.WriteString(w, envoyMetricsBody)
+	}))
+	defer slow.Close()
+	fast := envoyMetricsServer()
+	defer fast.Close()
+	slowAddr := strings.TrimPrefix(slow.URL, "http://")
+	fastAddr := strings.TrimPrefix(fast.URL, "http://")
+	// resolve returns the slow address first, so a sequential round would scrape it before the fast
+	// one and stamp the fast one 200 ms late.
+	s := newProcessScraper(func() ([]string, error) { return []string{slowAddr, fastAddr}, nil }, time.Now)
+	start := time.Now()
+	s.round()
+	if len(s.scrapes[fastAddr]) != 1 {
+		t.Fatalf("the fast address has %d scrapes, want 1", len(s.scrapes[fastAddr]))
+	}
+	if d := s.scrapes[fastAddr][0].At.Sub(start); d > 100*time.Millisecond {
+		t.Errorf("the fast address was stamped %s after the round's start; a slow address shifted it", d)
 	}
 }

@@ -280,14 +280,14 @@ func TestEveryLimitIsABucketBound(t *testing.T) {
 		for _, kind := range []routeKind{kindRead, kindWrite} {
 			p95, p99 := percentileLimitsFor(family, kind)
 			for _, limit := range []float64{p95, p99} {
-				if !slices.Contains(judgeLimitBuckets, limit) {
+				if !slices.Contains(metrics.LimitBuckets, limit) {
 					t.Errorf("family %s %s limit %g is not a bucket bound", family, kind, limit)
 				}
 			}
 		}
 	}
 	for _, limit := range []float64{liveDeliveryLimit} {
-		if !slices.Contains(judgeLimitBuckets, limit) {
+		if !slices.Contains(metrics.LimitBuckets, limit) {
 			t.Errorf("live delivery limit %g is not a bucket bound", limit)
 		}
 	}

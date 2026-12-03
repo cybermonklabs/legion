@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"maps"
-	"math"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -332,8 +331,7 @@ func quantileInt(values []int64, q float64) int64 {
 		return 0
 	}
 	slices.Sort(values)
-	i := int(math.Ceil(q*float64(len(values)))) - 1
-	return values[max(0, min(i, len(values)-1))]
+	return nearestRank(values, q)
 }
 
 // mixSockets are the websocket routes' connections over the day.

@@ -111,12 +111,8 @@ func runJudgeInput(args []string) error {
 	if err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(j, "", "  ")
-	if err != nil {
-		return err
-	}
 	dst := filepath.Join(*out, judgeInputFile)
-	if err := os.WriteFile(dst, append(b, '\n'), 0o644); err != nil {
+	if err := writeIndentedJSON(dst, j); err != nil {
 		return err
 	}
 	newLogger("judge-input").Printf("wrote %s: %d families, %d routes over %d a day, %d replay entries, window %s to %s",

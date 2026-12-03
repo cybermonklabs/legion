@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 
 	"golang.org/x/oauth2"
 )
@@ -228,7 +228,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 				continue
 			}
 			base := fmt.Sprintf("family.%s.%s", class.Family, class.Kind)
-			out = append(out, countP50Fives(base, in.Window.Delta, h, keepFamilyKind(class))...)
+			out = append(out, countP50Fives(base, in.Window.Delta, h, keepClass(class))...)
 		}
 		for _, route := range sortedKeys(in.RouteDaily) {
 			if in.RouteDaily[route] <= routeDailyJudged {
@@ -284,7 +284,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 		}
 	}
 	// series.agreement: the series' p95 beside the copy's request lines' p95, per family.
-	for _, family := range sortedFamilies(in.RequestLineP95) {
+	for _, family := range slices.Sorted(maps.Keys(in.RequestLineP95)) {
 		if in.Window.Unmeasured {
 			continue
 		}
@@ -316,9 +316,6 @@ func countP50Fives(base string, delta map[string]float64, h seriesHist, keep fun
 	return out
 }
 
-// keepFamilyKind accepts a histogram series of the class's family and kind.
-func keepFamilyKind(class routeClass) func(map[string]string) bool { return keepClass(class) }
-
 // distinctLabel are the distinct values of label in every series of metric in the delta, sorted.
 func distinctLabel(delta map[string]float64, metric, label string) []string {
 	seen := map[string]bool{}
@@ -329,16 +326,6 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 		}
 	}
 	return sortedKeys(seen)
-}
-
-// sortedFamilies are the families of m, sorted, so the diagnostics are in a stable order.
-func sortedFamilies(m map[routeFamily]float64) []routeFamily {
-	var fs []routeFamily
-	for f := range m {
-		fs = append(fs, f)
-	}
-	slices.SortFunc(fs, func(a, b routeFamily) int { return strings.Compare(string(a), string(b)) })
-	return fs
 }
 
 // requestLinesByFamily appends each request line's elapsed time (ms) from r to its family's slice:
@@ -598,8 +585,11 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return err
 	}
 	if *job != "" {
-		cpuPath := filepath.Join(*step, "cloudsql-cpu.json")
-		if err := writeCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To, cpuPath); err != nil {
+		cpu, err := readCloudSQLCPUForWindow(ctx, *monitoringAPI, tokens, *project, *instance, *vcpus, run2.Window.From, run2.Window.To)
+		if err != nil {
+			return err
+		}
+		if err := writeIndentedJSON(filepath.Join(*step, cloudsqlCPUFileName), cpu); err != nil {
 			return err
 		}
 		if err := writeDiskOpsIntoJudgeInput(ctx, *monitoringAPI, tokens, *project, *instance, *step, run2.Window.From, run2.Window.To); err != nil {
@@ -642,37 +632,6 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	return nil
 }
 
-// writeCloudSQLCPUForWindow reads the instance's CPU and memory over [ws, we) from Cloud Monitoring
-// and writes outPath, the way loadgen cloudsql-cpu does, but over the measured window the judge
-// input names rather than a step's meta.json.
-func writeCloudSQLCPUForWindow(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance string, vcpus float64, ws, we time.Time, outPath string) error {
-	databaseID := cloudsqlDatabaseID(project, instance)
-	points, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlCPUMetric, databaseID, ws, we)
-	if err != nil {
-		return err
-	}
-	if len(points) == 0 {
-		return errNoCloudSQLSample(cloudsqlCPUMetric, databaseID, ws, we)
-	}
-	memory, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlMemoryMetric, databaseID, ws, we)
-	if err != nil {
-		return err
-	}
-	if len(memory) == 0 {
-		return errNoCloudSQLSample(cloudsqlMemoryMetric, databaseID, ws, we)
-	}
-	quota, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlMemoryQuotaMetric, databaseID, ws, we)
-	if err != nil {
-		return err
-	}
-	f := summarizeCloudSQLCPU(project, instance, ws, we, vcpus, points, memory, quota)
-	b, err := json.MarshalIndent(f, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(outPath, append(b, '\n'), 0o644)
-}
-
 // cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
 // the instance's disk read and write operations. judge -job sums each over the window for R3's
 // disk-operations diagnostic (the plan, P-195 item 1: "CPU, disk operations, lock waits").
@@ -706,11 +665,7 @@ func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.T
 	}
 	readOps, writeOps := sumCloudSQLPoints(readPts), sumCloudSQLPoints(writePts)
 	j.DiskReadOps, j.DiskWriteOps = &readOps, &writeOps
-	nb, err := json.MarshalIndent(j, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(nb, '\n'), 0o644)
+	return writeIndentedJSON(path, j)
 }
 
 // sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
@@ -781,7 +736,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
 	}
-	if cpuBytes, err := os.ReadFile(filepath.Join(step, "cloudsql-cpu.json")); err == nil {
+	if cpuBytes, err := os.ReadFile(filepath.Join(step, cloudsqlCPUFileName)); err == nil {
 		var cpu cloudsqlCPUFile
 		if err := json.Unmarshal(cpuBytes, &cpu); err != nil {
 			return judgeInput{}, reportRun{}, fmt.Errorf("cloudsql-cpu.json is not a CPU file: %w", err)
@@ -790,6 +745,3 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 	}
 	return in, j.Run, nil
 }
-
-// judgeLimitBuckets exposes metrics.LimitBuckets to the judge's test of its limits.
-var judgeLimitBuckets = metrics.LimitBuckets

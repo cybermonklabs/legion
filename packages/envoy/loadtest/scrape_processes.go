@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -123,9 +124,11 @@ func newProcessScraper(resolve func() ([]string, error), now func() time.Time) *
 	}
 }
 
-// round resolves the targets and scrapes each address once; a scrape that fails is kept with a null
+// round resolves the targets and scrapes each address once, every address of the round at once so a
+// slow address does not shift a later address's time; a scrape that fails is kept with a null
 // series, as metrics.go's processScrape says, so the window sees its gap. A round that cannot
-// resolve the Service adds no scrape.
+// resolve the Service adds no scrape. The scrapes are recorded in address order, so the records and
+// their order do not depend on which address answered first.
 func (s *processScraper) round() {
 	addrs, err := s.resolve()
 	if err != nil {
@@ -137,13 +140,25 @@ func (s *processScraper) round() {
 			s.seen[addr] = true
 			s.order = append(s.order, addr)
 		}
-		scrape := processScrape{At: s.now().UTC()}
-		if series, err := scrapeEnvoyMetrics("http://" + addr); err == nil {
-			scrape.Series = series
-		} else {
-			s.logger.Printf("scrape of %s failed: %v", addr, err)
-		}
-		s.record(addr, scrape)
+	}
+	results := make([]processScrape, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			scrape := processScrape{At: s.now().UTC()}
+			if series, err := scrapeEnvoyMetrics("http://" + addr); err == nil {
+				scrape.Series = series
+			} else {
+				s.logger.Printf("scrape of %s failed: %v", addr, err)
+			}
+			results[i] = scrape
+		}()
+	}
+	wg.Wait()
+	for i, addr := range addrs {
+		s.record(addr, results[i])
 	}
 }
 

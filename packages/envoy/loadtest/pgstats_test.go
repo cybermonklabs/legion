@@ -502,7 +502,7 @@ func TestPGSizeRefusesAnEndWithNoStart(t *testing.T) {
 // says so rather than adding its own size to it.
 func TestPGSizeRefusesAStartOfZero(t *testing.T) {
 	dir := t.TempDir()
-	if err := writePGJSON(filepath.Join(dir, pgSizeFileName), pgSizeOut{Database: "dispatch"}); err != nil {
+	if err := writeIndentedJSON(filepath.Join(dir, pgSizeFileName), pgSizeOut{Database: "dispatch"}); err != nil {
 		t.Fatal(err)
 	}
 	_, _, err := runPGSizeAgainst(t, newFakePGStats(), dir, pgSizePhaseEnd)

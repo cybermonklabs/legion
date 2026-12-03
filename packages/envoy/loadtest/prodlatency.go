@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // loadgen prod-latency reads production's own latency of one route family two ways and prints them
@@ -26,10 +24,6 @@ import (
 // prodLatencyDefaultQuantile is the percentile prod-latency reports: the p95 the judge holds a
 // read family to.
 const prodLatencyDefaultQuantile = 0.95
-
-// prodLatencyMetric is the histogram the family's p95 is read from: the server's HTTP request
-// duration, whose bucket series carries the route and the pod.
-const prodLatencyMetric = accesslog.RequestDurationMetric
 
 // routesOfFamily are the family's routes as familyTable spells each, "<METHOD> <pattern>" or the
 // path alone for a mount that takes every method, sorted so the query is the same from one run to
@@ -57,7 +51,7 @@ func prodLatencyRouteSelector(route string, rateWindow time.Duration) string {
 	if hasMethod {
 		labels = fmt.Sprintf(`method=%q,route=%q`, method, pattern)
 	}
-	return fmt.Sprintf(`rate(%s_bucket{%s}[%s])`, prodLatencyMetric, labels, promDuration(rateWindow))
+	return fmt.Sprintf(`rate(%s_bucket{%s}[%s])`, httpDurationMetric, labels, promDuration(rateWindow))
 }
 
 // prodLatencyQuery is the PromQL that reads the family's p95 from the server's duration histogram:
@@ -120,14 +114,7 @@ func requestLineP95Seconds(elapsedMS []int64, quantile float64) (float64, bool) 
 	}
 	sorted := slices.Clone(elapsedMS)
 	slices.Sort(sorted)
-	rank := int(float64(len(sorted))*quantile + 0.9999999)
-	if rank < 1 {
-		rank = 1
-	}
-	if rank > len(sorted) {
-		rank = len(sorted)
-	}
-	return float64(sorted[rank-1]) / 1000, true
+	return float64(nearestRank(sorted, quantile)) / 1000, true
 }
 
 func runProdLatency(args []string) error { return prodLatencyCommand(args, googleTokenSource) }

@@ -80,11 +80,7 @@ func runFleetPeers(args []string) error {
 			return fmt.Errorf("create the output directory of %s: %w", *out, err)
 		}
 	}
-	b, err := json.MarshalIndent(fleet, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*out, append(b, '\n'), 0o644); err != nil {
+	if err := writeIndentedJSON(*out, fleet); err != nil {
 		return err
 	}
 	newLogger("fleet-peers").Printf("wrote %s: %d processes, %d builds without an image", *out, len(fleet.Peers), len(fleet.MissingImages))

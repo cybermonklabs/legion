@@ -15,7 +15,7 @@ import (
 
 // prodLatencySelectorRoute reads the "<METHOD> <pattern>" a bucket-rate selector names from its
 // method and route labels, or the pattern alone when it names no method (a path-only mount).
-var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(prodLatencyMetric) + `_bucket\{(.*?)\}\[`)
+var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpDurationMetric) + `_bucket\{(.*?)\}\[`)
 
 // TestProdLatencyQueryCoversTheFamilysRoutes: for every readable family the PromQL the prod-latency
 // read sends names exactly that family's routes (K2's (method, pattern) pairs), and no route of
