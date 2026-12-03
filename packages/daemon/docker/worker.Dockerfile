@@ -80,7 +80,8 @@
 # runs every tar option this repository calls, under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
 # they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
-# runs GNU tar's test suite and the same checks on the binary before the runtime stage copies it.
+# runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
+# case while 2 processes rename files) on the binary before the runtime stage copies it.
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
@@ -987,10 +988,18 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # the RUN prints only the last lines of a failed step and the failed tests' part of
 # tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
 # result and every check.
+# The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
+# 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
+# tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
+# member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer or
+# no rename ran. The number of runs is the one at which the tar of main showed the race: in the
+# stage's Alpine image on a GitHub-hosted runner, main's tar printed "Resource temporarily
+# unavailable" 55 times in 2000 runs with 2 renamers (e2e.yaml run 47200091044), in about 9
+# seconds.
 # A file a RUN binds is in the cache key of that RUN and the layers after it in its stage, not
-# of any layer before it. A change to openat2-enosys.c or tar-check.sh leaves the build's key
-# unchanged. Because this stage never binds tar-options.sh, a change to that script leaves
-# every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
+# of any layer before it. A change to openat2-enosys.c, tar-check.sh or tar-stress.sh leaves the
+# build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
+# leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
 # worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
@@ -1125,10 +1134,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/apply-patches.sh,target=
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     set -eu; \
     export OPENAT2_ENOSYS=/out/openat2-enosys; \
     sh /tmp/tar/tar-check.sh --imports /out/tar; \
     sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
+    sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress; \
     /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
 
 # ------------------------------------------------------------------------------------------------
