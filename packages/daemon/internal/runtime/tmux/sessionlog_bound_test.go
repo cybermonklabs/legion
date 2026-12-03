@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 )
 
 // paneChoseMark is in every path these rows' pane user's helper answers, so a row picks out the
@@ -98,4 +100,57 @@ func TestALaunchLogsABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A launch's failure that quotes what the pane user's helper answered carries at most
+// paneuser.LineKept bytes of it and names the bytes cut, since supervise logs a launch's failure
+// whole and keeps it as the claim's last start failure: the search's failure to look, the
+// directories the search says it looked in, which a session found nowhere names, the carry's
+// error, and the kind of a line out of the carry's order. Each is a megabyte, as a pane may write
+// it.
+func TestALaunchsFailureCarriesABoundedPartOfWhatThePaneUsersHelperAnswered(t *testing.T) {
+	t.Parallel()
+	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
+	wrote := paneChoseMark + strings.Repeat("Q", 1<<20)
+	searched := "/home/legion-pane/" + wrote
+	for _, row := range []struct {
+		name string
+		host *paneUserSessions
+		// carried is whether the launch resumes a session recorded before the deployment named a
+		// pane user, which it carries first, rather than one it knows by its id alone.
+		carried bool
+		// quoted is how long the text the failure quotes is.
+		quoted int
+	}{
+		{"the search's failure to look", &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			return paneuser.FindSessionAnswer{Error: wrote}
+		}}, false, len(wrote)},
+		{"the directories the search says it looked in", &paneUserSessions{find: func(paneuser.FindSessionRequest) paneuser.FindSessionAnswer {
+			return paneuser.FindSessionAnswer{Searched: []paneuser.SearchedDir{{Dir: searched}}}
+		}}, false, len(claim.NamedDirs([]string{"of " + searched}))},
+		{"the carry's error", &paneUserSessions{carry: func(paneuser.CarrySessionRequest) paneuser.ActLine {
+			return paneuser.ActLine{Kind: paneuser.LineDone, Error: wrote}
+		}}, true, len(wrote)},
+		{"the kind of a line out of the carry's order", &paneUserSessions{carry: func(paneuser.CarrySessionRequest) paneuser.ActLine {
+			return paneuser.ActLine{Kind: wrote}
+		}}, true, len(wrote)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := newPaneUserRuntime(t, row.host, nil)
+			var err error
+			if row.carried {
+				recorded := filepath.Join(p.daemonSessions(), resumeFolder, name)
+				writeSession(t, recorded, time.Now())
+				err = p.resumeRecorded(t, recorded, resumeSessionID)
+			} else {
+				err = p.resume(t, "", resumeSessionID)
+			}
+
+			if err == nil {
+				t.Fatal("the launch answered no error, want its failure quoting what the helper answered")
+			}
+			paneusertest.CutToTheBound(t, err.Error(), paneChoseMark, "Q", row.quoted)
+		})
+	}
 }

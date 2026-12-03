@@ -5132,9 +5132,10 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	// A warm-up that could not be started fails no provision: the launch this provision serves
 	// needs the workspace, and an agent whose index was not built reads the source instead, as it
 	// does on a host with no codegraph at all. Its error quotes what the pane user's helper
-	// answered, so it is cut to paneuser.LineKept.
+	// answered, which the act cut to paneuser.LineKept where it read it (PaneAct), naming the
+	// bytes it cut.
 	if err := r.acts.WarmCodegraphIndex(ctx, r.stateDir, provisioned.Dir); err != nil {
-		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", append([]any{"workspace", provisioned.Dir}, paneuser.CutAttrs("error", err.Error())...)...)
+		r.log.Warn("the codegraph index of a provisioned workspace could not be warmed as the pane user", "workspace", provisioned.Dir, "error", err.Error())
 	}
 	return nil
 }

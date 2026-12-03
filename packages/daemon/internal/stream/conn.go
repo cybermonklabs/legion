@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -59,18 +60,26 @@ type RefusedError struct {
 
 // refusal is the far side refusing command in reason's words, with code the machine-readable
 // reason it gave beside them ("" for none, as no shim's own answer gives one), and the outcome
-// that refusal is.
+// that refusal is. Every refusal the far side words is built here, its words cut (refusedWith).
 func (c *Conn) refusal(command, reason, code string) *RefusedError {
-	refused := &RefusedError{Claim: c.claim, Command: command, Reason: reason}
+	refused := &RefusedError{Claim: c.claim, Command: command, Reason: refusedWith(reason)}
 	switch command {
 	case shimwire.TypePrompt:
-		refused.Outcome = c.promptRefusal(reason, code)
+		refused.Outcome = c.promptRefusal(refused.Reason, code)
 	case shimwire.TypeAdoptWorkingCopy:
 		refused.Outcome = runtime.OutcomeAdoptionRefused
 	case shimwire.TypeStartAtBranch:
 		refused.Outcome = runtime.OutcomeStartAtRefused
 	}
 	return refused
+}
+
+// refusedWith is the words a refusal carries of reason, which the far side wrote: under a pane
+// user that is the pane's own shim, which a pane runs and writes as long a reason as it likes,
+// so the words are cut as every error a pane-user process writes is (paneuser.CutError), before
+// a log line, the refusal's error or the claim's record reads them.
+func refusedWith(reason string) string {
+	return paneuser.CutError(reason).Error()
 }
 
 func (e *RefusedError) Error() string {
@@ -495,14 +504,14 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		case err != nil:
 			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		case refused != "":
-			return runtime.WorkspaceWork{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeWorkspaceWork, Reason: refused}
+			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
 		}
 		return work, nil
 	case shimwire.Response:
 		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
 		// it does not know.
 		if !answer.Success {
-			return runtime.WorkspaceWork{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeWorkspaceWork, Reason: answer.Error}
+			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, answer.Error, answer.Code)
 		}
 	}
 	return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeWorkspaceWork, answer.FrameType())
@@ -526,10 +535,10 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 		if answer.OK {
 			return nil
 		}
-		return &RefusedError{Claim: c.claim, Command: shimwire.TypeAgentSecretsEnrollment, Reason: answer.Error}
+		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, "")
 	case shimwire.Response:
 		if !answer.Success {
-			return &RefusedError{Claim: c.claim, Command: shimwire.TypeAgentSecretsEnrollment, Reason: answer.Error}
+			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, answer.Code)
 		}
 	}
 	return fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsEnrollment, answer.FrameType())
@@ -549,10 +558,10 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 		if answer.OK {
 			return answer.PodToken, nil
 		}
-		return "", &RefusedError{Claim: c.claim, Command: shimwire.TypeAgentSecretsToken, Reason: answer.Error}
+		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, "")
 	case shimwire.Response:
 		if !answer.Success {
-			return "", &RefusedError{Claim: c.claim, Command: shimwire.TypeAgentSecretsToken, Reason: answer.Error}
+			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, answer.Code)
 		}
 	}
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
@@ -579,12 +588,12 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
 		if !answer.OK {
-			return runtime.LaunchTotals{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeModelTotals, Reason: answer.Error}
+			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
 		}
 		return runtime.LaunchTotals{Generation: c.generation, Totals: *answer.Totals}, nil
 	case shimwire.Response:
 		if !answer.Success {
-			return runtime.LaunchTotals{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeModelTotals, Reason: answer.Error}
+			return runtime.LaunchTotals{}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
@@ -730,13 +739,14 @@ func (c *Conn) read(src io.Reader) {
 }
 
 // logNotAFrame names a line the reader could not use without quoting it: a line that is not
-// JSON at all could be anything the wrapped process printed.
+// JSON at all could be anything the wrapped process printed. A malformed frame's error can quote
+// what the frame held, which the pane's shim wrote, so it is cut (refusedWith).
 func (c *Conn) logNotAFrame(line []byte, err error) {
 	if errors.Is(err, shimwire.ErrNotAFrame) {
 		c.log.Warn("worker-stream: ignoring a line that is not a JSON object", "claim", c.claim, "bytes", len(line))
 		return
 	}
-	c.log.Warn("worker-stream: ignoring a malformed frame", "claim", c.claim, "error", err)
+	c.log.Warn("worker-stream: ignoring a malformed frame", "claim", c.claim, "error", refusedWith(err.Error()))
 }
 
 // dispatch acts on one whole frame. A tool call starting or ending is pushed as the length and
@@ -771,8 +781,10 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 			End: true, ConnSequence: c.seq})
 	case shimwire.PromptResult:
 		if delivery := promptDelivery(frame.ID); delivery != "" {
+			// The reason is the agent's words, which the pane's own shim carries, so it is cut as
+			// a refusal's are (refusedWith) before the log line or the claim's record reads it.
 			event := PromptResult{
-				Claim: c.claim, DeliveryID: delivery, AgentInvoked: frame.AgentInvoked, Error: frame.Reason(),
+				Claim: c.claim, DeliveryID: delivery, AgentInvoked: frame.AgentInvoked, Error: refusedWith(frame.Reason()),
 			}
 			if frame.Error != nil {
 				// Oh My Pi's error object, not the message alone: the structured members are what
@@ -809,8 +821,10 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 				Error         string `json:"error"`
 			}
 			_ = json.Unmarshal(frame.JSON, &event)
-			c.log.Warn("worker-stream: an extension of the worker's Oh My Pi failed", "claim", c.claim,
-				"extension", event.ExtensionPath, "event", event.Event, "error", event.Error)
+			// Each value is what the worker's Oh My Pi wrote, which a pane can write as long as it
+			// likes, so each is cut and the line names the bytes cut (paneuser.CutAttrs).
+			c.log.Warn("worker-stream: an extension of the worker's Oh My Pi failed", append([]any{"claim", c.claim},
+				paneuser.CutAttrs("extension", event.ExtensionPath, "event", event.Event, "error", event.Error)...)...)
 		case "message_end":
 			if answered, ok := c.answeredBy(frame.JSON); ok {
 				c.events.push(answered)
@@ -937,18 +951,20 @@ func (c *Conn) answer(response shimwire.Response) {
 	case waiting:
 		request.answer <- response
 	case late != nil:
+		reason := refusedWith(response.Error)
 		c.log.Warn("worker-stream: prompt refused after its acknowledgement",
-			"claim", c.claim, "deliveryId", late.deliveryID, "error", response.Error, "code", response.Code)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: response.Error,
-			Outcome: c.promptRefusal(response.Error, response.Code), ConnSequence: c.seq})
+			"claim", c.claim, "deliveryId", late.deliveryID, "error", reason, "code", response.Code)
+		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: late.deliveryID, Error: reason,
+			Outcome: c.promptRefusal(reason, response.Code), ConnSequence: c.seq})
 	case earlier != "":
+		reason := refusedWith(response.Error)
 		c.log.Warn("worker-stream: a refusal replayed from an earlier connection names its delivery",
-			"claim", c.claim, "deliveryId", earlier, "error", response.Error, "code", response.Code)
-		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: earlier, Error: response.Error,
-			Outcome: c.promptRefusal(response.Error, response.Code), Replayed: true, ConnSequence: c.seq})
+			"claim", c.claim, "deliveryId", earlier, "error", reason, "code", response.Code)
+		c.events.push(LateRefusal{Claim: c.claim, DeliveryID: earlier, Error: reason,
+			Outcome: c.promptRefusal(reason, response.Code), Replayed: true, ConnSequence: c.seq})
 	case refusal:
 		c.log.Warn("worker-stream: refusal for a prompt request this connection is not waiting on",
-			"claim", c.claim, "request", response.ID, "error", response.Error)
+			"claim", c.claim, "request", response.ID, "error", refusedWith(response.Error))
 	}
 }
 

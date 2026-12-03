@@ -849,7 +849,8 @@ func (s *commandSwitch) endChild(op string, cmd *exec.Cmd, exited <-chan struct{
 // pane user through this same switch, under its own bound. session is the pid of the process
 // Host started, the session's leader, which Host has not reaped, so no other session can have
 // taken its id. An end helper that does not stop is not ended in turn: its own bound ends the
-// wait for it, and the error says so.
+// wait for it, and the error says so. What the end helper answers it could not end is that
+// user's to write, so it is cut as every error a helper answers is (CutError).
 func (s *commandSwitch) end(op string, session int) error {
 	if op == OpEnd {
 		return errors.New("it is the end of another helper, which nothing ends but its own bound")
@@ -872,7 +873,7 @@ func (s *commandSwitch) end(op string, session int) error {
 	case !answered || answer.Kind != LineDone:
 		return errors.New("the end helper ended before it answered")
 	case answer.Error != "":
-		return errors.New(answer.Error)
+		return CutError(answer.Error)
 	}
 	return nil
 }

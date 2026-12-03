@@ -498,9 +498,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			// loads and can write, and a pane cannot stop a boot: the gate made one attempt under
 			// a deadline of its own (verifyBeforeLaunch), its refusal or its end is one line, and
 			// each launch runs the gate again before its pane starts, failing with the same reason
-			// until the profile is put right (prepareTmux's launchGate).
+			// until the profile is put right (prepareTmux's launchGate). The refusal is the
+			// helper's, cut where the act read it (PaneAct), with the bytes it cut named.
 			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right (docs/deployment.md, \"Running panes as their own user\")",
-				paneuser.CutAttrs("error", err.Error())...)
+				"error", err.Error())
 		}
 	}
 	// The credential every Dispatch call of the daemon's presents: the bearer dispatch_token_file
@@ -2261,8 +2262,9 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 // The helper is the pane user's, so how many clones and entries it names, and how long each name
 // and reason is, are that user's to choose: the clones rewritten and the entries passed are each
 // one step's lines (paneuser.StepLog), the first paneuser.EntriesLogged of each named and the rest
-// counted in one line, and every path, reason and error the helper wrote is cut to
-// paneuser.LineKept (paneuser.CutAttrs).
+// counted in one line, and every path and reason the helper wrote is cut to paneuser.LineKept
+// (paneuser.CutAttrs). The error the act answers was cut where the act read it (PaneAct), and
+// names the bytes it cut itself, so its line logs it as it is.
 func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools map[string]string, acts paneActs, log *slog.Logger) error {
 	if tools == nil {
 		return nil
@@ -2282,7 +2284,7 @@ func reconfigureCloneCredential(ctx context.Context, cfg config.Config, tools ma
 		return err
 	}
 	log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
-		paneuser.CutAttrs("error", err.Error())...)
+		"error", err.Error())
 	return nil
 }
 

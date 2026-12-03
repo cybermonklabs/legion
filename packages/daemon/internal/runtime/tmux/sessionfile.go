@@ -260,7 +260,9 @@ func skippedFor(path string, err error) string {
 // searchedIn is the sessions directories a search for a session found nothing in (sessionFileOf,
 // sessionFileByID), as a refusal names them: each as the search names it (paneuser.SearchedDir),
 // with the `of` the refusal's `no folder …` reads with, joined as a refusal names directories
-// (claim.NamedDirs).
+// (claim.NamedDirs). Under a pane user they are what that user's helper answered it searched, as
+// many and as long as it chose, so the words are cut as every error a helper answers is
+// (paneuser.CutError).
 func searchedIn(searched []paneuser.SearchedDir) string {
 	named := make([]string, len(searched))
 	for i, dir := range searched {
@@ -269,7 +271,7 @@ func searchedIn(searched []paneuser.SearchedDir) string {
 			named[i] = "of " + dir.What + " " + dir.Dir
 		}
 	}
-	return claim.NamedDirs(named)
+	return paneuser.CutError(claim.NamedDirs(named)).Error()
 }
 
 // resumeDirs are the sessions directories a resume reads, resolved together before any of them
@@ -586,7 +588,8 @@ func CarrySession(wanted paneuser.CarrySessionRequest, from io.Reader) (string, 
 // search's. What that user cannot read holds no session its Oh My Pi could resume, which is why
 // the search is that user's to make and not this daemon's. A launch's context has no deadline of
 // its own, so the switch holds the helper to the find-session op's bound (paneuser.Bounds), and
-// ends a helper that does not stop at it.
+// ends a helper that does not stop at it. The helper's failure to look is its own words, cut
+// (paneuser.CutError).
 func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSessionRequest) (found string, searched []paneuser.SearchedDir, skipped []string, err error) {
 	if r.pane == nil {
 		return findSession(wanted)
@@ -609,7 +612,7 @@ func (r *Runtime) searchForSession(ctx context.Context, wanted paneuser.FindSess
 	case !answered:
 		return "", nil, nil, errors.New("the find-session helper ended before it answered")
 	case answer.Error != "":
-		return "", answer.Searched, answer.Skipped, errors.New(answer.Error)
+		return "", answer.Searched, answer.Skipped, paneuser.CutError(answer.Error)
 	}
 	return answer.Found, answer.Searched, answer.Skipped, nil
 }
@@ -715,7 +718,8 @@ func theDaemonsOwnPaneSession(source, id string, mine []paneuser.SearchedDir) (*
 // It is exported because the round trip of this protocol against a real helper is cmd/legion's
 // test, which drives this end of it (TestTheRealSwitchRoundTripsEachOpWithTheHost), as
 // internal/daemon's PaneAct is. The switch holds the helper to the carry-session op's bound
-// (paneuser.Bounds), as it holds every helper to its op's.
+// (paneuser.Bounds), as it holds every helper to its op's. The helper's error, and the kind of a
+// line it wrote out of its order, are the pane user's to write, and are cut (paneuser.CutError).
 func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.CarrySessionRequest, from io.Reader) (string, error) {
 	replies := &paneuser.Replies{}
 	part := make([]byte, carriedPart)
@@ -741,7 +745,7 @@ func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.Carr
 			answer, answered = said, true
 			return nil
 		}
-		return fmt.Errorf("the carry-session helper wrote a %s line, and a carry asks for the session's bytes and answers the path it wrote", said.Kind)
+		return fmt.Errorf("the carry-session helper wrote a %v line, and a carry asks for the session's bytes and answers the path it wrote", paneuser.CutError(said.Kind))
 	})
 	switch {
 	case err != nil:
@@ -749,7 +753,7 @@ func SendSession(ctx context.Context, host paneuser.Switch, wanted paneuser.Carr
 	case !answered:
 		return "", errors.New("the carry-session helper ended before it answered")
 	case answer.Error != "":
-		return "", errors.New(answer.Error)
+		return "", paneuser.CutError(answer.Error)
 	case answer.Path == "":
 		return "", errors.New("the carry-session helper answered no path for the session it carried")
 	}

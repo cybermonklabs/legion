@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -412,9 +411,12 @@ type PaneAnswers struct {
 // is let go of only then.
 //
 // A helper that ends without its done line ended mid-act, which is the act's error; an act that
-// answers an error of its own is that error here. The exchange is ordered, and a line out of its
-// order, or one carrying what the act may not name (readable), ends the act, naming the op and
-// the line's kind and never a token or anything else the line carried.
+// answers an error of its own is that error here, cut to paneuser.LineKept with the bytes cut
+// named (paneuser.CutError): the helper is the pane user's, which writes it as long as it likes,
+// and every caller logs it, wraps it or keeps it as a launch's failure. The exchange is ordered,
+// and a line out of its order, or one carrying what the act may not name (readable), ends the
+// act, naming the op and the line's kind, cut the same way, and never a token or anything else
+// the line carried.
 //
 // Its callers in the daemon are this package's own acts: paneUserActs, and the boot gate
 // (pluginGate.verifyAsThePaneUser). It is exported because the round trip of this protocol
@@ -437,9 +439,9 @@ func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, 
 	case act.answer.Error != "" && ctx.Err() != nil:
 		// A helper told to stop at the bound answers what its stop did, in its own words, which
 		// name no bound: the act failed because the bound passed.
-		return act.answer, fmt.Errorf("%w: %s", context.Cause(ctx), act.answer.Error)
+		return act.answer, fmt.Errorf("%w: %v", context.Cause(ctx), paneuser.CutError(act.answer.Error))
 	case act.answer.Error != "":
-		return act.answer, errors.New(act.answer.Error)
+		return act.answer, paneuser.CutError(act.answer.Error)
 	}
 	return act.answer, nil
 }
@@ -465,7 +467,7 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 		return fmt.Errorf("read a line of the %s act: %w", a.op, err)
 	}
 	if a.answered {
-		return fmt.Errorf("the %s helper wrote a %s line after it had answered", a.op, line.Kind)
+		return fmt.Errorf("the %s helper wrote a %v line after it had answered", a.op, paneuser.CutError(line.Kind))
 	}
 	if err := a.readable(line); err != nil {
 		return err
@@ -631,11 +633,11 @@ func (a *paneActRun) tookOfAnActThatAsksNothing(line paneuser.ActLine) error {
 	return a.outOfOrder(line.Kind, "no act of this op writes one")
 }
 
-// outOfOrder ends the act on a line it did not expect. It names the op and the line's kind and
-// nothing else the line carried: a token line's own answer is a secret, and so is anything a
-// helper could put in a line's text.
+// outOfOrder ends the act on a line it did not expect. It names the op and the line's kind,
+// which the helper wrote and so is cut (paneuser.CutError), and nothing else the line carried: a
+// token line's own answer is a secret, and so is anything a helper could put in a line's text.
 func (a *paneActRun) outOfOrder(kind, why string) error {
-	return fmt.Errorf("the %s helper wrote a %s line and %s", a.op, kind, why)
+	return fmt.Errorf("the %s helper wrote a %v line and %s", a.op, paneuser.CutError(kind), why)
 }
 
 func (a *paneActRun) unlock() {

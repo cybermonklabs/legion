@@ -3,7 +3,8 @@
 // act that waits on the pane user is held to — one the pane user stopped with SIGSTOP (Stops), and
 // one that writes a line with no end (WritesAnEndlessLine) — with the short bound such a row gives
 // the op it sends (Bound) and the reads of its verdict: the act answered within that bound
-// (Ended), it failed naming the op and the bound (NamesTheBound), and its helper is gone (Gone).
+// (Ended), it failed naming the op and the bound (NamesTheBound), its helper is gone (Gone), and
+// what it said of a long text the helper wrote is cut to the bound (CutToTheBound).
 package paneusertest
 
 import (
@@ -235,4 +236,21 @@ func (h *Helper) pid() (int, bool) {
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(read)))
 	return pid, err == nil && pid > 0
+}
+
+// CutToTheBound fails t unless said — an error the daemon answered, or a value it logged, that
+// carries a text a process of the pane user wrote, mark followed by a run of fill, wrote bytes of
+// ASCII in all — carries at most paneuser.LineKept bytes of that text and names the bytes it cut,
+// as paneuser.CutError cuts it.
+func CutToTheBound(t *testing.T, said, mark, fill string, wrote int) {
+	t.Helper()
+	cut := fmt.Sprintf("[%d bytes cut]", wrote-paneuser.LineKept)
+	switch kept := strings.Count(said, fill); {
+	case !strings.Contains(said, mark):
+		t.Fatalf("the daemon said %d bytes that hold nothing of the %d the helper wrote (%.200q…), want a bounded part of them", len(said), wrote, said)
+	case kept > paneuser.LineKept:
+		t.Errorf("the daemon said %d bytes of the %d the helper wrote, want at most %d (paneuser.LineKept)", kept, wrote, paneuser.LineKept)
+	case !strings.Contains(said, cut):
+		t.Errorf("the daemon said %d bytes of the %d the helper wrote and named no %q, want the bytes it cut named", kept, wrote, cut)
+	}
 }

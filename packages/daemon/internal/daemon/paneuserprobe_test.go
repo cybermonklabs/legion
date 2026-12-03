@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,12 +25,14 @@ import (
 )
 
 // probeSwitch is a paneuser.Switch that answers what a row planted: who the helper turned out to
-// be, and which of the paths it is asked about that user reads. It runs nothing, so a row says
-// what a sudo rule, a kernel and a set of modes would have said without any of the three.
+// be, which of the paths it is asked about that user reads, and why it could not read the rest
+// ("permission denied" where the row planted none). It runs nothing, so a row says what a sudo
+// rule, a kernel and a set of modes would have said without any of the three.
 type probeSwitch struct {
 	self     paneuser.SelfTestAnswer
 	selfErr  error
 	readable map[string]bool
+	why      string
 }
 
 var _ paneuser.Switch = probeSwitch{}
@@ -56,7 +59,7 @@ func (s probeSwitch) Host(_ context.Context, op string, request any, answer func
 		for _, path := range asked.Paths {
 			read := paneuser.CanReadAnswer{Path: path, Readable: s.readable[path]}
 			if !read.Readable {
-				read.Why = "permission denied"
+				read.Why = cmp.Or(s.why, "permission denied")
 			}
 			if err := say(read); err != nil {
 				return err

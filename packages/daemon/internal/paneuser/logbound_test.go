@@ -143,3 +143,28 @@ func TestALineAPaneWroteIsCutAtACharacterWithinTheBound(t *testing.T) {
 		})
 	}
 }
+
+// The error the daemon builds of what a pane-user process wrote is that text whole where it is
+// within the bound, with no word of a cut, and otherwise the part Cut keeps — ended at the start
+// of the character the bound falls inside, so it is still valid UTF-8 — followed by how many
+// bytes were cut.
+func TestAnErrorAPaneWroteIsCutAndNamesTheBytesCut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text, want string
+	}{
+		{"within the bound", strings.Repeat("x", LineKept), strings.Repeat("x", LineKept)},
+		{"past the bound", strings.Repeat("x", LineKept+5), strings.Repeat("x", LineKept) + " [5 bytes cut]"},
+		// é is two bytes, so the bound falls inside the first one: the cut keeps the bytes before
+		// it and counts its two bytes with the rest.
+		{"past the bound within a character", strings.Repeat("x", LineKept-1) + strings.Repeat("é", 3), strings.Repeat("x", LineKept-1) + " [6 bytes cut]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := CutError(tc.text).Error()
+			if got != tc.want || !utf8.ValidString(got) {
+				t.Errorf("CutError of %d bytes is %d bytes ending %q (valid UTF-8 %t), want %d bytes ending %q", len(tc.text), len(got), got[max(0, len(got)-20):], utf8.ValidString(got), len(tc.want), tc.want[max(0, len(tc.want)-20):])
+			}
+		})
+	}
+}

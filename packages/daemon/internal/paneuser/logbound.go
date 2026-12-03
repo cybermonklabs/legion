@@ -2,6 +2,8 @@ package paneuser
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -15,14 +17,17 @@ import (
 // a bounded part of each: every line and every value a pane chose cut to LineKept, an act's lines
 // relayed up to LinesRelayed, a boot step's entries named up to EntriesLogged. What it leaves out
 // it says, on the record itself or in one line once the act or the step is over, so nothing is
-// dropped in silence.
+// dropped in silence. An error a helper answers, or a refusal a pane's shim answers on the worker
+// stream, is cut to LineKept where the daemon reads it, and says itself what it left out
+// (CutError), so every log line, error and record that carries it is bounded too.
 const (
 	// LineKept is how many bytes of one line a pane wrote the daemon logs: a line a helper
-	// relayed (Relay), and each path or reason a helper or a pane chose that a record carries
-	// (Cut). The lines an act relays name a few paths and, at the most, a failed git's standard
-	// error joined onto one line, a few hundred bytes; 4 KiB holds those whole, as the switch
-	// keeps 4 KiB of a helper's standard error (stderrKept), while a line a pane fills to the
-	// switch's 4 MiB bound reaches the log at a thousandth of that.
+	// relayed (Relay), each path or reason a helper or a pane chose that a record carries (Cut),
+	// and each error a helper or a pane's shim answered (CutError). The lines an act relays name
+	// a few paths and, at the most, a failed git's standard error joined onto one line, a few
+	// hundred bytes; 4 KiB holds those whole, as the switch keeps 4 KiB of a helper's standard
+	// error (stderrKept), while a line a pane fills to the switch's 4 MiB bound reaches the log
+	// at a thousandth of that.
 	LineKept = 4 << 10
 	// LinesRelayed is how many lines of one act the daemon relays (Relay). A provision logs a
 	// line for each transfer it tries again, each stale lock it removes and each cache object it
@@ -77,6 +82,25 @@ func CutAttrs(keysAndValues ...string) []any {
 		attrs = append(attrs, CutBytesKey, cut)
 	}
 	return attrs
+}
+
+// cutSuffix follows the message of an error CutError cut, naming the bytes it cut, as CutBytesKey
+// names them on a record: the error carries its own count into every log line, error and record
+// that reads it.
+const cutSuffix = " [%d bytes cut]"
+
+// CutError is the error the daemon builds of text a process of the pane user wrote — the error a
+// helper's act answered, a refusal a pane's shim answered on the worker stream, or an error that
+// quotes either: its message is the part of text Cut keeps, followed, where Cut cut anything, by
+// how many bytes it cut (cutSuffix). Text within LineKept is the message whole. Each place that
+// reads such text into an error, or into the words of one, goes through it, so no log line, error
+// wrap or store write reads more of what a pane wrote than LineKept bytes.
+func CutError(text string) error {
+	kept, cut := Cut(text)
+	if cut == 0 {
+		return errors.New(text)
+	}
+	return fmt.Errorf("%s"+cutSuffix, kept, cut)
 }
 
 // Relay is the daemon's log of the lines one act writes for it (LineLog): each line one record of

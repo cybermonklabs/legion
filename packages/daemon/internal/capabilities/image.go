@@ -693,6 +693,12 @@ func (img Image) counted(r ran) ran {
 // run's own end and reads as it does here, so a caller tells its timeout from the caller's stop
 // whichever user ran the command. A helper that could not be started at all, or that answered
 // nothing, is such a run too: nothing of the command was learned.
+//
+// The helper is the pane user's, which writes its answer as long as it likes: its words, and the
+// decode's error of a line that is no answer, which quotes a number the helper wrote whole, are
+// cut to paneuser.LineKept with the bytes cut named (paneuser.CutError). What the command printed
+// reaches the run whole, since the checks parse it, and a check quotes it only through oneLine,
+// which keeps maxDetail bytes of it.
 func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration, name string, args []string) ran {
 	asked := paneuser.RunRequest{Argv: append([]string{name}, args...), Dir: img.WorkDir, Env: envMap(img.Env)}
 	var answer paneuser.RunAnswer
@@ -702,7 +708,10 @@ func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration,
 			return errors.New("the run answered more than one line")
 		}
 		answered = true
-		return json.Unmarshal(line, &answer)
+		if err := json.Unmarshal(line, &answer); err != nil {
+			return paneuser.CutError(err.Error())
+		}
+		return nil
 	})
 	// Read before the caller's deferred cancel, as the run in this process reads it.
 	cause := context.Cause(attempt)
@@ -715,7 +724,7 @@ func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration,
 	case !answered:
 		unfinished = errors.New("the run as the pane user answered no line")
 	case answer.Error != "":
-		unfinished = errors.New(answer.Error)
+		unfinished = paneuser.CutError(answer.Error)
 	}
 	switch {
 	case unfinished == nil:

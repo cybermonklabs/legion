@@ -86,12 +86,15 @@ body: |-
     back. So a pane that stops its helper with SIGSTOP, or writes it a line with no end, holds no
     act of the daemon's past that act's bound. What the daemon logs of what a pane or its helper
     wrote is bounded as well: each line, path or reason is cut to its first 4 KiB, with
-    `cut_bytes` naming how many bytes were cut; one act relays at most 100 of its helper's lines,
-    and then logs one warning whose `dropped_lines` says how many more it dropped; and one boot
-    step names at most 10 entries it passed over or renamed aside, and counts the rest in one
-    line with `unnamed_entries`. `docs/deployment.md` ("Running panes as their own user") has the
-    whole of it, with the list of acts and their bounds and the list of boot steps that read a
-    directory the pane user writes.
+    `cut_bytes` naming how many bytes were cut; each error a helper answers, and each refusal,
+    prompt failure or malformed frame's error a pane's shim sends on the worker stream, is cut
+    to its first 4 KiB where the daemon reads it, followed by `[<n> bytes cut]` naming how many
+    bytes were cut, so a pane that writes a long manifest version, path or reason makes no long
+    line; one act relays at most 100 of its helper's lines, and then logs one warning whose
+    `dropped_lines` says how many more it dropped; and one boot step names at most 10 entries it
+    passed over or renamed aside, and counts the rest in one line with `unnamed_entries`.
+    `docs/deployment.md` ("Running panes as their own user") has the whole of it, with the list of
+    acts and their bounds and the list of boot steps that read a directory the pane user writes.
 
     A deployment that names no pane user finds every directory the daemon makes at the mode it
     had before: a directory that already stands keeps its mode where the daemon's writer of it

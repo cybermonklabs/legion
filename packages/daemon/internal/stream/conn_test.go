@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -936,6 +939,81 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	}
 	if err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
 		t.Fatalf("AdoptWorkingCopy of the branch main = %v, want the frame refused before it is sent", err)
+	}
+}
+
+// Under a pane user the shim that answers each request is the pane's own, which a pane runs, so
+// a refusal's words are the pane's to write, as long as it likes up to the frames a chunked line
+// carries: the refusal, which supervise logs and keeps as the claim's last failure, carries at
+// most paneuser.LineKept bytes of them and names the bytes cut.
+func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
+	t.Parallel()
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	conn := h.conn()
+	const mark = "pane-chose:"
+	wrote := mark + strings.Repeat("Q", 1<<20)
+
+	result := async(func() error {
+		return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+	})
+	request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+	refusal, err := json.Marshal(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: wrote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.sendChunked("adopt-refused-1", refusal)
+	err = awaitResult(t, result)
+
+	var refused *RefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's words", err)
+	}
+	paneusertest.CutToTheBound(t, refused.Reason, mark, "Q", len(wrote))
+	paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
+}
+
+// A prompt's result and an extension's failure carry the worker's Oh My Pi's own words, which the
+// pane's shim forwards and a pane can write as long as a frame holds: the result the supervisor
+// logs and keeps, and the line the daemon logs of the failure, carry at most paneuser.LineKept
+// bytes of them and name the bytes cut.
+func TestWhatTheWorkersOhMyPiWroteIsCarriedCutToTheBound(t *testing.T) {
+	t.Parallel()
+	const mark = "pane-chose:"
+	wrote := mark + strings.Repeat("Q", 1<<19)
+	h := startListener(t, harnessOptions{})
+	p := h.connect(testToken)
+	frame, result := h.prompt(p, "delivery-1", "verify #41")
+	p.send(shimwire.Response{ID: frame.ID, Command: shimwire.TypePrompt, Success: true})
+	if err := awaitResult(t, result); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	failure, err := json.Marshal(map[string]string{"type": "extension_error", "extensionPath": "/opt/legion/pi-legion/dist/legion.js", "event": "session_start", "error": wrote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.send(shimwire.Raw{Type: "extension_error", JSON: failure})
+	p.send(shimwire.PromptResult{ID: frame.ID, AgentInvoked: false, Error: &shimwire.PromptError{Message: wrote, Code: "no_model"}})
+	got, ok := h.next().(PromptResult)
+	if !ok {
+		t.Fatalf("the prompt's result reached the supervisor as no PromptResult")
+	}
+	paneusertest.CutToTheBound(t, got.Error, mark, "Q", len(wrote))
+	h.stop()
+	var logged string
+	for _, line := range h.logs.Lines() {
+		if strings.HasPrefix(line, "worker-stream: an extension of the worker's Oh My Pi failed") {
+			logged = line
+		}
+	}
+	if logged == "" {
+		t.Fatalf("logs = %.300q, want the extension's failure", h.logs.Lines())
+	}
+	if kept := strings.Count(logged, "Q"); kept > paneuser.LineKept {
+		t.Errorf("the extension's failure was logged with %d bytes of the %d the worker wrote, want at most %d", kept, len(wrote), paneuser.LineKept)
+	}
+	if want := fmt.Sprintf("%s=%d", paneuser.CutBytesKey, len(wrote)-paneuser.LineKept); !strings.Contains(logged, want) {
+		t.Errorf("the extension's failure was logged without %q, want the bytes cut named", want)
 	}
 }
 

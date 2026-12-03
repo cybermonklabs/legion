@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -218,4 +220,81 @@ func TestTheBackfillNamesTheFirstEntriesAPaneLeftAndCountsTheRest(t *testing.T) 
 	if counted := loggedLines(t, logs.String(), `"`+paneuser.UnnamedEntriesKey+`"`); len(counted) != 1 || counted[0][paneuser.UnnamedEntriesKey] != float64(over) {
 		t.Errorf("the backfill logged %d lines counting the entries it named no line for (%v), want one counting %d", len(counted), counted, over)
 	}
+}
+
+// What a helper of the pane user's writes, the daemon reads into an error, or into a log line's
+// error, cut to LineKept bytes with the bytes cut named, at every act and read that quotes it: the
+// error the boot's credential fix-up answered, which the boot logs as it goes on; the kind of a
+// line out of an act's order, which ends the act; why the pane user could not read an overlay,
+// which the boot probe's refusal quotes; and the self-test's answer whose number is a megabyte,
+// which the decode's error quotes whole. Each is a megabyte, as a pane may write it.
+func TestAnErrorAHelperWroteReachesTheDaemonCutToTheBound(t *testing.T) {
+	t.Parallel()
+	const mark = "pane-chose:"
+	wrote := mark + strings.Repeat("Q", 1<<20)
+	ctx := context.Background()
+
+	t.Run("the error the boot's credential fix-up answered", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.Config{StateDir: t.TempDir(), Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: rigPaneUser.Name}}}
+		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone, Error: wrote})}}), nil, "")
+		var logs syncBuffer
+
+		if err := reconfigureCloneCredential(ctx, cfg, map[string]string{"git": realGit}, acts, jsonLogger(&logs)); err != nil {
+			t.Fatalf("the boot's credential fix-up whose helper answered an error: %v", err)
+		}
+
+		ended := loggedLines(t, logs.String(), "did not finish")
+		if len(ended) != 1 {
+			t.Fatalf("the boot logged %d lines of its fix-up's end, want one; the log reads %d bytes", len(ended), len(logs.String()))
+		}
+		said, _ := ended[0]["error"].(string)
+		paneusertest.CutToTheBound(t, said, mark, "Q", len(wrote))
+	})
+
+	t.Run("the kind of a line out of an act's order", func(t *testing.T) {
+		t.Parallel()
+		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{helperLine(t, paneuser.ActLine{Kind: wrote})}}), nil, "")
+
+		_, err := acts.Unprovisioned(ctx, workspace.Workspace{})
+
+		if err == nil {
+			t.Fatal("the read of a workspace whose helper wrote a line of no kind it knows answered no error, want the act ended")
+		}
+		paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
+	})
+
+	t.Run("why the pane user could not read an overlay", func(t *testing.T) {
+		t.Parallel()
+		overlay := filepath.Join(t.TempDir(), "overlay.json")
+		probe := paneUserProbe{
+			host:    probeSwitch{why: wrote},
+			account: rigPaneUser, cfg: config.Config{RoleConfigFiles: map[claim.Role][]string{claim.RoleTester: {overlay}}},
+			lookup: lookup(nil),
+		}
+
+		err := probe.keys(ctx)
+
+		if err == nil || !strings.Contains(err.Error(), overlay) {
+			t.Fatalf("the probe answered %v, want the refusal of the overlay the pane user could not read", err)
+		}
+		paneusertest.CutToTheBound(t, err.Error(), mark, "Q", len(wrote))
+	})
+
+	t.Run("a self-test answer whose number is a megabyte", func(t *testing.T) {
+		t.Parallel()
+		line := `{"uid":` + strings.Repeat("7", 1<<20) + `}`
+		decoded := json.Unmarshal([]byte(line), &paneuser.SelfTestAnswer{})
+		if decoded == nil {
+			t.Fatal("a uid of a megabyte of digits decoded as a self-test's answer, want the decode's refusal")
+		}
+		probe := paneUserProbe{host: sayingSwitch{lines: []string{line}}, account: rigPaneUser, lookup: lookup(nil)}
+
+		err := probe.selfTest(ctx)
+
+		if err == nil {
+			t.Fatal("the self-test of an answer it cannot read answered no error")
+		}
+		paneusertest.CutToTheBound(t, err.Error(), "cannot unmarshal number", "7", len(decoded.Error()))
+	})
 }

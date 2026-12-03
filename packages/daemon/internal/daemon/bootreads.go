@@ -514,13 +514,17 @@ func (p paneUserProbe) run(ctx context.Context) error {
 
 // selfTest refuses a sudo rule that does not work, a helper that turned out to be the wrong
 // user, a kernel that hides that user's processes from the daemon, and a pane-environment name
-// that did not survive sudo.
+// that did not survive sudo. A line it cannot read is cut where it is read (paneuser.CutError):
+// the decode's error quotes a number the helper wrote whole, as long as the helper wrote it.
 func (p paneUserProbe) selfTest(ctx context.Context) error {
 	var answer paneuser.SelfTestAnswer
 	lines := 0
 	if err := p.host.Host(ctx, paneuser.OpSelfTest, nil, func(line []byte) error {
 		lines++
-		return json.Unmarshal(line, &answer)
+		if err := json.Unmarshal(line, &answer); err != nil {
+			return paneuser.CutError(err.Error())
+		}
+		return nil
 	}); err != nil {
 		return fmt.Errorf("runtime.tmux.pane_user is %s, and this daemon could not run `legion worker-shim host` as that user: %w; %s", p.account.Name, err, paneUserSudoRule)
 	}
@@ -664,7 +668,8 @@ func (p paneUserProbe) refuseDroppedNames(arrived []string) error {
 // names one overlay for several roles — the shape docs/kubernetes.md and the running-legion guide
 // write, where the implementer, the tester and the merger share one file — names that path as
 // many times as it has roles, and the answers, which are one per path, would then be fewer than
-// the paths asked about.
+// the paths asked about. Why an overlay could not be read is the helper's own words, which the
+// refusal quotes cut (paneuser.CutError).
 func (p paneUserProbe) keys(ctx context.Context) error {
 	keys, overlays := config.DaemonKeyFiles(p.cfg, p.lookup), paneOverlays(p.cfg)
 	paths := make([]string, 0, len(keys)+len(overlays))
@@ -701,8 +706,8 @@ func (p paneUserProbe) keys(ctx context.Context) error {
 	}
 	for _, overlay := range overlays {
 		if answer := answers[overlay.Path]; !answer.Readable {
-			return fmt.Errorf("%s names %s, which the pane user %s could not read (%s): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
-				overlay.Setting, overlay.Path, p.account.Name, answer.Why)
+			return fmt.Errorf("%s names %s, which the pane user %s could not read (%v): a pane's Oh My Pi refuses to start on an overlay it cannot read, and every pane runs as that user",
+				overlay.Setting, overlay.Path, p.account.Name, paneuser.CutError(answer.Why))
 		}
 	}
 	return nil
