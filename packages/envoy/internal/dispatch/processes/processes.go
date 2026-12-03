@@ -153,7 +153,7 @@ type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// processColumns is the select list of a Process, in scanProcesses' order.
+// processColumns is the select list of a Process, in queryProcesses' order.
 const processColumns = `instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false)`
 
@@ -218,11 +218,7 @@ const selectEarlierFenceBuilds = `
 // (legion.RaiseFence, which reads this through its own transaction after the fence's activation
 // lock).
 func EarlierFenceBuilds(ctx context.Context, db Querier) ([]Process, error) {
-	rows, err := db.Query(ctx, selectEarlierFenceBuilds)
-	if err != nil {
-		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
-	}
-	earlier, err := scanProcesses(rows)
+	earlier, err := queryProcesses(ctx, db, selectEarlierFenceBuilds)
 	if err != nil {
 		return nil, fmt.Errorf("read the server processes of a build that does not check the Legion fence: %w", err)
 	}
@@ -232,19 +228,20 @@ func EarlierFenceBuilds(ctx context.Context, db Querier) ([]Process, error) {
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db Querier) ([]Process, error) {
-	rows, err := db.Query(ctx, selectLive, LiveWindow.Seconds())
-	if err != nil {
-		return nil, fmt.Errorf("read the live server processes: %w", err)
-	}
-	live, err := scanProcesses(rows)
+	live, err := queryProcesses(ctx, db, selectLive, LiveWindow.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("read the live server processes: %w", err)
 	}
 	return live, nil
 }
 
-// scanProcesses reads rows, each processColumns, to their end and closes them.
-func scanProcesses(rows pgx.Rows) ([]Process, error) {
+// queryProcesses runs sql, whose select list is processColumns, with args through db, and reads
+// its rows to their end and closes them.
+func queryProcesses(ctx context.Context, db Querier, sql string, args ...any) ([]Process, error) {
+	rows, err := db.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
 	var found []Process
 	for rows.Next() {

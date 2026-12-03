@@ -1,18 +1,15 @@
 //go:build !race
 
-// The guard is static, as keyed_write_guard_test.go's is: it reads the module's source and its
-// migrations, so the race detector adds nothing to it.
+// The guard is static, as keyed_write_guard_test.go's is: it reads the module's source, so the
+// race detector adds nothing to it.
 
 package api
 
 //ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for `packages/envoy/internal/dispatch/api/legion_fence_guard_test.go#TestOnlyTheRaiseWritesTheFence`, which reads each statement of them that writes legion_fences
-//ci:reads packages/envoy/internal/dispatch/store/migrations/*.sql `packages/envoy/internal/dispatch/api/legion_fence_guard_test.go#fenceMigrationWrites`, which TestOnlyTheRaiseWritesTheFence calls, reads every migration for its statements that write legion_fences
 
 import (
-	"fmt"
 	"go/ast"
 	"maps"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -36,11 +33,11 @@ var fenceTable = regexp.MustCompile(`\blegion_fences\b`)
 // statement of the module as the other static guards read one (sqlStatementsByFunction over the
 // module's non-test Go files, moduleSources, its constants in place), and every statement that
 // writeStatement matches and that names legion_fences must be in legion.RaiseFence: in its own
-// body, or a package-level value of fence.go that its body names (its raiseWrite). A statement of a
-// migration is allowed too (fenceMigrationWrites). Every one found is logged with where it is. A
-// test writes the fence directly on purpose, to seed a state, so test sources are outside the scan,
-// as TestOnlyQueueReviewWritesReviews leaves them. The scan must see RaiseFence's own write, or it
-// would pass by seeing nothing.
+// body, or a package-level value of fence.go that its body names (its raiseWrite). Every one found
+// is logged with where it is. A test writes the fence directly on purpose, to seed a state, so test
+// sources are outside the scan, and the migrations, SQL files the scan does not read, are outside
+// it, as TestOnlyQueueReviewWritesReviews leaves them. The scan must see RaiseFence's own write, or
+// it would pass by seeing nothing.
 func TestOnlyTheRaiseWritesTheFence(t *testing.T) {
 	t.Parallel()
 	sources := moduleSources(t)
@@ -73,11 +70,6 @@ func TestOnlyTheRaiseWritesTheFence(t *testing.T) {
 			}
 		}
 	}
-	migrations, err := fenceMigrationWrites(moduleRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found = append(found, migrations...)
 	// A constant's declaration reads as its statement twice, by its name and by its value.
 	slices.Sort(found)
 	for _, site := range slices.Compact(found) {
@@ -85,9 +77,6 @@ func TestOnlyTheRaiseWritesTheFence(t *testing.T) {
 	}
 	slices.Sort(offences)
 	offences = slices.Compact(offences)
-	if len(migrations) == 0 {
-		t.Logf("no migration writes legion_fences")
-	}
 	if len(offences) > 0 {
 		t.Fatalf("only legion.RaiseFence (%s) and the migrations may write legion_fences, and these statements also do:\n\t%s\n"+
 			"Raise a fence through legion.RaiseFence instead: it waits on the fence's gate for every transaction of an "+
@@ -129,37 +118,6 @@ func statementSite(located locatedStatement) string {
 		return "in the value " + located.value
 	}
 	return "outside any function or value"
-}
-
-// fenceMigrationWrites is every statement of the module's migrations under root that
-// writeStatement matches and that names legion_fences, each with the migration it is in: a
-// migration's text with its comments blanked by PostgreSQL's lexical rules (sqlCode), lower-cased,
-// its whitespace collapsed, and cut at each semicolon. A function's body is cut too, which leaves
-// each of its statements whole.
-func fenceMigrationWrites(root string) ([]string, error) {
-	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.sql"))
-	if err != nil {
-		return nil, err
-	}
-	if len(paths) == 0 {
-		return nil, fmt.Errorf("no migrations under %s", root)
-	}
-	slices.Sort(paths)
-	var writes []string
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		text := sqlWhitespace.ReplaceAllString(strings.ToLower(sqlCode(string(data))), " ")
-		for statement := range strings.SplitSeq(text, ";") {
-			statement = strings.TrimSpace(statement)
-			if writeStatement.MatchString(statement) && fenceTable.MatchString(statement) {
-				writes = append(writes, strings.TrimPrefix(filepath.ToSlash(path), filepath.ToSlash(root)+"/")+": "+statement)
-			}
-		}
-	}
-	return writes, nil
 }
 
 // fenceGuardStops are the functions TestNoDaemonRouteWritesOutsideAFencedTransaction does not

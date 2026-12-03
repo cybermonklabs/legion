@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // fenceTestProject is the project whose Legion daemon the fence's tests write as (the plan's P),
@@ -56,117 +55,21 @@ var fenceRaiseRoutes = []string{
 	"PUT /api/v2/projects/{key}/legion/fence",
 }
 
-// The two codes an outer layer answers the FENCEA daemon's write with on a route no credential of
-// a project's daemon passes (fenceOuterRefusals).
-var (
-	// fenceOuterDeployment is the project check's refusal of a write that belongs to the
-	// deployment (scopeDeployment): a daemon's token names its one project.
-	fenceOuterDeployment = apicode.ProjectScopeDeployment.Name()
-	// fenceOuterScope is the scope gate's refusal of a route whose OAuth scopes name person,
-	// approve or another scope the broker grants no daemon's token (gateRouteScopes), which holds
-	// legion-status alone: the person-only and approve-only rows.
-	fenceOuterScope = apicode.OAuthScopeRequired.Name()
-)
-
-// fenceOuterRefusals are the write routes no credential of a project's Legion daemon passes, each
-// with the code the layer outside the wrapper answers the FENCEA daemon's write with
-// (fenceOuterDeployment, fenceOuterScope), read from the walk's answers and held to the row's own
-// columns. TestEveryWriteRouteIsBehindTheFence fails when one of them answers another code, the
-// fence's own included, when its row's class or OAuth scopes no longer say why, and when one is no
-// longer mounted.
-var fenceOuterRefusals = map[string]string{
-	"DELETE /api/v1/delivery/session-groups/{id}":   fenceOuterDeployment,
-	"DELETE /api/v1/priorities/{id}":                fenceOuterDeployment,
-	"DELETE /api/v1/projects/{key}/legion/daemon":   fenceOuterDeployment,
-	"DELETE /api/v2/priorities/{id}":                fenceOuterDeployment,
-	"DELETE /api/v2/projects/{key}/legion/daemon":   fenceOuterDeployment,
-	"DELETE /api/v2/session-groups/{id}":            fenceOuterDeployment,
-	"PATCH /api/v1/delivery/session-groups/{id}":    fenceOuterDeployment,
-	"PATCH /api/v1/priorities/{id}":                 fenceOuterDeployment,
-	"PATCH /api/v2/priorities/{id}":                 fenceOuterDeployment,
-	"PATCH /api/v2/session-groups/{id}":             fenceOuterDeployment,
-	"POST /api/v1/artifacts/_test/quiesce":          fenceOuterDeployment,
-	"POST /api/v1/delivery/session-groups":          fenceOuterDeployment,
-	"POST /api/v1/deploys":                          fenceOuterDeployment,
-	"POST /api/v1/live/_test/disconnect":            fenceOuterDeployment,
-	"POST /api/v1/live/_test/rotate":                fenceOuterDeployment,
-	"POST /api/v1/priorities":                       fenceOuterDeployment,
-	"POST /api/v1/projects":                         fenceOuterDeployment,
-	"POST /api/v1/settings/new-issue/_test":         fenceOuterDeployment,
-	"POST /api/v1/writes/_test/slow":                fenceOuterDeployment,
-	"POST /api/v2/_test/artifacts/quiesce":          fenceOuterDeployment,
-	"POST /api/v2/_test/live/disconnect":            fenceOuterDeployment,
-	"POST /api/v2/_test/live/rotate":                fenceOuterDeployment,
-	"POST /api/v2/_test/settings/new-issue":         fenceOuterDeployment,
-	"POST /api/v2/_test/writes/slow":                fenceOuterDeployment,
-	"POST /api/v2/deploys":                          fenceOuterDeployment,
-	"POST /api/v2/priorities":                       fenceOuterDeployment,
-	"POST /api/v2/projects":                         fenceOuterDeployment,
-	"POST /api/v2/session-groups":                   fenceOuterDeployment,
-	"PUT /api/v1/projects/{key}/default-repository": fenceOuterDeployment,
-	"PUT /api/v1/projects/{key}/legion/daemon":      fenceOuterDeployment,
-	"PUT /api/v1/settings/delivery":                 fenceOuterDeployment,
-	"PUT /api/v2/projects/{key}/legion/daemon":      fenceOuterDeployment,
-	"PUT /api/v2/settings/delivery":                 fenceOuterDeployment,
-
-	"DELETE /api/v1/artifacts/{id}":                             fenceOuterScope,
-	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}":    fenceOuterScope,
-	"DELETE /api/v1/issues/{key}/subscribers/{session_id}":      fenceOuterScope,
-	"DELETE /api/v1/me/agent-tokens/{id}":                       fenceOuterScope,
-	"DELETE /api/v1/me/asks/{id}/snooze":                        fenceOuterScope,
-	"DELETE /api/v1/projects/{key}/proven-sessions":             fenceOuterScope,
-	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}": fenceOuterScope,
-	"DELETE /api/v2/artifacts/{id}":                             fenceOuterScope,
-	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}":    fenceOuterScope,
-	"DELETE /api/v2/credential-grants/{id}":                     fenceOuterScope,
-	"DELETE /api/v2/issues/{key}/subscribers/{session_id}":      fenceOuterScope,
-	"DELETE /api/v2/machine-logins/{id}":                        fenceOuterScope,
-	"DELETE /api/v2/me/agent-tokens/{id}":                       fenceOuterScope,
-	"DELETE /api/v2/me/signins/{id}":                            fenceOuterScope,
-	"PATCH /api/v1/artifacts/{id}":                              fenceOuterScope,
-	"PATCH /api/v1/me/agent-tokens/{id}":                        fenceOuterScope,
-	"PATCH /api/v2/artifacts/{id}":                              fenceOuterScope,
-	"PATCH /api/v2/me/agent-tokens/{id}":                        fenceOuterScope,
-	"PATCH /api/v2/me/marks":                                    fenceOuterScope,
-	"PATCH /api/v2/me/marks/{kind}/{id}":                        fenceOuterScope,
-	"POST /api/v1/agents/{session_id}/messages":                 fenceOuterScope,
-	"POST /api/v1/agents/{session_id}/stream/_test/publish":     fenceOuterScope,
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":        fenceOuterScope,
-	"POST /api/v1/artifacts/{id}/rebuild":                       fenceOuterScope,
-	"POST /api/v1/artifacts/{id}/reviews":                       fenceOuterScope,
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":     fenceOuterScope,
-	"POST /api/v1/asks/{id}/answer":                             fenceOuterScope,
-	"POST /api/v1/asks/{id}/decline":                            fenceOuterScope,
-	"POST /api/v1/broadcasts":                                   fenceOuterScope,
-	"POST /api/v1/comments/{id}/accept":                         fenceOuterScope,
-	"POST /api/v1/comments/{id}/reject":                         fenceOuterScope,
-	"POST /api/v1/comments/{id}/reopen":                         fenceOuterScope,
-	"POST /api/v1/credential-grants/{id}/revoke":                fenceOuterScope,
-	"POST /api/v1/credential-requests/machine-lookup":           fenceOuterScope,
-	"POST /api/v1/credential-requests/{id}/approve":             fenceOuterScope,
-	"POST /api/v1/credential-requests/{id}/deny":                fenceOuterScope,
-	"POST /api/v1/credential-requests/{id}/dismiss":             fenceOuterScope,
-	"POST /api/v1/machine-logins/{id}/revoke":                   fenceOuterScope,
-	"POST /api/v1/me/agent-tokens":                              fenceOuterScope,
-	"POST /api/v1/me/inbox/dismiss":                             fenceOuterScope,
-	"POST /api/v1/me/inbox/read":                                fenceOuterScope,
-	"POST /api/v1/signins/{id}/revoke":                          fenceOuterScope,
-	"POST /api/v2/_test/agents/{session_id}/stream/publish":     fenceOuterScope,
-	"POST /api/v2/agents/{session_id}/messages":                 fenceOuterScope,
-	"POST /api/v2/artifacts/{id}/rebuilds":                      fenceOuterScope,
-	"POST /api/v2/artifacts/{id}/reviews":                       fenceOuterScope,
-	"POST /api/v2/broadcasts":                                   fenceOuterScope,
-	"POST /api/v2/machine-login-lookups":                        fenceOuterScope,
-	"POST /api/v2/me/agent-tokens":                              fenceOuterScope,
-	"PUT /api/v1/asks/{id}/asked-of":                            fenceOuterScope,
-	"PUT /api/v1/me/agents/{session_id}/state":                  fenceOuterScope,
-	"PUT /api/v1/me/asks/{id}/snooze":                           fenceOuterScope,
-	"PUT /api/v1/me/documents/{id}/read":                        fenceOuterScope,
-	"PUT /api/v1/me/issues/{key}/state":                         fenceOuterScope,
-	"PUT /api/v1/me/threads/{id}/read":                          fenceOuterScope,
-	"PUT /api/v1/projects/{key}/default-assignee":               fenceOuterScope,
-	"PUT /api/v2/credential-requests/{id}/state":                fenceOuterScope,
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":       fenceOuterScope,
+// fenceOuterRefusal is the code a layer outside the wrapper answers the FENCEA daemon's write to
+// route with, read from the row's own declaration, and "" for a row whose outer layers let that
+// write through to the wrapper. The scope gate (gateRouteScopes) runs outside the write block and
+// refuses the first scope the credential lacks, and a daemon's token holds legionStatusScopes
+// alone: a row whose OAuth scopes name any other scope, person or approve among them, is
+// OAUTH_SCOPE_REQUIRED. Of the rest, a write that belongs to the deployment (scopeDeployment) is
+// the project check's PROJECT_SCOPE_DEPLOYMENT: a daemon's token names its one project.
+func fenceOuterRefusal(route apiRoute) string {
+	switch {
+	case slices.ContainsFunc(route.OAuthScopes, func(s string) bool { return !slices.Contains(legionStatusScopes, s) }):
+		return apicode.OAuthScopeRequired.Name()
+	case route.Scope == scopeDeployment:
+		return apicode.ProjectScopeDeployment.Name()
+	}
+	return ""
 }
 
 // fenceWalkPath is the path the FENCEA daemon's request to pattern takes: each wildcard filled with
@@ -233,8 +136,9 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 //
 //   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
 //     the comparison passes over them, and their caller check admits the project's daemon;
-//   - the rows no daemon credential passes (fenceOuterRefusals), each answering its outer layer's
-//     own code.
+//   - the rows no daemon credential passes (fenceOuterRefusal, read from each row's declaration),
+//     each answering its outer layer's own code; the walk must meet each of the two codes at least
+//     once, or the derivation reads no row it was written for.
 //
 // It also reads the write routes the Legion daemon's client calls from its source
 // (daemonClientWriteRoutes) and finds each among the routes the walk saw fenced.
@@ -253,7 +157,9 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	fenced := map[string]bool{}
 	answered := map[string]string{}
 	keys := map[string]string{}
-	raises, writes := 0, 0
+	raises, writes, refusedOutside := 0, 0, 0
+	// outside counts the rows the walk meets that an outer layer refuses, by the code it answers.
+	outside := map[string]int{}
 	for index, route := range routes {
 		if route.Method == http.MethodGet {
 			continue
@@ -287,7 +193,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 		var refusal refusalAnswer
 		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 		answered[name] = fmt.Sprintf("%d %s", response.Code, refusal.Code)
-		outer, listed := fenceOuterRefusals[name]
+		outer := fenceOuterRefusal(route)
 		switch {
 		case raise:
 			raises++
@@ -295,14 +201,12 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 				t.Errorf("%s, the raise, answered %d %s and ran its handler %d times, want its handler once: the comparison passes over the raise",
 					name, response.Code, response.Body.String(), ran)
 			}
-		case listed:
+		case outer != "":
+			refusedOutside++
+			outside[outer]++
 			if refusal.Code != outer {
-				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusals)", name, response.Code, response.Body.String(), outer)
-			}
-			// The row's own columns say why no daemon's credential passes it.
-			daemonScoped := !slices.ContainsFunc(route.OAuthScopes, func(scope string) bool { return scope != model.ScopeLegionStatus })
-			if (outer == fenceOuterDeployment && route.Scope != scopeDeployment) || (outer == fenceOuterScope && daemonScoped) {
-				t.Errorf("%s is listed as refused %s, and its row's class %q and OAuth scopes %v do not say so", name, outer, route.Scope, route.OAuthScopes)
+				t.Errorf("%s answered %d %s, want its outer layer's %s (fenceOuterRefusal: its row's class %q, OAuth scopes %v)",
+					name, response.Code, response.Body.String(), outer, route.Scope, route.OAuthScopes)
 			}
 		default:
 			if response.Code != http.StatusConflict || refusal.Code != contracts.StaleEpochCode {
@@ -315,9 +219,9 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	if raises != len(fenceRaiseRoutes) {
 		t.Errorf("the walk met %d of the raise rows %v, want both mounted", raises, fenceRaiseRoutes)
 	}
-	for _, name := range slices.Sorted(maps.Keys(fenceOuterRefusals)) {
-		if _, met := answered[name]; !met {
-			t.Errorf("fenceOuterRefusals names %s, which is no write route the server mounts", name)
+	for _, code := range []string{apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
+		if outside[code] == 0 {
+			t.Errorf("the walk met no write route whose outer layer answers %s (fenceOuterRefusal), want one at least", code)
 		}
 	}
 	rows, err := rig.database.Pool.Query(context.Background(), `select idempotency_key from request_keys`)
@@ -340,8 +244,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 			t.Errorf("the Legion daemon's client writes through %s, which answered the walk %s, want it fenced", route.Name, answered[route.Name])
 		}
 	}
-	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper, %d raise rows; the daemon's client calls %d of the fenced",
-		writes, len(fenced), len(fenceOuterRefusals), raises, len(daemonRoutes))
+	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows; the daemon's client calls %d of the fenced",
+		writes, len(fenced), refusedOutside, outside, raises, len(daemonRoutes))
 }
 
 // daemonClientSource is the Legion daemon's Dispatch client, relative to the repository root.

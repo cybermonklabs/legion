@@ -169,6 +169,15 @@ const (
 	fenceStepRead = `select coalesce((select epoch from legion_fences where project_key = $1), 0)`
 )
 
+// The outcomes TransactionStep counts a transaction that wrote by, as the API's counter of the
+// fence's checks names them under check="transaction"; the API's first check counts OutcomePassed
+// and OutcomeStaleEpoch under check="request" too.
+const (
+	OutcomePassed     = "passed"
+	OutcomeStaleEpoch = "stale_epoch"
+	OutcomeIsolation  = "isolation"
+)
+
 // TransactionStep is the step of the Legion fence that each transaction of a daemon write of
 // project at epoch takes before its COMMIT (store.WithFenceStep): epoch is the write's
 // Legion-Epoch, 0 for a write that names none. A transaction that wrote nothing, a read-only
@@ -176,12 +185,13 @@ const (
 // A transaction that wrote is judged on the fence read after the gate, held shared to its commit:
 //
 //   - at an isolation level other than read committed it is refused (*FenceIsolationError, which
-//     is ErrFenceIsolation), counted "isolation", whatever its epoch, and logged with the project
-//     and the level: the API answers it 500 and logs nothing of it, since a handler's error can
-//     carry a caller's words;
-//   - below the fence it is refused (*StaleEpochError) and counted "stale_epoch";
-//   - at or above it, it is counted "passed", and testAfterGate, when not nil, runs then, with the
-//     gate held and before the step returns: a test's barrier between the step and the COMMIT.
+//     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
+//     project and the level: the API answers it 500 and logs nothing of it, since a handler's
+//     error can carry a caller's words;
+//   - below the fence it is refused (*StaleEpochError) and counted OutcomeStaleEpoch;
+//   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,
+//     with the gate held and before the step returns: a test's barrier between the step and the
+//     COMMIT.
 //
 // A refusal rolls the transaction back before its COMMIT (store.RolledBackBeforeCommit). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
@@ -215,15 +225,15 @@ func TransactionStep(project string, epoch int64, count func(outcome string), te
 		case !wrote:
 			return nil
 		case !gated:
-			counted("isolation")
+			counted(OutcomeIsolation)
 			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
 				"project", project, "level", isolation)
 			return &FenceIsolationError{Project: project, Level: isolation}
 		case fence > epoch:
-			counted("stale_epoch")
+			counted(OutcomeStaleEpoch)
 			return &StaleEpochError{Project: project, Epoch: epoch, Fence: fence}
 		}
-		counted("passed")
+		counted(OutcomePassed)
 		if testAfterGate != nil {
 			testAfterGate()
 		}

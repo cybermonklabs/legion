@@ -115,7 +115,7 @@ const (
 var fenceVersions = [...]string{"v1", "v2"}
 
 // fenceOutcomes are the outcomes legionFenceRaisesMetric counts (plan C12).
-var fenceOutcomes = []string{"raised", "unchanged", "busy", "not_checked", "refused", "input"}
+var fenceOutcomes = []string{raiseOutcomeRaised, raiseOutcomeUnchanged, raiseOutcomeBusy, raiseOutcomeNotChecked, raiseOutcomeRefused, raiseOutcomeInput}
 
 // raiseGateLike is the raise's statement that takes its project's gate exclusively
 // (legion.RaiseFence) as a LIKE pattern of pg_stat_activity's query: a backend that waits on a lock
@@ -318,24 +318,11 @@ func (rig *fenceRig) earlierFenceBuilds(t *testing.T) int {
 	return rows
 }
 
-// raiseCounts is each outcome's count of legionFenceRaisesMetric, read off the registry's /metrics
-// as a scrape reads it; an outcome no raise has reached is absent, which reads as 0.
+// raiseCounts is each outcome's count of legionFenceRaisesMetric, by "<outcome>" (fenceSamples);
+// an outcome no raise has reached is absent, which reads as 0.
 func (rig *fenceRig) raiseCounts(t *testing.T) map[string]int64 {
 	t.Helper()
-	counts := map[string]int64{}
-	for line := range strings.Lines(scrape(t, rig.registry)) {
-		rest, ok := strings.CutPrefix(line, legionFenceRaisesMetric+`{outcome="`)
-		if !ok {
-			continue
-		}
-		outcome, value, ok := strings.Cut(strings.TrimSpace(rest), `"} `)
-		count, err := strconv.ParseInt(value, 10, 64)
-		if !ok || err != nil {
-			t.Fatalf("read the sample %q of %s: %v", line, legionFenceRaisesMetric, err)
-		}
-		counts[outcome] = count
-	}
-	return counts
+	return fenceSamples(t, rig.registry, legionFenceRaisesMetric)
 }
 
 // requireRaisesCounted fails unless legionFenceRaisesMetric moved from before by moved, outcome by
@@ -1044,7 +1031,7 @@ func TestTheFenceRead(t *testing.T) {
 		rig.broker.Says(token, answer)
 	}
 	for _, version := range fenceVersions {
-		missing := decodeBody[refusalAnswer](t, requireStatus(t, version+": the read of a project no row holds", read(version, "NOPE", ""), http.StatusNotFound))
+		missing := decodeBody[refusalAnswer](t, wantStatus(t, version+": the read of a project no row holds", read(version, "NOPE", ""), http.StatusNotFound))
 		if missing.Code != apicode.ProjectNotFound.Name() {
 			t.Fatalf("%s: the read of a project no row holds answered %+v, want 404 PROJECT_NOT_FOUND", version, missing)
 		}
@@ -1060,7 +1047,7 @@ func TestTheFenceRead(t *testing.T) {
 			"a token of its owner listing another project": read(version, fencePrivateProject, listsAnother),
 			"FENCEB's daemon": read(version, fencePrivateProject, fenceDaemonTokenOf(fenceOtherProject)),
 		} {
-			hidden := decodeBody[refusalAnswer](t, requireStatus(t, version+": "+name+" reading the private project's fence", response, http.StatusNotFound))
+			hidden := decodeBody[refusalAnswer](t, wantStatus(t, version+": "+name+" reading the private project's fence", response, http.StatusNotFound))
 			if hidden != missing {
 				t.Errorf("%s: %s reading the private project's fence answered %+v, want the answer of a project no row holds, %+v", version, name, hidden, missing)
 			}
@@ -1070,15 +1057,6 @@ func TestTheFenceRead(t *testing.T) {
 	if after := fenceCheckSamples(t, rig.registry); after != checks {
 		t.Errorf("the reads and the raises moved %s:\nbefore %q\nafter  %q", legionFenceChecksMetric, checks, after)
 	}
-}
-
-// requireStatus fails unless response is status, and answers it.
-func requireStatus(t *testing.T, what string, response *httptest.ResponseRecorder, status int) *httptest.ResponseRecorder {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("%s answered %d %s, want %d", what, response.Code, response.Body.String(), status)
-	}
-	return response
 }
 
 // fenceCheckSamples is every sample of legionFenceChecksMetric on registry's /metrics, in the
@@ -1092,6 +1070,32 @@ func fenceCheckSamples(t *testing.T, registry *metrics.Registry) string {
 		}
 	}
 	return samples.String()
+}
+
+// fenceSamples is each series of metric on registry's /metrics, read as a scrape reads it and
+// keyed by its label values in the order the series names them, joined with "/": a series no
+// count has reached is absent, which reads as 0.
+func fenceSamples(t *testing.T, registry *metrics.Registry, metric string) map[string]int64 {
+	t.Helper()
+	counts := map[string]int64{}
+	for line := range strings.Lines(scrape(t, registry)) {
+		rest, ok := strings.CutPrefix(line, metric+"{")
+		if !ok {
+			continue
+		}
+		labels, value, ok := strings.Cut(strings.TrimSpace(rest), "} ")
+		count, err := strconv.ParseInt(value, 10, 64)
+		if !ok || err != nil {
+			t.Fatalf("read the sample %q of %s: %v", line, metric, err)
+		}
+		var values []string
+		for label := range strings.SplitSeq(labels, ",") {
+			_, quoted, _ := strings.Cut(label, "=")
+			values = append(values, strings.Trim(quoted, `"`))
+		}
+		counts[strings.Join(values, "/")] = count
+	}
+	return counts
 }
 
 // fenceStepGateLike is the fence's step's take of its project's gate shared (legion.TransactionStep,
@@ -1111,26 +1115,11 @@ func (rig *fenceRig) daemonWrite(t *testing.T, method, path string, epoch int64,
 	return request
 }
 
-// checkCounts is each series of legionFenceChecksMetric, by "<check>/<outcome>", read off the
-// registry's /metrics as a scrape reads it; a series no check has reached is absent, which reads
-// as 0.
+// checkCounts is each series of legionFenceChecksMetric, by "<check>/<outcome>" (fenceSamples); a
+// series no check has reached is absent, which reads as 0.
 func (rig *fenceRig) checkCounts(t *testing.T) map[string]int64 {
 	t.Helper()
-	counts := map[string]int64{}
-	for line := range strings.Lines(fenceCheckSamples(t, rig.registry)) {
-		labels, value, ok := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), legionFenceChecksMetric+"{"), "} ")
-		count, err := strconv.ParseInt(value, 10, 64)
-		if !ok || err != nil {
-			t.Fatalf("read the sample %q of %s: %v", line, legionFenceChecksMetric, err)
-		}
-		named := map[string]string{}
-		for label := range strings.SplitSeq(labels, ",") {
-			name, quoted, _ := strings.Cut(label, "=")
-			named[name] = strings.Trim(quoted, `"`)
-		}
-		counts[named["check"]+"/"+named["outcome"]] = count
-	}
-	return counts
+	return fenceSamples(t, rig.registry, legionFenceChecksMetric)
 }
 
 // requireChecksCounted fails unless legionFenceChecksMetric moved from before by moved, series by
@@ -1197,7 +1186,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 	writes := []fenceRouteWrite{
 		{route: "PATCH /api/v1/issues/{key}", request: write(http.MethodPatch, issuePath, map[string]any{"status": "in_progress", "actor": daemon})},
 		{route: "DELETE /api/v1/issues/{key}/claim", before: func(t *testing.T) {
-			requireStatus(t, "the daemon's claim of the issue",
+			wantStatus(t, "the daemon's claim of the issue",
 				rig.serve(rig.daemonWrite(t, http.MethodPost, issuePath+"/claim", 2, map[string]any{"actor": daemon})), http.StatusOK)
 		}, request: write(http.MethodDelete, issuePath+"/claim", map[string]any{"actor": daemon})},
 		{route: "PUT /api/v1/projects/{key}/gated-steps", request: write(http.MethodPut, "/api/v1/projects/"+fenceTestProject+"/gated-steps",
@@ -1431,7 +1420,7 @@ func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
 	}
 	awaitBackgroundWrites(t, rig.served)
 	checks := rig.checkCounts(t)
-	requireStatus(t, "the daemon's conditional edit at the fence", rig.serve(edit(t, 2, "before", "control")), http.StatusOK)
+	wantStatus(t, "the daemon's conditional edit at the fence", rig.serve(edit(t, 2, "before", "control")), http.StatusOK)
 	rig.requireChecksCounted(t, "the daemon's conditional edit at the fence", checks,
 		map[string]int64{"request/passed": 1, "transaction/passed": 2})
 	checks = rig.checkCounts(t)
@@ -1496,7 +1485,7 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
 	const key, session = "a-keyed-daemon-write-at-the-fence", "ses-keyed-at-the-fence"
 	checks := rig.checkCounts(t)
-	first := requireStatus(t, "the keyed write at the fence", rig.serve(rig.publishRequest(t, fenceTestProject, 2, session, key)), http.StatusOK)
+	first := wantStatus(t, "the keyed write at the fence", rig.serve(rig.publishRequest(t, fenceTestProject, 2, session, key)), http.StatusOK)
 	if got := rig.tester(t, fenceTestProject); got != session {
 		t.Fatalf("the keyed write stored the tester %q, want %q", got, session)
 	}
@@ -1509,7 +1498,7 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 	if !committed || status == nil || *status != http.StatusOK {
 		t.Errorf("the key's row reads committed %v and status %v, want it marked committed with its 200 kept", committed, status)
 	}
-	repeat := requireStatus(t, "the repeat under the key", rig.serve(rig.publishRequest(t, fenceTestProject, 2, session, key)), http.StatusOK)
+	repeat := wantStatus(t, "the repeat under the key", rig.serve(rig.publishRequest(t, fenceTestProject, 2, session, key)), http.StatusOK)
 	if !replayed(repeat) || repeat.Body.String() != first.Body.String() {
 		t.Errorf("the repeat under %s answered %s (replayed %v), want the first answer replayed, %s", key, repeat.Body.String(), replayed(repeat), first.Body.String())
 	}
@@ -1556,12 +1545,12 @@ func TestTheFenceStepRefusesAnotherIsolationLevel(t *testing.T) {
 	rig.requireChecksCounted(t, "the write at REPEATABLE READ", checks, map[string]int64{"request/passed": 1, "transaction/isolation": 1})
 
 	checks = rig.checkCounts(t)
-	requireStatus(t, "the release of a claim the issue does not hold, at REPEATABLE READ",
+	wantStatus(t, "the release of a claim the issue does not hold, at REPEATABLE READ",
 		rig.serve(rig.daemonWrite(t, http.MethodDelete, "/api/v1/issues/"+issue+"/claim", 2, map[string]any{"actor": daemonSessionOf(fenceTestProject)})), http.StatusOK)
 	rig.requireChecksCounted(t, "the read-only transaction at REPEATABLE READ", checks, map[string]int64{"request/passed": 1})
 
 	checks = rig.checkCounts(t)
-	requireStatus(t, "the status PATCH at READ COMMITTED",
+	wantStatus(t, "the status PATCH at READ COMMITTED",
 		rig.serve(rig.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+issue, 2, map[string]any{"status": "in_progress", "actor": daemonSessionOf(fenceTestProject)})), http.StatusOK)
 	var status string
 	if err := rig.database.Pool.QueryRow(context.Background(), `select status from issues where key = $1`, issue).Scan(&status); err != nil || status != "in_progress" {
@@ -1676,7 +1665,7 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	requireNoRoomFailed("once the browser typed after the refusal")
 
 	const uploaded = "Uploaded at the raised fence."
-	requireStatus(t, "the upload at FENCEA/3", rig.serve(upload(t, 3, uploaded+"\n")), http.StatusCreated)
+	wantStatus(t, "the upload at FENCEA/3", rig.serve(upload(t, 3, uploaded+"\n")), http.StatusCreated)
 	waitForLiveText(t, documents, notes, uploaded)
 	peer.barrier(t)
 	if got := renderDocument(t, peer.doc); !strings.Contains(got, uploaded) {
