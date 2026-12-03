@@ -3613,6 +3613,15 @@ async function drawnRow(name: string): Promise<HTMLElement> {
   return waitFor(() => detailsRow(name));
 }
 
+/** The link to `issueKey` in the sidebar row `label` draws (`data-sidebar-issue`): the issue as
+ *  one unit, whose accessible name begins with the status its mark reads out. */
+async function sidebarIssueLink(label: string, issueKey: string): Promise<HTMLElement> {
+  const row = await drawnRow(label);
+  const link = row.querySelector<HTMLElement>(`[data-sidebar-issue="${issueKey}"]`);
+  if (link === null) throw new Error(`the ${label} row draws no ${issueKey} link`);
+  return link;
+}
+
 /** The sidebar, the element the issue's groups are drawn in (the design's 11.2), where Details'
  *  panel drew them. */
 function detailsPanel(): HTMLElement {
@@ -3688,13 +3697,10 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     {
       after: { issue: { ...issue, blocks: ["CORE-6"] } },
       before: { issue: { ...issue, blocks: ["CORE-5", "CORE-6"] } },
-      // Blocked by and Blocks draw each issue as one unit now - its status mark, key, status
-      // word and title (the design's 11.2) - so the link's name begins with the key and runs
-      // straight into the status word, with no space between them ("CORE-5TodoReview…").
-      focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocks)).findByRole("link", {
-          name: /^CORE-5\D/,
-        }),
+      // Blocked by and Blocks draw each issue as one unit now - its status mark, its key, its
+      // status word and its title (the design's 11.2) - and the unit's own mark names which
+      // issue it is, where its accessible name begins with the status the mark reads out.
+      focused: async () => sidebarIssueLink(PROPERTY_LABELS.blocks, "CORE-5"),
     },
   ],
   // "Blocks' Show more, the issues that wait falling to 20" is gone with the row's pages: the
@@ -3704,10 +3710,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     {
       after: { issue: { ...issue, blocked_by: ["CORE-3"] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2", "CORE-3"] } },
-      focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
-          name: /^CORE-2\D/,
-        }),
+      focused: async () => sidebarIssueLink(PROPERTY_LABELS.blocked_by, "CORE-2"),
     },
   ],
   [
@@ -3715,10 +3718,7 @@ const TAKEN_AWAY: readonly (readonly [string, TakenAway])[] = [
     {
       after: { issue: { ...issue, blocked_by: [] } },
       before: { issue: { ...issue, blocked_by: ["CORE-2"] } },
-      focused: async () =>
-        within(await drawnRow(PROPERTY_LABELS.blocked_by)).findByRole("link", {
-          name: /^CORE-2\D/,
-        }),
+      focused: async () => sidebarIssueLink(PROPERTY_LABELS.blocked_by, "CORE-2"),
     },
   ],
   [

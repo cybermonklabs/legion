@@ -397,11 +397,15 @@ function readHeader(
     } else {
       const copy = row.querySelector("[data-copy-ref] button");
       // A part on a line of its own (`Drawn.alone`) is none of the row's: its own check below
-      // holds it, and the row's lines are the ones the place draws without it.
+      // holds it, and the row's lines are the ones the place draws without it. Nor is a part
+      // placed against a frame outside the header (`placed`), nor the "⋯" menu's panel, which
+      // the card's head holds but draws over the card while it is open
+      // (`inbox/AskFrameHead.tsx`'s `MoreMenu`).
       const inRow = all.filter(
         (part) =>
           row.contains(part.element) &&
-          part.element.closest("[data-copy-ref]") === null &&
+          !part.placed &&
+          part.element.closest("[data-copy-ref], [data-ask-more-menu]") === null &&
           (drawn.alone === undefined || part.element.closest(drawn.alone) === null) &&
           part.rects.length > 0
       );
@@ -448,10 +452,16 @@ function readHeader(
       // draws - the kind, who asked, the time, the label and the marks between them - within
       // the slack of the first run's, whatever the height of the boxes beside them. A run's
       // baseline is the foot of its text's box less its font's descent (`descentOf`), read from
-      // the font the page draws it in, so runs of two sizes are read on one measure.
+      // the font the page draws it in, so runs of two sizes are read on one measure. The
+      // letters of a mark are no words of the line: the card's avatar is a 20 px tile with the
+      // author's initials centred in it, which a screen reader skips (`data-ask-avatar`,
+      // `ask-body/ask-agent.tsx`; the design's Part 2, 9.2 rows 4 and 8).
       const runs: { name: string; rect: Box; baseline: number }[] = [];
       for (const { parent, text } of shownTexts(row)) {
-        if (parent.closest("[data-copy-ref]") !== null || placed(parent)) continue;
+        if (parent.closest("[data-copy-ref], [data-ask-avatar], [data-ask-more-menu]") !== null) {
+          continue;
+        }
+        if (placed(parent)) continue;
         const descent = descentOf(parent);
         const name = quoted(text.data.trim());
         for (const rect of textRects(text)) {

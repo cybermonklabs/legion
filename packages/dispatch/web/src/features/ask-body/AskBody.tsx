@@ -724,15 +724,17 @@ export function AskBody({
       )}
       {/* The words of the byline stand in one run inside it, so the line a reader - and a row
           that measures it - takes as the first line is the byline itself, which starts at the
-          card's content edge where the avatar does. The run wraps between its parts: the name
-          gives up width first, on one line cut with an ellipsis, and the time, which may not
-          shrink below its words (`min-w-fit`), moves whole under it where the line holds
-          neither, rather than break inside itself as a value of the page otherwise does ("just
-          now" over two lines in the Dashboard's card at 390 px). An agent's name is a session
-          title of about sixty characters holding an issue key, and wrapped at its spaces it read
-          as two names on a phone (c-fixes row 25, INFRA-6757's acceptance). The whole name stays
-          in the chip's text, which is what a screen reader reads out. */}
-      <span className="inline-flex min-w-0 flex-wrap items-baseline">
+          card's content edge where the avatar does. The run keeps one line at every width (the
+          design's Part 2, 9.2 row 4: "one line above it for who asked, for whom and when"):
+          the name gives up width, on that line, cut with an ellipsis, and the time, which may
+          not shrink below its words (`min-w-fit`), stands beside it whole. A run that wrapped
+          put "·" at the start of a line, which no line of the card may start on (Part 5,
+          22.3), and broke the time into two lines ("just now" in the Dashboard's card at
+          390 px). An agent's name is a session title of about sixty characters holding an
+          issue key, and wrapped at its spaces it read as two names on a phone (c-fixes row 25,
+          INFRA-6757's acceptance). The whole name stays in the chip's text, which is what a
+          screen reader reads out. */}
+      <span className="inline-flex min-w-0 items-baseline">
         {displayedAsk.author.id === "" ? null : (
           <span className="min-w-0 truncate leading-6 font-medium" data-one-line-name="">
             <AskAgent
@@ -1111,10 +1113,12 @@ export function AskBody({
           {firstLine}
           {/* The question: 14/20 px in the ink, the one size, weight and colour it is drawn in
               in every state, settled as well as open (`AskCompletionCard`'s
-              `RECORD_QUESTION`; CR-2). */}
+              `RECORD_QUESTION`; CR-2). Its words are the asker's, so inside `NoTooltips` they
+              carry the page's mark of a value (R21). */}
           <div
-            className={`min-w-0 text-sm leading-5 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            className={`min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
             data-testid={questionTestId}
+            {...marks?.authorText}
           >
             {renderText({
               markdown: displayedAsk.question,

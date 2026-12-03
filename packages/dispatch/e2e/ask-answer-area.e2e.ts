@@ -2,6 +2,7 @@
  *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
+import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
 import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
@@ -97,15 +98,18 @@ function conversationTurn(page: Page, askId: string): Locator {
  *  words, and a row that read the words alone would tell them apart. */
 const ASKED_BEFORE_MS = 45 * 60_000;
 
-/** Every `data-ask-*` field the headers inside `place` hold, with the place's own anchor quote,
- *  the state label as the reader sees it - the rendered text (`innerText`) of each label the
- *  browser draws, so a label the place leaves out, or hides, is missing here whatever its
- *  attributes say - and the instant its time names, its `<time>`'s `dateTime`. A decision block
- *  draws two headers - the block's own urgency and state, and the hosted card's, which adds the
- *  provenance, the reference and the label - so the fields are collected across them. A field
- *  two headers of one place disagree about is reported as both values, which fails the row with
- *  the disagreement in it. The labels are not deduplicated: a place draws one, so two read
- *  `Open + Open` and fail a row that expects `Open`.
+/** What the card says of its ask wherever it is drawn: the head's kind word, its state word -
+ *  the urgency while the ask is open and how it settled once it has (CR-1 and CR-5 of
+ *  dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be: the head names one or
+ *  the other and never both, and a settled ask is neither urgent nor deferrable) - the
+ *  reference its "⋯" menu copies (`data-ask-copy`), the asker's name and the instant its time
+ *  names, from the byline under it, and the place's own anchor quote. A decision block draws
+ *  its own header over a card with no head of its own, so the fields are collected across
+ *  every head and byline the place draws; a field two of them disagree about is reported as
+ *  both values, which fails the row with the disagreement in it.
+ *
+ *  The words are the rendered text (`innerText`), so a word the place leaves out, or hides, is
+ *  missing here whatever its attributes say.
  *
  *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
  *  the card's short form under 32rem of body), so the places compare the instant, and each
@@ -113,42 +117,39 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  of that instant in the form the place draws, at the page's own clock. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
-  // once the header is drawn, and the read returns that clock beside them.
+  // once the card is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {
-    const names = ["urgency", "asker", "at", "copy", "state"];
     const held: Record<string, string | undefined> = {};
-    const headers = [...node.querySelectorAll<HTMLElement>("[data-ask-header]")];
-    const joined = (values: readonly string[]) => {
-      const distinct = [...new Set(values)];
+    const heads = [...node.querySelectorAll<HTMLElement>("[data-ask-card-head]")];
+    const bylines = [...node.querySelectorAll<HTMLElement>("[data-ask-byline]")];
+    const joined = (values: readonly (string | undefined)[]) => {
+      const distinct = [...new Set(values.filter((value) => value !== undefined))];
       return distinct.length === 0 ? undefined : distinct.join(" ≠ ");
     };
     const shown = (element: Element) =>
       element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-    for (const name of names) {
-      held[name] = joined(
-        headers
-          .map((header) => header.dataset[`ask${name[0]?.toUpperCase()}${name.slice(1)}`])
-          .filter((value) => value !== undefined)
+    const wordsOf = (parts: readonly HTMLElement[], selector: string) =>
+      joined(
+        parts
+          .flatMap((part) => [...part.querySelectorAll<HTMLElement>(selector)])
+          .filter(shown)
+          .map((word) => word.innerText.trim())
       );
-    }
-    const labels = headers
-      .flatMap((header) => [...header.querySelectorAll<HTMLElement>("[data-ask-state-label]")])
-      .filter(shown)
-      .map((label) => label.innerText.trim());
-    held.label = labels.length === 0 ? undefined : labels.join(" + ");
-    // The time a header says the ask was asked at is its first: every place draws who asked and
-    // when before anything it draws after them, such as a record's "Answered by" and its time.
-    // A header with no `data-ask-at` draws no provenance, and its time is not the ask's.
-    const times = headers.flatMap((header) => {
-      const time = header.querySelector("time");
-      if (header.dataset.askAt === undefined || time === null) return [];
+    held.copy = joined(heads.map((head) => head.dataset.askCopy));
+    // The kind by its own value, not by the glyph and the word the head draws beside it.
+    held.kind = joined(heads.map((head) => head.dataset.askKind));
+    held.state = wordsOf(heads, "[data-ask-urgency], [data-ask-state]");
+    held.asker = wordsOf(bylines, "[data-one-line-name]");
+    const times = bylines.flatMap((byline) => {
+      const time = byline.querySelector("time");
+      if (time === null) return [];
       // A time whose two forms are the same words draws them once, with no form of its own.
       const drawn = [...time.querySelectorAll<HTMLElement>("[data-time-form]")].find(shown);
       return [
         { at: time.dateTime, short: drawn?.dataset.timeForm === "short", text: time.innerText },
       ];
     });
-    held.time = joined(times.map((time) => time.at));
+    held.at = joined(times.map((time) => time.at));
     const quote = node.querySelector("blockquote");
     held.anchor = quote?.textContent ?? undefined;
     // Run in the page by `evaluate`: the page's own clock, which each time's words were read at.
@@ -209,10 +210,9 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       asker: "Planner",
       at: open.created_at,
       copy: `dispatch://${issue.key}/ask/${open.id}`,
-      label: "Open",
-      state: "open",
-      time: open.created_at,
-      urgency: "med",
+      kind: "question",
+      // An open ask's head names its urgency; its state is its turn line's (CR-1).
+      state: ASK_SHARED_WORDS.urgency.med,
     });
 
     // The Inbox drawer, over whatever page the reader is on, draws the same card.
@@ -243,10 +243,9 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       asker: "Planner",
       at: answeredAsk.created_at,
       copy: `dispatch://${issue.key}/ask/${answeredAsk.id}`,
-      label: "Answered",
-      state: "answered",
-      time: answeredAsk.created_at,
-      urgency: "med",
+      kind: "question",
+      // A settled ask's head names how it settled, and no urgency (CR-5).
+      state: ASK_CARD_WORDS.answered,
     });
     const resolvedFacts = await headerFacts(conversation.getByTestId(`ask-${resolved.id}`));
     expect(resolvedFacts, "the Conversation tab's resolved record's header").toMatchObject({
@@ -254,10 +253,8 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       asker: "Planner",
       at: resolved.created_at,
       copy: `dispatch://${issue.key}/ask/${resolved.id}`,
-      label: "Resolved",
-      state: "resolved",
-      time: resolved.created_at,
-      urgency: "med",
+      kind: "question",
+      state: ASK_SHARED_WORDS.resolution.resolved,
     });
   } finally {
     await alice.close();
@@ -286,35 +283,50 @@ test("a decision block draws the same header fields as the ask's other places, w
       asker: "alice",
       at: blockAsk.created_at,
       copy: `dispatch://${issue.key}/ask/${blockAsk.id}`,
-      label: "Open",
-      state: "open",
-      time: blockAsk.created_at,
-      urgency: "high",
+      kind: "decision",
+      state: ASK_SHARED_WORDS.urgency.high,
     });
 
-    // The block is its own anchor, so the block draws no quote; every other field is the same,
-    // and the block's two headers hold each field once between them - its label too, for an
-    // open ask and a resolved one alike. Each block is its own reported check (`expect.soft`),
-    // so a run where both draw a second label says so of both.
+    // The block is its own anchor, so the block draws no quote; the card the block hosts draws
+    // no head of its own either - the block's own header stands over it (`AskCard`'s
+    // `inBlock`) - so the kind, the state and the reference are the block header's there, and
+    // the byline under it says who asked and when, as every other place does. Each block is
+    // its own reported check (`expect.soft`), so a run where one draws otherwise says so of
+    // both.
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     await expectHosted(block);
     expect.soft(await headerFacts(block), "the open decision block's headers").toEqual({
-      ...inboxFacts,
       anchor: undefined,
+      asker: inboxFacts.asker,
+      at: inboxFacts.at,
+      copy: undefined,
+      kind: undefined,
+      state: undefined,
     });
+    const blockHeader = block.locator("header[data-ask-header]");
+    await expect
+      .soft(blockHeader.locator("[data-ask-state-label]"), "the open block's own state label")
+      .toHaveText("Open");
+    await expect
+      .soft(blockHeader, "the open block's own reference")
+      .toHaveAttribute("data-ask-copy", `dispatch://${issue.key}/ask/${blockAsk.id}`);
     const settledBlock = documentEditor(page).locator('[data-dispatch-ask-block="settle"]');
     await expectHosted(settledBlock);
     expect.soft(await headerFacts(settledBlock), "the resolved decision block's headers").toEqual({
       anchor: undefined,
       asker: "alice",
       at: settled.created_at,
-      copy: `dispatch://${issue.key}/ask/${settled.id}`,
-      label: "Resolved",
-      state: "resolved",
-      time: settled.created_at,
-      urgency: "med",
+      copy: undefined,
+      kind: undefined,
+      state: undefined,
     });
+    await expect
+      .soft(
+        settledBlock.locator("header[data-ask-header] [data-ask-state-label]"),
+        "the resolved block's own state label"
+      )
+      .toHaveText("Resolved");
   } finally {
     await alice.close();
   }

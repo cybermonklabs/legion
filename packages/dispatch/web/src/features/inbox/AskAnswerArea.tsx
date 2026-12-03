@@ -1,7 +1,7 @@
 import { type ComponentProps, type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
@@ -117,6 +117,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   readonly uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const tooltips = useTooltips();
+  const page = usePageWords();
   const uploading = upload.pending > 0;
   // One area can be on the page twice (a decision block and the margin sheet, a card and its
   // drawer), so the line each button names is this instance's.
@@ -183,7 +184,9 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
             className={`text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.reason}`}
             id={reasonId[name]}
             key={name}
-            {...reasonMark}
+            // Inside `NoTooltips` the reason is the page's own words where the host does not
+            // divide its words from an author's itself (`reasonMark`; R21).
+            {...(reasonMark ?? page?.pageChrome)}
           >
             {reason}
           </p>

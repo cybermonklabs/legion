@@ -584,7 +584,8 @@ const UNLED: Readonly<Partial<Record<keyof typeof LED, string>>> = {
  * (`AskHeaderProps.marks`); the line itself carries none.
  *
  * Every part of the end centres the words of its first line on the height of the copy control's
- * box (`--copy-box`, 32 px on a desktop and the 44 px touch box under 1280 px): the label and the
+ * box (`--copy-box`, 32 px on a desktop and, under 1280 px with a coarse pointer, the 44 px
+ * touch box): the label and the
  * copy control stand on a line that tall, who asked and when take it as their own line's height,
  * and the kind leaves above its words half of what it leaves of that height. So the kind, who
  * asked, the time and the label stand on one baseline beside the box: a 24 px line beside a

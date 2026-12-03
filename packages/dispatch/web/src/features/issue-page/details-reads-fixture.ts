@@ -45,7 +45,6 @@ export function emptyDetailsReads(): DetailsReads {
     spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
-      issue: "CORE-1",
       open_questions: [],
     }),
     spyOn(api, "getIssueCoverage").mockResolvedValue({

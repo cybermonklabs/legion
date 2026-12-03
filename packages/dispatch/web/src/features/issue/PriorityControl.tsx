@@ -176,11 +176,14 @@ export function PriorityEditor({
             {/* In a head of one 36 px line an unset priority is its bars alone below 768 px:
                 "No priority" takes room that line has not got (`compact`; c-fixes row 1 at
                 390 px, `inbox-phone.e2e.ts`). A priority that is set is two characters and
-                stays. */}
+                stays. Inside `NoTooltips` "No priority" is the page's own word and a priority
+                that is set is the issue's value, so each carries its own mark (R21). */}
             {priority === null ? (
-              <span className={compact ? "max-md:hidden" : undefined}>No priority</span>
+              <span className={compact ? "max-md:hidden" : undefined} {...page?.pageChrome}>
+                No priority
+              </span>
             ) : (
-              label
+              <span {...page?.authorText}>{label}</span>
             )}
             <ChevronDownIcon className="max-md:hidden" />
           </span>

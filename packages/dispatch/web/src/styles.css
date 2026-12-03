@@ -670,13 +670,16 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
 
 /* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
    `min-h-11` and `md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md` (Tailwind's own
-   `md:` query), and below `xl` (1280 px at a 16 px default font) the 44 px floor above, in the
-   floor's own query, which is in no cascade layer and so replaces the box's own layered rem
-   height at every default font size, rather than adding a minimum beside it. An ask header's
-   first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
-   height and centres its words on it, so the kind, who asked, the time and the label share one
-   baseline beside the box whatever its height. A change to the box's classes or to the floor
-   changes this with them. */
+   `md:` query), and below `xl` (1280 px at a 16 px default font) under a coarse pointer the
+   44 px floor above, in the floor's own query, which is in no cascade layer and so replaces the
+   box's own layered rem height at every default font size, rather than adding a minimum beside
+   it. The floor itself is keyed to any coarse pointer of the device, so this is keyed to the
+   same condition: with a mouse alone the box below 1280 px takes the height its own classes
+   give it, and a value of 44 px here would have said a height the control does not draw. An
+   ask header's first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a
+   line of this height and centres its words on it, so the kind, who asked, the time and the
+   label share one baseline beside the box whatever its height. A change to the box's classes or
+   to the floor changes this with them. */
 :root {
   --copy-box: 2.75rem;
 }
@@ -687,7 +690,7 @@ label.ds-control:has(> input:is([type="checkbox"], [type="radio"])) > input {
   }
 }
 
-@media (width < 80rem) {
+@media (width < 80rem) and (any-pointer: coarse) {
   :root {
     --copy-box: 44px;
   }

@@ -7,7 +7,7 @@ import {
   dsOverlaySelect,
 } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { badgeLow, dsLinkText, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
@@ -57,6 +57,7 @@ export function SnoozeControl({
   // Inside `NoTooltips` (the new issue page, which draws the card on its rows) the control
   // sets no `title`: the select inside it carries the same words as its `aria-label`.
   const tooltips = useTooltips();
+  const page = usePageWords();
   // The row held is the one the live snooze is of, which is this row's unless a host has drawn
   // the control for another ask since that press (`useAskSnooze`).
   useLiveRegistration(write.liveAskId, onLive);
@@ -128,7 +129,8 @@ export function SnoozeControl({
           title={tooltips ? `${ASK_SNOOZE_WORDS.snooze} ${label}` : undefined}
         >
           <ClockIcon />
-          <span aria-hidden="true" className="max-md:sr-only">
+          {/* Inside `NoTooltips` the control's word is the page's own (R21). */}
+          <span aria-hidden="true" className="max-md:sr-only" {...page?.pageChrome}>
             {pendingLabel ?? ASK_SNOOZE_WORDS.snooze}
           </span>
           <ChevronDownIcon className="max-md:hidden" />

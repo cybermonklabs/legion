@@ -12,7 +12,7 @@ import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
@@ -271,6 +271,7 @@ export function AskRecipients({
   // Inside `NoTooltips` the control draws in the page's quiet grey, as the rest of the card's
   // line does (dispatch://INFRA-3940 R13; `AskBody`'s `ON_PAGE`).
   const tooltips = useTooltips();
+  const page = usePageWords();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -366,7 +367,11 @@ export function AskRecipients({
         onClick={() => setOpen((shown) => !shown)}
         type="button"
       >
-        {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+        {/* Inside `NoTooltips` the control's words are the page's own, the count among them:
+            it is a count of what the page knows, not a value an author wrote (R21). */}
+        <span {...page?.pageChrome}>
+          {counted ? reachLabel({ count, unknownRoute }) : "Recipients"}
+        </span>
         <ChevronIcon expanded={open} />
       </button>
       {!open ? null : (

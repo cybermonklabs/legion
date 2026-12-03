@@ -31,7 +31,6 @@ import {
   resolveComment,
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
-import { openIssueDetails } from "./issue-details";
 import { expectNoneOf } from "./none-of";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -105,8 +104,14 @@ test("Conversation owns the route, lists one card per message newest first, and 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    // The header's Details panel is gone: its fields stand in the sidebar, and who follows the
+    // issue in the header's "⋯" menu, under "Agents following (N)" (the design's 11.2 and
+    // 11.4, "The Subscribers field").
+    await page
+      .getByTestId("issue-header")
+      .getByRole("button", { exact: true, name: "More" })
+      .click();
+    await page.getByRole("button", { name: "Agents following (1)" }).click();
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents.getByText("Planner (e2e)", { exact: true })).toBeVisible();
     await expect(subscribedAgents.getByText("ghost-session-0000", { exact: true })).toHaveCount(0);
@@ -571,7 +576,17 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     ).toContainText("Ship");
     // The record's dot is held to the words beside it by no-break spaces (`RECORD_DOT`).
     await expect(card).toContainText(/Asked .*\s·\sAnswered by alice/);
-    await expect(card.locator("time")).toHaveCount(2);
+    // Two instants, and no more: when the ask was asked, which the card's byline says over the
+    // question and the record says again after it, and when it was answered. `main` counted
+    // the `<time>` elements; the byline draws the asked time in its own place now (the
+    // design's Part 2, 9.2 row 4), so the row counts the instants rather than the elements.
+    await expect
+      .poll(() =>
+        card
+          .locator("time")
+          .evaluateAll((times) => new Set(times.map((at) => (at as HTMLTimeElement).dateTime)).size)
+      )
+      .toBe(2);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
 
     await createComment(issue.key, { ask_id: ask.id, body: "Thanks" }, agent);
@@ -749,13 +764,23 @@ test("the iPhone Conversation fits controls and keeps the composer above the rev
     // The waits above drew every turn and the composer, so this one round trip measures every
     // control: its opacity and the box a finger taps. A control wrapped in its own label is
     // tapped through the label, so that is the target to measure; demanding 44 px of the box
-    // itself drew a checkbox three times the size of every other control.
+    // itself drew a checkbox three times the size of every other control. The design
+    // language's controls (`ds-control`: the ask card's, the issue header's) draw at their own
+    // height - 28 px on a desktop, 36 px on a phone - and carry their press square as an
+    // `::after` of at least 44 px, centred on the box (`web/src/styles.css`), so the target
+    // measured for one of those is that square (dispatch://INFRA-6758 R2).
     const measured = await controls.evaluateAll((elements) =>
-      elements.map((element, index) => ({
-        height: (element.closest("label") ?? element).getBoundingClientRect().height,
-        index,
-        opacity: Number(getComputedStyle(element).opacity),
-      }))
+      elements.map((element, index) => {
+        const target = element.closest("label") ?? element;
+        const square = target.matches(".ds-control")
+          ? Number.parseFloat(getComputedStyle(target, "::after").height)
+          : Number.NaN;
+        return {
+          height: Number.isFinite(square) ? square : target.getBoundingClientRect().height,
+          index,
+          opacity: Number(getComputedStyle(element).opacity),
+        };
+      })
     );
     for (const { height, index, opacity } of measured) {
       if (opacity === 0) {

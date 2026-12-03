@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import type { Artifact, AskApproval, AskApprovalDocument } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { pageStateText, successText, textMutedOnCanvas } from "../../theme/classes";
 import { pageMutedText, pageQuietText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
@@ -197,6 +197,7 @@ export function ApprovalState({
   // (`AskCard`'s palette, dispatch://INFRA-3940 R13): the document's name in the muted ink, its
   // version and what it awaits quiet, and an approved document in the page's passed colour.
   const tooltips = useTooltips();
+  const page = usePageWords();
   if (approval === undefined) {
     return null;
   }
@@ -248,13 +249,23 @@ export function ApprovalState({
         className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
       >
         {documents.map(({ approved, document }) => (
+          // Inside `NoTooltips` the document's name and its version are values of the request
+          // and what it awaits is the page's own word (R21).
           <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span className={`font-medium ${tooltips ? textSecondaryOnCanvas : ON_PAGE.name}`}>
+            <span
+              className={`font-medium ${tooltips ? textSecondaryOnCanvas : ON_PAGE.name}`}
+              {...page?.authorText}
+            >
               {document.name}
             </span>{" "}
-            <span className={quiet}>v{document.version}</span>
+            <span className={quiet} {...page?.authorText}>
+              v{document.version}
+            </span>
             {approved === undefined ? null : (
-              <span className={approved ? (tooltips ? successText : ON_PAGE.approved) : quiet}>
+              <span
+                className={approved ? (tooltips ? successText : ON_PAGE.approved) : quiet}
+                {...page?.pageChrome}
+              >
                 {` · ${approved ? APPROVAL_REQUEST_WORDS.approved : APPROVAL_REQUEST_WORDS.awaiting}`}
               </span>
             )}

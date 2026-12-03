@@ -70,7 +70,12 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
       contentType: "application/json",
     });
     await page.screenshot({ path: testInfo.outputPath("specchrome-1770.png") });
-    expect(desktopMetrics[0]).toBeLessThanOrEqual(96);
+    // 96 px was `main`'s budget for this header, whose state chips were 24 px tall. Every
+    // control of the header is the design language's one control height now - 28 px on a
+    // desktop (dispatch://INFRA-6758 R2, the design's Part 3) - and the status, which is the
+    // page's one filled badge, is a control a press changes (11.1 row 3), so the one line of
+    // state is 2 px taller and the header 98 px. The budget holds that and no more.
+    expect(desktopMetrics[0]).toBeLessThanOrEqual(98);
 
     await page.setViewportSize({ width: 1280, height: 800 });
     const tabletMetrics = await Promise.all([

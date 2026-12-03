@@ -72,35 +72,18 @@ export const ASK_BODY_WIDE = 32 * DEFAULT_FONT;
  *  `CardAskHeader`, whose comment says why the width is there). */
 export const ASK_BODY_STACKED = 20 * DEFAULT_FONT;
 
-/** The end of the ask body's first line (`CardAskHeader`) where a kind leads it, whose label and
- *  copy control hold the end of its first line at every width, so neither takes a line under who
- *  asked and when: the reader holds the copy control to the line of the end's first part.
+/** The lines the card's byline draws (the design's Part 2, 9.2 row 4, "one line above it for
+ *  who asked, for whom and when"): one, at every width. The asker's avatar, their name,
+ *  "· asked" and the time stand on it; the name gives up width, cut with an ellipsis
+ *  (`data-one-line-name`), and the time, which may not shrink below its words, stands beside
+ *  it whole.
  *
- *  Under `ASK_BODY_STACKED` it is one line where every part fits on it with the asker's name
- *  whole, and two where they do not: the kind's, with the label and the copy control, and who
- *  asked and when's, the name whole on it, on up to two lines of its own text. The long-titled
- *  session's name never fits beside the kind there, so its sweeps read two lines; which width
- *  holds a short name on one line is the margin card's narrowed row's to say
- *  (`ask-header-sweep.e2e.ts`), from what each part is measured to take.
- *
- *  From `ASK_BODY_STACKED` it is one line where its parts fit, the asker's name cut first, and
- *  two where even the name's floor leaves the time no room beside it, which moves under the
- *  name, or where even who asked and when's least leaves them no room beside the kind, which
- *  moves them under it across the header's width. The desktop's boxes do that only with the
- *  wider "Answered" label, up to about 344 px of body: the margin card's header is two lines
- *  while a reader changes an answer ("Answered"), with the label and the copy control on the
- *  first line. A phone's 44 px touch boxes do it up to about 364 px (392 with "Answered"). From
- *  `ASK_BODY_WIDE`, where the time says its long form, it is one line with either label.
- *
- *  That is what every sweep of a card measured, on `chromium` and `iphone` and at the 16 px and
- *  20 px default fonts, but a card whose agent asker acts for a person: with the ` (for alice)`
- *  suffix it draws up to three lines under 260 px of body, and is held to its own lines
- *  (`ask-header-sweep.e2e.ts`'s `OWNED_CARD`). The counts are the reader's (`readHeader`): a
- *  part opens a line only below the foot of every part but the copy control on the line above,
- *  so the asker's name on two lines of its own text, which stand beside the time on one line of
- *  the header, counts once. A card whose end nothing leads - a decision block's, whose frame
- *  draws the kind - is held to its own lines too (`BLOCK_CARD`). */
-const CARD_LINES: Lines = [[0, 1, 2]];
+ *  `main` drew who asked and when at the end of the ask body's first line, beside the kind,
+ *  the state label and the copy control, and held that end to one or two lines
+ *  (`CardAskHeader`). This part draws the kind and the state in the card's own head
+ *  (`CARD_HEAD`) and keeps the copy control in the head's "⋯" menu, so the line who asked and
+ *  when stand on is the byline and nothing else stands on it. */
+const BYLINE_LINES: Lines = [[0, 1, 1]];
 
 /** A read-only decision block's header (`BlockAskHeader`): from `ASK_BLOCK_LINE` one line, with
  *  "Answered by" on it or on the next; below, the urgency, `Decision` and the label - in two
@@ -111,22 +94,39 @@ const ANSWERED_BLOCK_LINES: Lines = [
   [0, 3, 4],
 ];
 
-/** The header's own parts on an open ask's first line, at each place a card is drawn: the
- *  header is the row holding the line and the question's words under it (`[data-ask-card-row]`),
- *  its row (`Drawn.row`) the line's end, and its layout follows the ask body's width, which the
- *  sweeps size. The urgency notch, the anchor and whose turn it is stand outside it, on the card
- *  and under the words. */
-export const CARD_HEADER: Drawn = {
+/** The card's frame head, at each place a card is drawn with one: the kind with its mark, the
+ *  urgency of an open ask or the state of a settled one - the one place the card names either
+ *  (CR-1, CR-5) - and the "⋯" menu, which holds Open page and the copy control. The head reads
+ *  its own width (`@container/askhead`), so a sweep sizes the head itself. A decision block's
+ *  card draws no head: the block's own frame stands over it (`AskCard`'s `inBlock`).
+ *
+ *  The head gives no count of lines: it is a wrapping line of controls, and how many lines its
+ *  parts take is what its host draws there - the issue and Assign to me below 44rem of head
+ *  (`@max-[44rem]/askhead`), the snooze in words below 28rem - and how wide the host draws it.
+ *  The seven checks hold it at every width all the same: nothing of it overlaps, nothing
+ *  crosses its edges, its words share one baseline and no line of it starts or ends on a dot. */
+export const CARD_HEAD: Drawn = {
   fields: {
-    asked: "[data-ask-card-asked]",
-    asker: "[data-ask-card-asked] [data-ask-asker-name]",
-    copy: "[data-copy-ref] button",
-    label: "[data-ask-state-label]",
-    "live link": '[data-ask-card-asked] a[aria-label^="Open live conversation"]',
-    time: "[data-ask-card-asked] time",
+    kind: "[data-ask-kind]",
+    more: "[data-ask-more]",
+    state: "[data-ask-urgency], [data-ask-state]",
   },
-  lines: CARD_LINES,
-  row: "[data-ask-card-end]",
+  row: "[data-ask-card-head]",
+};
+
+/** The card's byline, the line above the question at every place a card is drawn, settled as
+ *  well as open (`ask-body/AskBody.tsx`'s `sourceLine`, handed to a record as well): the
+ *  asker's avatar, their name, "· asked" and the time. Its layout follows the ask body's width,
+ *  which the sweeps size, since the time's form does (`Timestamp`'s `shortUnder`,
+ *  `ASK_BODY_WIDE`). */
+export const CARD_BYLINE: Drawn = {
+  fields: {
+    avatar: "[data-ask-avatar]",
+    asker: "[data-one-line-name]",
+    time: "time",
+  },
+  lines: BYLINE_LINES,
+  row: "[data-ask-byline]",
   sized: "[data-ask-body]",
 };
 

@@ -15,7 +15,7 @@ import { usePrototypeChoice } from "../prototype/prototype-choices";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { AssignToMe } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
@@ -474,7 +474,14 @@ export function AskFrameHead({
     // and "⋯" leave the issue less than half the head's width, which is the least the title
     // takes (c-fixes row 16): they stand in about 340 px, so a head of 680 px is the first that
     // can share its line.
-    <div className={frameHead} data-ask-card-actions="" data-ask-card-head="">
+    // `data-ask-copy` carries the reference the head's "⋯" menu copies, so a reader of the
+    // card - and a row that reads what it says - finds it without opening the menu.
+    <div
+      className={frameHead}
+      data-ask-card-actions=""
+      data-ask-card-head=""
+      data-ask-copy={reference === undefined ? undefined : buildDispatchReference(reference)}
+    >
       {head.lead}
       <KindLabel kind={kind} />
       {/* The urgency of an open question, or the state of a settled one, in the one place the

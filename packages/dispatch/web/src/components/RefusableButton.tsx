@@ -19,7 +19,7 @@ import {
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
 import { dsControlBox } from "./design-controls";
-import { useTooltips } from "./tooltips";
+import { usePageWords, useTooltips } from "./tooltips";
 
 /** Each look whole, refused or not: the `refused:` variant (`styles.css`) paints `disabled` and
  *  `aria-disabled` alike, so a look states its cannot-press state once. `card` and
@@ -112,6 +112,10 @@ export function RefusableButton({
   readonly wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
+  // Inside `NoTooltips` the button's own words are the page's, where its host does not divide
+  // its words from an author's itself (`wordsMark`): a control's label is the page speaking
+  // (R21).
+  const page = usePageWords();
   const ownReasonId = useId();
   const reasonId = refusal === null ? undefined : (refusalShownBy ?? ownReasonId);
   const description = [reasonId, describedBy].filter((id) => id !== undefined).join(" ");
@@ -141,7 +145,7 @@ export function RefusableButton({
         onMouseDown={onMouseDown}
         title={tooltips ? (refusal ?? undefined) : undefined}
         type={type}
-        {...wordsMark}
+        {...(wordsMark ?? page?.pageChrome)}
       >
         {busy ?? children}
       </button>

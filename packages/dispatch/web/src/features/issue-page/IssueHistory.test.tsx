@@ -5581,7 +5581,9 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(entryMarked(entry), "the handoff's address marked no entry").toBe(true)
       );
-      expect(page.hold.isOpen, "the handoff's address left Details shut").toBe(true);
+      // The history stands in the sidebar's History group, which the page always draws, so an
+      // address opens no drawer: it marks the entry and brings it into view (the design's 11.2
+      // and 11.4, "The Details panel, closed by default").
       expect(entryMarked(`handoff:${NEWER}`), "an entry the address does not name is marked").toBe(
         false
       );
@@ -5618,7 +5620,9 @@ describe("an address lands as its table says", () => {
     handoffsRead().mockResolvedValue([listedHandoff(ADDRESSED, 60)]);
     const page = drawAtAddress(`/issues/${KEY}`);
     try {
-      act(() => page.hold.open?.(true));
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4), and its
+      // handoffs are read once that group is on screen.
+      await showHandoffs(page.near);
       await waitFor(() => expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "true"));
       await userEvent.click(handoffFold(ADDRESSED));
       expect(handoffFold(ADDRESSED)).toHaveAttribute("aria-expanded", "false");
@@ -5671,9 +5675,7 @@ describe("an address lands as its table says", () => {
     try {
       const history = await screen.findByTestId("issue-history");
       await within(history).findByText(ANSWER_LINES.handoff_missing);
-      expect(page.hold.isOpen, "an address of no handoff of the issue left Details shut").toBe(
-        true
-      );
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
       await waitFor(() =>
         expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
@@ -5708,7 +5710,7 @@ describe("an address lands as its table says", () => {
       try {
         const history = await screen.findByTestId("issue-history");
         await within(history).findByText(ANSWER_LINES.handoff_missing);
-        expect(page.hold.isOpen, `the address of ${id} left Details shut`).toBe(true);
+        // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
         expect(document.querySelector('[data-history-entry][aria-current="true"]')).toBe(null);
         await waitFor(() =>
           expect(page.headingLandings(), "the address did not land on the History heading").toBe(1)
@@ -5774,7 +5776,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(landingsOn(page, "run:implement-1"), "/steps did not land on the newest run").toBe(1)
       );
-      expect(page.hold.isOpen, "/steps left Details shut").toBe(true);
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(landingsOn(page, "run:plan-1") + landingsOn(page, "run:other-1")).toBe(0);
       expect(page.headingLandings()).toBe(0);
     } finally {
@@ -5788,7 +5790,7 @@ describe("an address lands as its table says", () => {
       await waitFor(() =>
         expect(page.headingLandings(), "/steps with no run did not land on the heading").toBe(1)
       );
-      expect(page.hold.isOpen).toBe(true);
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(page.landed).toEqual([]);
     } finally {
       page.restore();
@@ -5808,7 +5810,7 @@ describe("an address lands as its table says", () => {
           1
         )
       );
-      expect(page.hold.isOpen).toBe(true);
+      // No drawer to open: the history is the sidebar's History group (11.2, 11.4).
       expect(page.landed).toEqual([]);
     } finally {
       page.restore();
