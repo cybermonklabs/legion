@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"sync"
@@ -90,7 +91,7 @@ func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 			if flag := r.answer(t); flag != 0 {
 				t.Fatalf("the room answered the keystroke past the close's cut with SyncStatus %d, want 0: the gate cut it and refused it", flag)
 			}
-			if !storedUpdatesCarry(t, r.service, r.artifactID, inTime) {
+			if !r.storedUpdatesCarry(t, inTime) {
 				t.Fatal("no stored update carries the keystroke the room took in time, which the room answered 1")
 			}
 			r.requireUnstored(t, afterTheClose)
@@ -194,9 +195,22 @@ func (r *droppedAnswerRoom) requireDropped(t *testing.T, text string) {
 // requireUnstored fails the test when a stored update of the room's document carries text.
 func (r *droppedAnswerRoom) requireUnstored(t *testing.T, text string) {
 	t.Helper()
-	if storedUpdatesCarry(t, r.service, r.artifactID, text) {
+	if r.storedUpdatesCarry(t, text) {
 		t.Fatalf("a stored update carries the edit %q, which the room answered 0", text)
 	}
+}
+
+// storedUpdatesCarry reports whether any stored update of the room's document carries text: ygo
+// keeps a string an update inserts as its UTF-8 bytes, so an edit the room took and stored is
+// found in the rows it was stored in, whatever later rows or a compaction made of them.
+func (r *droppedAnswerRoom) storedUpdatesCarry(t *testing.T, text string) bool {
+	t.Helper()
+	for _, row := range storedHistory(t, r.service.store, r.artifactID) {
+		if bytes.Contains(row.update, []byte(text)) {
+			return true
+		}
+	}
+	return false
 }
 
 // requireTheClose waits for the close the row expects to start - the failed room's eviction
@@ -216,5 +230,5 @@ func (r *droppedAnswerRoom) requireTheClose(t *testing.T, failed bool) {
 	default:
 	}
 	r.release()
-	awaitServerClose(t, r.page, what+" ending the page's socket")
+	_ = awaitServerClose(t, r.page, what+" ending the page's socket")
 }

@@ -207,7 +207,7 @@ func TestCaptureTheStatusFrameFixtures(t *testing.T) {
 	owed := os.Getenv(statusFramesOwedEnv) == "1"
 	for _, shape := range statusFrameShapes {
 		if shape.owed && !owed {
-			t.Logf("%s is not captured: it runs only with %s=1, on a tree whose room answers an edit once it is stored", shape.name, statusFramesOwedEnv)
+			t.Logf("%s is not captured: it runs only with %s=1, on a tree whose room answers an edit once what it integrated is stored", shape.name, statusFramesOwedEnv)
 			continue
 		}
 		t.Run(shape.name, func(t *testing.T) {
@@ -316,7 +316,7 @@ func (s *statusFramePage) sendSync(syncMessage []byte) {
 	if err != nil {
 		s.t.Fatalf("read the sync message the page sends: %v", err)
 	}
-	s.send(hocuspocusSync(s.artifactID, syncMessage))
+	s.send(hocuspocusSyncMessage(s.artifactID, syncMessage))
 	if kind == ygsync.MsgSyncStep2 || kind == ygsync.MsgUpdate {
 		s.answered++
 	}

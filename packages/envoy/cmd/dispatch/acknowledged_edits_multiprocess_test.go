@@ -1,21 +1,22 @@
 //go:build multiprocess
 
 // Each edit the server acknowledges is stored exactly once, whatever happens to the process that
-// holds the document's room (dispatch://INFRA-7425). Two processes serve one Postgres and one NATS:
-// a browser on A, which holds the room, and an agent through B each write edits that carry a
-// marker of their own, and the server acknowledges each one, the browser's with a SyncStatus of 1
-// and the agent's with a 2xx answer. A is then killed with SIGKILL, or stopped with SIGTERM as a
-// release stops it, and a process of the same build takes its place. Before any socket
-// reconnects, every acknowledged marker is in the stored text once; the browser then sends again
-// each edit it holds with no 1, as the editor does, and each of those is stored once too. These
-// kill and release tests are the ones each later change of the room code keeps green
-// (dispatch://INFRA-7361), and runAcknowledgedEdits is the scenario a later stop runs as well.
+// holds the document's room. Two processes serve one Postgres and one NATS: a browser on A, which
+// holds the room, and an agent through B each write edits that carry a marker of their own, and
+// the server acknowledges each one, the browser's with a SyncStatus of 1 and the agent's with a
+// 2xx answer. A is then killed with SIGKILL, or stopped with SIGTERM as a release stops it, and a
+// process of the same build takes its place. Before any socket reconnects, every acknowledged
+// marker is in the stored text once; the browser then sends again each edit it holds with no 1, as
+// the editor does, and each of those is stored once too. These kill and release tests are the ones
+// each later change of the room code keeps green, and runAcknowledgedEdits is the scenario a later
+// stop runs as well.
 //
 // Two more tests read the answer itself: a browser's edit is answered 1 only once a committed
-// transaction holds it, whichever writer's commit that is, and an edit the server drops is never
-// answered 1. The browser of every test here is a statusPeer, which reads the room's SyncStatus
-// frames (Hocuspocus message type 8) that docstest.Peer drops, through the pure functions of
-// status_frames_test.go.
+// transaction holds what the room integrated of it, whichever writer's commit that is, and an edit
+// the server drops is never answered 1. The bytes a frame parks are outside that answer: theirs
+// stays with ygo's AnswerParkedNotApplied, which is off. The browser of every test here is a
+// statusPeer, which reads the room's SyncStatus frames (Hocuspocus message type 8) that
+// docstest.Peer drops, through the pure functions of status_frames_test.go.
 
 package main
 
@@ -149,11 +150,11 @@ type roomStop struct {
 // place, and the run counts the acknowledged edits in the stored text before and after the
 // browser reconnects (requireEveryAcknowledgedEditStoredOnce).
 //
-// Each kill and release row runs it with a stop of its own, and so can a later caller, such as
-// dispatch://INFRA-7424's move of the room's owner: the stop is handed the run, so it reaches the
-// pair, the document, the browser and the ledger, and it may open a statusPeer of its own on
-// another process and count it with the run's (markerLedger.countBrowser), whose edits every count
-// then reads beside the browser's. The run is returned for what the caller reads after it.
+// Each kill and release row runs it with a stop of its own, and so can a later caller, such as a
+// move of the room's owner: the stop is handed the run, so it reaches the pair, the document, the
+// browser and the ledger, and it may open a statusPeer of its own on another process and count it
+// with the run's (markerLedger.countBrowser), whose edits every count then reads beside the
+// browser's. The run is returned for what the caller reads after it.
 func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	t.Helper()
 	// Three Dispatch processes: A, B and the process the stop starts in A's place, which a stop

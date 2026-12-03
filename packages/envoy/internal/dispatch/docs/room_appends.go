@@ -38,15 +38,18 @@ import (
 // run on the flush (RoomFlush.cut); those classes stay queued, not marked stored.
 //
 // The report. StoreUpdateStored reports whether a committed transaction holds its update once the
-// call returns, and ygo answers a browser's edit 1 only on a report of stored
-// (Server.AnswerOnceStored). It reports stored when its own append committed, and when another
-// writer's committed transaction holds the update: the update's class is marked stored, or a
-// suppression slot whose writer stored it takes an update with no class. It reports not stored
-// when the room has failed (its roomFailed checks), when the update took a slot its writer
-// discarded, when the gate refuses the update (ErrIssueClosed) or cuts it (RoomFlush.cut), and
-// when its append fails or a fresh copy cannot decode it, which fail the room (failRoom) before
-// the call returns the error. StoreUpdateContext returns only the error, so its nil return is
-// either report.
+// call returns, and ygo answers a browser's edit 1 only once what the room integrated of it is
+// reported stored (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo
+// hands the room's persistence only what a commit integrated, and storeParked stores the parked
+// bytes on their own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo
+// answers such a frame on the room's integrated commits alone. StoreUpdateStored reports stored
+// when its own append committed, and when another writer's committed transaction holds the
+// update: the update's class is marked stored, or a suppression slot whose writer stored it takes
+// an update with no class. It reports not stored when the room has failed (its roomFailed
+// checks), when the update took a slot its writer discarded, when the gate refuses the update
+// (ErrIssueClosed) or cuts it (RoomFlush.cut), and when its append fails or a fresh copy cannot
+// decode it, which fail the room (failRoom) before the call returns the error.
+// StoreUpdateContext returns only the error, so its nil return is either report.
 
 // roomAppendLinger is how long after the room's observer took an update the update's call can
 // wait for more of the room's updates before it runs its batch (roomBatchThrough,

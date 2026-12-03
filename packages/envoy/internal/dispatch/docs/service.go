@@ -1176,12 +1176,15 @@ func New(deps Deps) *Service {
 	// update's call takes the room's queued updates with it into one transaction, a row each
 	// (room_appends.go), so the suppression slots still match one update apiece.
 	srv.PersistCoalesceWindow = -1
-	// A browser's edit is answered applied only once a committed transaction holds it: ygo holds
-	// the SyncStatus of each frame a peer sends until the room's persistence has settled every
-	// commit the room made by then, and answers 1 only when the adapter reported each of them
-	// stored (StoreUpdateStored; room_appends.go, "The report"). Once one commit of a room
-	// instance is reported not stored, each later answer of that instance is 0. Only the answer
-	// waits: the room relays an update to its other peers as soon as it applies it.
+	// A browser's edit is answered applied only once a committed transaction holds what the room
+	// integrated of it: ygo holds the SyncStatus of each frame a peer sends until the room's
+	// persistence has settled every commit the room made by then, and answers 1 only when the
+	// adapter reported each of them stored (StoreUpdateStored; room_appends.go, "The report").
+	// Once one commit of a room instance is reported not stored, each later answer of that
+	// instance is 0. The bytes a frame parks are outside the report (storeParked): their answer
+	// stays with ygo's AnswerParkedNotApplied, which is off, so ygo answers such a frame on the
+	// room's integrated commits alone. Only the answer waits: the room relays an update to its
+	// other peers as soon as it applies it.
 	srv.AnswerOnceStored = true
 	srv.CompactEvery = 200
 	// The rooms decode under the service's own cap (Service.maxPendingItems; see maxUpdateItems),

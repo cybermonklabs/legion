@@ -290,20 +290,24 @@ func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) erro
 // It is StoreUpdateStored's call and returns that call's error: nil both for an update the call
 // reports stored and for one it reports not stored with no error, which only StoreUpdateStored's
 // report tells apart. ygo's persistence calls StoreUpdateStored in its place, since the service
-// answers a browser's edit once it is stored (New, Server.AnswerOnceStored).
+// answers a browser's edit once what the room integrated of it is stored (New,
+// Server.AnswerOnceStored).
 func (a *servicePersistenceAdapter) StoreUpdateContext(ctx context.Context, room string, update []byte) error {
 	_, err := a.StoreUpdateStored(ctx, room, update)
 	return err
 }
 
-// The adapter reports to ygo's answer after storage whether each update is stored.
 var _ websocket.PersistenceAdapterStored = (*servicePersistenceAdapter)(nil)
 
 // StoreUpdateStored is the call StoreUpdateContext describes, and reports whether a committed
 // transaction holds update once the call returns (websocket.PersistenceAdapterStored): ygo answers
-// a browser's edit 1 only on a report of stored (Server.AnswerOnceStored). It reads, in this
-// order, since a repair's class is marked stored before the repair's transaction commits and a
-// discarded slot is a writer's transaction that stored nothing:
+// a browser's edit 1 only once what the room integrated of it is reported stored
+// (Server.AnswerOnceStored). The bytes a frame parks are outside the report: ygo hands the room's
+// persistence only what a commit integrated, and storeParked stores the parked bytes on their
+// own. Their answer stays with Server.AnswerParkedNotApplied, which is off, so ygo answers such a
+// frame on the room's integrated commits alone. StoreUpdateStored reads, in this order, since a
+// repair's class is marked stored before the repair's transaction commits and a discarded slot is
+// a writer's transaction that stored nothing:
 //
 //   - the room has failed as the call starts: the update is dropped (dropUpdate), not stored;
 //   - the update took a suppression slot its writer discarded (a failed block-ID backfill, a
