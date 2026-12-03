@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -292,6 +293,13 @@ type Delivery struct {
 	// release before this one, an operator or a delivery the release before stored can be, is sent
 	// with the daemon's sentences naming no commit and no entry at its end.
 	RoundNamed bool
+	// Agent is the agent of the step the start that queued this task is a run of
+	// (RequestDeliver.Agent, record.SuperviseRequest.Agent): the identity a workflow start names its
+	// step's worker by (plan.Agent.ID). The send records it on a running claim that records no agent
+	// of its session (Claim.SessionAgent), taking this agent as that session's when the task reaches
+	// it, judged by the send's own drops so the agent is never recorded for a task the issue has left
+	// (sendPending). A task of no step's agent — an operator's own, a resume — carries "".
+	Agent plan.AgentID
 }
 
 // StillWorked says whether a claim in state will still work this task as the task of generation's
@@ -708,33 +716,17 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	d := Delivery{ID: id, Task: request.Task, Phase: request.Phase, Generation: request.Generation, Kept: request.Kept,
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
-		RoundNamed: request.RoundNamed}
-	// A running claim whose agent has registered in its session (HoldsCapability) but that records
-	// no agent of it (SessionAgent "") takes the start's agent as that session's here, where the
-	// task the start hands the session is queued: the session is that agent's from here, so a later
-	// start of another agent finds it so and starts its own agent in a new session. A claim still
-	// coming up records it at its admission (revive), and one that records an agent, or a start that
-	// names none, keeps it. It is recorded only where the task still holds the phase and run it was
-	// queued for (phaseHolds), so a start whose work the issue has left since the fences read it —
-	// which sendPending drops rather than sends (pendingDrop) — records no agent for a session its
-	// task never reaches.
-	recordAgent := request.Agent != "" && m.claim.SessionAgent == "" && HoldsCapability(m.claim.State)
-	if recordAgent {
-		holds, err := m.phaseHolds(ctx, d)
-		if err != nil {
-			return err
-		}
-		recordAgent = holds
-	}
-	if request.Row > 0 || request.Entry > 0 || recordAgent {
+		RoundNamed: request.RoundNamed, Agent: request.Agent}
+	// The agent the start names is carried on the delivery (Delivery.Agent) and recorded at the send
+	// (sendPending), not here: a task queued while the claim is still coming up is sent once it
+	// registers, in a later decision, and the record belongs with that send, judged by its own drops
+	// so a task the issue has left since records no agent.
+	if request.Row > 0 || request.Entry > 0 {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
 		// so its retry queues the task. Memory changes only once the store has taken the write,
 		// so a failure the rule owes leaves nothing to make again (writeFailed).
 		stored := m.stored()
-		if recordAgent {
-			stored.SessionAgent = request.Agent
-		}
 		if request.Row > 0 {
 			stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
 		}
@@ -748,7 +740,6 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			return err
 		}
 		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake = stored.DeliveredRows, stored.GivenEntry, stored.Handshake
-		m.claim.SessionAgent = stored.SessionAgent
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}
@@ -1068,8 +1059,8 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			m.log.Info("supervise: this task is the retro after the issue's close, and that retro is no longer open (a todo took the issue into a new run, or its report or its bound ended it); it is dropped rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue, "run", p.RetroRun)
 		case dropPhaseLeft:
-			m.log.Info("supervise: the issue has left the phase this task was queued for; it is dropped rather than sent",
-				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase)
+			m.log.Info("supervise: the issue has left the phase, run or entry this task was queued for; it is dropped rather than sent",
+				"delivery", p.ID, "issue", m.claim.Issue, "queuedFor", p.Phase, "entry", p.Entry)
 		default:
 			m.log.Info("supervise: this task was queued for news of the approved design and none of it stands now; it is retired rather than sent",
 				"delivery", p.ID, "issue", m.claim.Issue)
@@ -1202,6 +1193,20 @@ func (m *Machine) sendPending(ctx context.Context) error {
 			return err
 		}
 	}
+	// A running claim that records no agent of its session (SessionAgent "") takes the agent the
+	// start that queued this task named (Delivery.Agent) as that session's, recorded here at the
+	// send: the session is that agent's from here, so a later start of another agent finds it so and
+	// starts its own agent in a new session. Every drop above has passed, so a task the issue has
+	// left since its start was queued never reaches this record (pendingDrop), and a retro's task a
+	// close has ended is dropped before it (dropRetroClosed); a task of no agent — an operator's
+	// own, a resume — leaves it alone. The claim is Ready or Idle here (the head of sendPending), so
+	// its agent has a registered process (HoldsCapability).
+	if m.claim.SessionAgent == "" && p.Agent != "" {
+		m.claim.SessionAgent = p.Agent
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
 	return m.startSend(ctx, conn)
 }
 
@@ -1217,7 +1222,7 @@ const (
 	// dropSpentRelaunch is the daemon's own delivery of a relaunch's record whose record no longer
 	// tells (EndedWork.Tells), whose sentence is all it carries; it names no phase either.
 	dropSpentRelaunch
-	// dropPhaseLeft is a task of a phase or a run its issue has left (phaseHolds).
+	// dropPhaseLeft is a task of a phase, a run or an entry its issue has left (phaseHolds).
 	dropPhaseLeft
 	// dropLookEnded is the task of a production check look that no longer holds (lookHolds).
 	dropLookEnded

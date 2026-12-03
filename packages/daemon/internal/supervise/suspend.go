@@ -125,7 +125,7 @@ func holdSuspension(m *Machine, ctx context.Context, ev Event) error {
 	}
 	switch {
 	case m.held == nil:
-		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause}, false
+		m.held, m.heldLaunch = &RequestSuspend{Claim: request.Claim, Reason: request.Reason, By: request.By, Pause: request.Pause, StepSuspend: request.StepSuspend}, false
 		m.log.Info("supervise: the suspension is held for the agent's turn to end", "reason", request.Reason, "by", request.By)
 	case request.By.Holds() && suspensionRank(request.By) > suspensionRank(m.held.By):
 		m.log.Info("supervise: a suspension that outranks the held suspension takes it over", "reason", request.Reason,
@@ -431,6 +431,11 @@ func (m *Machine) suspendedFor(ctx context.Context, request RequestSuspend, laun
 	if request.Pause != 0 {
 		stop = &PauseStop{Pause: request.Pause, LaunchOwed: launch || m.launchMet()}
 	}
+	// A start's step preparation marks its suspension so a start that names no agent leaves the
+	// claim suspended for the step's own agent rather than resuming it (Claim.StepSuspended, the
+	// daemon's outbox); every other suspension leaves it false. It is set before the write below
+	// persists it.
+	m.claim.StepSuspended = request.StepSuspend
 	if err := m.suspended(ctx, request.By, stop, stops); err != nil {
 		return err
 	}

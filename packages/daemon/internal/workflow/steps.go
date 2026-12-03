@@ -75,9 +75,6 @@ func stepAgentOf(w Walk, step record.PlanStep) plan.AgentID {
 // step of the type implementation (stepAgentOf), "" for a walk with no plan rows or none of that
 // type.
 func retroAgentID(w Walk) plan.AgentID {
-	if !w.Stored {
-		return ""
-	}
 	for i := len(w.Steps) - 1; i >= 0; i-- {
 		if w.Steps[i].Type == plan.TypeImplementation {
 			return stepAgentOf(w, w.Steps[i])
@@ -115,25 +112,28 @@ func standingStep(w Walk, issue record.Issue) (standing, bool) {
 // admitted, awaiting a person, held, done, a phase the walk's line does not hold — or a record key
 // that is no issue key (recordsSteps).
 func stepAt(w Walk, issue record.Issue, at phase.Phase) (standing, bool) {
-	place, role, typ, agent, ok := placeOnWalk(w, at)
-	return standing{place: place, role: role, typ: typ, agent: agent, at: at}, ok && recordsSteps(issue)
+	s, ok := placeOnWalk(w, at)
+	s.at = at
+	return s, ok && recordsSteps(issue)
 }
 
-// placeOnWalk is the step the run whose walk is w runs while its issue stands in at: the place its
-// count of starts is kept under, whose Place is its place in the task, its role and its type: the
-// step of its one task at the place at holds on the task's line (stepOfWalk), under the task's id.
-// An owner's plan of `implementer reviewer` records its implementer at step 1 of its own task and
-// has no step 3, 4 or 5, and a run with no plan rows runs today's steps of the task default
-// (todaysSteps), so an issue that ran before plan rows keeps the ids of its records.
-func placeOnWalk(w Walk, at phase.Phase) (place record.StepPlace, role stepRole, typ plan.Type, agent plan.AgentID, ok bool) {
+// placeOnWalk is the step the run whose walk is w runs while its issue stands in at, as a standing
+// with no phase set (stepAt fills it): the place its count of starts is kept under, whose Place is
+// its place in the task, its role, its type and the agent that does the work — the step of its one
+// task at the place at holds on the task's line (stepOfWalk), under the task's id. An owner's plan
+// of `implementer reviewer` records its implementer at step 1 of its own task and has no step 3, 4
+// or 5, and a run with no plan rows runs today's steps of the task default (todaysSteps), so an
+// issue that ran before plan rows keeps the ids of its records.
+func placeOnWalk(w Walk, at phase.Phase) (standing, bool) {
 	stands, ok := w.PlaceOf(at)
 	if !ok {
-		return record.StepPlace{}, "", "", "", false
+		return standing{}, false
 	}
-	if agent, role, typ, ok = stepOfWalk(w, stands); !ok {
-		return record.StepPlace{}, "", "", "", false
+	agent, role, typ, ok := stepOfWalk(w, stands)
+	if !ok {
+		return standing{}, false
 	}
-	return stands.StepPlace(w.Task), role, typ, agent, true
+	return standing{place: stands.StepPlace(w.Task), role: role, typ: typ, agent: agent}, true
 }
 
 // stepAgent is the identity of the agent of the step issue stands in on w, which a start of that
@@ -478,8 +478,8 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 func endOfTransition(w Walk, trigger TriggerKind, from, to phase.Phase, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
-	if into, _, _, _, ok := placeOnWalk(w, to); returns && ok {
-		end.ReturnedTo = new(into.Place)
+	if into, ok := placeOnWalk(w, to); returns && ok {
+		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == phase.RoleFor(from) {
 		end.Report = handoff.HandoffRecord

@@ -218,6 +218,17 @@ type Claim struct {
 	// ran and no plan row names — whose session the next such start takes. The store keeps it in
 	// claims.session_agent.
 	SessionAgent plan.AgentID
+	// StepSuspended is whether the claim is suspended because the preparation of a step's start, or
+	// of the retro Legion runs after a close, suspended it as the daemon (RequestSuspend.StepSuspend,
+	// the daemon's prepareClaimForStep): its session is another agent's than the step's, and the
+	// suspension keeps that session for the agent that holds it while the step's own agent waits for
+	// a session of its own. A start that names no agent — a cancelled idle release's resume, or a
+	// retro wake — does not resume such a claim (the daemon's outbox): it leaves it suspended for the
+	// start of its step's agent, which forgets that session and begins a new one. The decision that
+	// brings the claim back clears it (revive), and every other suspension — a linger, a park, a
+	// close, a stopped task, an idle release — leaves it false. The store keeps it in
+	// claims.step_suspended.
+	StepSuspended bool
 	// Abandoned is the session this claim stopped resuming when it last forgot one
 	// (forgetStored), and why. The session itself stays in its store — nothing of it is deleted
 	// — so this is the one record of where it went, for the operator who may want to read it and
@@ -1311,14 +1322,14 @@ type Deps struct {
 	// retried at the next adoption decision.
 	AdoptionBackgroundStalled func(context.Context, Claim, AdoptionBackgroundStall) (bool, error)
 	// PhaseHolds says whether d, a delivery queued for c, is still the work of c's issue: the
-	// workflow enqueues a task for the phase and run its issue was in, and the outbox refuses to
-	// start a role for a phase the issue has left (daemon/outbox.go), so a delivery queued before
-	// the phase or the run moved on is that same staleness one step later and is dropped rather
-	// than sent. The same answer judges a start's work before the claim is brought back for it
-	// (StartWork), as a delivery of that phase and run. It is asked only about a delivery or a
-	// start that names a phase; a task an operator delivered by hand names none and is never put
-	// to it, which the machine decides rather than this answer. d's generation is 0 for a task of
-	// no run. nil holds every delivery.
+	// workflow enqueues a task for the phase, run and entry its issue was in, and the outbox refuses
+	// to start a role for a phase or an entry the issue has left (daemon/outbox.go), so a delivery
+	// queued before the phase, the run or the entry moved on is that same staleness one step later
+	// and is dropped rather than sent. The same answer judges a start's work before the claim is
+	// brought back for it (StartWork), as a delivery of that phase and run. It is asked only about a
+	// delivery or a start that names a phase; a task an operator delivered by hand names none and is
+	// never put to it, which the machine decides rather than this answer. d's generation is 0 for a
+	// task of no run, and its entry 0 for a task of no entry. nil holds every delivery.
 	PhaseHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
 	// check is open, it is the check look names, look is its current look and is open, the issue

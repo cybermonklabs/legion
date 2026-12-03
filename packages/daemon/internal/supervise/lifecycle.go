@@ -143,6 +143,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	c := m.stored()
 	c.Start = start.kept()
+	// The decision that brings the claim back clears the step-suspension mark: this start readies it
+	// for its step's own agent, which holds the session from here or begins a new one, so no start
+	// that names no agent is to leave it suspended for a step again (Claim.StepSuspended).
+	c.StepSuspended = false
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -178,7 +182,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		m.settleOwedWrite(ctx, "AdmitClaim")
 	}
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
+	m.claim.TreeEpoch, m.claim.Start, m.claim.StepSuspended = bound.TreeEpoch, start.kept(), false
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)

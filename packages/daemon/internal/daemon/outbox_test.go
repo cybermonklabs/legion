@@ -2709,6 +2709,10 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "00000",
 	})
+	// The implementer's phases row stands at entry 3, so a task of an entry below it is work a later
+	// entry of the phase has superseded (entryHolds).
+	putPhaseRow(t, pool, records, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer,
+		Claim: mustClaimToken(t, "LEGION-208", claim.RoleImplementer), StepTask: "p", StepPlace: 1, Entry: 3})
 	holds := (&workflowRuntime{pool: pool, records: records}).phaseHolds
 
 	for _, tc := range []struct {
@@ -2716,6 +2720,7 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		issue      string
 		queuedFor  phase.Phase
 		generation uint64
+		entry      int64
 		want       bool
 	}{
 		{name: "the issue's own phase and run", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, want: true},
@@ -2731,10 +2736,14 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		// The workflow never deletes an issue, so no record means the claim is not the workflow's:
 		// an operator spawn, whose task the workflow has no standing to drop.
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
+		// A task of an entry below the role's phases row is work a later entry of the same phase has
+		// superseded, dropped rather than sent; a task of the entry the row stands at holds.
+		{name: "a task of an entry below the role's row", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 1, want: false},
+		{name: "a task of the entry the role stands at", issue: "LEGION-208", queuedFor: phase.Implementing, generation: 2, entry: 3, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
-				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation})
+				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation, Entry: tc.entry})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
 			}

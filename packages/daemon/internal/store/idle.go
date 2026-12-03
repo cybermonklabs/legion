@@ -122,8 +122,9 @@ var retroHoldsPod = `(exists (select 1 from run_retros rr where rr.opened_at is 
 // read reads the claims after the stored claim committed. The issue and its root are both the
 // workflow's to run and neither lingers (pods.InWorkflowNotLingering), with a retro after a close
 // left out: a workflow claim of an issue a retro holds is retired, since the retro's own start, not
-// a workflow start, runs after the close. An open production check keeps the issue's checking role,
-// so an unstarted tester claim is not retired by another start. An issue the record no longer holds
+// a workflow start, runs after the close. An open production check keeps the issue standing, so no
+// unstarted claim of it — the checking role's and every other's — is retired by another start. An
+// issue the record no longer holds
 // does not stand. outOfWorkflow is the workflow's rule for a status that takes an issue out of it
 // (record.OutOfWorkflow), which the store does not restate.
 func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {

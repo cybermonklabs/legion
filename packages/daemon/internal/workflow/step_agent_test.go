@@ -71,7 +71,7 @@ func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 }
 
 // Each transition's start of a step's worker names the agent of the step the issue moves into
-// (record.SuperviseRequest.Agent), the identity agentIDAt gives at that step's place: in
+// (record.SuperviseRequest.Agent), the identity stepAgent gives at that step's place: in
 // `implementer reviewer tester` the implementer's start names step:1:a, the reviewer's step:2:a
 // and the tester's step:3:a, so the claim each start reaches records that agent as its session's
 // (supervise.Claim.SessionAgent) and starts it in a session of its own where its session is another

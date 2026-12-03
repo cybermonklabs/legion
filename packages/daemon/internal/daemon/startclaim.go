@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -24,8 +23,15 @@ import (
 //
 // A phase start and a retro's start name a step; a start of no phase and no retro names none, so it
 // suspends nothing. A claim of the agent of its work, and a running claim that records no agent, are
-// left as they stand: a running claim that records no agent takes the start's agent when the start's
-// task is queued (supervise's queue), not here.
+// left as they stand here; a running claim that records no agent takes the start's agent when its
+// task reaches it, not here.
+//
+// The suspension is judged on issue and work as the outbox's fences read them, which a move that
+// commits between that read and this decision can leave stale: a claim suspended for a step the
+// issue has since left. It is undone without a cut: the start of the issue's new step brings the
+// claim back for its own agent (revive), as any start of the agent whose work the claim next does,
+// so the stale suspension costs the turn before it nothing and the claim is not left suspended for a
+// step no start follows.
 func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Machine, issue record.Issue,
 	payload record.SuperviseRequest, work supervise.StartWork) error {
 	held := machine.Claim()
@@ -36,7 +42,7 @@ func (r *outbox) prepareClaimForStep(ctx context.Context, machine *supervise.Mac
 		return nil
 	}
 	reason := fmt.Sprintf("its claim's next work on %s is another agent's", issue.Key)
-	suspended, err := suspendClaim(ctx, machine, supervise.RequestSuspend{Claim: held.Token, By: supervise.SuspendedByDaemon, Reason: reason})
+	suspended, err := suspendClaim(ctx, machine, supervise.RequestSuspend{Claim: held.Token, By: supervise.SuspendedByDaemon, Reason: reason, StepSuspend: true})
 	if err != nil {
 		return err
 	}
@@ -60,49 +66,29 @@ func suspendClaim(ctx context.Context, machine *supervise.Machine, request super
 	return machine.Claim(), nil
 }
 
-// workflowStart is whether payload is a start of a step's worker in the workflow: no look of the
-// production check and no start of the retro Legion runs after a close (its agent's or the tree
-// root's architect's for a finding of it, payload.RetroRun and payload.RetroWake). Such a start is
-// retired where its issue has left the workflow, and fenced on the issue's generation, phase and
-// entry, where a look is fenced on its check and a retro on its run.
+// afterCloseStart is whether payload is a start that runs after the issue's close: the agent of the
+// retro Legion runs then (payload.RetroRun), or the tree root's architect woken for a finding of it
+// (payload.RetroWake). Such a start is fenced on its run's open retro, not the issue's generation
+// and phase, and runs in a tree past its linger.
+func afterCloseStart(payload record.SuperviseRequest) bool {
+	return payload.RetroRun > 0 || payload.RetroWake
+}
+
+// workflowStart is whether payload is a start of a role in the workflow: not a look of the
+// production check (payload.CheckLook) and not a start of the retro after a close (afterCloseStart).
+// A phase worker's start, an architect's, a non-retro wake's and a news start's are all of this
+// kind.
+// Such a start is retired where its issue has left the workflow, and fenced on the issue's
+// generation, phase and entry, where a look is fenced on its check and a retro on its run.
 func workflowStart(payload record.SuperviseRequest) bool {
-	return payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake
+	return payload.CheckLook == 0 && !afterCloseStart(payload)
 }
 
-// servesGeneration is whether payload's start serves the issue's current run.
-func servesGeneration(payload record.SuperviseRequest, issue record.Issue) bool {
-	return payload.Generation == issue.Generation
-}
-
-// servesPhase is whether the issue still holds the phase payload's start was queued for
-// (record.Issue.HoldsStart); a start of no phase is held to its generation alone.
-func servesPhase(payload record.SuperviseRequest, issue record.Issue) bool {
-	return payload.Phase == "" || issue.HoldsStart(payload)
-}
-
-// servesEntry is whether payload's entry is not below roleEntry, the entry the role's phases row
-// stands at now (record.PhaseRow.Entry): a row below that number carries work a later entry of the
-// same phase has superseded.
-func servesEntry(payload record.SuperviseRequest, roleEntry int64) bool {
-	return payload.Entry >= roleEntry
-}
-
-// whyRetroDoesNotHold is why the retro Legion runs after a close of the run payload names is no work
-// of token, the claim the start reached, read from the issue and the run's retro, and "" where it
-// holds: the run's record holds a retro after the close open, token is its agent, and the issue is
-// out of the workflow.
-func whyRetroDoesNotHold(issue record.Issue, retro *record.RunRetro, token claim.Token) string {
-	switch {
-	case retro == nil:
-		return "the issue has no record of the run"
-	case record.InWorkflow(issue):
-		return fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
-	case !retro.AfterClose():
-		return "no retro after a close was opened on the run"
-	case !retro.Open():
-		return fmt.Sprintf("the retro ended %s, by its %s", retro.Outcome, retro.EndedBy)
-	case retro.Agent != token:
-		return fmt.Sprintf("the retro is %s's", retro.Agent)
-	}
-	return ""
+// entryHolds is whether a task of taskEntry still holds against roleEntry, the entry the role's
+// phases row stands at now (record.PhaseRow.Entry): a task of no entry holds, and one of an entry
+// below the row's is work a later entry of the same phase and run has superseded, so the outbox's
+// start fence finishes a start of it and the delivery drops a task of it
+// (internal/daemon's phaseHolds).
+func entryHolds(taskEntry, roleEntry int64) bool {
+	return taskEntry == 0 || taskEntry >= roleEntry
 }

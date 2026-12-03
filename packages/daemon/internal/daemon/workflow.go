@@ -1694,12 +1694,12 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 		return false, nil
 	}
 	// A task of an entry its role has left is work a later entry of the same phase and run has
-	// superseded, so it is dropped rather than sent, as the outbox's start fence drops a start of a
-	// left entry before it queues one (servesEntry). It closes the window between that fence's read
-	// and the delivery: a move that raises the entry between them leaves the task dropped, and a
-	// running claim that records no agent records none for it (supervise's queue). A resend of the
+	// superseded, so it is dropped rather than sent, by the one rule the outbox's start fence judges
+	// a start of that entry by (entryHolds). It closes the window between that fence's read and the
+	// delivery: a move that raises the entry between them leaves the task dropped, and a running
+	// claim that records no agent records none for it (supervise's sendPending). A resend of the
 	// entry its row already names carries that entry, not one below it, so it holds.
-	if d.Entry > 0 && d.Phase != "" && d.Entry < record.PhaseRowOf(rows, c.Role).Entry {
+	if d.Entry > 0 && d.Phase != "" && !entryHolds(d.Entry, record.PhaseRowOf(rows, c.Role).Entry) {
 		return false, nil
 	}
 	return true, nil

@@ -640,6 +640,12 @@ type RequestSuspend struct {
 	Deadline  time.Time
 	NeverHold bool
 	Pause     int64
+	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
+	// left behind for the agent of the step, or of the retro after a close, that the start the
+	// suspension serves is for (the daemon's prepareClaimForStep): the claim records it
+	// (Claim.StepSuspended), so a start that names no agent leaves it suspended for its step's own
+	// agent rather than resuming it (the daemon's outbox). Every other suspension leaves it false.
+	StepSuspend bool
 }
 
 // RequestResume starts a suspended agent again in the session its claim records. By is who asks,
@@ -926,11 +932,12 @@ type RequestDeliver struct {
 	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
 	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
-	// plan.AgentID), "" for a start of no step's agent. A running claim whose agent has registered
-	// in its session but that records no agent of it (Claim.SessionAgent) takes this agent as that
-	// session's when the task is queued (queue): the task goes to that process, so the session is
-	// that agent's from here. A claim still coming up records it at its admission (revive), and one
-	// that records an agent, or a start that names none, keeps it.
+	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery
+	// (Delivery.Agent): a running claim whose agent has registered in its session but that records
+	// no agent of it (Claim.SessionAgent) takes this agent as that session's at the send of the task
+	// (sendPending), judged by the send's own drops so a task the issue has left records none. A
+	// claim still coming up records it at its admission (revive), and one that records an agent, or a
+	// start that names none, keeps it.
 	Agent plan.AgentID
 }
 
@@ -3617,7 +3624,7 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 // workflow's own decision: it stops every claim of a tree whose linger expired, and the issue
 // record it still holds for that tree is exactly what TreeClosable refuses on, so it is not asked.
 func treeClose(m *Machine, ctx context.Context, ev Event) error {
-	if req, ok := ev.(RequestTreeClose); ok && req.IfUnstarted && !m.claim.Unstarted() {
+	if ev.(RequestTreeClose).IfUnstarted && !m.claim.Unstarted() {
 		m.log.Info("supervise: the close of a claim no start had run against is left: a start has run against it since",
 			"claim", m.claim.Token, "state", m.claim.State)
 		return nil

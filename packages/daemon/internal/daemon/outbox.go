@@ -3353,7 +3353,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// fence of a first phase reads its move from the same row (firstPhaseStart). A start the fence
 	// does not read it for keeps the zero row.
 	var roleRow record.PhaseRow
-	afterCloseStart := payload.RetroRun > 0 || payload.RetroWake
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
@@ -3378,7 +3377,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 	default:
-		if !servesGeneration(payload, issue) {
+		if payload.Generation != issue.Generation {
 			r.log.Info("outbox supervise row serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 				"generation", payload.Generation, "current", issue.Generation, "op", payload.Op, "role", payload.Role)
 			return nil
@@ -3396,7 +3395,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// its work (record.Issue.HoldsStart, which is record.PhaseHolds with the run left to the
 		// fence above). The supervisor asks record.PhaseHolds again under the machine's lock, with
 		// the run as well (supervise.StartWork, the machine's own judge below).
-		if !servesPhase(payload, issue) {
+		if payload.Phase != "" && !issue.HoldsStart(payload) {
 			r.log.Info("outbox start serves a phase the issue has left; finished without acting", "row", row.ID, "issue", issue.Key,
 				"phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 			return nil
@@ -3421,7 +3420,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if roleRow, err = r.phaseRow(ctx, row.Issue, payload.Role); err != nil {
 				return err
 			}
-			if !servesEntry(payload, roleRow.Entry) {
+			if !entryHolds(payload.Entry, roleRow.Entry) {
 				r.log.Info("outbox start serves an entry its role has left; finished without acting", "row", row.ID, "issue", issue.Key,
 					"phase", payload.Phase, "entry", payload.Entry, "current", roleRow.Entry, "role", payload.Role)
 				return nil
@@ -3446,8 +3445,24 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
 		// linger suspended that claim, and the retro's open record, which fenced the row above, is
 		// what says it is wanted back.
-		if payload.WakeKind != "" && !afterCloseStart && found {
-			if held := machine.Claim(); held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
+		if found {
+			held := machine.Claim()
+			// A start that names no agent does not resume a claim the step preparation suspended as
+			// the daemon for the agent of another step or of the retro after a close
+			// (prepareClaimForStep): that claim is marked (Claim.StepSuspended), runs the session of
+			// the agent that holds it, and waits for the start of its own agent, which leaves that
+			// session and begins a new one. A resume naming none — a cancelled idle release's, a
+			// retro wake's — would run the other agent's session, so the row finishes here, above
+			// StartedBy, and the suspension stands until that start comes. A step-suspended claim
+			// always records a session agent (SessionOfAnotherAgent), so payload.Agent == "" is
+			// work.Agent == "" for it (startAgent).
+			if payload.Agent == "" && held.StepSuspended {
+				r.log.Info("outbox start names no agent and would resume a claim the daemon suspended for a step of another agent; finished without acting",
+					"row", row.ID, "issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind)
+				return nil
+			}
+			if payload.WakeKind != "" && !afterCloseStart(payload) &&
+				held.State == supervise.StateSuspended && held.SuspendedBy == supervise.SuspendedByDaemon {
 				r.log.Info("outbox wake start of a role the daemon took over; finished without acting", "row", row.ID,
 					"issue", issue.Key, "role", payload.Role, "wake", payload.WakeKind, "pause", payload.Pause)
 				return nil
@@ -3471,7 +3486,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// status and not its root's, because a child carried into a tree of its own stands in the
 		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
 		// production check's look is exempt — it is a start an issue out of the workflow
-		// still runs — which the enclosing payload.CheckLook == 0 gives it, and so are the starts
+		// still runs — which the enclosing workflowStart(payload) gives it, and so are the starts
 		// of the retro after a close (afterCloseStart), which runs after the close too: its record, which
 		// fenced the row above, holds it to an issue out of the workflow.
 		if workflowStart(payload) {
@@ -3585,7 +3600,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A retro's start in a tree past its linger reopens the tree's lifecycle first, once the
 		// linger's cleanup is confirmed, so the claim it resumes, relaunches or creates below binds
 		// the reopened epoch (reopenTreeForRetro).
-		if afterCloseStart {
+		if afterCloseStart(payload) {
 			if err := r.reopenTreeForRetro(ctx, row, issue); err != nil {
 				return err
 			}
@@ -3765,19 +3780,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// relaunches (runtime/sandbox's relaunch), and a retro's start resumes the retro's
 			// agent the close, the linger or an idle release suspended, or the root's architect the
 			// tree's close did.
-			// A start that names no agent does not resume a claim the step preparation suspended as
-			// the daemon for another agent (prepareClaimForStep): that claim runs another agent's
-			// session (SessionAgent) and waits, suspended, for the start of its step's own agent,
-			// which leaves that session and begins a new one. A resume naming none — a cancelled
-			// idle release's, or a retro wake's — would run the other agent's session instead, so
-			// the row finishes without acting and the suspension stands until that start comes.
-			// A retro after a close runs on an issue out of the workflow, so it is no such case.
-			if held := machine.Claim(); work.Agent == "" && held.SuspendedBy == supervise.SuspendedByDaemon &&
-				held.SessionAgent != "" && record.InWorkflow(issue) {
-				r.log.Info("outbox start names no agent and would resume a claim suspended for a step of another agent; finished without acting",
-					"row", row.ID, "issue", issue.Key, "role", payload.Role, "sessionAgent", held.SessionAgent)
-				return nil
-			}
 			reason := fmt.Sprintf("start row %d of %s (phase %q)", row.ID, issue.Key, payload.Phase)
 			switch {
 			case payload.CheckLook > 0:
@@ -4135,14 +4137,14 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 
 // retireUnstartedOfLeftIssue retires each claim of issue that no start has run against since it
 // was stored (supervise.Claim.Unstarted), where issue no longer asks a claim no start has run
-// against to stand (store.StandsForUnstartedClaim, read with the issue's row and its root's locked
-// for share: its own and its root's standing, and an open production check keeping it, but not a
-// retro after a close). A leave or a linger closes the claims it reads of the issue, so one that
+// against to stand (store.StandsForUnstartedClaim). A leave or a linger closes the claims it reads
+// of the issue, so one that
 // read them before such a claim was stored names it in no close row, and the tree's cleanup would
 // wait for it; each is retired as a tree close retires a claim, but only while it is still unstarted,
 // judged under the machine's lock (supervise.RequestTreeClose.IfUnstarted), so a claim an operator's
-// spawn launched meanwhile is left alone. left is whether the issue was read and stands no longer;
-// an issue with no such claim is not read.
+// spawn launched meanwhile is left alone, as is the claim the issue's open retro after a close holds
+// (record.OpenRetroOfIssue, RunRetro.Agent), which the retro's own start brings back. left is
+// whether the issue was read and stands no longer; an issue with no such claim is not read.
 func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
 	var unstarted []*supervise.Machine
 	for _, machine := range r.supervisor.supervised() {
@@ -4157,10 +4159,23 @@ func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.Outb
 		return strings.Compare(string(a.Published().Token), string(b.Published().Token))
 	})
 	var stands bool
+	var retroAgent claim.Token
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow)
-		return err
+		if stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow); err != nil {
+			return err
+		}
+		// A retro after a close holds its own agent's claim, which StandsForUnstartedClaim does not
+		// count: its agent is the one the retro's own start brings back, not a workflow start, so
+		// its token is left out of the retirement below (retro.Agent).
+		retro, err := r.records.OpenRetroOfIssue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if retro != nil {
+			retroAgent = retro.Agent
+		}
+		return nil
 	})
 	if err != nil {
 		return false, fmt.Errorf("read %s again for the %d claims of it no start has run against: %w", issue, len(unstarted), err)
@@ -4170,6 +4185,12 @@ func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.Outb
 	}
 	for _, machine := range unstarted {
 		token := machine.Published().Token
+		if retroAgent != "" && token == retroAgent {
+			// The retro's own claim is left alone: an issue standing for nothing but its retro reads
+			// as left (StandsForUnstartedClaim), so retiring it here would make the retro's start
+			// relaunch it from Retired, which is waste, not loss.
+			continue
+		}
 		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, IfUnstarted: true}); err != nil {
 			return false, fmt.Errorf("retire claim %s, stored after %s left the workflow: %w", token, issue, err)
 		}
@@ -5942,12 +5963,24 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return false, err
 	}
-	if why := whyRetroDoesNotHold(issue, retro, agent); why != "" {
-		r.log.Info("retro start finishes without acting", "row", row.ID, "issue", row.Issue, "run", payload.RetroRun, "role", payload.Role,
-			"wake", payload.WakeKind, "why", why)
-		return false, nil
+	var why string
+	switch {
+	case retro == nil:
+		why = "the issue has no record of the run"
+	case record.InWorkflow(issue):
+		why = fmt.Sprintf("the issue runs again (%s, %s)", issue.Phase, issue.Status)
+	case !retro.AfterClose():
+		why = "no retro after a close was opened on the run"
+	case !retro.Open():
+		why = fmt.Sprintf("the retro ended %s, by its %s", retro.Outcome, retro.EndedBy)
+	case retro.Agent != agent:
+		why = fmt.Sprintf("the retro is %s's", retro.Agent)
+	default:
+		return true, nil
 	}
-	return true, nil
+	r.log.Info("retro start finishes without acting", "row", row.ID, "issue", row.Issue, "run", payload.RetroRun, "role", payload.Role,
+		"wake", payload.WakeKind, "why", why)
+	return false, nil
 }
 
 // retroWakeHolds is whether the wake of a tree root's architect for a finding of a retro after a

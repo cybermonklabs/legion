@@ -1521,10 +1521,9 @@ func resumeText(issue record.Issue, at Standing) string {
 }
 
 // ResumeTask is the resume task of the worker of issue's phase, standing where the record holds
-// its work (resumeTaskAt on the walk of issue's run). It is exported only for the tests of other
-// packages that hold a start's task to the resume task (internal/admit's re-admission cases,
-// internal/daemon's resume, silence and upgrade cases), so that what those cases expect is the
-// text production composes; production code outside this package has no caller.
+// its work (resumeTaskAt on the walk of issue's run). It is exported only so a test that holds a
+// start's task to the resume task reads the text production composes; production code outside this
+// package has no caller.
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
 	w, err := e.walk(ctx, tx, issue)
 	if err != nil {
