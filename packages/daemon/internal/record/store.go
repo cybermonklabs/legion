@@ -5584,8 +5584,10 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
-// RoleRun reads one role's run of an issue generation as the store holds it. RoleRuns owns the
-// query shape, so the one-role caller and a state-report batch share it.
+// RoleRun reads one claim's run of an issue generation as the store holds it: the claim with
+// token, and the queued supervise rows of that claim on issue, role and generation (rows that name
+// it, or name none where it is the role's own claim). RoleRuns owns the query shape, so the
+// one-claim caller and a state-report batch share it.
 func (s *Postgres) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, role claim.Role, generation uint64) (RoleRun, error) {
 	runs, err := s.RoleRuns(ctx, tx, []RoleRunKey{{Token: token, Issue: issue, Role: role, Generation: generation}})
 	if err != nil {
@@ -5609,10 +5611,13 @@ type roleRunIdentity struct {
 // outbox query reads the selected issues' supervise rows by the outbox_issue index with each
 // payload's role, generation and named claim, each row's age in the store's own clock
 // (QueuedSupervise.Age) and whether a live lease holds the row at that same now()
-// (QueuedSupervise.Running). A row is a key's when it names the key's token, or names no claim
-// and the key's token is the role's own (claim.NewToken of the token's own project, the issue and
-// the role): a row names its claim only where that claim is not the role's own
-// (SuperviseClaimNamed). Only matching rows are decoded, so a row that does not decode fails only
+// (QueuedSupervise.Running). A row is a key's when it names the claim SuperviseClaimNamed names
+// for the key's token: none where that token is the role's own, else the token. A key it refuses
+// fails the read. The project of that rule is the project token of the issue's key
+// (claim.ProjectToken of keyProject), which is the project of every row a daemon runs
+// (claim.KeyOfProject, dueRowsSQL), and the spelling internal/store takes for a row's own claim
+// (heldMessageForNoClaimThisPodAnswers in store/idle.go, QueuedUpdateAsks in
+// store/update_asks.go). Only matching rows are decoded, so a row that does not decode fails only
 // a read of its own run.
 //
 // The rows are read first and the claims second, and that order is what makes the two answers
@@ -5639,21 +5644,22 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 	tokens := make([]string, 0, len(keys))
 	issues := make([]string, 0, len(keys))
 	seenIssues := make(map[string]struct{}, len(keys))
-	candidates := make(map[roleRunIdentity]claim.Token, 2*len(keys))
+	candidates := make(map[roleRunIdentity]claim.Token, len(keys))
 	for _, key := range keys {
 		if _, exists := runs[key.Token]; exists {
 			continue
 		}
 		runs[key.Token] = RoleRun{}
 		tokens = append(tokens, string(key.Token))
-		identity := roleRunIdentity{issue: key.Issue, role: string(key.Role), generation: strconv.FormatUint(key.Generation, 10)}
-		if project, ok := key.Token.Project(); ok {
-			if own, err := claim.NewToken(project, key.Issue, key.Role); err == nil && own == key.Token {
-				candidates[identity] = key.Token
-			}
+		project, err := claim.ProjectToken(keyProject(key.Issue))
+		if err != nil {
+			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.Issue, key.Role, key.Token, err)
 		}
-		identity.named = key.Token
-		candidates[identity] = key.Token
+		named, err := SuperviseClaimNamed(project, key.Issue, key.Role, key.Token)
+		if err != nil {
+			return nil, fmt.Errorf("read the run of %s's %s claim %s: %w", key.Issue, key.Role, key.Token, err)
+		}
+		candidates[roleRunIdentity{issue: key.Issue, role: string(key.Role), generation: strconv.FormatUint(key.Generation, 10), named: named}] = key.Token
 		if _, seen := seenIssues[key.Issue]; !seen {
 			seenIssues[key.Issue] = struct{}{}
 			issues = append(issues, key.Issue)

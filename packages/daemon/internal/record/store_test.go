@@ -3138,14 +3138,13 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 
 // Two claims hold one role of an issue: the role's own and a keyed agent's on its step. A queued
 // supervise row that names no claim is the role's own claim's, and one that names the keyed claim
-// is that claim's alone. The role's own token is built from the key's own project, which need not
-// be the project the issue's key names.
+// is that claim's alone.
 func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	own := RoleRunKey{Token: "legion-acme-legion-208-tester", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
-	keyed := RoleRunKey{Token: "legion-acme-legion-208-implementer", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
+	own := RoleRunKey{Token: "legion-legion-legion-208-tester", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
+	keyed := RoleRunKey{Token: "legion-legion-legion-208-implementer", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
 	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing}
 	named := start
 	named.Claim = keyed.Token

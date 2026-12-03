@@ -64,16 +64,6 @@ func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
 	}
 }
 
-type countedPhaseReader struct {
-	reads int
-	rows  []record.PhaseRow
-}
-
-func (r *countedPhaseReader) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
-	r.reads++
-	return r.rows, nil
-}
-
 func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-801"
@@ -83,26 +73,25 @@ func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
 		{Agent: "first", Role: claim.RoleTester},
 		{Agent: "second", Role: claim.RoleReviewer},
 	}}
-	phases := &countedPhaseReader{rows: []record.PhaseRow{
+	phases := &phaseReadsByIssue{Store: phaseRowsRecords{rows: []record.PhaseRow{
 		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
 		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", Entry: 3},
-	}}
+	}}, reads: map[string]int{}}
 	claims := newNewsClaims(member, nil)
 	for _, want := range []struct {
 		agent claim.Agent
 		token claim.Token
-		entry int64
-	}{{"first", implementer, 2}, {"second", reviewer, 3}} {
+	}{{"first", implementer}, {"second", reviewer}} {
 		holder, held, err := phaseHolder(t.Context(), nil, claims, phases, member, want.agent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !held || holder.token != want.token || !holder.entryRead || holder.entry != want.entry {
-			t.Fatalf("holder of %s = %+v (held %t), want claim %s at entry %d", want.agent, holder, held, want.token, want.entry)
+		if !held || holder.token != want.token {
+			t.Fatalf("holder of %s = %+v (held %t), want claim %s", want.agent, holder, held, want.token)
 		}
 	}
-	if phases.reads != 1 {
-		t.Fatalf("read %s's phases rows %d times, want once for both agents", issue, phases.reads)
+	if want := map[string]int{issue: 1}; !reflect.DeepEqual(phases.reads, want) {
+		t.Fatalf("the reads of each issue's phases rows = %v, want %v: once for both agents", phases.reads, want)
 	}
 }
 

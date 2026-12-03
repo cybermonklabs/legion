@@ -4132,7 +4132,9 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// RoleRunKey identifies one role's run of an issue generation.
+// RoleRunKey identifies one claim's run of an issue generation: the claim with Token, and the
+// queued supervise rows of that claim on Issue, Role and Generation (rows that name it, or name
+// none where it is the role's own claim).
 type RoleRunKey struct {
 	Token      claim.Token
 	Issue      string
@@ -4140,9 +4142,10 @@ type RoleRunKey struct {
 	Generation uint64
 }
 
-// RoleRun is what the store holds of one role's run of an issue generation: the role's supervise
-// rows for the generation still queued, oldest first (finishing deletes a row, so each is one the
-// outbox has not run), and this daemon's claim on the role, nil when it has none.
+// RoleRun is what the store holds of one claim's run of an issue generation (RoleRunKey): the
+// queued supervise rows of that claim on the issue, role and generation (rows that name it, or
+// name none where it is the role's own claim), oldest first (finishing deletes a row, so each is
+// one the outbox has not run), and the claim with the key's token, nil when this daemon has none.
 type RoleRun struct {
 	Queued []QueuedSupervise
 	Claim  *RoleClaim
