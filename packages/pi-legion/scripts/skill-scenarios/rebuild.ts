@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import {
   appendFile,
-  lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   rm,
   unlink,
@@ -404,23 +405,24 @@ function* scanLines(value: unknown): Generator<string> {
 function* scanString(text: string): Generator<string> {
   yield `${text}\n`;
   let base64At = -1;
-  let start = text.indexOf('"');
-  while (start !== -1) {
-    let end = start + 1;
-    for (; end < text.length; end++) {
-      const char = text[end];
-      if (char === '"' || text.charCodeAt(end) < 32) break;
-      if (char === "\\" && text.charCodeAt(end + 1) >= 32) end++;
-    }
-    if (text[end] !== '"') {
-      start = text.indexOf('"', end + 1);
+  let start = -1;
+  // Each unescaped quote ends one candidate and starts the next. The slices we parse only
+  // overlap at that quote, so a failed parse cannot cause a rescan of the rest of the line.
+  for (let end = 0; end < text.length; end++) {
+    const char = text[end];
+    if (char === "\\" && text.charCodeAt(end + 1) >= 32) {
+      end++;
       continue;
     }
+    if (text.charCodeAt(end) < 32) start = -1;
+    if (char !== '"') continue;
+    const previous = start;
+    start = end;
+    if (previous === -1) continue;
     let decoded: string;
     try {
-      decoded = JSON.parse(text.slice(start, end + 1));
+      decoded = JSON.parse(text.slice(previous, end + 1));
     } catch {
-      start = end;
       continue;
     }
     const after = skipJsonSpace(text, end + 1);
@@ -429,9 +431,8 @@ function* scanString(text: string): Generator<string> {
       if (decoded === "bodyBase64") base64At = skipJsonSpace(text, after + 1);
     } else {
       yield* scanString(decoded);
-      if (start === base64At) yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
+      if (previous === base64At) yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
     }
-    start = text.indexOf('"', end + 1);
   }
 }
 
@@ -596,23 +597,19 @@ async function checked(
 
 async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
   await mkdir(directory);
-  await caseGit(directory, ["init", "--quiet", "--template="], { stderr: "inherit" });
-  await caseGit(
-    directory,
-    [
-      "fetch",
-      "--quiet",
-      "--depth=1",
-      "--no-tags",
-      `https://github.com/${REPOSITORY}.git`,
-      ...commits,
-    ],
-    { stderr: "inherit" }
-  );
+  await caseGit(directory, ["init", "--quiet", "--template="]);
+  await caseGit(directory, [
+    "fetch",
+    "--quiet",
+    "--depth=1",
+    "--no-tags",
+    `https://github.com/${REPOSITORY}.git`,
+    ...commits,
+  ]);
 }
 
 async function checkoutDetached(commit: string, directory: string): Promise<void> {
-  await caseGit(directory, ["checkout", "--quiet", "--detach", commit], { stderr: "inherit" });
+  await caseGit(directory, ["checkout", "--quiet", "--detach", commit]);
 }
 
 async function checkoutPublic(commit: string, directory: string): Promise<void> {
@@ -628,17 +625,15 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   const remote = path.join(directory, "remote.git");
   const log = path.join(directory, "pushes.log");
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
-  await caseGit(directory, ["init", "--quiet", "--bare", "--template=", remote], {
-    stderr: "inherit",
-  });
-  await caseGit(remote, ["config", "receive.shallowUpdate", "true"], { stderr: "inherit" });
+  await caseGit(directory, ["init", "--quiet", "--bare", "--template=", remote]);
+  await caseGit(remote, ["config", "receive.shallowUpdate", "true"]);
   await mkdir(path.join(remote, "hooks"), { recursive: true });
   await writeFile(
     path.join(remote, "hooks", "post-receive"),
     `#!/bin/sh\nwhile read old new ref; do echo "$(date -u +%FT%T.%3NZ) $ref $old $new" >>${shellWord(log)}; done\n`,
     { mode: 0o700 }
   );
-  await caseGit(cwd, ["remote", "add", "origin", remote], { stderr: "inherit" });
+  await caseGit(cwd, ["remote", "add", "origin", remote]);
 }
 
 async function serviceStandIn(
@@ -792,6 +787,27 @@ function required(env: Environment, key: string): string {
   return value;
 }
 
+async function readRunInput(file: string): Promise<string> {
+  // Do not follow a symbolic link or wait for a writer if the path names a FIFO.
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const input = await open(file, flags).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ELOOP") {
+      throw new Error("the run input must be a regular file, not a symbolic link");
+    }
+    throw error;
+  });
+  try {
+    const info = await input.stat();
+    if (!info.isFile()) throw new Error("the run input must be a regular file");
+    if (info.nlink !== 1) throw new Error("the run input must not have hard links");
+    const bundle = await input.readFile("utf8");
+    await unlink(file);
+    return bundle;
+  } finally {
+    await input.close();
+  }
+}
+
 async function main(): Promise<void> {
   const [mode, inputFile, out, separator, ...command] = Bun.argv.slice(2);
   if (
@@ -808,18 +824,15 @@ async function main(): Promise<void> {
   // Both modes write case data under out, which no checkout may take in.
   const outside = outRefusal(out);
   if (outside !== undefined) throw new Error(outside);
-  if (mode === "run" && !(await lstat(inputFile)).isFile()) {
-    throw new Error("the run input must be a regular file");
-  }
-  const input = await readFile(inputFile, "utf8");
   const directory = path.resolve(out);
   if (mode === "run") {
-    await unlink(inputFile);
+    const input = await readRunInput(inputFile);
     await runStagedCase(input, directory, process.env, (cwd, env) =>
       checked(command, { cwd, env })
     );
     return;
   }
+  const input = await readFile(inputFile, "utf8");
   const kase = RebuildCase.parse(JSON.parse(input));
   checkRepository(kase.issue.repository);
   const prefix = required(process.env, "SKILL_REBUILD_STAGING_PREFIX");

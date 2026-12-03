@@ -14,22 +14,21 @@ export async function caseGit(
   cwd: string,
   args: string[],
   {
-    stdin,
-    stderr,
+    patch,
     env = gitEnvironment,
   }: {
-    stdin?: Blob;
-    stderr: "ignore" | "inherit";
+    /** Commands fed patch text can echo it on stderr. Report only the command and exit status. */
+    patch?: Blob;
     env?: Readonly<Record<string, string | undefined>>;
-  }
+  } = {}
 ): Promise<string> {
   const command = args[0];
   const proc = Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args], {
     cwd,
     env,
-    stdin: stdin ?? "ignore",
+    stdin: patch ?? "ignore",
     stdout: "pipe",
-    stderr,
+    stderr: patch === undefined ? "inherit" : "ignore",
   });
   const [status, stdout] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
   if (status !== 0) throw new Error(`git ${command} exited ${status}`);
@@ -43,27 +42,22 @@ export async function applyRebuildPatch(
   cwd: string
 ): Promise<string> {
   const mail = new Blob([patch]);
-  // These commands can echo patch text. Report only the command and exit status.
   const info = await caseGit(cwd, ["mailinfo", "--encoding=UTF-8", "/dev/null", "/dev/null"], {
-    stdin: mail,
-    stderr: "ignore",
+    patch: mail,
   });
   const name = /^Author: (.+)$/m.exec(info)?.[1];
   const email = /^Email: (.+)$/m.exec(info)?.[1];
   const date = /^Date: (.+)$/m.exec(info)?.[1];
   if (!name || !email || !date) throw new Error("the patch must name an author, email and date");
   await caseGit(cwd, ["am", "--no-3way", "--committer-date-is-author-date"], {
-    stdin: mail,
-    stderr: "ignore",
+    patch: mail,
     env: {
       ...gitEnvironment,
       GIT_COMMITTER_NAME: name,
       GIT_COMMITTER_EMAIL: email,
     },
   });
-  const [head, parent, ...others] = (
-    await caseGit(cwd, ["show", "-s", "--format=%H %P", "HEAD"], { stderr: "inherit" })
-  )
+  const [head, parent, ...others] = (await caseGit(cwd, ["show", "-s", "--format=%H %P", "HEAD"]))
     .trim()
     .split(" ");
   if (!head || head === commit || parent !== commit || others.length > 0) {

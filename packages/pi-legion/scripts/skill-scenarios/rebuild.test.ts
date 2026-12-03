@@ -1,6 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -622,35 +622,67 @@ test("rebuild refuses a patch that does not apply before staging", async () => {
 });
 
 test("rebuild shows checkout diagnostics and suppresses patch diagnostics", async () => {
-  const dir = fresh();
+  const { dir, deps, objects } = fixture();
+  const git = Bun.which("git");
+  if (!git) throw new Error("git is required");
+  const bin = path.join(dir, "bin");
+  await mkdir(bin);
+  // Leave the checkout's repository empty without fetching from GitHub.
+  await writeFile(
+    path.join(bin, "git"),
+    `#!/bin/sh\n[ "$3" != fetch ] || exit 0\nexec ${JSON.stringify(git)} "$@"\n`,
+    { mode: 0o700 }
+  );
+  const downloaded = path.join(dir, "downloaded-case.json");
+  const run = path.join(dir, "run");
+  await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      async runJobs(object) {
+        await writeFile(downloaded, stagedObject(objects, object), { mode: 0o600 });
+        const checkoutFailure = spawnWithin(
+          { ...SCRIPT_RUN, part: "rebuild checkout diagnostics" },
+          [
+            process.execPath,
+            path.join(import.meta.dir, "rebuild.ts"),
+            "run",
+            downloaded,
+            run,
+            "--",
+            "true",
+          ],
+          { cwd: dir, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } }
+        );
+        expect(checkoutFailure.exitCode).toBe(1);
+        expect(checkoutFailure.stderr.toString()).toMatch(
+          new RegExp(`^fatal: .*${kase.commit}`, "m")
+        );
+      },
+    }
+  );
+
   const { input, checkout } = await patchFixture(dir);
   const repository = path.join(dir, "repository");
   await checkout(input.commit, repository);
   const script = path.join(import.meta.dir, "case-patch.ts");
-  const runGit = (expression: string) =>
-    spawnWithin(
-      { ...SCRIPT_RUN, part: "case Git diagnostics" },
-      [
-        process.execPath,
-        "-e",
-        `import { applyRebuildPatch, caseGit } from ${JSON.stringify(script)};
-        try {
-          await ${expression};
-        } catch (error) {
-          console.error(error.message);
-          process.exitCode = 1;
-        }`,
-      ],
-      { cwd: repository }
-    );
-  const checkoutFailure = runGit(
-    'caseGit(process.cwd(), ["checkout", "--detach", "no-such-case-ref"], { stderr: "inherit" })'
-  );
-  expect(checkoutFailure.exitCode).toBe(1);
-  expect(checkoutFailure.stderr.toString()).toContain("no-such-case-ref");
   const patch = input.patch.replace("-before\n", "-different base\n");
-  const patchFailure = runGit(
-    `applyRebuildPatch(${JSON.stringify(input.commit)}, ${JSON.stringify(patch)}, process.cwd())`
+  const patchFailure = spawnWithin(
+    { ...SCRIPT_RUN, part: "case Git patch diagnostics" },
+    [
+      process.execPath,
+      "-e",
+      `import { applyRebuildPatch } from ${JSON.stringify(script)};
+      try {
+        await applyRebuildPatch(${JSON.stringify(input.commit)}, ${JSON.stringify(patch)}, process.cwd());
+      } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+      }`,
+    ],
+    { cwd: repository }
   );
   expect(patchFailure.exitCode).toBe(1);
   expect(patchFailure.stderr.toString().trim()).toMatch(/^git am exited \d+$/);
@@ -799,6 +831,21 @@ test.each([
     name: "an escaped token in the first value of a duplicate Dispatch key",
     input: kase,
     commentsBody: `{"body":"${escapedToken}","body":"clean"}`,
+  },
+  {
+    name: "a token in world.github JSON after an invalid escape in a quoted string",
+    input: githubStdout(`"\\x" {"b":"q\\n${plantedToken}"}`),
+    commentsBody: JSON.stringify([before]),
+  },
+  {
+    name: "a Unicode-escaped token in world.github JSON after an inch mark",
+    input: githubStdout(`5" long {"body":"${escapedToken}"}`),
+    commentsBody: JSON.stringify([before]),
+  },
+  {
+    name: "a token in world.github JSON after an open quote in prose",
+    input: githubStdout(`He said "hi {"body":"line\\n${plantedToken}"}`),
+    commentsBody: JSON.stringify([before]),
   },
   {
     name: "a token after a line break at the end of a 2 MB Dispatch body",
@@ -985,6 +1032,25 @@ test("rebuild CLI refuses a symbolic link as the run input", async () => {
   expect(proc.exitCode).toBe(1);
   expect(proc.stderr.toString()).toContain("the run input must be a regular file");
   expect(await readFile(input, "utf8")).toBe("{}");
+  expect(await stat(out).catch(() => undefined)).toBeUndefined();
+});
+
+test("rebuild CLI refuses a hard-linked file as the run input", async () => {
+  const dir = fresh();
+  const target = path.join(dir, "regular.json");
+  const input = path.join(dir, "linked.json");
+  const out = path.join(dir, "run");
+  await writeFile(target, "{}");
+  await link(target, input);
+  const proc = spawnWithin(
+    { ...SCRIPT_RUN, part: "rebuild run input link count" },
+    [process.execPath, path.join(import.meta.dir, "rebuild.ts"), "run", input, out, "--", "true"],
+    { cwd: dir }
+  );
+  expect(proc.exitCode).toBe(1);
+  expect(proc.stderr.toString()).toContain("the run input must not have hard links");
+  expect(await readFile(input, "utf8")).toBe("{}");
+  expect(await readFile(target, "utf8")).toBe("{}");
   expect(await stat(out).catch(() => undefined)).toBeUndefined();
 });
 

@@ -60,7 +60,7 @@ bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records
 The staging command checks that both session-store file variables are set before fetching the case commit and the base branch's tip at the case's time (`world.pull.baseCommit`).
 It fetches both without GitHub credentials and checks out a scratch working tree only if a patch needs verification.
 It then reads Dispatch (keeping non-UTF-8 bodies in base64 so their bytes are preserved) and the named session entry, and scans the bundle's object keys and string values with `legion leak-check text`.
-The tool scans each key and string as written, and also scans every decoded key and string value in JSON text, including duplicate keys, adjacent documents, and JSONL.
+The tool scans each key and string as written, and also scans decoded keys and string values in JSON, including JSON embedded in prose, duplicate keys, adjacent documents, and JSONL.
 This exposes embedded line breaks and `\u` escapes in Dispatch bodies and `gh` output. The scan also reads base64 bodies as UTF-8 text.
 A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
 After the scan, the tool verifies that the patch applies as one commit on top of `commit` before uploading the bundle, and records any refusal in `rebuild.jsonl`.
@@ -76,7 +76,7 @@ bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/t
 ```
 
 The launcher runs in a detached checkout whose `origin` is a bare repository (`remote.git`) in the run's record directory.
-The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a regular file and unlinks it before starting the launcher, so the input must be a disposable local copy. The agent gets the task that the head's label daemon writes for the case's moment.
+The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a disposable local copy that is a regular file with no symbolic or hard links. It unlinks that copy before starting the launcher. The agent gets the task that the head's label daemon writes for the case's moment.
 If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
