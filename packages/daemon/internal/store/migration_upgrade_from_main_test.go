@@ -224,6 +224,8 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
 	dropMergeHoldsVersion: true,
+	// The branch refusals (20261202160500) write no kind list; the upgrade applies them too.
+	branchRefusalsVersion: true,
 	20261201022639:        true,
 	20261201022640:        true,
 	doneByChecksVersion:   true,
