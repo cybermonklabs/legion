@@ -44,8 +44,10 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	dir := t.TempDir()
 	module := filepath.Join("..", "..", "..")
 	binary := filepath.Join(dir, "counted.test")
+	// The inner build takes -race only from GOFLAGS, never from this binary's own build flags,
+	// and Go refuses -covermode=count beside -race.
 	mode := "count"
-	if raceEnabled || strings.Contains(os.Getenv("GOFLAGS"), "-race") {
+	if strings.Contains(os.Getenv("GOFLAGS"), "-race") {
 		mode = "atomic"
 	}
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
