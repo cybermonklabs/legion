@@ -254,7 +254,7 @@ port_worker_stream=${LEGION_E2E_WORKER_STREAM_PORT:-13373}
 port_session_db=${LEGION_E2E_SESSION_DB_PORT:-}
 # The session database's image, the pinned Postgres the repository's CI tests against, and the
 # providers Secret key its URL reaches every pod under (runtime.kubernetes.session_dsn_secret).
-session_db_image=ghcr.io/cybermonklabs/legion/ci@sha256:ce25a6dc3f9be7504d13e3e4c5ae1ddd709174de906dcb2845712fb0822f8e9f
+session_db_image=ghcr.io/cybermonklabs/legion/ci@sha256:201dd93a859d22cc583ea74c28586bddd9ed90e2dffcdbc131f89e3749fa1242
 session_dsn_key=SESSION_DSN
 # The sessions directory of a pod's Oh My Pi profile (the runtime's ompSessionsDir). No pod keeps a
 # file there: a session's key in the session database is the path its file would have had, so this
