@@ -1297,7 +1297,7 @@ func main() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// priority_members (migrations 20261203101732 and 20261203101733) stores the materialized
+	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
 	// rows written before the triggers existed, once, in the background on the shared pool with no
 	// lease: each short batch serializes on the triggers' advisory transaction lock and the

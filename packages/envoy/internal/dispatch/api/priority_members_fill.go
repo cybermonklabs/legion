@@ -22,7 +22,7 @@ const priorityMembersFillRetry = 30 * time.Second
 // to keep a second process from walking the same range for hours behind the first (as the
 // embeddings and search items fills do). Here, each batch is a short transaction on the shared
 // pool that acquires the same advisory transaction lock the triggers take
-// (`pg_advisory_xact_lock(hashtext('dispatch-priority-members'), 0)`) and locks the singleton
+// (`priority_members_lock()`, migration 20261203101732) and locks the singleton
 // cursor row (`priority_members_fill for update`), holding no connection between batches. Two
 // processes running at boot therefore serialize batch by batch, share the remaining cursor range
 // without repeating work, and both exit as soon as `done` reads true.

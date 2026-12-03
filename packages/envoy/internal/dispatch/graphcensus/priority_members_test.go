@@ -414,6 +414,7 @@ func resetToPrePriorityMembers(t *testing.T, database *store.Store) {
 		`drop function if exists issues_priority_members_recompute()`,
 		`drop function if exists priority_tuples_priority_members_recompute()`,
 		`drop function if exists priority_members_recompute(text[], text, boolean)`,
+		`drop function if exists priority_members_lock()`,
 		`drop table if exists priority_members`,
 		`delete from schema_migrations where version >= 20261203101732`,
 	} {
@@ -531,10 +532,11 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 }
 
 // TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue is c-members-fill: it seeds
-// a database before migrations 20261203101732 and 20261203101733 exist, holds an older
-// transaction open across the migration, confirms priority_members_fill.done reads false until
-// the fill finishes, runs concurrent live writes (asserts, retracts, reparents, new children) on
-// another connection while the batched fill runs, and proves zero census differences at the end.
+// a database before migrations 20261203101732, 20261203101733 and 20261203101734 exist, holds an
+// older transaction open across the migrations, confirms priority_members_fill.done reads false
+// until the fill finishes, runs concurrent live writes (asserts, retracts, reparents, new
+// children) on another connection while the batched fill runs, and proves zero census differences
+// at the end.
 func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -593,7 +595,7 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 		t.Fatalf("assign xid to pre-migration tx: %v", err)
 	}
 
-	// Apply migrations 20261203101732 and 20261203101733.
+	// Apply migrations 20261203101732, 20261203101733 and 20261203101734.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply priority_members migrations: %v", err)
 	}

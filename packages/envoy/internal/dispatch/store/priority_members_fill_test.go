@@ -150,7 +150,7 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 	}
 
 	// Open a transaction BEFORE the priority_members migrations run and force an xid assignment so
-	// its xid is strictly older than 20261203101733's migration_xid.
+	// its xid is strictly older than 20261203101734's migration_xid.
 	oldConn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect pre-migration holder: %v", err)
@@ -165,7 +165,7 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 		t.Fatalf("assign xid to pre-migration tx: %v", err)
 	}
 
-	// Apply the two priority_members migrations while oldTx stays open.
+	// Apply the three priority_members migrations while oldTx stays open.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate with oldTx open: %v", err)
 	}

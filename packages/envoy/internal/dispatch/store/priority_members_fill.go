@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// ErrPriorityMembersProgressGone is the progress row 20261203101733 creates for the
+// ErrPriorityMembersProgressGone is the progress row 20261203101734 creates for the
 // priority_members fill not being there to read: the row absent from the table, or the table
 // absent from the database. Every read of that row below wraps Postgres's own error in this
 // sentinel so the boot loop (api.RunPriorityMembersFill) stops for good rather than retrying
@@ -31,7 +31,7 @@ var priorityMembersBatchSize = PriorityMembersBatch
 var priorityMembersProgressEvery = 30 * time.Second
 
 // priorityMembersXidPoll is how often the fill checks whether every transaction older than
-// migration 20261203101733 has ended before running its first batch.
+// migration 20261203101734 has ended before running its first batch.
 var priorityMembersXidPoll = 50 * time.Millisecond
 
 const (
@@ -43,9 +43,10 @@ const (
 )
 
 // lockPriorityMembersQuery takes the one transaction-scoped advisory lock shared by the
-// priority_members triggers (20261203101732) and the boot fill's batches, so every recompute
-// runs serially after every writer committed before it.
-const lockPriorityMembersQuery = `select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-priority-members'), 0)`
+// priority_members triggers and the boot fill's batches, so every recompute runs serially after
+// every writer committed before it. Migration 20261203101732's priority_members_lock spells the
+// key, which priority_members_recompute takes through the same function.
+const lockPriorityMembersQuery = `select public.priority_members_lock()`
 
 // fillPriorityMembersCursorQuery locks the singleton progress row for the length of one batch
 // transaction, after lockPriorityMembersQuery, so two processes running the fill at once
@@ -71,8 +72,9 @@ func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
 	return done, nil
 }
 
-// FillPriorityMembers populates priority_members for every issue stored before migration
-// 20261203101732 installed its triggers, and answers how many issues its own batches processed.
+// FillPriorityMembers populates priority_members for every issue stored before migrations
+// 20261203101732 and 20261203101733 installed their triggers, and answers how many issues its own
+// batches processed.
 //
 // Why it takes no lease: each batch is a short transaction on the shared pool that acquires
 // lockPriorityMembersQuery first and then locks priority_members_fill for update. Two processes
@@ -80,9 +82,9 @@ func (s *Store) PriorityMembersFillDone(ctx context.Context) (bool, error) {
 // repeating work, and stop as soon as done reads true.
 //
 // Before its first batch, it waits until pg_snapshot_xmin(pg_current_snapshot()) is past
-// priority_members_fill.migration_xid (recorded by 20261203101733, strictly after 20261203101732
-// committed), so every transaction that could have written a source row without firing the
-// triggers has already ended and its rows are visible to the fill.
+// priority_members_fill.migration_xid (recorded by 20261203101734, strictly after both trigger
+// migrations committed), so every transaction that could have written a source row without firing
+// the triggers has already ended and its rows are visible to the fill.
 func (s *Store) FillPriorityMembers(ctx context.Context) (int64, error) {
 	var fromKey string
 	var done bool
