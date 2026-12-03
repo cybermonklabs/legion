@@ -8,6 +8,8 @@
 -- so the pre-deploy census can admit them after the graph store's backfill. As with the
 -- plan_role migration, apply legion-envoy-v35.69.0 first so the pending create sequence
 -- in 20261129073743_pull_request_window_facts does not take away the bounded-write exemption.
+-- For the same reason, apply the first release that holds 20261202010918_pull_request_link_reads
+-- first: it creates the sequence pull_request_link_read_generations.
 --
 -- The release before ignores the JSON field and already treats ask, and only ask, as waiting
 -- on a person. Roll back the image alone: leave the new node value and tuple in the store.

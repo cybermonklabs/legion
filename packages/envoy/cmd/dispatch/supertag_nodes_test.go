@@ -270,8 +270,9 @@ func TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *tes
 
 const (
 	askWaitsOnPersonMigration = 20261203111020
-	// The newest migration in legion-envoy-v35.103.1, the release before this migration.
-	releaseBeforeAskWaitsOnPerson = 20261201131239
+	// The newest migration before this one. The release before this migration is the first that
+	// holds 20261202010918_pull_request_link_reads (see appliedBeforeLaterMigrations).
+	releaseBeforeAskWaitsOnPerson = 20261202061244
 )
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the
@@ -502,10 +503,14 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 // it takes the size exemptions from every pending migration after it too, and the releases that
 // hold the type migrations 20261129151022_graph_supertags_decision_reading and
 // 20261201075933_graph_supertags_plan_role follow legion-envoy-v35.69.0 (the change entries
-// pr5542-block-schema-12 and plan-role-reader of packages/envoy say so). A deployment meets each
-// type migration numbered above one of these over a store where it is applied already, and the
-// census judges it there (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
-var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743}
+// pr5542-block-schema-12 and plan-role-reader of packages/envoy say so).
+// 20261202010918_pull_request_link_reads holds a `create sequence` too, and the release that holds
+// the type migration 20261203111020_graph_supertags_ask_waits_on_person follows the first release
+// that holds it (the change entry typed-document-attributes of packages/envoy says so). A
+// deployment meets each type migration numbered above one of these over a store where it is
+// applied already, and the census judges it there
+// (TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema).
+var appliedBeforeLaterMigrations = []int{20261125125703, 20261129073743, 20261202010918}
 
 // deploySteps is the newest version of each step in which a deployment meets the migrations
 // pending over the store, in order, the newest of this tree's migrations last. A step ends at each
