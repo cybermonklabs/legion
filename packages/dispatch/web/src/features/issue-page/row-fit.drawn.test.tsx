@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { installResizeObserver } from "../../__tests__/scroll-box";
+import { DETAILS_ATTRIBUTE, MarginSlotProvider } from "./margin-slot";
 import { ROW_CONTROL_ATTRIBUTE, ROW_MORE_ATTRIBUTE, useRowFit } from "./row-fit";
 
 /**
@@ -81,8 +82,8 @@ function layTheRowOut(): { readonly mockRestore: () => void } {
   });
 }
 
-// A draw that observes a new target - the row's first, the version control as the issue read
-// answers, Details' drawer as it opens - reads the row before that frame is painted: the
+// A draw that observes a new target - the row's first, or the version control as the issue read
+// answers - reads the row before that frame is painted: the
 // observer's first callback for it comes after the paint, and a frame drawn with nothing read
 // leaves every control on the row, under the drawer or past the row's end.
 test("the view row's first draw reads its box before its observer calls back", () => {
@@ -91,6 +92,31 @@ test("the view row's first draw reads its box before its observer calls back", (
   const view = render(<Page onDrawn={() => undefined} />);
   try {
     expect(rowReads, "the first draw read the row's box").toBe(1);
+  } finally {
+    view.unmount();
+    boxes.mockRestore();
+    sizes.restore();
+  }
+});
+
+// Details' drawer stands on the page whenever the page has one, shut or open (`margin/Margin.tsx`
+// draws it `hidden` while it is shut), so opening it observes no new target: the draw that opens
+// it reads the row, before that frame is painted, as the observer's callback for the drawer's
+// new size comes after the paint.
+test("the view row reads its box in the draw that opens Details, before its observer calls back", () => {
+  const sizes = installResizeObserver();
+  const boxes = layTheRowOut();
+  const drawn = (open: boolean): ReactNode => (
+    <MarginSlotProvider drawer={{ open, setOpen: () => undefined, setPage: () => undefined }}>
+      <Page onDrawn={() => undefined} />
+      <aside hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }} />
+    </MarginSlotProvider>
+  );
+  const view = render(drawn(false));
+  try {
+    const before = rowReads;
+    view.rerender(drawn(true));
+    expect(rowReads - before, "the draw that opened Details read the row's box").toBe(1);
   } finally {
     view.unmount();
     boxes.mockRestore();

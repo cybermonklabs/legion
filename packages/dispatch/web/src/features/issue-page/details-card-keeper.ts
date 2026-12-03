@@ -119,9 +119,7 @@ export function keepTheFocusedCard(drawer: HTMLElement): () => void {
   // `capture`, because a box's scroll does not bubble; `passive`, because this reads the box and
   // moves nothing.
   drawer.addEventListener("scroll", scrolled, { capture: true, passive: true });
-  // The reader's own scroll pauses the keeper while it moves (`theReaderIsScrolling`), and its
-  // end checks the card again.
-  const release = watchTheReadersScroll(() => check());
+  const release = watchTheReadersScroll(check);
   return () => {
     mutations.disconnect();
     drawer.removeEventListener("focusin", focusMoved);

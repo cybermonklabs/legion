@@ -180,32 +180,36 @@ function measure(
 
 /**
  * The view row's fit (`rowFit`) from the controls' measured boxes, inside `row`, the row's own
- * element: each control carries `ROW_CONTROL_ATTRIBUTE` and More's box `ROW_MORE_ATTRIBUTE`, and
- * a control in More is drawn `IN_MORE`, still at its whole width, so no width depends on the fit
- * and the fit cannot swing back and forth. `pinned` names the controls that stay on the row.
- * Answers the names of the controls in More, in the row's order, and whether the row is the one
- * control. The row is measured by one `ResizeObserver` over the row, every control, More and the
- * drawer: as it first observes each, and again whenever the row or any control changes size - a
- * count arriving, the page's typeface loading, the window moving its edge - or Details' drawer
- * opens, shuts or is drawn wider. A draw of the row reads no box, since each read lays the whole
- * page out again, except a draw that observes a new target or lets one go. A new target - the
- * row's first draw, the version control as the issue read answers, Details' drawer as it opens -
- * is read in that draw, before the frame is painted, since the observer's first callback for it
- * comes after the paint; a target that went is called back for by nothing. The row draws again
- * as Details opens or shuts too, so a drawer the shell mounted after the row's last draw is
- * observed and measured. Answers, as well, `covered`, the width at the row's end the drawer
- * stands over, which the row keeps clear, so More stands left of it. Where nothing is laid out
- * (happy-dom, whose `ResizeObserver` never calls back, if it has one), every width reads 0, so
- * every control fits. A control that moves into More while it holds the focus hands it to More,
- * since a control in More takes none: the version control, as its panel shuts with the focus in
- * it.
+ * element: each control carries `ROW_CONTROL_ATTRIBUTE` and More's box `ROW_MORE_ATTRIBUTE`, and a
+ * control in More is drawn `IN_MORE`, still at its whole width, so no width depends on the fit and
+ * the fit cannot swing back and forth. `pinned` names the controls that stay on the row. Answers
+ * the names of the controls in More, in the row's order, and whether the row is the one control.
+ * The row is measured by one `ResizeObserver` over the row, every control, More and the drawer: as
+ * it first observes each, and again whenever the row or any control changes size - a count
+ * arriving, the page's typeface loading, the window moving its edge - or Details' drawer opens,
+ * shuts or is drawn wider. A draw of the row reads no box, since each read lays the whole page out
+ * again, except a draw that observes a new target or lets one go, or that Details' drawer opens or
+ * shuts. A new target - the row's first draw, the version control as the issue read answers - and
+ * the drawer's open or shut are read in that draw, before the frame is painted, since the
+ * observer's callback for them comes after the paint; a target that went is called back for by
+ * nothing. The drawer's `aside` stands on the page shut or open (`margin/Margin.tsx` draws it
+ * `hidden` while shut), so its open adds no target, and the row reads the drawer's state
+ * (`useMarginDrawer`) to know it; a drawer the shell mounted after the row's last draw is observed
+ * and measured in the draw its open brings. Answers, as well, `covered`, the width at the row's end
+ * the drawer stands over, which the row keeps clear, so More stands left of it. Where nothing is
+ * laid out (happy-dom, whose `ResizeObserver` never calls back, if it has one), every width reads
+ * 0, so every control fits. A control that moves into More while it holds the focus hands it to
+ * More, since a control in More takes none: the version control, as its panel shuts with the focus
+ * in it.
  */
 export function useRowFit(
   row: RefObject<HTMLElement | null>,
   pinned: readonly string[]
 ): { readonly covered: number; readonly moved: readonly string[]; readonly one: boolean } {
-  // Read for its draw alone: the row draws again as Details opens or shuts.
-  useMarginDrawer();
+  // Whether Details' drawer is open: the row draws again, and reads its box, as it opens or shuts.
+  const drawerOpen = useMarginDrawer()?.open;
+  // The drawer's state the row's last draw read its box at.
+  const readOpen = useRef<boolean | undefined>(undefined);
   const [reading, setReading] = useState(UNREAD);
   // The reading the row's state was last given, which a measure compares its own against.
   const given = useRef(UNREAD);
@@ -267,9 +271,9 @@ export function useRowFit(
       watched.current.add(target);
       added = true;
     }
-    // A new target is read before this frame is painted, which the observer's first callback for
-    // it comes after; a target that went is called back for by nothing.
-    if (gone || added) measure(element, given, setReading);
+    const turned = readOpen.current !== drawerOpen;
+    readOpen.current = drawerOpen;
+    if (gone || added || turned) measure(element, given, setReading);
   });
   return { covered: reading.covered, moved, one: fit.one };
 }
