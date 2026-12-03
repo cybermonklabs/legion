@@ -990,6 +990,52 @@ describe("stdin read by two flags", () => {
       expect(reads, path).toEqual([path, "f"]);
     }
   });
+
+  // `dispatch artifact --path` names a local file that the upload opens as it sends, not one that
+  // `read` takes, so a path there that names stdin reads it as the upload goes out: beside a `-file`
+  // flag that took stdin first, the upload sends an empty file. `--path -` names the local file `-`.
+  test("an upload's --path that names stdin is a reader beside a -file flag", () => {
+    const upload = (...rest: string[]): string[] => [
+      "artifact",
+      "--issue",
+      "DSP-1",
+      "--name",
+      "a.txt",
+      ...rest,
+    ];
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      expect(
+        parseCommand(upload("--path", path, "--summary-file", "-"), recordingReads().io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [`--path ${path} and --summary-file - both read stdin; only one flag can`],
+      });
+      expect(
+        parseCommand(upload("--summary-file", "-", "--path", path), recordingReads().io),
+        path
+      ).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [`--summary-file - and --path ${path} both read stdin; only one flag can`],
+      });
+      expect(parseCommand(upload("--path", path), noFiles), path).toEqual({
+        kind: "call",
+        tool: "dispatch_artifact",
+        args: { issue: "DSP-1", name: "a.txt", path },
+        dryRun: false,
+      });
+    }
+    expect(parseCommand(upload("--path", "-", "--summary-file", "-"), recordingReads().io)).toEqual(
+      {
+        kind: "call",
+        tool: "dispatch_artifact",
+        args: { issue: "DSP-1", name: "a.txt", path: "-", summary: "x" },
+        dryRun: false,
+      }
+    );
+  });
 });
 
 describe("a file flag whose bytes are not UTF-8", () => {
