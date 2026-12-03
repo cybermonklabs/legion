@@ -285,6 +285,7 @@ docs/research/temporal-evaluation-2026-11/prototype/internal/restatex/restatex.g
 docs/research/temporal-evaluation-2026-11/prototype/internal/restatex/serve.go	no
 docs/research/temporal-evaluation-2026-11/run.sh	no
 docs/rollbacks/20261202072700_pull_requests_by_task.md	no
+docs/rollbacks/20261202160500_branch_refusals.md	no
 docs/rollbacks/README.md	no
 docs/site/.gitignore	no
 docs/site/README.md	no
