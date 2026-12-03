@@ -1749,6 +1749,33 @@
         "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t v, the history's top at 45 % of the view)": 19.47,
         "wherever the reader is in Details and wherever their pointer rests on the history, Blocked by growing above the view moves no row in it (t v, the history's top at 75 % of the view)": 11.74
       },
+      "issue-page-n-documents.e2e.ts": {
+        "Escape and t c turn a view off and leave the node the reader was on focused in the outline": 17.79,
+        "a Rebuild by keyboard keeps the focus in the opened document": 8.42,
+        "a cold load of a document's address makes Documents the active control": 3.58,
+        "a press on a document's thread card in Details leaves its Reply box on screen when a picture above its anchor loads after the press": 3.6,
+        "a press on an opened document's thread card in Details leaves the focus in its Reply box on screen": 3.24,
+        "a reference to a block of a document the outline does not draw opens that document on the block @phone": 13.78,
+        "a wide table in a reply that Threads draws scrolls inside itself, and the page does not @phone": 5.73,
+        "a wide table in a thread Dashboard lists scrolls inside itself, and the page does not @phone": 6.96,
+        "an address lands the focus once on a gone node": 11.73,
+        "an address lands the focus once on a node beside the view": 10.77,
+        "an address lands the focus once on a node the view draws": 7.03,
+        "an address naming a question the issue does not hold says so in the page's own words": 4.39,
+        "documents open from Documents and are never rows of the outline @phone": 49.64,
+        "every address of the old page still resolves and each new one opens its view @phone": 92.63,
+        "every stored text the new page draws keeps a wide block inside the page, and the page never scrolls in two dimensions @phone": 60.34,
+        "every way a document opens but a chip's makes Documents the active control @phone": 48.19,
+        "live: a fresh page load opens the socket at the current head and stays within a bounded request budget": 4.13,
+        "the filter row is one line at every width @phone": 59.73,
+        "the first load stays inside its request budget": 22.5,
+        "the first node starts on the first screen, with six nodes in full at 1440 px @phone": 12.42,
+        "the page draws no internal word and no helper text @phone": 82.52,
+        "the page never scrolls in two dimensions @phone": 127.07,
+        "the view row draws every control whole with a view on and long counts": 303.3,
+        "the view row draws no More where every control fits": 5.88,
+        "the view row's controls stand with one equal gap and each is as wide as what it draws": 54.72
+      },
       "issue-page-n-inventory.e2e.ts": {
         "the new page carries every element of the old one: closed at 1440 px": 190.44,
         "the new page carries every element of the old one: closed at 390 px @phone": 212.73,
@@ -1756,15 +1783,43 @@
         "the new page carries every element of the old one: open at 390 px @phone": 88.55
       },
       "issue-page-n-scale-comments.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone": 217.54,
         "the page keeps its load bound on the largest issues under each control of the row: INFRA-663 @phone": 335.87
       },
       "issue-page-n-scale-documents.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the documents copy @phone": 72.76,
         "the page keeps its load bound on the largest issues under each control of the row: INFRA-3149 @phone": 65.49
       },
       "issue-page-n-scale-mixed.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the mixed copy @phone": 47.17,
         "the page keeps its load bound on the largest issues under each control of the row: INFRA-1098 @phone": 52.3
       },
+      "issue-page-n-views.e2e.ts": {
+        "Details follows the focused row of every view": 10.74,
+        "a brief row of the Outline sheet that turns a view on closes the sheet @phone": 9.37,
+        "a view opens at the top of the page and a row editor draws its text inset from its border @phone": 40.96,
+        "a view opens at the top of the page from a scrolled Conversation, by its control and by its chord @phone": 36.37,
+        "a view that waits for its reads says what it waits for": 20.29,
+        "each view keeps its phone column below 762 px": 23.84,
+        "every view draws its content at one width": 82.2,
+        "every way a view opens starts it at the top of a scrolled page @phone": 241.83
+      },
       "issue-page-n.e2e.ts": {
+        "Diff vs current in the Outline sheet opens the document at the top with the focus on its opening @phone": 7.6,
+        "Focus branch in the Outline sheet leaves the focus where the reader can see it @phone": 8.08,
+        "RowActs draws only the acts ROW_ACTS lists": 6.2,
+        "a comment that writes an ask's id short reads as the ask's citation, opens it, and its peek follows an edit of the question with no reload": 5.28,
+        "a document address whose ?mark= two comments share lists both, and a press on one lands on it @phone": 4.8,
+        "a layer opened while the Outline sheet is open draws above the sheet or closes it first @phone": 42.82,
+        "a link in the words of a history's turn in phone Details is followed in the page @phone": 4.62,
+        "a link pressed in phone Details is followed in the page @phone": 55.18,
+        "a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone": 4.04,
+        "a reply under a resolved question stands under the question at every width @phone": 14.2,
+        "every act of a tall focused row stays above the box and takes a press where it is drawn @phone": 106.02,
+        "every place Details draws a stored text follows its links in the page @phone": 34.66,
+        "no control of a row with its editor open stands under the held line of acts": 4.16,
+        "the approval control keeps its dialog across 1024 px and draws it whole above the header @phone": 7.62,
+        "the header draws its first label whole at every width": 122.03,
         "Details follows the focused row of every view": 16.21,
         "Escape leaves the caret, then closes a document, then clears the words, then turns every filter off, then leaves the outline": 7.6,
         "a Rebuild by keyboard keeps the focus in the opened document": 5.18,
@@ -3102,20 +3157,53 @@
       "issue-page-m.e2e.ts": {
         "Steps in Details lists each run of each task as its record holds it, whole at every width @phone": 4.57
       },
+      "issue-page-n-documents.e2e.ts": {
+        "a reference to a block of a document the outline does not draw opens that document on the block @phone": 3.31,
+        "a wide table in a reply that Threads draws scrolls inside itself, and the page does not @phone": 5.08,
+        "a wide table in a thread Dashboard lists scrolls inside itself, and the page does not @phone": 4.67,
+        "documents open from Documents and are never rows of the outline @phone": 52.58,
+        "every address of the old page still resolves and each new one opens its view @phone": 71.4,
+        "every stored text the new page draws keeps a wide block inside the page, and the page never scrolls in two dimensions @phone": 43.55,
+        "every way a document opens but a chip's makes Documents the active control @phone": 40.86,
+        "the filter row is one line at every width @phone": 15.1,
+        "the first node starts on the first screen, with six nodes in full at 1440 px @phone": 4.95,
+        "the page draws no internal word and no helper text @phone": 89.41,
+        "the page never scrolls in two dimensions @phone": 140.51
+      },
       "issue-page-n-inventory.e2e.ts": {
         "the new page carries every element of the old one: closed at 390 px @phone": 179.93,
         "the new page carries every element of the old one: open at 390 px @phone": 91.24
       },
       "issue-page-n-scale-comments.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the comments copy @phone": 284.41,
         "the page keeps its load bound on the largest issues under each control of the row: INFRA-663 @phone": 245.04
       },
       "issue-page-n-scale-documents.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the documents copy @phone": 71.93,
         "the page keeps its load bound on the largest issues under each control of the row: INFRA-3149 @phone": 90.93
       },
       "issue-page-n-scale-mixed.e2e.ts": {
+        "the page keeps its load bound on the largest issues under each control of the row: the mixed copy @phone": 71.53,
         "the page keeps its load bound on the largest issues under each control of the row: INFRA-1098 @phone": 52.12
       },
+      "issue-page-n-views.e2e.ts": {
+        "a brief row of the Outline sheet that turns a view on closes the sheet @phone": 9.25,
+        "a view opens at the top of the page and a row editor draws its text inset from its border @phone": 35.32,
+        "a view opens at the top of the page from a scrolled Conversation, by its control and by its chord @phone": 34.44,
+        "every way a view opens starts it at the top of a scrolled page @phone": 192.36
+      },
       "issue-page-n.e2e.ts": {
+        "Diff vs current in the Outline sheet opens the document at the top with the focus on its opening @phone": 6.67,
+        "Focus branch in the Outline sheet leaves the focus where the reader can see it @phone": 6,
+        "a document address whose ?mark= two comments share lists both, and a press on one lands on it @phone": 3.53,
+        "a layer opened while the Outline sheet is open draws above the sheet or closes it first @phone": 34.47,
+        "a link in the words of a history's turn in phone Details is followed in the page @phone": 5.83,
+        "a link pressed in phone Details is followed in the page @phone": 39.41,
+        "a press on the Outline control with the sheet open leaves the next Tab where the reader can see it @phone": 4.97,
+        "a reply under a resolved question stands under the question at every width @phone": 6.54,
+        "every act of a tall focused row stays above the box and takes a press where it is drawn @phone": 9.36,
+        "every place Details draws a stored text follows its links in the page @phone": 28.2,
+        "the approval control keeps its dialog across 1024 px and draws it whole above the header @phone": 6.9,
         "a press on a row puts the caret where it lands @phone": 13.17,
         "a reference to a block of a document the outline does not draw opens that document on the block @phone": 5.35,
         "a rotation loses no event and makes no extra read of the issue @phone @firefox": 8.23,
