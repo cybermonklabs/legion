@@ -38,11 +38,11 @@ func TestIdleTimesEachPatternAndPrintsItsLine(t *testing.T) {
 				t.Fatalf("idle sleep armed for %s, want %s", at, want)
 			}
 			run.requireRunning(t)
-			checkIdleRows(t, run.rows(t), kind, map[string]int{"serial": testIdleTrips, "batch": 1, "concurrent": testIdleTrips})
+			checkIdleRows(t, run.rows(t), kind, "serial", "batch", "concurrent")
 			run.fake.Set(at.Add(time.Microsecond))
 			out := run.finish(t)
-			checkIdleRows(t, run.rows(t), kind, map[string]int{"serial": testIdleTrips, "batch": 1, "concurrent": testIdleTrips, "sleep": 1})
-			checkIdleSummary(t, out, kind, testIdleTrips, "serial", "batch", "concurrent", "sleep")
+			checkIdleRows(t, run.rows(t), kind, "serial", "batch", "concurrent", "sleep")
+			checkIdleSummary(t, out, kind, "serial", "batch", "concurrent", "sleep")
 		})
 	}
 }
@@ -94,15 +94,15 @@ func TestControlsTimeTheMixedPatternToItsLaterEnd(t *testing.T) {
 				finishTrips()
 			}
 			run.requireRunning(t)
-			checkIdleRows(t, run.rows(t), "idle", map[string]int{"serial": testIdleTrips, "batch": 1, "concurrent": testIdleTrips, "sleep": 1})
+			checkIdleRows(t, run.rows(t), "idle", "serial", "batch", "concurrent", "sleep")
 			if timerFirst {
 				finishTrips()
 			} else {
 				advanceSleep()
 			}
 			out := run.finish(t)
-			checkIdleRows(t, run.rows(t), "idle", map[string]int{"serial": testIdleTrips, "batch": 1, "concurrent": testIdleTrips, "sleep": 1, "mixed": 1})
-			checkIdleSummary(t, out, "idle", testIdleTrips, "serial", "batch", "concurrent", "sleep", "mixed")
+			checkIdleRows(t, run.rows(t), "idle", "serial", "batch", "concurrent", "sleep", "mixed")
+			checkIdleSummary(t, out, "idle", "serial", "batch", "concurrent", "sleep", "mixed")
 		})
 	}
 }
@@ -284,7 +284,7 @@ func (r *probeRun) rows(t *testing.T) []tsvRow {
 	return rows
 }
 
-func checkIdleRows(t *testing.T, rows []tsvRow, kind string, want map[string]int) {
+func checkIdleRows(t *testing.T, rows []tsvRow, kind string, patterns ...string) {
 	t.Helper()
 	counts := make(map[string]int)
 	for _, row := range rows {
@@ -295,6 +295,10 @@ func checkIdleRows(t *testing.T, rows []tsvRow, kind string, want map[string]int
 			t.Fatalf("got %+v, want integer microseconds", row)
 		}
 		counts[row.pattern]++
+	}
+	want := make(map[string]int, len(patterns))
+	for _, pattern := range patterns {
+		want[pattern] = idleRowCount(pattern)
 	}
 	if !maps.Equal(counts, want) {
 		t.Fatalf("%s rows = %v, want %v", kind, counts, want)
@@ -321,15 +325,18 @@ func checkSamples(t *testing.T, rows []tsvRow, wantNumeric, wantErrors map[strin
 	}
 }
 
-func checkIdleSummary(t *testing.T, out, kind string, idleTrips int, patterns ...string) {
+func idleRowCount(pattern string) int {
+	if pattern == "serial" || pattern == "concurrent" {
+		return testIdleTrips
+	}
+	return 1
+}
+
+func checkIdleSummary(t *testing.T, out, kind string, patterns ...string) {
 	t.Helper()
 	want := make([]string, 0, len(patterns))
 	for _, pattern := range patterns {
-		n := 1
-		if pattern == "serial" || pattern == "concurrent" {
-			n = idleTrips
-		}
-		want = append(want, fmt.Sprintf(`pg roundtrips %s: path=local pattern=%s n=%d total_ms=\d+\.\d{3} p50_us=\d+ p90_us=\d+ errors=0`, kind, pattern, n))
+		want = append(want, fmt.Sprintf(`pg roundtrips %s: path=local pattern=%s n=%d total_ms=\d+\.\d{3} p50_us=\d+ p90_us=\d+ errors=0`, kind, pattern, idleRowCount(pattern)))
 	}
 	checkSummaries(t, out, want...)
 }

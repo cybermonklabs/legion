@@ -9,8 +9,14 @@ job-run against it, so that the cause it names rests on numbers a reader can rea
 
     go_cpu_record.py spread --runs <run id> <run id> ...
     go_cpu_record.py factors --runs <run id> <run id> ... [--root <dir>]
-    go_cpu_record.py cpu --run <run id> [--root <dir>]
+    go_cpu_record.py cpu --run <run id> [--by-invocation] [--root <dir>]
     go_cpu_record.py coverage --run <run id> [--root <dir>]
+    go_cpu_record.py gain --rule below|within --ref-runs <id> ... --runs <id> ...
+                         --spreads <file> --base-sha <sha> [--rows <selector> ...]
+                         [--changes <file>] [--root <dir>]
+    go_cpu_record.py kept --base-runs <id> ... --head-run <id> ... --base-sha <sha> --head-sha <sha>
+                         [--head-job <job=run:job> ...] [--changes <file>] [--root <dir>]
+    go_cpu_record.py bars --run <id> --packages <import path> ... [--listed <file>] [--accepted <file>]
     go_cpu_record.py roundtrips --runs <id> ... [--delay-runs <id> ... [--half-delay-runs <id> ...]]
                                [--alone-runs <id> ...] [--guard-job <job id>] ... [--root <dir>]
     go_cpu_record.py rule --table <file.json> [--method spearman|pearson]
@@ -147,7 +153,8 @@ An ambiguous or unmatched row exits 1 and is named. Skipped jobs supply no figur
 
 `gain` compares `--runs` with `--ref-runs`, one or more runs each. `--spreads` gives one
 tab-separated `job, ratio, A1 or B1` line per job to judge; a ratio must be below 1. Each
-`--rows` selector adds a package comparison for that job, using `cpu --by-invocation` keys.
+`--rows` selector adds a package comparison for that job. Take it from the `selector` column
+of `cpu --by-invocation`.
 Row walls come from package-level Elapsed when present, otherwise from the CPU wall.
 `--changes` accepts tab-separated `package, moved:old->new, reason` records to compare the
 old invocation at the reference with the new one at the runs. A requested head package absent
@@ -222,8 +229,8 @@ evidence. Each delayed sleep must be less than 5 ms longer than the longest plai
 same job, service and path.
 Batch growth must be at most one hundredth of the same job-run's serial burst's total growth
 on the same service and path.
-It exits 1 for a missing job, record or measurement, an incompatible arm, or a failed method
-check; it prints no named rows in those cases.
+`roundtrips` refuses its runs with exit 1 for a missing job, record or measurement, an incompatible
+arm, or a failed method check; it prints no named rows in those cases.
 
 `kept --base-runs ID... --head-run ID... --base-sha B --head-sha H [--root DIR]` compares
 each head run separately against each base job: Go tests (including subtests and their execution
@@ -251,17 +258,18 @@ reason. Each item over its bar must be listed at or above its measured time. Wit
 also needs a row with its package, test (empty for a package) and the review's link,
 separated by tabs. Missing evidence or an item without the required exception exits 1.
 
-Exit 2 is a usage error, a refused set of runs, a gh call for a run or its jobs that failed
-outright, or, for `factors`, `cpu`, `coverage` and `postgres-packages`, a --root with no go.mod
-naming a module, with the reason on stderr. The script talks to GitHub only through the gh CLI
-and gh's own credentials, holds every response in memory, and writes no file but the artifacts
-gh downloads into its temporary directory, each removed once read.
+Exit 2 is a usage error, a set of runs refused by a command other than `roundtrips`, a gh call
+for a run or its jobs that failed outright, or, for every mode that takes --root, a go.mod with
+no module (or no go.mod at all), with the reason on stderr. The script talks to GitHub only
+through the gh CLI and gh's own credentials, holds every response in memory, and writes no file
+but the artifacts gh downloads into its temporary directory, each removed once read.
 
 Standard library only. Its tests are in go_cpu_record.test.sh.
 """
 
 import argparse
 import datetime
+import functools
 import importlib.util
 import json
 import math
@@ -316,9 +324,10 @@ COUNTED_JOBS = (
 # The Go jobs, the five kinds that run a go command (D11), whose artifacts keep the CPU rows.
 GO_JOBS = COUNTED_JOBS[:9]
 GO_AGGREGATOR = COUNTED_JOBS[len(GO_JOBS)]
-ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB = GO_JOBS[5:8]
+ALONE_JOB, RACE_IMPOSSIBLE_JOB, SKIP_COUNTER_JOB, NATSLIVE_JOB = GO_JOBS[5:]
 SKIP_COUNTER_STEP = "Test the database skip counter"
 PG_STAT_INVOCATION = "race-impossible-internal-dispatch-api-pg-stat"
+PG_STAT_PACKAGE = "internal/dispatch/api"
 # The name of a Go job's artifact, by its job id.
 ARTIFACT = "go-test-events-{}"
 # What gh run download prints when the run has no artifact of the name asked for (gh 2.98.0).
@@ -437,7 +446,7 @@ class Failure(Exception):
     module: exit 2."""
 
 
-class RoundtripsFailure(Failure):
+class MissingEvidence(Failure):
     """Missing or incompatible measurement evidence: exit 1."""
 
 
@@ -747,6 +756,11 @@ def log_facts(text: str) -> dict:
     return facts
 
 
+def test_step(name: str) -> bool:
+    return (not name.startswith(SETUP_STEPS) and name not in NOT_TEST_STEP_NAMES
+            and not name.startswith(NOT_TEST_STEP_PREFIXES))
+
+
 def step_facts(job: dict) -> dict:
     """The job's test seconds, its cache restore's seconds and each setup column's seconds, from
     the jobs API's steps: each a sum over the steps it covers, None where it covers none or a step
@@ -769,7 +783,7 @@ def step_facts(job: dict) -> dict:
             add("cache_restore_s", seconds)
         elif prefix is not None:
             add(f"setup {prefix.strip()}", seconds)
-        elif name not in NOT_TEST_STEP_NAMES and not name.startswith(NOT_TEST_STEP_PREFIXES):
+        elif test_step(name):
             add("test_s", seconds)
     return sums
 
@@ -808,7 +822,7 @@ def factor_rows(
         for name, _ in LOG_FACTORS + USAGE_FACTORS:
             row[name] = facts.get(name)
         if ran and e["name"] in GO_JOBS:
-            found = fetch(e["run"]["id"], e["id"], scratch, events=False)
+            found = fetch(e["run"]["id"], e["id"], scratch)
             why = no_rows(found, e["id"])
             if why is not None:
                 no_artifact.append((e["id"], why))
@@ -1314,8 +1328,19 @@ def event_packages(artifact: Path) -> tuple[list[str], int, dict[str, str]]:
     return files, bad, shows
 
 
-def fetch(run: int, job: int, scratch: Path, events: bool, *, inspect=None) -> dict:
-    """Read the downloaded CPU rows and optionally the coverage or caller's artifact data.
+def json_events(path: Path):
+    with path.open(encoding="utf-8", errors="replace") as events:
+        for line in events:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                yield event
+
+
+def fetch(run: int, job: int, scratch: Path, *, inspect=None) -> dict:
+    """Read the downloaded CPU rows and optionally the caller's artifact data.
     Remove the artifact as soon as the readers return."""
     name = ARTIFACT.format(job)
     into = scratch / name
@@ -1327,8 +1352,6 @@ def fetch(run: int, job: int, scratch: Path, events: bool, *, inspect=None) -> d
             return {"why": f"gh run download {run} -R {REPO} -n {name} exited {code}: {last_line(err)}"}
         rows, bad = read_rows(into / "cpu")
         found: dict = {"rows": rows, "bad": bad}
-        if events:
-            found["files"], found["bad_lines"], found["packages"] = event_packages(into)
         if inspect is not None:
             found["inspection"] = inspect(into, rows)
         return found
@@ -1431,15 +1454,13 @@ def cpu_command(args: argparse.Namespace) -> int:
             title = f"{e['name']} ({e['id']})"
             inspect = (lambda artifact, rows: read_cpu_invocations(artifact, rows, e, module)) if args.by_invocation else None
             try:
-                found = fetch(args.run, e["id"], Path(scratch), events=False, inspect=inspect)
-            except (OSError, UnicodeError, RoundtripsFailure) as error:
-                if not args.by_invocation:
-                    raise
+                found = fetch(args.run, e["id"], Path(scratch), inspect=inspect)
+            except (OSError, UnicodeError, MissingEvidence) as error:
                 found = {"why": str(error)}
             why = no_rows(found, e["id"])
             if why is not None:
                 summary.append([e["name"], str(e["id"])] + ["-"] * 6 + [UNKNOWN, "-", f"UNKNOWN: {why}"])
-                failed.append(f"{e['name']} ({e['id']}): UNKNOWN: {why}")
+                failed.append(f"{title}: UNKNOWN: {why}")
                 continue
             counts = dict.fromkeys(ROW_CLASSES, 0)
             apart = []
@@ -1482,7 +1503,7 @@ def cpu_command(args: argparse.Namespace) -> int:
             else:
                 verdict = f"differs: {total:.2f} here, {logged:.2f} in its log"
             if verdict != "agrees":
-                failed.append(f"{e['name']} ({e['id']}): {verdict}")
+                failed.append(f"{title}: {verdict}")
             summary.append(
                 [e["name"], str(e["id"])]
                 + [str(counts[kind]) for kind in ("test", "list", "outside", "run", "nested")]
@@ -1516,10 +1537,12 @@ def coverage_command(args: argparse.Namespace) -> int:
             if e["job"] is None:
                 summary.append([e["name"], "-"] + ["-"] * 5 + ["absent"])
                 continue
-            found = fetch(args.run, e["id"], Path(scratch), events=True)
+            found = fetch(args.run, e["id"], Path(scratch), inspect=lambda path, _: event_packages(path))
             why = found.get("why")
-            if why is None and not found["files"]:
-                why = f"no events: no *.jsonl beside the cpu/ of artifact {ARTIFACT.format(e['id'])}"
+            if why is None:
+                files, bad_lines, packages = found["inspection"]
+                if not files:
+                    why = f"no events: no *.jsonl beside the cpu/ of artifact {ARTIFACT.format(e['id'])}"
             if why is not None:
                 summary.append([e["name"], str(e["id"])] + ["-"] * 5 + [f"UNKNOWN: {why}"])
                 failed.append(f"{e['name']} ({e['id']}): UNKNOWN: {why}")
@@ -1531,7 +1554,7 @@ def coverage_command(args: argparse.Namespace) -> int:
                     rows_of[import_path(module, package)] += 1
             lines = []
             missing = []
-            for package, shows in sorted(found["packages"].items()):
+            for package, shows in sorted(packages.items()):
                 rows = rows_of[package]
                 if shows != RAN:
                     verdict = "needs no row"
@@ -1542,9 +1565,9 @@ def coverage_command(args: argparse.Namespace) -> int:
                     missing.append(package)
                 lines.append([package, shows, str(rows), verdict])
             table(f"coverage: {e['name']} ({e['id']})", ("package", "events", "rows", "verdict"), lines)
-            ran = sum(shows == RAN for shows in found["packages"].values())
+            ran = sum(shows == RAN for shows in packages.values())
             summary.append(
-                [e["name"], str(e["id"]), str(len(found["files"])), str(found["bad_lines"])]
+                [e["name"], str(e["id"]), str(len(files)), str(bad_lines)]
                 + [str(ran), str(ran - len(missing)), str(len(missing)), "MISSING" if missing else "covered"]
             )
             failed.extend(
@@ -1563,6 +1586,7 @@ def coverage_command(args: argparse.Namespace) -> int:
 
 MICROS = 1_000_000
 EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+MICROSECOND = datetime.timedelta(microseconds=1)
 RANDOM_INVOCATIONS = {"database-skips": 6, "backend-count": 6, "forced-order": 6, "race-memory": 8}
 EVENT_SUBMICRO = re.compile(r"\.\d{6}(\d{1,3})\d*(?:Z|[+-]\d\d:\d\d)$")
 
@@ -1571,9 +1595,8 @@ def timestamp_ns(text: object) -> int | None:
     stamp = parse_time(text)
     if stamp is None or stamp.tzinfo is None:
         return None
-    delta = stamp - EPOCH
     extra = EVENT_SUBMICRO.search(text)
-    return ((delta.days * 86400 + delta.seconds) * MICROS + delta.microseconds) * 1000 + (
+    return (stamp - EPOCH) // MICROSECOND * 1000 + (
         int(extra[1].ljust(3, "0")) if extra else 0
     )
 
@@ -1634,40 +1657,33 @@ def artifact_invocations(artifact: Path) -> list[Invocation]:
         first, last = None, None
         packages, ran, no_binary = set(), set(), set()
         elapsed, clones = {}, {}
-        with path.open(encoding="utf-8", errors="replace") as events:
-            for line in events:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                stamp = event.get("Time")
-                if isinstance(stamp, str):
-                    if first is None:
-                        first = stamp
-                    last = stamp
-                package = event.get("Package")
-                if not isinstance(package, str):
-                    continue
-                packages.add(package)
-                if event.get("Test"):
-                    if event.get("Action") == "run":
-                        ran.add(package)
-                else:
-                    output = event.get("Output")
-                    if event.get("Action") == "output" and isinstance(output, str) and (
-                        match := CLONE_SUMMARY.fullmatch(output)
-                    ):
-                        count, *seconds = match.groups()
-                        clones[package] = CloneSummary(int(count), *map(float, seconds))
-                    if "FailedBuild" in event or (
-                        isinstance(output, str)
-                        and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
-                    ):
-                        no_binary.add(package)
-                    if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
-                        elapsed[package] = event["Elapsed"]
+        for event in json_events(path):
+            stamp = event.get("Time")
+            if isinstance(stamp, str):
+                if first is None:
+                    first = stamp
+                last = stamp
+            package = event.get("Package")
+            if not isinstance(package, str):
+                continue
+            packages.add(package)
+            if event.get("Test"):
+                if event.get("Action") == "run":
+                    ran.add(package)
+            else:
+                output = event.get("Output")
+                if event.get("Action") == "output" and isinstance(output, str) and (
+                    match := CLONE_SUMMARY.fullmatch(output)
+                ):
+                    count, *seconds = match.groups()
+                    clones[package] = CloneSummary(int(count), *map(float, seconds))
+                if "FailedBuild" in event or (
+                    isinstance(output, str)
+                    and any(mark in output for mark in ("[no test files]", "[build failed]", "[setup failed]"))
+                ):
+                    no_binary.add(package)
+                if event.get("Action") in ("pass", "fail") and is_number(event.get("Elapsed")):
+                    elapsed[package] = event["Elapsed"]
         start_ns, end_ns = timestamp_ns(first), timestamp_ns(last)
         if start_ns is not None and end_ns is not None:
             invocations.append(Invocation(path.stem, path.stem, start_ns, end_ns, packages, elapsed,
@@ -1731,19 +1747,19 @@ def invocation_rows(
             continue
         row_id = row.get("id", row["binary"])
         if package is None:
-            raise RoundtripsFailure(f"{job}: CPU row {row_id}: no package in cwd {row['cwd']}")
+            raise MissingEvidence(f"{job}: CPU row {row_id}: no package in cwd {row['cwd']}")
         where = f"{job}: {package}, CPU row {row_id}"
         start = row.get("start")
         if not is_number(start) or not math.isfinite(start):
-            raise RoundtripsFailure(f"{where}: missing start")
+            raise MissingEvidence(f"{where}: missing start")
         if not math.isfinite(row["wall_s"]) or row["wall_s"] < 0:
-            raise RoundtripsFailure(f"{where}: invalid CPU wall_s")
+            raise MissingEvidence(f"{where}: invalid CPU wall_s")
         start = round(start * MICROS)
         end = start + round(row["wall_s"] * MICROS)
         path = import_path(module, package)
         hits = [inv for inv in by_package[path] if inv.first_ns <= start * 1000 <= inv.last_ns]
         if len(hits) > 1:
-            raise RoundtripsFailure(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
+            raise MissingEvidence(f"{where}: multiple invocation windows: {', '.join(inv.name for inv in hits)}")
         if hits:
             inv = hits[0]
             name, raw_name = inv.name, inv.raw_name
@@ -1753,7 +1769,7 @@ def invocation_rows(
         else:
             inside = [name for name, lo, hi in steps if lo <= start < hi]
             if inside != [SKIP_COUNTER_STEP]:
-                raise RoundtripsFailure(f"{where}: no invocation window holds start {unix_us(start)} (UNKNOWN)")
+                raise MissingEvidence(f"{where}: no invocation window holds start {unix_us(start)} (UNKNOWN)")
             name = raw_name = "control"
             key = f"{job}:control:{package}:{kind}"
             elapsed = None
@@ -1871,35 +1887,28 @@ def gain_arm(ids: list[int], spreads: dict, keys: dict, module: str, scratch: Pa
         job, run = entry["name"], entry["run"]["id"]
         label = f"run {run}, {job} ({entry['id']})"
         if entry["conclusion"] != "success" or entry["wall"] is None:
-            raise RoundtripsFailure(f"{label}: missing job wall evidence ({entry['conclusion']})")
+            raise MissingEvidence(f"{label}: missing job wall evidence ({entry['conclusion']})")
         if job in keys:
             try:
-                found = fetch(run, entry["id"], scratch, False,
+                found = fetch(run, entry["id"], scratch,
                               inspect=lambda artifact, rows: gain_invocations(artifact, rows, entry, module))
                 if why := no_rows(found, entry["id"]):
-                    raise RoundtripsFailure(why)
-            except (OSError, UnicodeError, RoundtripsFailure) as error:
-                raise RoundtripsFailure(f"{label}: {error}") from error
+                    raise MissingEvidence(why)
+            except (OSError, UnicodeError, MissingEvidence) as error:
+                raise MissingEvidence(f"{label}: {error}") from error
             entry["row_walls"], entry["control_counts"] = found["inspection"]
         by_job[job].append(entry)
     return by_job
 
 
+@functools.cache
 def base_has_package(root: Path, sha: str, package: str) -> bool:
     directory = Path(package)
     if directory.is_absolute() or ".." in directory.parts:
         raise Failure(f"{package!r}: expected a package directory under --root")
-    try:
-        done = subprocess.run(
-            ["git", "-C", str(root), "ls-tree", "-rz", "--name-only", sha, "--", f"./{package}"],
-            capture_output=True, check=False,
-        )
-    except OSError as error:
-        raise Failure(f"could not run git ls-tree: {error}") from error
-    if done.returncode:
-        raise Failure(f"git ls-tree {sha}: {last_line(os.fsdecode(done.stderr))}")
+    listed = kept_git(root, "ls-tree", "-rz", "--name-only", sha, "--", f"./{package}", failed_as=f"ls-tree {sha}")
     return any(path.parent == directory and path.suffix == ".go"
-               for path in map(Path, os.fsdecode(done.stdout).split("\0")))
+               for path in map(Path, listed.split("\0")))
 
 
 def gain_verdict(rule: str, reference: list[float], runs: list[float], ratio: float) -> tuple[float, float, bool]:
@@ -1911,6 +1920,9 @@ def gain_verdict(rule: str, reference: list[float], runs: list[float], ratio: fl
         return tolerance, gap, gap > tolerance
     gap = max(low - median, median - high, 0)
     return tolerance, gap, gap <= tolerance
+
+
+NEW_AT_HEAD = "new at H (absent at B)"
 
 
 def gain_command(args: argparse.Namespace) -> int:
@@ -1942,14 +1954,13 @@ def gain_command(args: argparse.Namespace) -> int:
         else:
             tolerance = None if None in ref_walls else ratio * statistics.median(ref_walls)
             gap, verdict = None, problem
-            if verdict != "new at H (absent at B)":
+            if verdict != NEW_AT_HEAD:
                 failures.append(f"{key}: {verdict}")
         table_rows.append([
             key, ref_key, ref_ids, *arm_columns(ref_walls), run_ids, *arm_columns(run_walls),
             source, str(ratio), number(tolerance, "-"), number(gap, "-"), verdict,
         ])
 
-    base_packages = {}
     for job, spread in spreads.items():
         ref_entries, run_entries = reference[job], candidate[job]
         show(job, job, [entry["wall"] for entry in ref_entries], [entry["wall"] for entry in run_entries], spread)
@@ -1966,12 +1977,10 @@ def gain_command(args: argparse.Namespace) -> int:
                                    f"reference {counts[0]}, runs {counts[1]}")
                         break
             if problem is None and (None in ref_walls or None in run_walls):
-                if all(wall is None for wall in ref_walls) and None not in run_walls:
-                    if package not in base_packages:
-                        base_packages[package] = base_has_package(args.root, args.base_sha, package)
-                    if not base_packages[package]:
-                        problem = "new at H (absent at B)"
-                if problem is None:
+                if (None not in run_walls and all(wall is None for wall in ref_walls)
+                        and not base_has_package(args.root, args.base_sha, package)):
+                    problem = NEW_AT_HEAD
+                else:
                     missing = [str(run) for ids, walls in ((args.ref_runs, ref_walls), (args.runs, run_walls))
                                for run, wall in zip(ids, walls) if wall is None]
                     problem = f"missing evidence: no wall in run(s) {', '.join(missing)}"
@@ -1992,10 +2001,8 @@ def gain_command(args: argparse.Namespace) -> int:
 
 # ----------------------------------------------------------------------------------------- kept
 
-GENERATED_NAME_PARTS = {
-    "<uuid>": re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9a-fA-F])"),
-    "<commit>": re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])"),
-}
+GENERATED_UUID = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9a-fA-F])")
+GENERATED_COMMIT = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
 TEST_DECLARATION = re.compile(r"^[ \t]*func\s+(Test\w*)\s*\(", re.M)
 SHELL_CASE = re.compile(r"(PASS|FAIL): (.+)")
 POOL_GROUP = re.compile(r"([^ :]+\.test\.sh)(?: [^:]*)?: exit (\d+),")
@@ -2010,13 +2017,13 @@ GO_CPU_RECORD_STEP = "Test the Go CPU record's reader"
 UPLOAD_EVENTS_STEP = "Upload the go test events"
 
 
-def kept_git(root: Path, *args: str) -> str:
+def kept_git(root: Path, *args: str, failed_as: str = "") -> str:
     try:
         done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
     except OSError as error:
         raise Failure(f"could not run git {args[0]}: {error}") from error
     if done.returncode:
-        raise Failure(f"git {args[0]}: {last_line(os.fsdecode(done.stderr))}")
+        raise Failure(f"git {failed_as or args[0]}: {last_line(os.fsdecode(done.stderr))}")
     return os.fsdecode(done.stdout)
 
 
@@ -2040,33 +2047,23 @@ def source_tests(repo: Path, sha: str, packages: dict[str, str]) -> set[tuple[st
 
 def test_executions(path: Path, head_sha: str, packages: set[str] | None = None) -> dict[tuple[str, str, int], str]:
     ranks, active, verdicts = Counter(), {}, {}
-    with path.open(encoding="utf-8", errors="replace") as events:
-        for line in events:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            package, name, action = (event.get(key) for key in ("Package", "Test", "Action"))
-            if not package or not name or (packages is not None and package not in packages):
-                continue
-            if action not in ("run", "pass", "fail", "skip"):
-                continue
-            raw = (package, name)
-            if action == "run" or raw not in active:
-                for kind, pattern in GENERATED_NAME_PARTS.items():
-                    if kind == "<commit>":
-                        name = pattern.sub(lambda m: kind if head_sha.startswith(m[0]) else m[0], name)
-                    else:
-                        name = pattern.sub(kind, name)
-                key = (package, name)
-                ranks[key] += 1
-                active[raw] = (*key, ranks[key])
-            if action == "run":
-                verdicts[active[raw]] = "unfinished"
-            else:
-                verdicts[active.pop(raw)] = action
+    for event in json_events(path):
+        package, name, action = (event.get(key) for key in ("Package", "Test", "Action"))
+        if not package or not name or (packages is not None and package not in packages):
+            continue
+        if action not in ("run", "pass", "fail", "skip"):
+            continue
+        raw = (package, name)
+        if action == "run" or raw not in active:
+            name = GENERATED_UUID.sub("<uuid>", name)
+            name = GENERATED_COMMIT.sub(lambda m: "<commit>" if head_sha.startswith(m[0]) else m[0], name)
+            key = (package, name)
+            ranks[key] += 1
+            active[raw] = (*key, ranks[key])
+        if action == "run":
+            verdicts[active[raw]] = "unfinished"
+        else:
+            verdicts[active.pop(raw)] = action
     return verdicts
 
 
@@ -2117,36 +2114,45 @@ class KeptLog:
     proofs: dict[tuple[str, str, str, int], str] = field(default_factory=dict)
 
 
+def harness_is(harness: str, path: str) -> bool:
+    return harness == path or harness.endswith(f"/{path}")
+
+
+def only_harness(harnesses: set[str], path: str) -> str:
+    paths = [h for h in harnesses if harness_is(h, path)]
+    return paths[0] if len(paths) == 1 else ""
+
+
 def kept_log(log: str, harnesses: set[str]) -> KeptLog:
     result = KeptLog()
     direct = pool = case = proof = ""
-    ranks = Counter()
+    case_ranks, proof_ranks = Counter(), Counter()
     for line in log_lines(log):
         if line.startswith(("##[group]", "::group::")):
             header = line.removeprefix("##[group]").removeprefix("::group::").strip()
             if match := POOL_GROUP.match(header):
                 path, status = match.groups()
-                paths = [h for h in harnesses if h == path or h.endswith(f"/{path}")]
-                pool = paths[0] if len(paths) == 1 else ""
+                pool = only_harness(harnesses, path)
                 direct = proof = case = ""
                 if pool:
                     result.harnesses[pool] = result.harnesses.get(pool, True) and status == "0"
-            elif header.startswith("Run "):
-                direct = pool = case = proof = ""
-                if match := DIRECT_GROUP.match(header):
-                    path = match[1]
-                    paths = [h for h in harnesses if h == path or h.endswith(f"/{path}")]
-                    direct = paths[0] if len(paths) == 1 else ""
-                    if direct:
-                        result.harnesses[direct] = True
-                    if SKIP_HARNESS.endswith(f"/{path}") or path == SKIP_HARNESS:
-                        proof = SKIP_HARNESS
-                    elif FORCED_HARNESS.endswith(f"/{path}") or path == FORCED_HARNESS:
-                        proof = FORCED_HARNESS
-                elif header == f"Run bash {CALLOUT_PROOF}":
-                    proof = CALLOUT_PROOF
-                elif re.match(r"Run (?:bash )?(?:(?:packages/envoy/)?scripts/|\./)(?:database-skips|backend-count)\.sh\b", header):
-                    proof = header
+                continue
+            if not header.startswith("Run "):
+                continue
+            direct = pool = case = proof = ""
+            if match := DIRECT_GROUP.match(header):
+                path = match[1]
+                direct = only_harness(harnesses, path)
+                if direct:
+                    result.harnesses[direct] = True
+                if harness_is(SKIP_HARNESS, path):
+                    proof = SKIP_HARNESS
+                elif harness_is(FORCED_HARNESS, path):
+                    proof = FORCED_HARNESS
+            elif header == f"Run bash {CALLOUT_PROOF}":
+                proof = CALLOUT_PROOF
+            elif re.match(rf"Run (?:bash )?(?:(?:{MODULE_DIR}/)?scripts/|\./)(?:database-skips|backend-count)\.sh\b", header):
+                proof = header
             continue
         if line.strip() in ("##[endgroup]", "::endgroup::"):
             pool = ""
@@ -2158,8 +2164,8 @@ def kept_log(log: str, harnesses: set[str]) -> KeptLog:
         if harness and (match := SHELL_CASE.fullmatch(line)):
             verdict, description = match.groups()
             key = (harness, case, description.split(" — ", 1)[0] if harness == SKIP_HARNESS else description)
-            ranks[key] += 1
-            result.cases[(*key, ranks[key])] = verdict.lower()
+            case_ranks[key] += 1
+            result.cases[(*key, case_ranks[key])] = verdict.lower()
         match = SHELL_CASE.fullmatch(line) if proof == SKIP_HARNESS else re.fullmatch(r"(PASS|FAIL) (.+)", line)
         if proof in (SKIP_HARNESS, FORCED_HARNESS, CALLOUT_PROOF) and match:
             verdict, description = match.groups()
@@ -2171,8 +2177,8 @@ def kept_log(log: str, harnesses: set[str]) -> KeptLog:
             verdict = "PASS" if value == "0" or (property_ == "database_skips" and value == "NONE") else "FAIL"
         else:
             continue
-        ranks[key] += 1
-        result.proofs[(*key, ranks[key])] = verdict.lower()
+        proof_ranks[key] += 1
+        result.proofs[(*key, proof_ranks[key])] = verdict.lower()
     return result
 
 
@@ -2207,7 +2213,7 @@ def kept_command(args: argparse.Namespace) -> int:
     moves = {(package if package == module or package.startswith(f"{module}/") else import_path(module, package), old): new
              for (package, new), old in package_moves(records).items()}
     changes = {target: (action, reason) for target, action, reason in records if not action.startswith("moved:")}
-    if any(action != "removed" and not (action.startswith("renamed:") and action[8:])
+    if any(action != "removed" and not (action.startswith("renamed:") and action.removeprefix("renamed:"))
            for action, _ in changes.values()):
         raise Failure("--changes: expected removed, renamed:<new name> or moved:<old invocation>-><new invocation>")
 
@@ -2225,7 +2231,7 @@ def kept_command(args: argparse.Namespace) -> int:
     def excuse(change, target_exists, where, missing):
         if change:
             action, reason = change
-            if action == "removed" or target_exists(action[8:]):
+            if action == "removed" or target_exists(action.removeprefix("renamed:")):
                 print(f"{where}: {missing}; {action} listed: {reason}")
                 return
             fail(f"{where}: {missing}; {action} not proved")
@@ -2313,7 +2319,7 @@ def kept_command(args: argparse.Namespace) -> int:
             key = job["id"]
             if key not in evidence:
                 head_sha = metadata[run].get("head_sha") or ""
-                found = fetch(run, key, scratch, False,
+                found = fetch(run, key, scratch,
                               inspect=lambda path, rows: kept_events(path, rows, name, module, changed, head_sha))
                 events, why = found.get("inspection"), found.get("why")
                 if events and not events.has_events:
@@ -2348,11 +2354,12 @@ def kept_command(args: argparse.Namespace) -> int:
         for head in args.head_run:
             for name, sources in sorted(base_jobs.items()):
                 head_run, head_name = head, name
-                if not ran(jobs[head].get(name)):
+                head_missing = not ran(jobs[head].get(name))
+                if head_missing:
                     head_run, head_name = head_sources.get(name, (head, name))
                 head_events, why = events_at(head_run, head_name)
                 if head_events is None:
-                    hint = "; use --head-job for a missing job" if not ran(jobs[head].get(name)) else ""
+                    hint = "; use --head-job for a missing job" if head_missing else ""
                     fail(f"head run {head}, {name}: no head evidence ({why}){hint}")
                     continue
                 for base, old in sources:
@@ -2389,7 +2396,7 @@ def kept_command(args: argparse.Namespace) -> int:
                             ), item, detail)
                         elif verdict == "pass" and actual != "pass":
                             fail(f"{item}: {actual} (base passed)")
-                    if name in (SKIP_COUNTER_JOB, GO_JOBS[-1], RACE_LEG_SIX):
+                    if name in (SKIP_COUNTER_JOB, NATSLIVE_JOB, RACE_LEG_SIX):
                         old_log, old_error = log_at(base, jobs[base][name])
                         new_log, new_error = log_at(head_run, jobs[head_run][head_name])
                         if old_error or new_error:
@@ -2462,49 +2469,42 @@ def bars_events(artifact: Path, packages: set[str]) -> tuple[set[str], list[tupl
     proved, items = set(), []
     for path in sorted(artifact.glob("*.jsonl")):
         package_ends, test_ends, running, parents = set(), set(), set(), set()
-        with path.open(encoding="utf-8", errors="replace") as events:
-            for line in events:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                package = event.get("Package")
-                if not isinstance(package, str) or package not in packages:
-                    continue
-                name, action = event.get("Test") or "", event.get("Action")
-                if name:
-                    key = (package, name)
-                    if action == "run":
-                        # t.Run keeps slashes inside a case name. Search from the longest
-                        # prefix and use the first one that is the body of a running test.
-                        prefix = name.rpartition("/")[0]
-                        while prefix:
-                            parent = (package, prefix)
-                            if parent in running:
-                                parents.add(parent)
-                                break
-                            prefix = prefix.rpartition("/")[0]
-                        running.add(key)
-                    elif action == "cont":
-                        running.add(key)
-                    elif action == "pause":
-                        running.discard(key)
-                    elif action in ("skip", "pass", "fail"):
-                        running.discard(key)
-                        if action != "skip":
-                            test_ends.add(package)
-                        elapsed = event.get("Elapsed")
-                        if key not in parents and is_number(elapsed) and math.isfinite(elapsed) and elapsed > 1:
-                            items.append((path.stem, package, name, elapsed))
-                        parents.discard(key)
-                elif action in ("pass", "fail"):
+        for event in json_events(path):
+            package = event.get("Package")
+            if not isinstance(package, str) or package not in packages:
+                continue
+            name, action = event.get("Test") or "", event.get("Action")
+            if name:
+                key = (package, name)
+                if action == "run":
+                    # t.Run keeps slashes inside a case name. Search from the longest
+                    # prefix and use the first one that is the body of a running test.
+                    prefix = name.rpartition("/")[0]
+                    while prefix:
+                        parent = (package, prefix)
+                        if parent in running:
+                            parents.add(parent)
+                            break
+                        prefix = prefix.rpartition("/")[0]
+                    running.add(key)
+                elif action == "cont":
+                    running.add(key)
+                elif action == "pause":
+                    running.discard(key)
+                elif action in ("skip", "pass", "fail"):
+                    running.discard(key)
+                    if action != "skip":
+                        test_ends.add(package)
                     elapsed = event.get("Elapsed")
-                    if is_number(elapsed) and math.isfinite(elapsed) and elapsed >= 0:
-                        package_ends.add(package)
-                        if elapsed > 60:
-                            items.append((path.stem, package, "", elapsed))
+                    if key not in parents and is_number(elapsed) and math.isfinite(elapsed) and elapsed > 1:
+                        items.append((path.stem, package, name, elapsed))
+                    parents.discard(key)
+            elif action in ("pass", "fail"):
+                elapsed = event.get("Elapsed")
+                if is_number(elapsed) and math.isfinite(elapsed) and elapsed >= 0:
+                    package_ends.add(package)
+                    if elapsed > 60:
+                        items.append((path.stem, package, "", elapsed))
         proved.update(package_ends & test_ends)
     return proved, items
 
@@ -2542,7 +2542,7 @@ def bars_command(args: argparse.Namespace) -> int:
             upload = next((step for step in job.get("steps", ()) if step.get("name") == UPLOAD_EVENTS_STEP), None)
             if not (upload.get("conclusion") == "success" if upload else name in GO_JOBS):
                 continue
-            found = fetch(args.run, job["id"], scratch, False,
+            found = fetch(args.run, job["id"], scratch,
                           inspect=lambda path, _: bars_events(path, packages))
             if why := found.get("why"):
                 unread.append(f"{name} ({job['id']}): {why}")
@@ -2632,7 +2632,6 @@ def probe_stats(readings, *, serial=False) -> ProbeStats:
     n = len(good)
     if not n:
         return ProbeStats(0, errors, None, None, None)
-    # The probe uses the nearest rank, not interpolation between adjacent samples.
     odd_mean_ms = even_total_ms = None
     if serial:
         # Split by TSV order, not by time or by latency rank.
@@ -2641,6 +2640,7 @@ def probe_stats(readings, *, serial=False) -> ProbeStats:
             odd_mean_ms = statistics.mean(odd) / 1000
         if even and None not in even:
             even_total_ms = sum(even) / 1000
+    # The probe uses the nearest rank, not interpolation between adjacent samples.
     return ProbeStats(n, errors, sum(good) / 1000, good[(n + 1) // 2 - 1], good[(9 * n + 9) // 10 - 1],
                       odd_mean_ms, even_total_ms)
 
@@ -2658,7 +2658,7 @@ def read_service_probe(file: Path) -> ServiceProbe:
         for lineno, line in enumerate(lines, 1):
             cols = line.rstrip("\n").split("\t")
             if len(cols) != 5:
-                raise RoundtripsFailure(f"{file.name}:{lineno}: expected five TSV columns")
+                raise MissingEvidence(f"{file.name}:{lineno}: expected five TSV columns")
             time, kind, path, pattern, latency = cols
             if not (
                 PROBE_TIME.fullmatch(time) and path in PG_PATHS
@@ -2666,7 +2666,7 @@ def read_service_probe(file: Path) -> ServiceProbe:
                 and (kind in ("idle", "delayed") and pattern in ("serial", "concurrent", "batch", "sleep", "mixed")
                      or kind == "load" and pattern == "sample")
             ):
-                raise RoundtripsFailure(f"{file.name}:{lineno}: not a probe row")
+                raise MissingEvidence(f"{file.name}:{lineno}: not a probe row")
             value = None if latency == "ERR" else int(latency)
             if kind == "load":
                 load[path].append((int(time.replace(".", "")), value))
@@ -2686,9 +2686,9 @@ class LoadWindow:
 
 def sample_window(samples: list[tuple[int, int | None]], start: int, end: int) -> LoadWindow:
     first = bisect_left(samples, start, key=lambda sample: sample[0])
-    after = bisect_right(samples, end, lo=first, key=lambda sample: sample[0])
-    if first < after:
-        return LoadWindow(probe_stats(samples[i][1] for i in range(first, after)), "in window")
+    stop = bisect_right(samples, end, lo=first, key=lambda sample: sample[0])
+    if first < stop:
+        return LoadWindow(probe_stats(samples[i][1] for i in range(first, stop)), "in window")
     before = samples[first - 1] if first else None
     after = samples[first] if first < len(samples) else None
     near_before = before is not None and start - before[0] <= 10 * MICROS
@@ -2704,7 +2704,7 @@ def sample_window(samples: list[tuple[int, int | None]], start: int, end: int) -
 
 @dataclass
 class TripRow:
-    binary: InvocationRow
+    invocation_row: InvocationRow
     service: str
     shared: bool
     load: dict[str, LoadWindow]
@@ -2727,7 +2727,7 @@ def declared_services(pg: Path) -> dict[str, str]:
             cols = line.split("\t")
             if (len(cols) != 2 or not re.fullmatch(r"[\w.#-]+", cols[0])
                     or not re.fullmatch(r"[\w-]+", cols[1]) or cols[0] in services):
-                raise RoundtripsFailure("bad or duplicate invocation in pg/services.tsv")
+                raise MissingEvidence("bad or duplicate invocation in pg/services.tsv")
             services[cols[0]] = cols[1]
     return services
 
@@ -2735,7 +2735,7 @@ def declared_services(pg: Path) -> dict[str, str]:
 def verify_netem(job_id: int, services, delay: int) -> None:
     log, error = read_log(job_id)
     if error:
-        raise RoundtripsFailure(error)
+        raise MissingEvidence(error)
     delayed = set()
     for line in log_lines(log):
         match = NETEM_LINE.match(line)
@@ -2747,13 +2747,12 @@ def verify_netem(job_id: int, services, delay: int) -> None:
     for service in services:
         if service not in delayed:
             expected = "1ms" if delay == 1000 else f"{delay}us"
-            raise RoundtripsFailure(f"no netem delay {expected} for {service}")
+            raise MissingEvidence(f"no netem delay {expected} for {service}")
 
 
 def job_test_window(entry: dict) -> tuple[int, int] | None:
     windows = [(start, end) for name, start, end in widened_steps(entry["job"])
-               if name and name not in NOT_TEST_STEP_NAMES
-               and not name.startswith(SETUP_STEPS + NOT_TEST_STEP_PREFIXES)]
+               if name and test_step(name)]
     if not windows:
         return None
     return min(start for start, _ in windows), max(end for _, end in windows) - 1
@@ -2762,12 +2761,12 @@ def job_test_window(entry: dict) -> tuple[int, int] | None:
 def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict, packages: PostgresPackages) -> TripJob:
     pg = artifact / "pg"
     if not pg.is_dir():
-        raise RoundtripsFailure("no pg/ directory")
+        raise MissingEvidence("no pg/ directory")
     mode = (pg / "mode.txt").read_text(encoding="utf-8").strip()
     mapping = declared_services(pg)
     race = entry["name"] == RACE_IMPOSSIBLE_JOB
     if race and mapping.get(PG_STAT_INVOCATION) != "pg-stat-statements":
-        raise RoundtripsFailure(f"{PG_STAT_INVOCATION}: no pg-stat-statements declaration in pg/services.tsv")
+        raise MissingEvidence(f"{PG_STAT_INVOCATION}: no pg-stat-statements declaration in pg/services.tsv")
     services = {"postgres", *mapping.values()}
     services.update(path.stem.removeprefix("roundtrips-") for path in pg.glob("roundtrips-*.tsv"))
     probes = {service: read_service_probe(pg / f"roundtrips-{service}.tsv") for service in sorted(services)}
@@ -2778,14 +2777,14 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
         if alone:
             for service, probe in probes.items():
                 if not any(kind == "delayed" for kind, _, _ in probe.bursts):
-                    raise RoundtripsFailure(f"{service}: no delayed burst")
+                    raise MissingEvidence(f"{service}: no delayed burst")
     for service, probe in probes.items():
         for path in PG_PATHS:
             serial = probe.bursts.get(("idle", path, "serial"))
             if serial is None or serial.p50_us is None:
-                raise RoundtripsFailure(f"{service} {path}: no idle serial p50")
+                raise MissingEvidence(f"{service} {path}: no idle serial p50")
     if not cpu_rows:
-        raise RoundtripsFailure("no CPU rows")
+        raise MissingEvidence("no CPU rows")
     invocations = artifact_invocations(artifact)
     binaries = invocation_rows(entry, cpu_rows, invocations, packages.module, packages.uses_postgres)
     seen = {(row.raw_invocation, import_path(packages.module, row.package)) for row in binaries}
@@ -2795,9 +2794,9 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
         for package in sorted(inv.ran):
             directory = packages.local.get(package)
             if (inv.raw_name, package) not in seen and directory is not None and packages.uses_postgres(directory):
-                raise RoundtripsFailure(f"{inv.name}:{directory}: no CPU row (UNKNOWN)")
-    if race and (PG_STAT_INVOCATION, import_path(packages.module, "internal/dispatch/api")) not in seen:
-        raise RoundtripsFailure(f"{PG_STAT_INVOCATION}:internal/dispatch/api: no CPU row (UNKNOWN)")
+                raise MissingEvidence(f"{inv.name}:{directory}: no CPU row (UNKNOWN)")
+    if race and (PG_STAT_INVOCATION, import_path(packages.module, PG_STAT_PACKAGE)) not in seen:
+        raise MissingEvidence(f"{PG_STAT_INVOCATION}:{PG_STAT_PACKAGE}: no CPU row (UNKNOWN)")
     by_service = defaultdict(list)
     for row in binaries:
         service = mapping.get(row.raw_invocation, mapping.get(row.invocation, "postgres"))
@@ -2815,8 +2814,8 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
                 sample = LoadWindow(None, UNSAMPLED) if unsampled else sample_window(probe.load[path], row.start, row.end)
                 if not unsampled and (sample.stats is None or sample.stats.p50_us is None):
                     if not alone:
-                        raise RoundtripsFailure(f"{row.key}: {service} {path} load UNKNOWN in "
-                                                f"{unix_us(row.start)}–{unix_us(row.end)}")
+                        raise MissingEvidence(f"{row.key}: {service} {path} load UNKNOWN in "
+                                              f"{unix_us(row.start)}–{unix_us(row.end)}")
                     sample.sampling = UNKNOWN
                 load[path] = sample
             trip.rows[row.key] = TripRow(row, service, shared, load)
@@ -2830,28 +2829,32 @@ def read_trip_job(artifact: Path, cpu_rows: list[tuple[str, dict]], entry: dict,
     return trip
 
 
+def arm_flag(arm: str) -> str:
+    return f"--{arm.replace('_', '-')}"
+
+
 def roundtrips_runs(args: argparse.Namespace) -> dict[str, list[dict]]:
     requested = {arm: getattr(args, arm) for arm in PG_ARMS if getattr(args, arm)}
     if "half_delay_runs" in requested and "delay_runs" not in requested:
-        raise RoundtripsFailure("--half-delay-runs needs --delay-runs")
+        raise MissingEvidence("--half-delay-runs needs --delay-runs")
     if "half_delay_runs" in requested and any(len(ids) < 2 for ids in requested.values()):
-        raise RoundtripsFailure("two runs needed in each arm to name rows")
+        raise MissingEvidence("two runs needed in each arm to name rows")
     runs = {}
     for arm, ids in requested.items():
         if len(set(ids)) != len(ids):
-            raise RoundtripsFailure(f"--{arm.replace('_', '-')}: run ids given more than once")
+            raise MissingEvidence(f"{arm_flag(arm)}: run ids given more than once")
         runs[arm] = []
         for run_id in ids:
             run = gh_json(f"repos/{REPO}/actions/runs/{run_id}")
             if not isinstance(run, dict) or not isinstance(run.get("head_sha"), str):
-                raise RoundtripsFailure(f"run {run_id}: no head SHA")
+                raise MissingEvidence(f"run {run_id}: no head SHA")
             runs[arm].append({**run, "id": run_id})
     sha = runs["runs"][0]["head_sha"]
     for arm, arm_runs in runs.items():
         for run in arm_runs:
             if run["head_sha"] != sha:
-                raise RoundtripsFailure(f"--{arm.replace('_', '-')}: run {run['id']} head SHA {run['head_sha']} "
-                                        f"differs from run {runs['runs'][0]['id']} head SHA {sha}")
+                raise MissingEvidence(f"{arm_flag(arm)}: run {run['id']} head SHA {run['head_sha']} "
+                                      f"differs from run {runs['runs'][0]['id']} head SHA {sha}")
     return runs
 
 
@@ -2861,30 +2864,30 @@ def read_trip_arms(runs: dict[str, list[dict]], packages: PostgresPackages, scra
         entries = job_runs(arm_runs, names=(*GO_JOBS, GO_AGGREGATOR))
         for entry in entries:
             if not entry["id"] or entry["conclusion"] == "skipped":
-                raise RoundtripsFailure(f"run {entry['run']['id']}: missing {entry['name']} ({entry['conclusion']})")
-        modes = {}
+                raise MissingEvidence(f"run {entry['run']['id']}: missing {entry['name']} ({entry['conclusion']})")
+        first = None
         for entry in entries:
             if entry["name"] == GO_AGGREGATOR:
                 continue
             label = f"run {entry['run']['id']}, {entry['name']} ({entry['id']})"
             try:
-                found = fetch(entry["run"]["id"], entry["id"], scratch, False,
+                found = fetch(entry["run"]["id"], entry["id"], scratch,
                               inspect=lambda artifact, rows: read_trip_job(artifact, rows, entry, packages))
                 if "why" in found:
-                    raise RoundtripsFailure(found["why"])
-            except (OSError, UnicodeError, RoundtripsFailure) as error:
-                raise RoundtripsFailure(f"{label}: {error}") from error
+                    raise MissingEvidence(found["why"])
+            except (OSError, UnicodeError, MissingEvidence) as error:
+                raise MissingEvidence(f"{label}: {error}") from error
             entry["trip"] = found["inspection"]
             mode = entry["trip"].mode
-            if not modes:
-                modes[mode] = label
-            elif mode not in modes:
-                first_mode, first_label = next(iter(modes.items()))
-                raise RoundtripsFailure(f"--{arm.replace('_', '-')}: different modes: {first_label} {first_mode}; "
-                                        f"{label} {mode}")
-        mode, label = next(iter(modes.items()))
+            if first is None:
+                first = mode, label
+            else:
+                first_mode, first_label = first
+                if mode != first_mode:
+                    raise MissingEvidence(f"{arm_flag(arm)}: different modes: {first_label} {first_mode}; {label} {mode}")
+        mode, label = first
         if mode not in PG_ARMS[arm]:
-            raise RoundtripsFailure(f"{label}: mode {mode} not allowed in --{arm.replace('_', '-')}")
+            raise MissingEvidence(f"{label}: mode {mode} not allowed in {arm_flag(arm)}")
         arms[arm] = entries
     return arms
 
@@ -2911,9 +2914,9 @@ def check_trip_inventory(arms: dict[str, list[dict]]) -> None:
             missing = sorted(first.rows.keys() - trip.rows.keys())
             extra = sorted(trip.rows.keys() - first.rows.keys())
             if missing or extra:
-                raise RoundtripsFailure(f"run {entry['run']['id']} (job {entry['id']}) versus run {expected['run']['id']}: "
-                                        f"row inventory differs: missing {', '.join(missing) or '-'}; "
-                                        f"extra {', '.join(extra) or '-'}")
+                raise MissingEvidence(f"run {entry['run']['id']} (job {entry['id']}) versus run {expected['run']['id']}: "
+                                      f"row inventory differs: missing {', '.join(missing) or '-'}; "
+                                      f"extra {', '.join(extra) or '-'}")
 
 
 def mid(values) -> float | None:
@@ -2930,10 +2933,17 @@ def burst_metric(entry: dict, service: str, path: str, kind: str, pattern: str, 
     return getattr(stats, metric) if stats else None
 
 
+def burst_growth(entry: dict, service: str, path: str, pattern: str) -> tuple[
+    float | None, float | None, float | None
+]:
+    idle = burst_metric(entry, service, path, "idle", pattern, "p50_us")
+    delayed = burst_metric(entry, service, path, "delayed", pattern, "p50_us")
+    return idle, delayed, None if idle is None or delayed is None else delayed - idle
+
+
 def idle_added_us(entry: dict, service: str, path: str) -> float | None:
-    idle, delayed = (burst_metric(entry, service, path, kind, "serial", "p50_us")
-                     for kind in ("idle", "delayed"))
-    return None if idle is None or delayed is None else delayed - idle
+    _, _, growth = burst_growth(entry, service, path, "serial")
+    return growth
 
 
 def serial_axis(plain: list[dict], half: list[dict], full: list[dict], service: str, path: str, *,
@@ -2982,7 +2992,7 @@ class TripEstimate:
     w0: float
     w_half: float | None
     w1: float
-    extra_us: float | None
+    added_us: float | None
     n: float | None
     bound: float | None
     estimate: float | None
@@ -3005,7 +3015,7 @@ def trip_guard_ids(arms: dict[str, list[dict]], ids: list[int]) -> dict[str, lis
     guards = defaultdict(list)
     for job_id in dict.fromkeys(ids):
         if job_id not in delay_jobs:
-            raise RoundtripsFailure(f"--guard-job {job_id}: no such job in --delay-runs")
+            raise MissingEvidence(f"--guard-job {job_id}: no such job in --delay-runs")
         guards[delay_jobs[job_id]].append(job_id)
     return guards
 
@@ -3013,7 +3023,7 @@ def trip_guard_ids(arms: dict[str, list[dict]], ids: list[int]) -> dict[str, lis
 def estimate_trip(job: str, key: str, row: TripRow, plain: list[dict], half: list[dict],
                   full: list[dict], alone_entries: list[dict]) -> TripEstimate:
     p, h, f = ([entry["trip"].rows[key] for entry in entries] for entries in (plain, half, full))
-    plain_w, half_w, full_w = ([item.binary.wall_s for item in rows] for rows in (p, h, f))
+    plain_w, half_w, full_w = ([item.invocation_row.wall_s for item in rows] for rows in (p, h, f))
     plain_max, full_min = max(plain_w), min(full_w)
     x_half = x1 = intercept = spread = binds = None
     if half:
@@ -3023,36 +3033,35 @@ def estimate_trip(job: str, key: str, row: TripRow, plain: list[dict], half: lis
         w0, w_half, w1 = mid(plain_w), None, mid(full_w)
     idle = mid(burst_metric(entry, item.service, "localhost", "idle", "serial", "p50_us")
                for entry, item in zip(plain, p))
-    estimated_from = UNKNOWN
+    estimate_unknown = UNKNOWN
     alone = job == ALONE_JOB
     if alone:
-        added = mid(idle_added_us(entry, item.service, "localhost") for entry, item in zip(full, f))
+        added_us = mid(idle_added_us(entry, item.service, "localhost") for entry, item in zip(full, f))
         load = mid(load_p50(entry["trip"].rows[key], "localhost") for entry in alone_entries)
         if not alone_entries:
-            estimated_from = UNSAMPLED
+            estimate_unknown = UNSAMPLED
     else:
         load, delayed = (mid(load_p50(item, "localhost") for item in rows) for rows in (p, f))
-        added = None if load is None or delayed is None else delayed - load
-    n = (w1 - w0) * MICROS / added if added is not None and added > 0 else None
+        added_us = None if load is None or delayed is None else delayed - load
+    n = (w1 - w0) * MICROS / added_us if added_us is not None and added_us > 0 else None
     bound = n * idle / MICROS if n is not None and idle is not None else None
     estimate = n * load / MICROS if n is not None and load is not None else None
-    verdict, t3 = "not judged", False
-    if half:
-        if full_min <= plain_max or bound is None:
-            verdict = "insufficient evidence"
-        elif bound >= w0 / 2:
-            if binds is None:
-                verdict = "insufficient evidence"
-            elif binds:
-                verdict, t3 = "named", bound >= 10
-            else:
-                verdict = "insufficient evidence (not binding at 0 ms)"
-        elif estimate is not None and estimate >= w0 / 2:
-            verdict, t3 = "load wait, not proven", estimate >= 10
+    t3 = False
+    if not half:
+        verdict = "not judged"
+    elif full_min <= plain_max or bound is None or (bound >= w0 / 2 and binds is None):
+        verdict = "insufficient evidence"
+    elif bound >= w0 / 2:
+        if binds:
+            verdict, t3 = "named", bound >= 10
         else:
-            verdict = "-"
-    return TripEstimate(key, row.binary.package, "idle-added" if alone else "load-added",
-                        w0, w_half, w1, added, n, bound, estimate, estimated_from,
+            verdict = "insufficient evidence (not binding at 0 ms)"
+    elif estimate is not None and estimate >= w0 / 2:
+        verdict, t3 = "load wait, not proven", estimate >= 10
+    else:
+        verdict = "-"
+    return TripEstimate(key, row.invocation_row.package, "idle-added" if alone else "load-added",
+                        w0, w_half, w1, added_us, n, bound, estimate, estimate_unknown,
                         x_half * 1000 if x_half is not None else None,
                         x1 * 1000 if x1 is not None else None, verdict, t3,
                         plain_max, full_min, intercept, spread)
@@ -3098,17 +3107,13 @@ def trip_method(arms: dict[str, list[dict]], estimates: list[TripEstimate]) -> l
                 for path in PG_PATHS:
                     where = f"{job} ({entry['id']}) / {service} / {path}"
                     for pattern in ("serial", "concurrent"):
-                        idle, delayed = (burst_metric(entry, service, path, kind, pattern, "p50_us")
-                                         for kind in ("idle", "delayed"))
-                        growth = None if idle is None or delayed is None else delayed - idle
+                        idle, delayed, growth = burst_growth(entry, service, path, pattern)
                         lo, hi = 0.8 * delay, 1.2 * delay
                         holds = growth is not None and lo <= growth <= hi
                         record(f"{pattern}-delay", where,
                                f"idle_us={number(idle)} delayed_us={number(delayed)} growth_us={number(growth)} "
                                f"wanted_us={number(lo, '-')}..{number(hi)}", holds)
-                    idle, delayed = (burst_metric(entry, service, path, kind, "batch", "p50_us")
-                                     for kind in ("idle", "delayed"))
-                    growth = None if idle is None or delayed is None else delayed - idle
+                    idle, delayed, growth = burst_growth(entry, service, path, "batch")
                     serial_idle, serial_delayed = (burst_metric(entry, service, path, kind, "serial", "total_ms")
                                                    for kind in ("idle", "delayed"))
                     # The TSV stores whole microseconds; compare the exact totals in that unit.
@@ -3178,7 +3183,7 @@ def print_trip_runs(arms: dict[str, list[dict]], verdicts: dict[str, str]) -> No
                 continue
             figures[arm, "job", job, "cpu_s"].append(trip.cpu_s)
             for key, row in trip.rows.items():
-                binary = row.binary
+                binary = row.invocation_row
                 values = [*prefix, key, binary.invocation, binary.package, binary.kind, binary.row_id, binary.test_run,
                           row.service, "shared" if row.shared else "alone", unix_us(binary.start), unix_us(binary.end),
                           number(binary.wall_s), number(binary.cpu_s), verdicts.get(key, "not judged")]
@@ -3239,7 +3244,7 @@ def print_trip_estimates(estimates: list[TripEstimate], method_valid: bool) -> N
           ("key", "plain_wall_s", "half_wall_s", "full_wall_s", "added_us", "N", "basis", "bound_s",
            "bound_share", "bound_condition", "estimate_s", "estimate_share", "estimate_label",
            "half_added_us", "full_added_us", "verdict", "t3"),
-          [[row.key, number(row.w0), number(row.w_half, "-"), number(row.w1), number(row.extra_us),
+          [[row.key, number(row.w0), number(row.w_half, "-"), number(row.w1), number(row.added_us),
             number(row.n, "insufficient evidence"), row.basis, number(row.bound),
             number(row.bound / row.w0 if row.bound is not None and row.w0 else None), BOUND_LABEL,
             number(row.estimate, row.estimate_unknown),
@@ -3254,7 +3259,7 @@ def print_guarded_trip_estimates(estimates: list[TripEstimate]) -> None:
     for row in estimates:
         for job_id, without in row.guards:
             for arm, estimate in (("all", row), ("without guarded job", without)):
-                metrics = [estimate.w1, estimate.full_min, estimate.x1_us, estimate.extra_us, estimate.n,
+                metrics = [estimate.w1, estimate.full_min, estimate.x1_us, estimate.added_us, estimate.n,
                            estimate.bound, estimate.intercept, estimate.spread] if estimate else [None] * 8
                 rows.append([row.key, str(job_id), arm, number(row.w0), number(row.plain_max), number(row.w_half),
                              number(row.x_half_us), *map(number, metrics)])
@@ -3283,10 +3288,10 @@ def roundtrips_command(args: argparse.Namespace) -> int:
         table("roundtrips method", ("check", "where", "figures", "result"), checks)
     if failed:
         print("method invalid")
-    verdicts = {row.key: row.verdict for row in estimates}
-    if failed:
         verdicts = {key: "method invalid" for entries in arms.values() for entry in entries if "trip" in entry
                     for key in entry["trip"].rows}
+    else:
+        verdicts = {row.key: row.verdict for row in estimates}
     print_trip_runs(arms, verdicts)
     print_trip_estimates(estimates, not failed)
     print_guarded_trip_estimates(estimates)
@@ -3296,16 +3301,27 @@ def roundtrips_command(args: argparse.Namespace) -> int:
 # ------------------------------------------------------------------------------------------ CLI
 
 
+def positive_id(text: str, kind: str) -> int:
+    if not text.isdigit() or (value := int(text)) <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is no {kind} id")
+    return value
+
+
 def run_id(text: str) -> int:
-    if not text.isdigit() or int(text) <= 0:
-        raise argparse.ArgumentTypeError(f"{text!r} is no run id")
-    return int(text)
+    return positive_id(text, "run")
+
+
+def job_id(text: str) -> int:
+    return positive_id(text, "job")
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Read the spread of the envoy-go jobs' wall times over runs of one commit, the factors that may account for it, and the CPU record of a run's Go jobs.",
-        epilog="Exit 2: a usage error, a refused set of runs, a gh call that failed, or a --root with no module. spread exits 1 when a job has fewer than five successful job-runs; cpu and coverage exit 1 when a Go job's record is UNKNOWN or fails its check.",
+        epilog=("Exit 2: a usage error, a set of runs refused by a command other than roundtrips, "
+                "a gh call that failed, or a --root with no module. spread exits 1 when a job has fewer "
+                "than five successful job-runs. cpu, coverage, gain, kept, bars and roundtrips exit 1 "
+                "when their evidence is missing, incompatible or fails a check."),
     )
     root_help = "the module's directory, whose go.mod names the module and whose test files say which packages use Postgres"
     commands = parser.add_subparsers(dest="command", required=True)
@@ -3323,7 +3339,8 @@ def parse(argv: list[str]) -> argparse.Namespace:
     gain.add_argument("--ref-runs", type=run_id, nargs="+", required=True, metavar="RUN_ID")
     gain.add_argument("--runs", type=run_id, nargs="+", required=True, metavar="RUN_ID")
     gain.add_argument("--spreads", type=Path, required=True, metavar="FILE")
-    gain.add_argument("--rows", nargs="+", default=[], metavar="KEY")
+    gain.add_argument("--rows", nargs="+", default=[], metavar="SELECTOR",
+                      help="values from the `selector` column of cpu --by-invocation")
     gain.add_argument("--changes", type=Path, metavar="FILE")
     gain.add_argument("--base-sha", required=True, metavar="SHA")
     gain.add_argument("--root", default=str(DEFAULT_PACKAGES_ROOT), type=Path, metavar="DIR", help=root_help)
@@ -3343,7 +3360,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     roundtrips = commands.add_parser("roundtrips", help="Postgres round trips by job, service and package invocation")
     for arm in ("runs", "delay-runs", "half-delay-runs", "alone-runs"):
         roundtrips.add_argument(f"--{arm}", type=run_id, nargs="+", required=arm == "runs", metavar="RUN_ID")
-    roundtrips.add_argument("--guard-job", type=run_id, action="append", default=[], metavar="JOB_ID",
+    roundtrips.add_argument("--guard-job", type=job_id, action="append", default=[], metavar="JOB_ID",
                             help="also test naming with this job ID left out of --delay-runs; repeatable")
     roundtrips.add_argument("--root", default=str(DEFAULT_PACKAGES_ROOT), metavar="DIR", help=root_help)
     coverage = commands.add_parser("coverage", help="whether each package a Go job's events show running a test binary has a row")
@@ -3375,7 +3392,7 @@ def main(argv: list[str]) -> int:
     args = parse(argv)
     try:
         return COMMANDS[args.command](args)
-    except RoundtripsFailure as failure:
+    except MissingEvidence as failure:
         print(f"go_cpu_record.py {args.command}: {failure}", file=sys.stderr)
         return 1
     except Failure as failure:

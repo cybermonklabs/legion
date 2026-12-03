@@ -19,7 +19,7 @@ func TestRunReportsTheClonesItsTestsMade(t *testing.T) {
 	if os.Getenv(childEnv) != "" {
 		// The child's TestMain runs Run around the two clones and their cleanup. Empty makes each
 		// one, a create database like Open's with no template to migrate first, so the row stays
-		// inside R4's 1 s leaf bar.
+		// inside the 1 s leaf-test bar of go_cpu_record.py bars.
 		// Send only the summary to the parent on stdout, independently of diagnostics on stderr.
 		cloneSummaryOutput = os.Stdout
 		Empty(t)
