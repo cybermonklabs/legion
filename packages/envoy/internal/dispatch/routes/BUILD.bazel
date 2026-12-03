@@ -61,6 +61,7 @@ go_test(
     ],
     embed = [":routes"],
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api",

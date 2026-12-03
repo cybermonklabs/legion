@@ -41,6 +41,7 @@ go_test(
     name = "tmux_test",
     srcs = [
         "argv_test.go",
+        "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
         "environment_test.go",
@@ -57,6 +58,7 @@ go_test(
         "paneenv_test.go",
         "prompt_test.go",
         "promptfile_test.go",
+        "refresh_relaunch_test.go",
         "release_test.go",
         "resume_by_id_test.go",
         "resume_omp_test.go",

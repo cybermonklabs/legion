@@ -288,6 +288,7 @@ go_test(
         "step_models_test.go",
         "step_role_readers_test.go",
         "step_rollback_test.go",
+        "step_rows_test.go",
         "step_sites_linger_test.go",
         "step_sites_test.go",
         "step_variant_test.go",

@@ -232,6 +232,8 @@ go_library(
         "20261203030000_merged_into_issue_base.up.sql",
         "20261203030347_outbox_kinds.up.sql",
         "20261121103000_slots_reading_times.up.sql",
+        "20261201160224_outbox_awaits_pod.up.sql",
+        "20261203085337_phase_step_key.up.sql",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store/migrations",
     visibility = ["//packages/daemon:__subpackages__"],
