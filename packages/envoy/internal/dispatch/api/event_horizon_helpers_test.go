@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"os"
 	"sync"
 	"testing"
 	"time"
@@ -65,29 +64,30 @@ func appendOutOfOrder(t *testing.T, database *store.Store, broker *events.Broker
 	}
 }
 
-// holdClusterTransactionID opens a transaction in the test cluster's postgres database and takes
-// a transaction id, as a job in another database or another package's test does. It holds no
-// event id of this database, so it holds no horizon back (events.Horizon): a row that needs the
-// horizon held holds it with holdEventWrite. It commits when release runs, at the test's first
-// failure, or when the test ends, whichever comes first, and at no other moment (endHold).
+// holdClusterTransactionID opens a transaction in another database of the same Postgres instance,
+// a new empty one the test owns (storetest.Empty), and takes a transaction id, as a job in another
+// database or another package's test does. It holds no event id of this database, so it holds no
+// horizon back (events.Horizon): a row that needs the horizon held holds it with holdEventWrite.
+// It commits when release runs, at the test's first failure, or when the test ends, whichever
+// comes first, and at no other moment (endHold). Its round trips run on the shared wait's context
+// (testwait.Context), so one the server never answers fails t by name. The hold ends before the
+// empty database is dropped: endHold registers its cleanup after Empty's, and cleanups run last
+// registered first.
 func holdClusterTransactionID(t *testing.T) (release func()) {
 	t.Helper()
-	config, err := pgx.ParseConfig(os.Getenv(storetest.DatabaseURLEnv))
+	other := storetest.Empty(t)
+	ctx := testwait.Context(t)
+	conn, err := pgx.Connect(ctx, other)
 	if err != nil {
-		t.Fatalf("parse %s: %v", storetest.DatabaseURLEnv, err)
+		t.Fatalf("connect to the other database of the instance: %v", err)
 	}
-	config.Database = "postgres"
-	conn, err := pgx.ConnectConfig(t.Context(), config)
-	if err != nil {
-		t.Fatalf("connect to the cluster's postgres database: %v", err)
-	}
-	tx, err := conn.Begin(t.Context())
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		_ = conn.Close(context.Background())
-		t.Fatalf("begin the transaction in the cluster's postgres database: %v", err)
+		t.Fatalf("begin the transaction in the other database of the instance: %v", err)
 	}
 	var xid string
-	if err := tx.QueryRow(t.Context(), `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
+	if err := tx.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&xid); err != nil {
 		_ = conn.Close(context.Background())
 		t.Fatalf("take a transaction id: %v", err)
 	}

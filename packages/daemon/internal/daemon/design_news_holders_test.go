@@ -12,91 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// noPhaseRows is a record.PhaseReader of an issue that has no phases rows, whose every role's
-// worker is that role's own claim (record.WorkerClaim).
-type noPhaseRows struct{}
-
-func (noPhaseRows) Phases(context.Context, pgx.Tx, string) ([]record.PhaseRow, error) {
-	return nil, nil
-}
-
-// A phase worker holds a member's phase, and only a phase worker does (phaseHolder): admitted,
-// which phase.RoleFor answers the tree's architect for since #3711, has no phase holder, since a
-// member there has not started its work and its first phase's start carries its news; accepting,
-// which the owning architect holds, is named through newsClaims.holderOf and not here; a phase no
-// role works names none. A member in reviewing names its reviewer's claim, the worker of its role
-// where the issue's phases rows name no step's agent. Each member is read as the store reads an
-// issue whose run has no plan rows, with the one running step of the task default at its phase
-// (record.IssueStanding), which is how every member reaches phaseHolder (newsClaims.member).
-func TestOnlyAPhaseWorkerHoldsAMembersPhase(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		phase phase.Phase
-		role  claim.Role
-	}{
-		{phase.Admitted, ""},
-		{phase.Accepting, ""},
-		{phase.AwaitingPerson, ""},
-		{phase.Reviewing, claim.RoleReviewer},
-		{phase.Merging, claim.RoleMerger},
-	} {
-		member := record.IssueStanding("LEGION-801", pods.StepStanding{Phase: tc.phase})
-		claims := &newsClaims{project: "legion"}
-		holder, held, err := phaseHolder(t.Context(), nil, claims, noPhaseRows{}, member, claim.Agent(phase.RoleFor(tc.phase)))
-		if err != nil {
-			t.Fatalf("the holder of a member in %s: %v", tc.phase, err)
-		}
-		if held != (tc.role != "") || held && holder.role != tc.role {
-			t.Fatalf("the holder of a member in %s = %+v (held %t), want role %q", tc.phase, holder, held, tc.role)
-		}
-		if held {
-			if want, _ := claim.NewToken("legion", "LEGION-801", tc.role); holder.token != want {
-				t.Fatalf("the holder of a member in %s is %s, want %s", tc.phase, holder.token, want)
-			}
-		}
-	}
-}
-
-func TestPhaseHoldersOfTwoAgentsReadTheirMembersPhasesRowsOnce(t *testing.T) {
-	t.Parallel()
-	const issue = "LEGION-801"
-	implementer := mustClaimToken(t, issue, claim.RoleImplementer)
-	reviewer := mustClaimToken(t, issue, claim.RoleReviewer)
-	member := record.Issue{Key: issue, Project: "LEGION", Running: []record.RunningStep{
-		{Agent: "first", Role: claim.RoleTester},
-		{Agent: "second", Role: claim.RoleReviewer},
-	}}
-	phases := &phaseReadsByIssue{Store: phaseRowsRecords{rows: []record.PhaseRow{
-		{Issue: issue, Role: claim.RoleTester, Claim: implementer, StepTask: "a", Entry: 2},
-		{Issue: issue, Role: claim.RoleReviewer, Claim: reviewer, StepTask: "b", Entry: 3},
-	}}, reads: map[string]int{}}
-	claims := newNewsClaims(member, nil)
-	for _, want := range []struct {
-		agent claim.Agent
-		token claim.Token
-	}{{"first", implementer}, {"second", reviewer}} {
-		holder, held, err := phaseHolder(t.Context(), nil, claims, phases, member, want.agent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !held || holder.token != want.token {
-			t.Fatalf("holder of %s = %+v (held %t), want claim %s", want.agent, holder, held, want.token)
-		}
-	}
-	if want := map[string]int{issue: 1}; !reflect.DeepEqual(phases.reads, want) {
-		t.Fatalf("the reads of each issue's phases rows = %v, want %v: once for both agents", phases.reads, want)
-	}
-}
-
-// The holder of a member's phase is named from the member's record (newsClaims.member). A caller
-// that read none of the tree's issues hands none over (newNewsClaims), and a member is then read
+// The holder of a member's phase is named from the member's record (record.NewsClaims.Member). A caller
+// that read none of the tree's issues hands none over (record.NewNewsClaims), and a member is then read
 // from the record with the rest of the tree, so the tester's claim is named for a member in
 // testing, and that claim is told by a task now. Without that read the member would be the zero
 // issue, in no phase, which names no holder and reads as told at its next start. A key the record
@@ -107,27 +30,27 @@ func TestAMemberIsNamedByItsRealPhaseWhenItsCallerHandedNoIssueOver(t *testing.T
 	root := r.member(reconcileRoot, "", phase.Implementing)
 	r.member(reconcileChild, reconcileRoot, phase.Testing)
 	tester := r.holder(reconcileChild, claim.RoleTester, supervise.StateIdle, "", 1)
-	child := toldKey{reconcileChild, record.AudienceHolder, claim.Agent(claim.RoleTester)}
+	child := record.ToldKey{Issue: reconcileChild, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
 
-	var holders map[toldKey]owedHolder
+	var holders map[record.ToldKey]record.OwedHolder
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		holders, err = readOwedHolders(r.ctx, tx, r.records, newNewsClaims(root, nil), []toldKey{child})
+		holders, err = record.ReadOwedHolders(r.ctx, tx, r.records, record.NewNewsClaims(root, nil), []record.ToldKey{child})
 		return err
 	})
 	holder, held := holders[child]
-	if !held || holder.token != tester || holder.issue.Phase != phase.Testing || holder.entry != 1 {
+	if !held || holder.Token != tester || holder.Issue.Phase != phase.Testing || holder.Entry != 1 {
 		t.Fatalf("the holder of %s, which no caller handed over = %+v (held %t), want its tester's claim %s at entry 1",
 			reconcileChild, holder, held, tester)
 	}
-	if told := holderTold(holder.run, holder.entry); told != workflow.NewsSentNow {
+	if told := holderTold(holder.Run, holder.Entry); told != workflow.NewsSentNow {
 		t.Fatalf("the tester of %s is told %q, want %q: its claim runs at its phase's entry and holds no task", reconcileChild, told, workflow.NewsSentNow)
 	}
 
 	const unknown = "LEGION-699"
 	err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := readOwedHolders(ctx, tx, r.records, newNewsClaims(root, nil),
-			[]toldKey{{unknown, record.AudienceHolder, claim.Agent(claim.RoleTester)}})
+		_, err := record.ReadOwedHolders(ctx, tx, r.records, record.NewNewsClaims(root, nil),
+			[]record.ToldKey{{Issue: unknown, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}})
 		return err
 	})
 	if err == nil || !strings.Contains(err.Error(), "the record holds no issue "+unknown) {
@@ -148,13 +71,13 @@ func (s *phaseReadsByIssue) Phases(ctx context.Context, tx pgx.Tx, issue string)
 }
 
 // A phase worker that holds a told row owed news is named, with its entry, by one read of its
-// member's phases rows (phaseHolder), in the read of who is told each such row (readOwedHolders),
-// which a settlement runs under the fact lock (settleNews). The root's architect is named from
-// no rows (rootArchitect), so the root's rows are read for its entry. Here the member's tester
-// stands at entry 1 and the root's architect, which holds one told row, at entry 2, and the two
-// issues' rows are read once each. The two are each other's control: a read that took each
-// holder's entry from a second read of its rows reads the member's twice, and one that read no
-// rows for the entry names the architect at entry 0.
+// member's phases rows (record.PhaseHolder), in the read of who is told each such row
+// (record.ReadOwedHolders), which a settlement runs under the fact lock (settleNews). The root's
+// architect is named from no rows (record.NewsClaims.RootArchitect), so the root's rows are read
+// for its entry. Here the member's tester stands at entry 1 and the root's architect, which holds
+// one told row, at entry 2, and the two issues' rows are read once each. The two are each other's
+// control: a read that took each holder's entry from a second read of its rows reads the member's
+// twice, and one that read no rows for the entry names the architect at entry 0.
 func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsPhasesRows(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -166,19 +89,20 @@ func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsPhasesRows(
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: claim.RoleArchitect, Claim: architect, Entry: 2,
 			EntryTask: "Coordinate the tree.", EntryRaisedAt: time.Now().UTC()})
 	})
-	member, architectRow := toldKey{reconcileChild, record.AudienceHolder, claim.Agent(claim.RoleTester)}, toldKey{reconcileRoot, record.AudienceArchitect, ""}
+	member := record.ToldKey{Issue: reconcileChild, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
+	architectRow := record.ToldKey{Issue: reconcileRoot, Audience: record.AudienceArchitect}
 
 	counted := &phaseReadsByIssue{Store: r.records, reads: map[string]int{}}
-	var holders map[toldKey]owedHolder
+	var holders map[record.ToldKey]record.OwedHolder
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		holders, err = readOwedHolders(r.ctx, tx, counted, newNewsClaims(root, nil), []toldKey{member, architectRow})
+		holders, err = record.ReadOwedHolders(r.ctx, tx, counted, record.NewNewsClaims(root, nil), []record.ToldKey{member, architectRow})
 		return err
 	})
-	if holder, held := holders[member]; !held || holder.token != tester || holder.entry != 1 {
+	if holder, held := holders[member]; !held || holder.Token != tester || holder.Entry != 1 {
 		t.Fatalf("the holder of %s in testing = %+v (held %t), want its tester's claim %s at entry 1", reconcileChild, holder, held, tester)
 	}
-	if holder, held := holders[architectRow]; !held || holder.token != architect || holder.entry != 2 {
+	if holder, held := holders[architectRow]; !held || holder.Token != architect || holder.Entry != 2 {
 		t.Fatalf("the holder of %s's architect row = %+v (held %t), want its architect's claim %s at entry 2", reconcileRoot, holder, held, architect)
 	}
 	if want := map[string]int{reconcileChild: 1, reconcileRoot: 1}; !reflect.DeepEqual(counted.reads, want) {
@@ -186,8 +110,8 @@ func TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsPhasesRows(
 	}
 }
 
-// The owner walk of a member in accepting reads every issue of the tree (newsClaims.owningIssue),
-// since a caller hands over the facts it read of the tree, whole, or nothing (newNewsClaims). So a
+// The owner walk of a member in accepting reads every issue of the tree (record.NewsClaims' owner walk),
+// since a caller hands over the facts it read of the tree, whole, or nothing (record.NewNewsClaims). So a
 // member in accepting whose parent's own architect holds its role is held by that architect, never
 // by the root's, whether the walk reads the tree itself, asked first with nothing handed over, or
 // reads the facts its caller handed over.
@@ -201,7 +125,7 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 	own := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
 
 	for _, handed := range []bool{false, true} {
-		var holder newsHolder
+		var holder record.NewsHolder
 		var held bool
 		r.inTx(func(tx pgx.Tx) error {
 			var facts *record.NewsFacts
@@ -213,10 +137,10 @@ func TestAMemberInAcceptingIsHeldByItsParentsArchitectWhateverItsCallerHandedOve
 				facts = &read
 			}
 			var err error
-			holder, held, err = newNewsClaims(root, facts).holderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
+			holder, held, err = record.NewNewsClaims(root, facts).HolderOf(r.ctx, tx, r.records, accepting, claim.Agent(claim.RoleArchitect))
 			return err
 		})
-		if !held || holder.token != own || holder.issue.Key != reconcileChild || holder.role != claim.RoleArchitect {
+		if !held || holder.Token != own || holder.Issue.Key != reconcileChild || holder.Role != claim.RoleArchitect {
 			t.Fatalf("the holder of %s in accepting, the facts handed over %t = %+v (held %t), want its parent's architect %s",
 				reconcileGrandchild, handed, holder, held, own)
 		}
@@ -250,19 +174,19 @@ func TestADesignNewsOfAStepAKeyedAgentWorksReachesThatAgentsClaim(t *testing.T) 
 		return err
 	})
 
-	member := toldKey{reconcileRoot, record.AudienceHolder, claim.Agent(claim.RoleTester)}
-	var holders map[toldKey]owedHolder
+	member := record.ToldKey{Issue: reconcileRoot, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
+	var holders map[record.ToldKey]record.OwedHolder
 	r.inTx(func(tx pgx.Tx) error {
 		var err error
-		holders, err = readOwedHolders(r.ctx, tx, r.records, newNewsClaims(root, nil), []toldKey{member})
+		holders, err = record.ReadOwedHolders(r.ctx, tx, r.records, record.NewNewsClaims(root, nil), []record.ToldKey{member})
 		return err
 	})
 	holder, held := holders[member]
-	if !held || holder.token != keyed || holder.role != claim.RoleTester || holder.entry != 1 {
+	if !held || holder.Token != keyed || holder.Role != claim.RoleTester || holder.Entry != 1 {
 		t.Fatalf("the holder of %s in testing = %+v (held %t), want the keyed agent's claim %s on the tester's step at entry 1, not the tester's own claim %s",
 			reconcileRoot, holder, held, keyed, own)
 	}
-	if told := holderTold(holder.run, holder.entry); told != workflow.NewsSentNow {
+	if told := holderTold(holder.Run, holder.Entry); told != workflow.NewsSentNow {
 		t.Fatalf("the keyed agent's claim is told %q, want %q: it runs at its step's entry and holds no task", told, workflow.NewsSentNow)
 	}
 
@@ -315,27 +239,27 @@ func TestANewsStartForTheRolesOwnClaimDoesNotCountForAKeyedHolder(t *testing.T) 
 		return queue(tx, start)
 	})
 
-	member := toldKey{root.Key, record.AudienceHolder, claim.Agent(claim.RoleTester)}
-	read := func() owedHolder {
-		var holder owedHolder
+	member := record.ToldKey{Issue: root.Key, Audience: record.AudienceHolder, Agent: claim.Agent(claim.RoleTester)}
+	read := func() record.OwedHolder {
+		var holder record.OwedHolder
 		r.inTx(func(tx pgx.Tx) error {
-			holders, err := readOwedHolders(r.ctx, tx, r.records, newNewsClaims(root, nil), []toldKey{member})
+			holders, err := record.ReadOwedHolders(r.ctx, tx, r.records, record.NewNewsClaims(root, nil), []record.ToldKey{member})
 			holder = holders[member]
 			return err
 		})
-		if holder.token != keyed {
-			t.Fatalf("the tester's step is held by %q, want the keyed claim %s", holder.token, keyed)
+		if holder.Token != keyed {
+			t.Fatalf("the tester's step is held by %q, want the keyed claim %s", holder.Token, keyed)
 		}
 		return holder
 	}
-	if run := read().run; newsStartQueued(run) {
+	if run := read().Run; record.NewsStartQueued(run) {
 		t.Fatalf("the keyed holder %s counts the role's own news start as its own: %+v", keyed, run.Queued)
 	}
 
 	named := start
 	named.Claim = keyed
 	r.inTx(func(tx pgx.Tx) error { return queue(tx, named) })
-	if run := read().run; !newsStartQueued(run) || len(run.Queued) != 1 || run.Queued[0].Request != named {
+	if run := read().Run; !record.NewsStartQueued(run) || len(run.Queued) != 1 || run.Queued[0].Request != named {
 		t.Fatalf("the keyed holder %s sees queued rows %+v, want only its named news start", keyed, run.Queued)
 	}
 }
@@ -358,7 +282,7 @@ func TestTheRootArchitectsSummarySaysItAnswersAMemberInAcceptingItOwns(t *testin
 		if err != nil {
 			return err
 		}
-		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), newNewsClaims(*root, nil))
+		drafts, err = readTreeMembers(r.ctx, tx, r.records, config.DesignGateRootIssues.Steps(), record.NewNewsClaims(*root, nil))
 		return err
 	})
 	for _, draft := range drafts {
