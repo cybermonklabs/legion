@@ -2202,6 +2202,17 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "message",
   },
   {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds:
+      "the address the composer put in the draft, written into the outgoing comment on its own line",
+    written: "seed.text",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds: "the composer's own reason Send is unavailable, not the text of the draft",
+    written: "submitReason",
+  },
+  {
     file: `${FEATURES}/conversation/held-sends.ts`,
     holds: "the words a mention was typed as, matched against the draft and drawn nowhere",
     written: "mention.text",
@@ -2235,6 +2246,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/inbox/ComposeDialog.tsx`,
     holds: "the server's or the send's own words for why a broadcast leaves a recipient out",
     written: "outcome.reason",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
+    written: "prose",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
