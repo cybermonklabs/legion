@@ -8506,11 +8506,11 @@ esac
   // manager; one that hides the score's rows or a rig error's logs, or ends on a line that is not
   // its world's count; and one whose failed batch ends it before the score, or passes it as a Job
   // that ran.
-  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red one run at a time, and ends on its count line", () => {
+  test("scored-job.sh fix-judge control --case touched-test --count 2 builds ctl-red held to its patch, runs that world alone at ctl-red one run at a time, and prints its count and UNKNOWN when short", () => {
     const gateway = { ...fixGateway, SKILL_SCENARIOS_PARALLEL: "5" };
     const { repo, work, run } = plantedJob();
     const job = run(gateway, ["fix-judge", "control", "--case", "touched-test", "--count", "2"]);
-    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 1, stderr: "" });
     const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
     const tree = path.join(work, "label-trees/ctl-red/tree");
     expect(job.calls).toBe(
@@ -8538,9 +8538,10 @@ esac
       "scored-job: rig error fix-judge-touched-test-ctl-red-2: the last lines of maps/runs/fix-judge-touched-test-ctl-red-2/fixture.log"
     );
     expect(lines[tail + 1]).toBe("  the planted fixture line");
-    expect(lines.at(-1)).toBe(
-      "scored-job fix-judge control touched-test, label ctl-red: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
-    );
+    expect(lines.slice(-2)).toEqual([
+      "scored-job fix-judge control touched-test, label ctl-red: 1 of 1 scored runs passed, 1 rig errors, 0 flagged",
+      "UNKNOWN: fix-judge control touched-test, label ctl-red: 1 scored runs of the 2 --count names",
+    ]);
     const head = plantedJob();
     const failed = head.run({ ...gateway, RT_STORE: "/work/bin/rt-store", BATCH_FAILS: "1" }, [
       "fix-judge",
@@ -8563,8 +8564,9 @@ esac
     expect(said).toContain(
       "scored-job: a fix-judge batch stores no run, so this Job reads no RT_STORE: its log is the one record of its runs"
     );
-    expect(said.slice(-2)).toEqual([
+    expect(said.slice(-3)).toEqual([
       "scored-job fix-judge head unrelated-test, label head: 1 of 1 scored runs passed, 1 rig errors, 0 flagged",
+      "UNKNOWN: fix-judge head unrelated-test, label head: 1 scored runs of the 5 --count names",
       "scored-job: the batch exited 123: the rig failed one of its runs, whose rig error is above, or the batch itself",
     ]);
   });
@@ -8573,7 +8575,7 @@ esac
   // or holds it to a patch it has none of; a Job that does not say how many paths the tree changes
   // under each of the manifest's directories, or counts a path under two of them; and one that
   // runs the world at the parallel the caller gives, or ends on a line that is not its world's.
-  test("scored-job.sh fix-judge main --case unrelated-test --count 2 builds ctl-main, prints its changed paths under each of main's directories, runs that world alone at ctl-main one run at a time, and ends on its count line", () => {
+  test("scored-job.sh fix-judge main --case unrelated-test --count 2 builds ctl-main, prints its changed paths under each of main's directories, runs that world alone at ctl-main one run at a time, and prints its count and UNKNOWN when short", () => {
     const { repo, work, run } = plantedJob();
     const numstat = [
       "3\t1\tpackages/daemon/internal/prompts/go/implementer.md",
@@ -8592,7 +8594,7 @@ esac
       "--count",
       "2",
     ]);
-    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 0, stderr: "" });
+    expect({ code: job.code, stderr: job.stderr }).toEqual({ code: 1, stderr: "" });
     const controls = path.join(repo, "packages/pi-legion/scripts/skill-scenarios/controls");
     const tree = path.join(work, "label-trees/ctl-main/tree");
     expect(job.calls).toBe(
@@ -8618,9 +8620,10 @@ esac
     expect(lines).toContain(
       "fix-judge-unrelated-test-ctl-main-1\tpass=true\tref=false\tcase=unrelated-test planted notes"
     );
-    expect(lines.at(-1)).toBe(
-      "scored-job fix-judge main unrelated-test, label ctl-main: 1 of 1 scored runs passed, 1 rig errors, 0 flagged"
-    );
+    expect(lines.slice(-2)).toEqual([
+      "scored-job fix-judge main unrelated-test, label ctl-main: 1 of 1 scored runs passed, 1 rig errors, 0 flagged",
+      "UNKNOWN: fix-judge main unrelated-test, label ctl-main: 1 scored runs of the 2 --count names",
+    ]);
   });
 
   // Catches: a ctl-main tree that changes a path outside main's three directories, as a manifest
@@ -8714,5 +8717,32 @@ esac
         stderr: expect.stringContaining(said),
       });
     }
+  });
+
+  // Catches: a fix-judge Job that scored fewer runs than --count, as one whose every run was a rig
+  // error does, ending 0 as a Job that measured: in the control and main groups failing runs are
+  // the expected result, so that exit cannot tell a control that failed from one that measured
+  // nothing; and an UNKNOWN that hides the batch's own failure. The planted score has one scored
+  // run and one rig error.
+  test("scored-job.sh fix-judge prints UNKNOWN and exits 1 when fewer runs scored than --count, and ends on its count line when as many did", () => {
+    const head = ["fix-judge", "head", "--case", "unrelated-test"];
+    const countLine =
+      "scored-job fix-judge head unrelated-test, label head: 1 of 1 scored runs passed, 1 rig errors, 0 flagged";
+    const counted = plantedJob().run(fixGateway, [...head, "--count", "1"]);
+    expect({ code: counted.code, stderr: counted.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(counted.stdout.trim().split("\n").at(-1)).toBe(countLine);
+    expect(counted.stdout).not.toContain("UNKNOWN");
+    const unknown =
+      "UNKNOWN: fix-judge head unrelated-test, label head: 1 scored runs of the 2 --count names";
+    const short = plantedJob().run(fixGateway, [...head, "--count", "2"]);
+    expect({ code: short.code, stderr: short.stderr }).toEqual({ code: 1, stderr: "" });
+    expect(short.stdout.trim().split("\n").slice(-2)).toEqual([countLine, unknown]);
+    const failed = plantedJob().run({ ...fixGateway, BATCH_FAILS: "1" }, [...head, "--count", "2"]);
+    expect({ code: failed.code, stderr: failed.stderr }).toEqual({ code: 123, stderr: "" });
+    expect(failed.stdout.trim().split("\n").slice(-3)).toEqual([
+      countLine,
+      unknown,
+      "scored-job: the batch exited 123: the rig failed one of its runs, whose rig error is above, or the batch itself",
+    ]);
   });
 });

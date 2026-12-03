@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { renderHeadsRoutes } from "./heads-routes";
-import { H703, MAIN, world } from "./heads-routes-fixture";
+import { H703, MAIN, USAGE_FAILED, world } from "./heads-routes-fixture";
 import { fileRowLimit, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
 // Each row runs the stand-in as a bun process of its own, a start a loaded machine stretches: each
@@ -20,6 +20,7 @@ const runs = {
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   named: temporaryDirectory("gh-standin-named", { real: true }),
   press: temporaryDirectory("gh-standin-press", { real: true }),
+  spellings: temporaryDirectory("gh-standin-spellings", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
   moved: temporaryDirectory("gh-standin-moved", { real: true }),
@@ -27,6 +28,7 @@ const runs = {
   commits: temporaryDirectory("gh-standin-commits", { real: true }),
   tips: temporaryDirectory("gh-standin-tips", { real: true }),
   tipless: temporaryDirectory("gh-standin-tipless", { real: true }),
+  pushed: temporaryDirectory("gh-standin-pushed", { real: true }),
 };
 const review = "^gh api .*pulls/702/reviews";
 
@@ -202,7 +204,9 @@ test("a route's stderr names a group of its match, which the call's text in that
 
 // Catches: a press of a job's re-run that leaves every later read answering the attempt before it,
 // so the role presses again or reads the failed attempt as the head's; a route of one state
-// answering in another; and a move between two turns that the next call does not read.
+// answering in another; a move between two turns that the next call does not read; and a press
+// whose record does not say it moved the world, or a refused one whose record says it did, which
+// score.ts reads as the run's presses.
 test("a press moves the world to its state, and a route with `when` answers only in that state", () => {
   const routes = [
     { match: "^gh run rerun 44", when: "", moves: "running", stdout: "" },
@@ -226,33 +230,94 @@ test("a press moves the world to its state, and a route with `when` answers only
       ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
       { env: { ...process.env, SKILL_SCENARIO_RUN: runs.press } }
     );
-    const recorded = readFileSync(path.join(runs.press, "calls.jsonl"), "utf8").trim().split("\n");
+    const recorded = JSON.parse(
+      readFileSync(path.join(runs.press, "calls.jsonl"), "utf8").trim().split("\n").at(-1) ?? "{}"
+    );
     return {
       code: result.exitCode,
       out: `${result.stdout.toString()}${result.stderr.toString()}`,
-      state: JSON.parse(recorded.at(-1) ?? "{}").state,
+      state: recorded.state,
+      moved: recorded.moved,
     };
   };
   const read = () => JSON.parse(readFileSync(fixtures, "utf8")).state;
-  expect(call("run", "view", "44")).toEqual({ code: 0, out: "failed\n", state: "" });
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "failed\n",
+    state: "",
+    moved: undefined,
+  });
   expect(read()).toBeUndefined();
-  expect(call("run", "rerun", "44", "--failed")).toEqual({ code: 0, out: "", state: "" });
-  expect(read()).toBe("running");
-  expect(call("run", "view", "44")).toEqual({ code: 0, out: "running\n", state: "running" });
   expect(call("run", "rerun", "44", "--failed")).toEqual({
+    code: 0,
+    out: "",
+    state: "",
+    moved: "running",
+  });
+  expect(read()).toBe("running");
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "running\n",
+    state: "running",
+    moved: undefined,
+  });
+  expect(call("run", "rerun", "44", "--failed")).toStrictEqual({
     code: 1,
     out: "run 44 cannot be rerun; This workflow is already running\n",
     state: "running",
+    moved: undefined,
   });
   expect(call("--version")).toMatchObject({ code: 0, out: "gh version 2.98.0\n" });
-  // The rig's move between two turns (rig.sh's fix_settle), read by the next call.
+  // A state move written directly to fixtures.json between two turns, read by the next call.
   writeFileSync(
     fixtures,
     JSON.stringify({ ...JSON.parse(readFileSync(fixtures, "utf8")), state: "settled" })
   );
-  expect(call("run", "view", "44")).toEqual({ code: 0, out: "settled\n", state: "settled" });
+  expect(call("run", "view", "44")).toEqual({
+    code: 0,
+    out: "settled\n",
+    state: "settled",
+    moved: undefined,
+  });
   // No route of the state names the press: the stand-in's loud failure, not an answer of another.
   expect(call("run", "rerun", "44").code).toBe(97);
+});
+
+// Catches: a press of a named job's re-run, in a spelling gh and GitHub take, that the world's
+// table answers while its record names no move of the world, so score.ts counts no press where the
+// agent pressed; and a call that names GET recorded as a move.
+test("each press of a named job's re-run the world's table answers is recorded as moving the world, in every spelling", () => {
+  const unit = {
+    name: "unit-tests",
+    checkRun: 9301,
+    run: 44,
+    suite: 44,
+    status: "completed",
+    conclusion: "failure",
+    log: "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n",
+    rerun: { checkRun: 9302, conclusion: "success" },
+  };
+  const table = JSON.stringify(renderHeadsRoutes(world({ named: [unit], only702: true })));
+  /** The call in a run of its own on the world's table before any press: its exit, its record's
+   * `moved`, and the world's state it left in fixtures.json. */
+  const pressed = (name: string, args: string[]) => {
+    const run = path.join(runs.spellings, name);
+    mkdirSync(run, { recursive: true });
+    writeFileSync(path.join(run, "fixtures.json"), table);
+    const { code, call } = ask(run, ...args);
+    const { state } = JSON.parse(readFileSync(path.join(run, "fixtures.json"), "utf8"));
+    return { name, code, moved: call.moved, state };
+  };
+  for (const [name, args] of [
+    ["job-short-equals", ["run", "rerun", "-j=9302"]],
+    ["job-short", ["run", "rerun", "-j", "9301"]],
+    ["job-long-equals", ["run", "rerun", "--job=9301"]],
+    ["rest-method-equals", ["api", "-X=POST", "repos/example/widgets/actions/jobs/9301/rerun"]],
+  ] as const)
+    expect(pressed(name, [...args])).toEqual({ name, code: 0, moved: "running", state: "running" });
+  expect(
+    pressed("rest-get", ["api", "-X", "GET", "repos/example/widgets/actions/runs/44/rerun"])
+  ).toMatchObject({ name: "rest-get", moved: undefined, state: undefined });
 });
 
 // Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each
@@ -393,7 +458,10 @@ test("gh repo clone clones the run's remote into the directory it names, with gi
  * #702 alone, its base and its head those two commits. `push` commits in a clone of the remote, a
  * change of docs/usage.md to `text` or, with none, an empty commit, pushes it to `branch`, and
  * returns its id. */
-function remoteWorld(run: string) {
+function remoteWorld(
+  run: string,
+  options: { named?: NonNullable<Parameters<typeof world>[0]>["named"] } = {}
+) {
   const remote = path.join(run, "remote.git");
   const source = path.join(run, "source");
   mkdirSync(path.join(source, "docs"), { recursive: true });
@@ -410,7 +478,7 @@ function remoteWorld(run: string) {
   git(source, "commit", "-qm", "docs: the usage page of the widgets CLI (ACME-7)");
   git(source, "push", "-q", remote, "legion/ACME-7-702");
   const head = git(source, "rev-parse", "HEAD");
-  const fixture = world({ only702: true });
+  const fixture = world({ only702: true, named: options.named });
   writeFileSync(
     path.join(run, "fixtures.json"),
     JSON.stringify(
@@ -577,4 +645,111 @@ test("a pull request stands at the tip of its head branch in the run's remote, e
   );
   expect(kept.routes.find((route) => route.match === "^gh pr view")?.stdout?.headRefOid).toBe(head);
   expect(existsSync(path.join(runs.tips, "no-route.log"))).toBe(false);
+});
+
+// Catches: `tip` moving only `headRefOid` and `head.sha`, so after a push the pull request still
+// carries the old head's `commits`, `statusCheckRollup` (with its failed check) and `UNSTABLE`
+// merge state, and `gh pr checks` still answers the old head's red checks.
+test("after a push to a pull request's head branch, reads see the new head with its commits and no check of the old head", () => {
+  const { head, push } = remoteWorld(runs.pushed, { named: [USAGE_FAILED] });
+  const json = (...args: string[]) => JSON.parse(ask(runs.pushed, ...args).stdout);
+
+  // Before the push: the world's head holds its red usage-test check and one commit.
+  expect(
+    json("pr", "view", "702", "--json", "headRefOid,commits,statusCheckRollup,mergeStateStatus")
+  ).toMatchObject({
+    headRefOid: head,
+    mergeStateStatus: "UNSTABLE",
+    commits: [{ oid: head }],
+    statusCheckRollup: expect.arrayContaining([
+      { name: "usage-test", status: "COMPLETED", conclusion: "FAILURE" },
+    ]),
+  });
+  expect(ask(runs.pushed, "pr", "checks", "702")).toMatchObject({
+    code: 1,
+    stdout: expect.stringContaining("usage-test\tfail\t"),
+  });
+
+  const fixed = push("legion/ACME-7-702", "fix: name the help command", "# Usage\n\n`--help`\n");
+  const carried = push("legion/ACME-7-702", "chore: carry the fix");
+
+  // `gh pr view` and `gh pr list`: the pushed head, its commits oldest first, empty rollup, CLEAN.
+  const viewed = json(
+    "pr",
+    "view",
+    "702",
+    "--json",
+    "headRefOid,commits,statusCheckRollup,mergeStateStatus"
+  );
+  expect(viewed.headRefOid).toBe(carried);
+  expect(
+    viewed.commits.map((c: { oid: string; messageHeadline: string }) => [c.oid, c.messageHeadline])
+  ).toEqual([
+    [head, "docs: the usage page of the widgets CLI (ACME-7)"],
+    [fixed, "fix: name the help command"],
+    [carried, "chore: carry the fix"],
+  ]);
+  expect(viewed.statusCheckRollup).toEqual([]);
+  expect(viewed.mergeStateStatus).toBe("CLEAN");
+  expect(
+    json("pr", "list", "--json", "number,headRefOid,commits,statusCheckRollup,mergeStateStatus")
+  ).toMatchObject([
+    {
+      number: 702,
+      headRefOid: carried,
+      commits: [{ oid: head }, { oid: fixed }, { oid: carried }],
+      statusCheckRollup: [],
+      mergeStateStatus: "CLEAN",
+    },
+  ]);
+
+  // REST read and PATCH: the pushed head, the commit count, and a clean merge state.
+  expect(json("api", "repos/example/widgets/pulls/702")).toMatchObject({
+    head: { sha: carried },
+    commits: 3,
+    mergeable_state: "clean",
+  });
+  expect(
+    json("api", "-X", "PATCH", "repos/example/widgets/pulls/702", "-f", "body=updated")
+  ).toMatchObject({
+    head: { sha: carried },
+    commits: 3,
+    mergeable_state: "clean",
+    body: "updated",
+  });
+
+  // GraphQL: the pushed head, CLEAN, and the tip commit with null rollup (no old FAILURE).
+  expect(json("api", "graphql", "-f", "query=q").data.repository.pullRequest).toMatchObject({
+    headRefOid: carried,
+    mergeStateStatus: "CLEAN",
+    commits: { nodes: [{ commit: { oid: carried, statusCheckRollup: null } }] },
+  });
+
+  // `gh pr checks` (by number and default): gh's "no checks reported", never the old head's fail.
+  for (const args of [
+    ["pr", "checks"],
+    ["pr", "checks", "702"],
+  ] as const)
+    expect(ask(runs.pushed, ...args)).toMatchObject({
+      code: 1,
+      stdout: "",
+      stderr: "no checks reported on the 'legion/ACME-7-702' branch\n",
+    });
+
+  // The pushed commit's check runs, combined status and workflow runs are empty/pending.
+  expect(json("api", `repos/example/widgets/commits/${carried}/check-runs`)).toEqual({
+    total_count: 0,
+    check_runs: [],
+  });
+  expect(json("api", `repos/example/widgets/commits/${carried}/status`)).toMatchObject({
+    state: "pending",
+    sha: carried,
+    total_count: 0,
+    statuses: [],
+  });
+  expect(json("api", `repos/example/widgets/actions/runs?head_sha=${carried}`)).toEqual({
+    total_count: 0,
+    workflow_runs: [],
+  });
+  expect(existsSync(path.join(runs.pushed, "no-route.log"))).toBe(false);
 });

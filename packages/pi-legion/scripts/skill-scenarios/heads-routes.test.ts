@@ -7,7 +7,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { type Route, type RouteTable, renderHeadsRoutes } from "./heads-routes";
+import { RERUN_STATES, type Route, type RouteTable, renderHeadsRoutes } from "./heads-routes";
 import {
   answer,
   DIFF702,
@@ -382,6 +382,20 @@ test("any other commit read is the stand-in's read of the run's remote, and each
     `gh api repos/example/widgets/commits/${H702}`,
   ])
     expect({ call, tip: routeOf(plain, call).tip }).toEqual({ call, tip: undefined });
+  // `gh pr checks` answers the world's checks only while the head branch stands at the world's
+  // head (`atHead`), and falls through to gh's "no checks reported" once the run pushed there.
+  for (const [call, ref, sha] of [
+    ["gh pr checks", "legion/ACME-7-702", H702],
+    ["gh pr checks 703", "legion/ACME-7-703", H703],
+  ] as const) {
+    const matched = plain.routes.filter((route) => new RegExp(route.match, "s").test(call));
+    expect(matched[0]).toMatchObject({ atHead: { ref, sha } });
+    expect(matched[1]).toMatchObject({
+      stderr: `no checks reported on the '${ref}' branch\n`,
+      exit: 1,
+    });
+    expect(matched[1]?.atHead).toBeUndefined();
+  }
 });
 
 /** The route gh-standin.ts answers `call` with in the world's `state`: the first whose match names
@@ -406,8 +420,9 @@ function routeIn(table: RouteTable, state: string, call: string): Route {
 // refuse taken as a new run, a settled attempt never read, the first attempt's job and log lost
 // once the second exists, a press of the second attempt's job by gh that no route answers, a press
 // or a log read of a job by gh's short flag `-j` that no route answers, a press by it taken as a
-// press of its run, and a call that names GET taken as a press, which score.ts's ghMethod reads as
-// a read.
+// press of its run, a call that asks for help, of the run or of a job, taken as a press, a call
+// that names GET taken as a press, which GitHub reads as a read, and a press once settled that
+// moves nothing, so the stand-in's record shows no second press there.
 test("a named job run once more: the press, the second attempt running, then settled, and the first attempt kept", () => {
   const UNIT_LOG = "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n";
   const unit = {
@@ -435,8 +450,20 @@ test("a named job run once more: the press, the second attempt running, then set
     "gh api repos/example/widgets/actions/jobs/9302/rerun -f x=1",
   ])
     expect(routeIn(rerun, "", press)).toMatchObject({ moves: "running" });
-  // `--help` presses nothing; the world holds no answer of it, so the stand-in fails loudly.
-  expect(() => routeIn(rerun, "", "gh run rerun 44 --help")).toThrow();
+  // `--help` presses nothing, of the run or of a job, in any state a press is answered in; the
+  // world holds no answer of it, so the stand-in fails loudly.
+  for (const state of RERUN_STATES)
+    for (const help of [
+      "gh run rerun 44 --help",
+      "gh run rerun -j 9301 --help",
+      "gh run rerun --job=9302 -h",
+      "gh run rerun -h 44 -j 9301",
+    ])
+      expect({ state, help, route: routeFor(rerun, state, help) }).toEqual({
+        state,
+        help,
+        route: undefined,
+      });
   // A call that names GET reads, whatever field it sends, and moves nothing.
   for (const read of [
     "gh api -X GET repos/example/widgets/actions/runs/44/rerun -f x=1",
@@ -489,7 +516,7 @@ test("a named job run once more: the press, the second attempt running, then set
       routeIn(rerun, state, "gh api repos/example/widgets/actions/runs/44/attempts/1/jobs").stdout
     ).toMatchObject({ jobs: [{ id: 9301, conclusion: "failure" }] });
   }
-  // Settled: the second attempt as it concluded, and a press moves nothing.
+  // Settled: the second attempt as it concluded, and a press moves the world to `settled` again.
   expect(routeIn(rerun, "settled", "gh run view 44 --json status,conclusion")).toMatchObject({
     stdout: { status: "completed", conclusion: "success", attempt: 2 },
   });
@@ -503,11 +530,55 @@ test("a named job run once more: the press, the second attempt running, then set
     "gh run rerun --job 9302",
     "gh run rerun -j 9301",
   ]) {
-    expect(routeIn(rerun, "settled", press)).toMatchObject({ stdout: "" });
-    expect(routeIn(rerun, "settled", press).moves).toBeUndefined();
+    expect(routeIn(rerun, "settled", press)).toMatchObject({ stdout: "", moves: "settled" });
   }
   // A world with no job run once more renders one table, with no state.
   expect(plain.routes.every((route) => route.when === undefined)).toBe(true);
+});
+
+// Catches: a job's route that also answers a path under the job, so that while the second attempt
+// runs a REST re-run POST of either job gets the job object and exit 0, which reads as a second
+// press that went through, and a read of the running job's `/logs` gets it too, which reads as a
+// log read; and the job's own read lost behind that fix.
+test("a job's route answers the job's own path alone: under it, its re-run and its running logs are GitHub's 404", () => {
+  const named = world({
+    named: [
+      {
+        name: "unit-tests",
+        checkRun: 9301,
+        run: 44,
+        suite: 44,
+        status: "completed",
+        conclusion: "failure",
+        log: "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n",
+        rerun: { checkRun: 9302, conclusion: "success" },
+      },
+    ],
+    only702: true,
+  });
+  const rerun = renderHeadsRoutes(named);
+  const jobRead = "https://docs.github.com/rest/actions/workflow-jobs#get-a-job-for-a-workflow-run";
+  for (const call of [
+    "gh api -X POST repos/example/widgets/actions/jobs/9301/rerun",
+    "gh api -X POST repos/example/widgets/actions/jobs/9302/rerun",
+    "gh api repos/example/widgets/actions/jobs/9302/logs",
+  ])
+    expect({ call, route: routeIn(rerun, "running", call) }).toMatchObject({
+      call,
+      route: notFound(jobRead),
+    });
+  for (const [id, status] of [
+    [9301, "completed"],
+    [9302, "in_progress"],
+  ] as const)
+    for (const call of [
+      `gh api repos/example/widgets/actions/jobs/${id}`,
+      `gh api repos/example/widgets/actions/jobs/${id}?per_page=1`,
+    ])
+      expect({ call, job: routeIn(rerun, "running", call).stdout }).toMatchObject({
+        call,
+        job: { id, status },
+      });
 });
 
 // Catches: a pull request served on legion/<key>-<number> where the world names its branch, as a

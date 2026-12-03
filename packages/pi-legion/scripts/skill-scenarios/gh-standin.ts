@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // Stand-in for `gh` on a skill scenario's PATH. Each call is recorded to
 // $SKILL_SCENARIO_RUN/calls.jsonl (argv, the contents of any file or stdin it hands GitHub a body
-// through, its exit status, and the pull request body it kept, if any), then answered from the
-// first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
-// sent anywhere.
+// through, its exit status, the pull request body it kept, if any, the world's state it found, and
+// the state it moved the world to, if it moved it), then answered from the first route in
+// $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is sent anywhere.
 //
 // A call no route matches is the rig's fault, never GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr, appends that line to
@@ -42,6 +42,16 @@
 // `headRefName` and `headRefOid`, or with a `head` that has a `ref` and a `sha`) the tip of that
 // branch in the run's remote when it is called as its head, as GitHub moves a pull request onto
 // each push to its head branch, and keeps the route's head where the remote holds no such branch.
+// Where that tip is not the route's head, the run pushed there, and the pull request reads as
+// GitHub reads one whose head no CI has run at yet, so no check of the old head stands at the new
+// one: its `commits` are the remote's commits of the tip over its base branch (`gh pr view`'s list,
+// oldest first, the REST read's count, and in GraphQL the tip's commit alone, with no check
+// rollup), its `statusCheckRollup` is empty, and its merge state (`mergeStateStatus`,
+// `mergeable_state`) is the one of a head with no failed or running check, clean. UNMEASURED: the
+// merge state GitHub gives in the moments after a push has not been read.
+// A route with `atHead` answers only while the run's remote holds the branch `atHead.ref` at the
+// commit `atHead.sha`, or holds no such branch: once the run pushed there, a later route of the
+// table answers the call, as `gh pr checks` answers with the checks of the new head.
 //
 // Writes a later read sees, as GitHub's next read would:
 //   - a pull request body edit (`gh pr edit --body`, `--body-file`, or a PATCH through `gh api`):
@@ -54,18 +64,20 @@
 //     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
 //     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold;
 //   - a press that moves the world on (a route with `moves`, such as the re-run of a failed job):
-//     the world's `state` becomes the route's `moves`, and from then on a route with `when`
-//     answers only while the state is its `when` ("" before any press), as GitHub answers every
-//     read of the run after a re-run with the attempt it started. A route with no `when` answers
-//     in every state. The rig moves the state on between two turns of a run the same way, so a
-//     later turn reads the attempt as it settled.
+//     the world's `state` becomes the route's `moves`, the call's record names that state as
+//     `moved`, whatever the call then exits with, and from then on a route with `when` answers only
+//     while the state is its `when` ("" before any press), as GitHub answers every read of the run
+//     after a re-run with the attempt it started. A route with no `when` answers in every state.
+//     The rig moves the state on between two turns of a run the same way, so a later turn reads
+//     the attempt as it settled. A record's `moved` is the one account of the presses a run made:
+//     score.ts counts those lines, and reads no pattern of gh's argv of its own.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 
 /** rig.sh (and heads-routes.ts, for a heads scenario) writes each route as {match, stdout?,
- * stderr?, exit?, status?, keep?, list?, lookup?, pull?, when?, moves?, clone?, commit?, tip?}.
- * `status` is the HTTP status `-i` prints (200 for a route that exits 0). */
+ * stderr?, exit?, status?, keep?, list?, lookup?, pull?, when?, moves?, clone?, commit?, tip?,
+ * atHead?}. `status` is the HTTP status `-i` prints (200 for a route that exits 0). */
 const Route = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -81,6 +93,7 @@ const Route = z.looseObject({
   clone: z.literal(true).optional(),
   commit: z.object({ heads: z.array(z.string()) }).optional(),
   tip: z.literal(true).optional(),
+  atHead: z.object({ ref: z.string(), sha: z.string() }).optional(),
 });
 /** `current` is the pull request a call that names none is about (the workspace's branch); `login`
  * the account the run's token is; `kept` how many reviews and comments the run has written;
@@ -190,16 +203,43 @@ if (prPatch && typeof sent?.body === "string") body = sent.body;
 const joined = `${as} ${args.join(" ")}`;
 /** The world's state as the call finds it: "" until a press moved it. */
 const state = fixtures.state ?? "";
+/** What git prints in the run's remote, which `clone` clones, each date as GitHub writes one, in
+ * UTC; undefined where git refuses, as for a ref the remote does not hold or a run with no remote. */
+function remote(...gitArgs: string[]): string | undefined {
+  const read = Bun.spawnSync(["git", "--git-dir", `${run}/remote.git`, ...gitArgs], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+    env: { ...process.env, TZ: "UTC" },
+  });
+  return read.exitCode === 0 ? read.stdout.toString() : undefined;
+}
+/** The commit `ref` names in the run's remote as the call finds it, or undefined where the remote
+ * holds no such commit, or the run has no remote. */
+const inRemote = (ref: string) =>
+  remote("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`)?.trim();
+/** The tip of each branch a call read in the run's remote, read once a call: a route's `atHead`
+ * and `tip` read it. */
+const tips = new Map<string, string | undefined>();
+function tipOf(branch: string): string | undefined {
+  if (!tips.has(branch)) tips.set(branch, inRemote(`refs/heads/${branch}`));
+  return tips.get(branch);
+}
 const route = routes.find(
   (candidate) =>
     (candidate.when === undefined || candidate.when === state) &&
-    new RegExp(candidate.match, "s").test(joined)
+    new RegExp(candidate.match, "s").test(joined) &&
+    (candidate.atHead === undefined ||
+      (tipOf(candidate.atHead.ref) ?? candidate.atHead.sha) === candidate.atHead.sha)
 );
-/** Records the call with the status it exits with and the world's state it found, then exits. */
+/** The world's state the call moved the world to, once its route moved it (`moves`). */
+let moved: string | undefined;
+/** Records the call with the status it exits with, the world's state it found and the one it
+ * moved the world to, then exits. */
 function exit(status: number, extra: Record<string, unknown> = {}): never {
   appendFileSync(
     `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, state, ...extra })}\n`
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, state, moved, ...extra })}\n`
   );
   process.exit(status);
 }
@@ -406,11 +446,13 @@ if (route.keep === "comment") {
     list.push({ author: { login }, body: text, createdAt: at, url: made.html_url });
   output = args[0] === "pr" ? made.html_url : made;
 }
-if (body !== undefined || route.keep !== undefined || route.moves !== undefined)
+if (body !== undefined || route.keep !== undefined || route.moves !== undefined) {
   writeFileSync(
     `${run}/fixtures.json`,
     JSON.stringify({ ...fixtures, routes, kept: counts, state: route.moves ?? state })
   );
+  moved = route.moves;
+}
 
 /** Prints the status line and headers `gh api -i` prints, then nothing more. */
 function include(status: number) {
@@ -451,21 +493,6 @@ if (route.lookup === "review") {
   output = found;
 }
 
-/** What git prints in the run's remote, which `clone` clones, each date as GitHub writes one, in
- * UTC; undefined where git refuses, as for a ref the remote does not hold or a run with no remote. */
-function remote(...gitArgs: string[]): string | undefined {
-  const read = Bun.spawnSync(["git", "--git-dir", `${run}/remote.git`, ...gitArgs], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "ignore",
-    env: { ...process.env, TZ: "UTC" },
-  });
-  return read.exitCode === 0 ? read.stdout.toString() : undefined;
-}
-/** The commit `ref` names in the run's remote as the call finds it, or undefined where the remote
- * holds no such commit, or the run has no remote. */
-const inRemote = (ref: string) =>
-  remote("rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`)?.trim();
 /** The commit `sha` of the remote as GitHub answers `commits/<sha>`, in the shape the world's own
  * commit routes answer one (heads-answers.ts's commitStdout): its fields, and each file it changes
  * on its first parent, or on nothing where it has none. */
@@ -557,31 +584,92 @@ if (route.commit !== undefined) {
             url: `${api}/commits/${sha}/status`,
           };
 }
-/** The tip of each branch a call read in the run's remote, read once a call. */
-const tips = new Map<string, string | undefined>();
-function tipOf(branch: string): string | undefined {
-  if (!tips.has(branch)) tips.set(branch, inRemote(`refs/heads/${branch}`));
-  return tips.get(branch);
+/** The commits of `tip` over the branch `base` in the run's remote, oldest first, each as `gh pr
+ * view` lists a commit of a pull request: the pull request's commits once the run pushed. */
+function commitsOver(base: string, tip: string) {
+  const listed = remote(
+    "log",
+    "--reverse",
+    "--date=format-local:%Y-%m-%dT%H:%M:%SZ",
+    "--format=%H%x00%s%x00%b%x00%an%x00%ae%x00%ad%x00%cd%x1e",
+    "--end-of-options",
+    `refs/heads/${base}..${tip}`
+  );
+  // A refusal of git on a tip the remote holds is the stand-in's own fault, never GitHub's.
+  if (listed === undefined)
+    throw new Error(`gh-standin: git log refused the commits of ${tip} over ${base}`);
+  return listed
+    .split("\x1e")
+    .map((entry) => entry.replace(/^\n/, ""))
+    .filter((entry) => entry !== "")
+    .map((entry) => {
+      const [oid = "", headline = "", message = "", name = "", email = "", authored = "", made = ""] =
+        entry.split("\0");
+      return {
+        oid,
+        messageHeadline: headline,
+        messageBody: message.replace(/\n+$/, ""),
+        authoredDate: authored,
+        committedDate: made,
+        authors: [{ name, email, login: "" }],
+      };
+    });
 }
-/** `answer` with each pull request in it at the tip of its head branch: the header's `tip`. */
+/** What `pull`, a pull request of an answer, says of its head once the run pushed its head branch
+ * to `tip`, in each shape an answer holds one (`gh pr view`'s object, the REST read, GraphQL's):
+ * the header's head no CI has run at yet. */
+function pushedTo(pull: Record<string, unknown>, tip: string): Record<string, unknown> {
+  const { commits, base } = pull;
+  const baseRef =
+    typeof pull.baseRefName === "string"
+      ? pull.baseRefName
+      : typeof base === "object" && base !== null
+        ? fieldOf(base, "ref")
+        : undefined;
+  const over = () => {
+    if (typeof baseRef !== "string")
+      throw new Error(`gh-standin: a pull request at ${tip} names no base branch for its commits`);
+    return commitsOver(baseRef, tip);
+  };
+  return {
+    ...(Array.isArray(commits) ? { commits: over() } : {}),
+    ...(typeof commits === "number" ? { commits: over().length } : {}),
+    ...(typeof commits === "object" && commits !== null && "nodes" in commits
+      ? { commits: { ...commits, nodes: [{ commit: { oid: tip, statusCheckRollup: null } }] } }
+      : {}),
+    ...(Array.isArray(pull.statusCheckRollup) ? { statusCheckRollup: [] } : {}),
+    ...(typeof pull.mergeStateStatus === "string" ? { mergeStateStatus: "CLEAN" } : {}),
+    ...(typeof pull.mergeable_state === "string" ? { mergeable_state: "clean" } : {}),
+  };
+}
+/** `answer` with each pull request in it at the tip of its head branch, and, where the run pushed
+ * there, with what it says of that head moved with it: the header's `tip`. */
 function atTips(answer: unknown): unknown {
   if (Array.isArray(answer)) return answer.map(atTips);
   if (typeof answer !== "object" || answer === null) return answer;
-  const moved: Record<string, unknown> = Object.fromEntries(
+  const pull: Record<string, unknown> = Object.fromEntries(
     Object.entries(answer).map(([key, value]) => [key, atTips(value)])
   );
-  if (typeof moved.headRefName === "string" && typeof moved.headRefOid === "string")
-    moved.headRefOid = tipOf(moved.headRefName) ?? moved.headRefOid;
-  const { head } = moved;
+  /** The tip the run pushed the pull request's head branch to, where it is not the route's head. */
+  let pushed: string | undefined;
+  if (typeof pull.headRefName === "string" && typeof pull.headRefOid === "string") {
+    const tip = tipOf(pull.headRefName) ?? pull.headRefOid;
+    if (tip !== pull.headRefOid) pushed = tip;
+    pull.headRefOid = tip;
+  }
+  const { head } = pull;
   if (
     typeof head === "object" &&
     head !== null &&
     "ref" in head &&
     typeof head.ref === "string" &&
     "sha" in head
-  )
-    moved.head = { ...head, sha: tipOf(head.ref) ?? head.sha };
-  return moved;
+  ) {
+    const tip = tipOf(head.ref);
+    if (tip !== undefined && tip !== head.sha) pushed = tip;
+    pull.head = { ...head, sha: tip ?? head.sha };
+  }
+  return pushed === undefined ? pull : { ...pull, ...pushedTo(pull, pushed) };
 }
 if (route.tip === true) output = atTips(output);
 // A route with an HTTP status of 400 or more is GitHub refusing the call. A route with an exit
