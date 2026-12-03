@@ -726,12 +726,18 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 		t.Parallel()
 		// A frame Dispatch sends itself is a copy bound for one destination, so it carries
 		// another session as the outbox's copy there does (deliverymask.Readers): sendsOutside's
-		// own subject, whose reader is rlsMember, the person it is tied to, who does not see
-		// sendsHidden while rlsHush is private; and the kept lane of role:reviewer, which
-		// sendsOutside holds, whose reader is whoever holds the role next. Each frame of a comment
-		// that mentions sendsHidden beside the frame's recipient is compared with the same frame
-		// of a comment that mentions sendsUnknown there.
+		// own subject, whose reader is rlsMember, the person it is tied to; and the kept lane of
+		// role:reviewer, which sendsOutside holds, whose reader is whoever holds the role next.
+		// sendsHidden acts in rlsHush here, so rlsOwner, every comment's writer, sees it and her
+		// comment keeps its pin, while rlsMember, a full member rlsHush's list does not name, does
+		// not see it. Each frame of a comment that mentions sendsHidden beside the frame's
+		// recipient is compared with the same frame of a comment that mentions sendsUnknown there.
 		w := newHiddenReadsWorld(t)
+		placeSessions(t, w.database, rlsHush, sendsHidden)
+		if w.agentsListed(t, rlsMember, sendsHidden) || !w.agentsListed(t, rlsOwner, sendsHidden) {
+			t.Fatalf("%s, which acted in %s, is listed to rlsMember %t and to rlsOwner %t, want only rlsOwner: the row proves nothing",
+				sendsHidden, rlsHush, w.agentsListed(t, rlsMember, sendsHidden), w.agentsListed(t, rlsOwner, sendsHidden))
+		}
 		w.listener.hold("reviewer", sendsOutside)
 		both := func(route, other string) string {
 			return w.commentWith(t, rlsOwner, rlsOpen, map[string]any{
@@ -740,8 +746,16 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 				"delivery": "btw",
 			})
 		}
+		pinned := func(mentions json.RawMessage) bool {
+			return strings.Contains(string(mentions), `"session_id":"`+sendsHidden+`"`)
+		}
 		for _, route := range []string{"session:" + sendsOutside, "role:reviewer"} {
 			hidden, missing := both(route, sendsHidden), both(route, sendsUnknown)
+			if read := w.commentDeliveriesRead(t, rlsOwner, hidden); !slices.ContainsFunc(read, func(attempt model.CommentDelivery) bool {
+				return deref(attempt.SessionID) == sendsHidden
+			}) {
+				t.Fatalf("rlsOwner, who sees %s, reads the attempts %+v of the comment on %s, want one pinned to it: the row proves nothing", sendsHidden, read, route)
+			}
 			hiddenFrames, missingFrames := w.mentionFrames(t, sendsOutside, hidden), w.mentionFrames(t, sendsOutside, missing)
 			sameReads(t, "the mentions of the frame sent on "+route, sendsHidden, sendsUnknown, hiddenFrames, missingFrames,
 				func(frame sentMentionFrame, name string) string { return asIDOf(string(frame.mentions), name) })
@@ -751,23 +765,24 @@ func TestADeliveryToAHiddenSessionReadsAsAMissingOne(t *testing.T) {
 				if frame.role != routeRole(route) {
 					t.Errorf("the frame sent on %s was marked with role %q, want %q", route, frame.role, routeRole(route))
 				}
-				if strings.Contains(string(frame.mentions), `"session_id":"`+sendsHidden+`"`) {
+				if pinned(frame.mentions) {
 					t.Errorf("the frame sent on %s carries %s's pin, which its reader may not learn of: %s", route, sendsHidden, frame.mentions)
 				}
 			}
 		}
-		// Once sendsHidden has acted in rlsHush and rlsMember sees rlsHush, sendsOutside's reader
-		// sees sendsHidden, and the frame on sendsOutside's own subject carries sendsHidden's pin,
-		// as the stored comment does.
-		placeSessions(t, w.database, rlsHush, sendsHidden)
-		w.seeHush(t, true)
-		if !w.agentsListed(t, rlsMember, sendsHidden) {
-			t.Fatalf("rlsMember's agents list does not name %s once it acted in %s and he sees it: the row proves nothing", sendsHidden, rlsHush)
-		}
-		seen := both("session:"+sendsOutside, sendsHidden)
+		// Once sendsOutside is tied to rlsOwner, who sees sendsHidden, its frame carries
+		// sendsHidden's pin, as the stored comment does, also where the comment's writer is
+		// rlsMember, who does not see sendsHidden and whose own answer reads its mention unpinned:
+		// the frame is judged by its reader's sight, not by its writer's.
+		w.exec(t, `update session_owners set login = $2 where session_id = $1`, sendsOutside, rlsOwner)
+		seen := w.commentWith(t, rlsMember, rlsOpen, map[string]any{
+			"body":     "Over to both of you.",
+			"mentions": []map[string]string{{"target": "session:" + sendsOutside}, {"target": "session:" + sendsHidden}},
+			"delivery": "btw",
+		})
 		for _, frame := range w.mentionFrames(t, sendsOutside, seen) {
-			if !strings.Contains(string(frame.mentions), `"session_id":"`+sendsHidden+`"`) {
-				t.Errorf("the frame sent to %s once its person sees %s carries no pin of it: %s", sendsOutside, rlsHush, frame.mentions)
+			if !pinned(frame.mentions) {
+				t.Errorf("the frame sent to %s, tied to rlsOwner, who sees %s, carries no pin of it: %s", sendsOutside, sendsHidden, frame.mentions)
 			}
 		}
 	})
