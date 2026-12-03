@@ -351,14 +351,13 @@ func (store *reviewObjectStore) readChunk(ctx context.Context, kind string, oids
 		if headerEnd < 0 || !bytes.Equal(out[:headerEnd], header) {
 			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read: %s", strings.TrimSpace(result.Stderr))}
 		}
-		bodyStart := headerEnd + 1
+		body := out[headerEnd+1:]
 		size := sizes[i]
-		if int64(len(out)-bodyStart) <= size || out[bodyStart+int(size)] != '\n' {
+		if size >= int64(len(body)) || body[size] != '\n' {
 			return nil, &reviewObjectError{kind, oid, fmt.Errorf("changed or became unreadable while it was read: %s", strings.TrimSpace(result.Stderr))}
 		}
-		bodyEnd := bodyStart + int(size)
-		bodies[i] = out[bodyStart:bodyEnd]
-		out = out[bodyEnd+1:]
+		bodies[i] = body[:size]
+		out = body[size+1:]
 	}
 	if len(out) != 0 {
 		return nil, fmt.Errorf("read review %s objects: Git answered more than was asked", kind)
