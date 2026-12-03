@@ -25,7 +25,9 @@ const SETTINGS = `INSERT INTO delivery_settings (
  *  short, so a head that is not a whole commit is recorded as the run id in hexadecimal, padded
  *  with zeros to 40, as the Go seed does; a pull request whose merge commit is none or empty is
  *  attributed under its number written the same way. Both statements skip what an earlier fixture
- *  of the same database recorded, so two fixtures can be seeded together. */
+ *  of the same database recorded, so two fixtures can be seeded together, and the second logs the
+ *  change of each pull request it attributes (delivery_change_log), as the reconcile's attribution
+ *  step does, so a live view reads the pull request again. */
 const SHIP_AS_A_LINEAR_HISTORY = [
   `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
    SELECT lower(s.deploy_repo), 'delivery',
@@ -44,19 +46,33 @@ const SHIP_AS_A_LINEAR_HISTORY = [
    ) job
    WHERE r.repo = s.deploy_repo AND r.kind = 'deploy' AND r.head_branch = 'main'
    ON CONFLICT DO NOTHING`,
-  `INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
-   SELECT lower(pr.repo), pr.number, coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')), holder.id
-   FROM delivery_pull_requests pr
-   CROSS JOIN delivery_settings s
-   CROSS JOIN LATERAL (
-     SELECT d.id FROM deploys d
-     JOIN delivery_runs r ON r.repo = s.deploy_repo AND r.run_id = d.run_id
-     WHERE d.source = 'delivery_run' AND coalesce(r.created_at, r.started_at) > pr.merged_at
-     ORDER BY d.deployed_at, d.run_id LIMIT 1
-   ) holder
-   WHERE pr.repo = s.deploy_repo AND pr.merged_at IS NOT NULL
-   ON CONFLICT DO NOTHING`,
+  `WITH attributed AS (
+     INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
+     SELECT lower(pr.repo), pr.number, coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')), holder.id
+     FROM delivery_pull_requests pr
+     CROSS JOIN delivery_settings s
+     CROSS JOIN LATERAL (
+       SELECT d.id FROM deploys d
+       JOIN delivery_runs r ON r.repo = s.deploy_repo AND r.run_id = d.run_id
+       WHERE d.source = 'delivery_run' AND coalesce(r.created_at, r.started_at) > pr.merged_at
+       ORDER BY d.deployed_at, d.run_id LIMIT 1
+     ) holder
+     WHERE pr.repo = s.deploy_repo AND pr.merged_at IS NOT NULL
+     ON CONFLICT DO NOTHING
+     RETURNING repo, number
+   )
+   SELECT delivery_change_log('pull_request', NULL::text, pr.repo, pr.number::text, pr.merged_at, pr.merged_at)
+   FROM attributed a
+   JOIN delivery_pull_requests pr ON lower(pr.repo) = a.repo AND pr.number = a.number`,
 ];
+
+/** Records the deploy of each production apply the database holds and the attributions they
+ *  give (SHIP_AS_A_LINEAR_HISTORY): what the delivery timeline's record of a deploy and the
+ *  reconcile's attribution step write once a production job has succeeded, for a row that adds a
+ *  run after its fixture was seeded. */
+export async function shipAsALinearHistory(): Promise<void> {
+  await sql(...SHIP_AS_A_LINEAR_HISTORY);
+}
 
 /** The slice 1 timeline's fixture, in 2024-06-01: two population pull requests (#1 shipped by
  *  deploy run 500 and attributed to ACME-1, a P0 issue; #2 waiting, a rework, with no issue),

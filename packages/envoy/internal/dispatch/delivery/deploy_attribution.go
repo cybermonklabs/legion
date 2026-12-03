@@ -99,13 +99,17 @@ type deployCandidate struct {
 // asks GitHub (Branches.CommitHolds) for each pair the store lacks, oldest deploy first, until one
 // deploy holds the merge, which it stores as the pull request's deploy. Each ask takes one call of
 // the pass's allowance (attributionPassCalls), and the pass ends when the allowance is spent: the
-// pairs it did not reach wait for the next pass. An answer GitHub could not give (HoldUnknown: a
-// repository the App cannot read, a rate limit, a 5xx) ends the work on that pull request for the
-// pass, so a later deploy is never taken for an earlier one that was not read, and the step goes on
-// to the next pull request, of the same repository or another. Where the compare cannot answer, the
-// step first asks whether the repository holds the deploy's commit at all (firstHoldingDeploy): a
-// commit the repository does not hold holds no merge, so such a deploy stalls no pull request, and
-// its commit is no failure of the repository.
+// pairs it did not reach wait for the next pass. Where the compare cannot answer for a pair
+// (HoldUnknown), the step asks whether the repository holds the deploy's commit, with one more call
+// (firstHoldingDeploy): GitHub's proof that it does not is that deploy's DoesNotHold, stored so no
+// later pass asks about the pair again, and the step goes on to the next deploy. Where the compare
+// or that read fails for the repository (one the App cannot read, a rate limit, a 5xx, a transport
+// failure), or the read finds the commit, which leaves the compare's failure unexplained, the pull
+// request's turn ends with the pair unknown, so a later deploy is never taken for an earlier one
+// that was not read, and the repository is unanswered for the rest of the pass: the step asks
+// nothing more about its pull requests, which stay listed, and goes on with the other
+// repositories. A repository GitHub cannot read therefore costs at most two calls a pass and holds
+// back no pull request of another repository.
 func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 	pending, err := listUnattributedPullRequests(ctx, r.pool, attributionPassPullRequests)
 	if err != nil {
@@ -118,8 +122,13 @@ func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 			slog.Info("dispatch delivery: attributed pull requests to deploys", "listed", len(pending), "pull_requests", attributed, "calls", budget.spent)
 		}
 	}()
+	unanswered := map[string]bool{}
 	for _, pr := range pending {
-		holder, spent, err := r.firstHoldingDeploy(ctx, pr, budget)
+		repo := strings.ToLower(pr.repo)
+		if unanswered[repo] {
+			continue
+		}
+		holder, ended, err := r.firstHoldingDeploy(ctx, pr, budget)
 		if err != nil {
 			return err
 		}
@@ -129,30 +138,47 @@ func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 			}
 			attributed++
 		}
-		if spent {
+		switch ended {
+		case passSpent:
 			return nil
+		case passUnanswered:
+			unanswered[repo] = true
 		}
 	}
 	return nil
 }
 
+// passAnswer is how a pull request's turn of the attribution step ended.
+type passAnswer int
+
+const (
+	// passRead is a turn that read every candidate it needed: a holder, or none that holds.
+	passRead passAnswer = iota
+	// passSpent is a turn the pass's allowance ran out in, before the candidates did.
+	passSpent
+	// passUnanswered is a turn that ended at a candidate GitHub could not answer for: the compare
+	// answered HoldUnknown and the read of the candidate's commit proved no absence.
+	passUnanswered
+)
+
 // firstHoldingDeploy is the first deploy of pr's candidates whose commit holds its merge, 0 where
-// none does yet or the pass cannot tell, and whether the pass's allowance ran out in the turn,
-// before the candidates did. Two candidates of one commit (a config-only roll, two programs of one
-// build) are asked about once: the second takes the first's answer and no call of the allowance.
+// none does yet or the pass cannot tell, and how the turn ended. Two candidates of one commit (a
+// config-only roll, two programs of one build) are asked about once: the second takes the first's
+// answer and no call of the allowance.
 //
 // Where GitHub's compare cannot answer for a candidate (HoldUnknown), the turn asks whether the
-// repository holds the candidate's commit (RepositoryHoldsCommit), with one more call of the
+// repository holds the candidate's commit (absentCommitHolds), with one more call of the
 // allowance. A route can record a deploy at a commit the repository does not hold, since it refuses
 // only a proof of absence (api's recordDeploy), and the compare of such a commit answers 404 on
 // every pass. The read's proof of absence, GitHub's 422 No commit found for SHA, is the candidate's
-// DoesNotHold: it is stored in commit_holds as the compare's answer would be, so the pair is never
-// asked again, and the turn goes on to the next candidate. Any other answer of that read, the
-// commit held or a read that failed, leaves the candidate HoldUnknown, and the turn ends.
-func (r *Reconcile) firstHoldingDeploy(ctx context.Context, pr unattributedPullRequest, budget *callBudget) (holder int64, spent bool, err error) {
+// DoesNotHold: it is stored in commit_holds as the compare's answer would be, so no later pass asks
+// about the pair again, and the turn goes on to the next candidate. Any other answer of that read,
+// the commit held or a read that failed, leaves the pair HoldUnknown, and the turn ends
+// passUnanswered, which ends the pass's work on pr's repository.
+func (r *Reconcile) firstHoldingDeploy(ctx context.Context, pr unattributedPullRequest, budget *callBudget) (holder int64, ended passAnswer, err error) {
 	candidates, err := listDeployCandidates(ctx, r.pool, pr)
 	if err != nil {
-		return 0, false, fmt.Errorf("read the deploys that can hold %s#%d: %w", pr.repo, pr.number, err)
+		return 0, passRead, fmt.Errorf("read the deploys that can hold %s#%d: %w", pr.repo, pr.number, err)
 	}
 	asked := map[string]HoldAnswer{}
 	for _, candidate := range candidates {
@@ -162,13 +188,13 @@ func (r *Reconcile) firstHoldingDeploy(ctx context.Context, pr unattributedPullR
 		case candidate.stored != nil:
 			answer = holdAnswerOf(*candidate.stored)
 		case !budget.reserve(1):
-			return 0, true, nil
+			return 0, passSpent, nil
 		default:
 			answer = r.branches.CommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			budget.settle(1, 1)
 			if answer == HoldUnknown {
 				if !budget.reserve(1) {
-					return 0, true, nil
+					return 0, passSpent, nil
 				}
 				answer = r.absentCommitHolds(ctx, pr, candidate.commit)
 				budget.settle(1, 1)
@@ -177,17 +203,20 @@ func (r *Reconcile) firstHoldingDeploy(ctx context.Context, pr unattributedPullR
 		asked[candidate.commit] = answer
 		switch answer {
 		case Holds:
-			return candidate.id, false, nil
+			return candidate.id, passRead, nil
 		case HoldUnknown:
-			return 0, false, nil
+			return 0, passUnanswered, nil
 		}
 	}
-	return 0, false, nil
+	return 0, passRead, nil
 }
 
-// absentCommitHolds answers DoesNotHold for commit and pr's merge where GitHub proves pr's
-// repository does not hold commit (RepositoryHoldsCommit's false with no error), and stores that
-// answer in commit_holds as Branches.CommitHolds stores the compare's; else HoldUnknown.
+// absentCommitHolds is the second call of a pair the compare could not answer: DoesNotHold for
+// commit and pr's merge where GitHub proves pr's repository does not hold commit
+// (RepositoryHoldsCommit's false with no error), stored in commit_holds as Branches.CommitHolds
+// stores the compare's answer, so no later pass asks about the pair; else HoldUnknown, where the
+// read fails (a repository the App cannot read, a rate limit, a 5xx, a transport failure) or finds
+// the commit, which leaves the compare's failure unexplained.
 func (r *Reconcile) absentCommitHolds(ctx context.Context, pr unattributedPullRequest, commit string) HoldAnswer {
 	held, err := RepositoryHoldsCommit(ctx, r.github, pr.repo, commit)
 	if err != nil {
