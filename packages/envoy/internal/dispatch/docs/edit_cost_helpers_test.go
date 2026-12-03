@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"unsafe"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // The helpers the edit-cost tests of this package share (dispatch://INFRA-7453): the marker a
@@ -25,6 +28,20 @@ import (
 func failAsExpectedAtBase(tb testing.TB, check, row, format string, args ...any) {
 	tb.Helper()
 	tb.Fatalf("EDITCOST-EXPECTED %s %s: %s", check, row, fmt.Sprintf(format, args...))
+}
+
+// baseForkOf is write's fork at the base, read by reflection so that this package compiles at the
+// head, whose live write keeps no fork: nil where write is nil or its type has no fork field.
+func baseForkOf(write *liveWrite) *crdt.Doc {
+	if write == nil {
+		return nil
+	}
+	field := reflect.ValueOf(write).Elem().FieldByName("fork")
+	if !field.IsValid() {
+		return nil
+	}
+	fork, _ := reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*crdt.Doc)
+	return fork
 }
 
 // blockWork is what the block-work recorder counted for one path, by top-level block id: the

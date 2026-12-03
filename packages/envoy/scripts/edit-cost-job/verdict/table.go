@@ -145,7 +145,9 @@ var sectionNine = []plannedTest{
 	// api: the read-back's rows, the released write, the commit error and the route benchmark.
 	{"BenchmarkAgentEditRoute", apiPkg, benchmark, ""},
 	{"TestDocumentEditReadBackNamesEachTopLevelChange", apiPkg, parity, ""},
-	{"TestAReleasedWriteAnswersServiceUnavailable", apiPkg, newBehaviour, "its first inventory route's 503"},
+	// No route opens a live operation that can meet a guard (its later operations are margin
+	// marks), so the released write answers 503 through the docs.API wrapper in both trees.
+	{"TestAReleasedWriteAnswersServiceUnavailable", apiPkg, parity, ""},
 	{"TestACommitErrorAnswersAServerError", apiPkg, parity, ""},
 	// cmd/dispatch and the scanner: section 18's command.
 	{"TestAgentEditShareCountsAndSharesTheFlaggedEdits", dispatchPkg, newBehaviour, "the exit status 2 and the unknown-subcommand message of the base's runSubcommand"},

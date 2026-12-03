@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,17 @@ import (
 // bench-missing.json is bench.json with one benchmark line cut, so a row ran five times:
 //
 //	awk 'NR != 80' scripts/edit-cost-job/verdict/testdata/bench.json > scripts/edit-cost-job/verdict/testdata/bench-missing.json
+//
+// bench-split.json is bench.json with its line 80 split as the route benchmark's access log splits
+// a row: the name left open, a log line, then the numbers:
+//
+//	python3 -c 'import json; out = []
+//	for n, line in enumerate(open("bench.json"), 1):
+//	    if n != 80: out.append(line); continue
+//	    e = json.loads(line); name, rest = e["Output"].split("\t", 1)
+//	    for text in (name + "\t", "2026/12/03 15:10:27 INFO dispatch: request method=POST status=200\n", rest):
+//	        out.append(json.dumps(dict(e, Output=text), separators=(",", ":")) + "\n")
+//	open("bench-split.json", "w").writelines(out)'   # run in scripts/edit-cost-job/verdict/testdata
 
 // fixture reads one captured file of testdata/.
 func fixture(t *testing.T, name string) *reading {
@@ -140,6 +152,21 @@ func TestTheVerdictReadsEachCapturedOutcome(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "ran 5 times, not 6") {
 			t.Fatalf("the refusal reads %v, and it does not name the row's five runs", err)
+		}
+	})
+
+	t.Run("a benchmark row split by the row's own output", func(t *testing.T) {
+		t.Parallel()
+		whole, err := readBench(filepath.Join("testdata", "bench.json"))
+		if err != nil {
+			t.Fatalf("read bench.json: %v", err)
+		}
+		split, err := readBench(filepath.Join("testdata", "bench-split.json"))
+		if err != nil {
+			t.Fatalf("read bench-split.json: %v", err)
+		}
+		if !reflect.DeepEqual(split, whole) {
+			t.Fatalf("the split file reads as %d rows, %v of the 1 MiB render row; the whole file as %v", len(split), split["BenchmarkSample/size=1MiB/render"], whole["BenchmarkSample/size=1MiB/render"])
 		}
 	})
 

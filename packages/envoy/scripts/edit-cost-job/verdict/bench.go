@@ -81,7 +81,10 @@ func cutProcs(name string) string {
 }
 
 // readBench reads every benchmark line out of one `go test -json` file's output events. Only the
-// first of a row's six lines carries a Test field, so the lines are read whatever they carry.
+// first of a row's six lines carries a Test field, so the lines are read whatever they carry. The
+// testing package writes a row's name before the row runs and its numbers after, so output the row
+// makes while it runs - the route benchmark's access-log lines - splits the line in two: a name
+// left open with no line end, and later the numbers, which the reader joins to it.
 func readBench(path string) (map[string][]benchSample, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -89,6 +92,7 @@ func readBench(path string) (map[string][]benchSample, error) {
 	}
 	defer file.Close()
 	rows := map[string][]benchSample{}
+	open := ""
 	lines := bufio.NewScanner(file)
 	lines.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 	for lines.Scan() {
@@ -104,6 +108,19 @@ func readBench(path string) (map[string][]benchSample, error) {
 		}
 		if sample, ok := parseBenchLine(ev.Output); ok {
 			rows[sample.Name] = append(rows[sample.Name], sample)
+			open = ""
+			continue
+		}
+		if fields := strings.Fields(ev.Output); len(fields) == 1 && strings.HasPrefix(fields[0], "Benchmark") && !strings.HasSuffix(ev.Output, "\n") {
+			open = fields[0]
+			continue
+		}
+		if open == "" {
+			continue
+		}
+		if sample, ok := parseBenchLine(open + " " + ev.Output); ok {
+			rows[sample.Name] = append(rows[sample.Name], sample)
+			open = ""
 		}
 	}
 	if err := lines.Err(); err != nil {

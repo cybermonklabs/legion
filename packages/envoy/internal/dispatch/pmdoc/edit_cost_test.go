@@ -1694,9 +1694,11 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	// Spliced.
 	charged := document(spannedTable(2, 2, 3, "spans"), paragraph("text"))
 	add("already-charged-table", charged, newBlockChanger(charged, "changed", "the table's cell edited").replace(spannedTable(2, 2, 3, "spans, edited")).keep(1).done(), true)
-	// 9,090 + 10 x 9,091 = 100,000 cells, exactly maxSpanCells, and no span cut short.
-	exact := document(spannedTable(9091, 11, 11, "spans"), paragraph("text"), paragraph("more"))
-	add("spans-spending-exactly-the-budget", exact, editedAt(t, exact, 1), true)
+	// tableGrid writes a colspan over at most maxColspan columns, so the first table charges
+	// 1,000 x 100 - 1 = 99,999 cells, and the 2-column cell of the second one more: exactly
+	// maxSpanCells, with no span cut short.
+	exact := document(spannedTable(1000, 100, 100, "spans"), spannedTable(2, 1, 2, "one more"), paragraph("text"), paragraph("more"))
+	add("spans-spending-exactly-the-budget", exact, editedAt(t, exact, 2), true)
 	nested := parsedTree(t, "- one\n  - two\n    - three\n\nAfter.\n")
 	add("a-nested-edit", nested, newBlockChanger(nested, "changed", "the nested item edited").replace(edited(nested.Children[0])).keep(1).done(), true)
 	reference := paragraphOf(textOf("See "), &Node{Type: "footnote_reference", Attrs: Attrs{"label": "a"}})
@@ -1716,9 +1718,14 @@ func spliceDecisionRows(t testing.TB) []spliceDecisionRow {
 	// Declined.
 	add("a-label-added", definitions, newBlockChanger(definitions, "inserted", "a definition of b inserted").keep(3).insert(footnoteDefinition("b", paragraph("B."))).done(), false)
 	add("a-label-removed", definitions, newBlockChanger(definitions, "deleted", "the definition deleted").keep(2).remove().done(), false)
-	add("spans-past-the-budget", exact, newBlockChanger(exact, "changed", "a span of one more cell").keep(2).replace(spannedTable(2, 1, 2, "more")).done(), false)
-	gap := document(spannedTable(9091, 11, 11, "spans"), paragraph("text"), spanTable([][2]int{{1, 1}, {1, 1}, {1, 1}}, [][2]int{{1, 1}}))
-	add("a-gap-fill-the-budget-stops", gap, editedAt(t, gap, 1), false)
+	add("spans-past-the-budget", exact, newBlockChanger(exact, "changed", "a span of one more cell").keep(3).replace(spannedTable(2, 1, 2, "more")).done(), false)
+	// The budget's last cell covers the rowspan of the second table's last header-wide row, so
+	// the row under it stands one cell wide where the grid is four: the fill of that gap stops
+	// at zero, and the whole render is no longer one a splice continues.
+	gap := document(spannedTable(1000, 100, 100, "spans"),
+		spanTable([][2]int{{1, 1}, {1, 1}, {1, 1}, {1, 1}}, [][2]int{{1, 1}, {1, 1}, {1, 1}, {1, 2}}, [][2]int{{1, 1}}),
+		paragraph("text"))
+	add("a-gap-fill-the-budget-stops", gap, editedAt(t, gap, 2), false)
 	emptyCode := &Node{Type: "code_block", Attrs: Attrs{"language": nil}}
 	callout := &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": ""}, Children: []*Node{emptyCode}}
 	blank := document(paragraph("text"), bulletList(false, listItem(true, paragraph("item"), callout)))
@@ -2424,12 +2431,24 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 	}
 
 	shapes := 0
+	var refused []string
 	for _, shape := range editCostCorpus(t) {
 		if _, err := ReadBack(shape.tree); err != nil {
 			continue
 		}
 		r := renderingOf(t, shape.tree)
 		change := corpusWrites(t, shape.tree)[0]
+		// The whole verdict, an oracle outside the code under test, runs outside the counted
+		// region. A write it refuses does not read back: its touched block reads back otherwise,
+		// so P9 takes the whole check, counted, and answers the whole check's refusal.
+		if wholeErr := RefuseMisreadWrite(shape.tree, change.next); wholeErr != nil {
+			var got error
+			if checks, _ := wholeWork(func() { got = verdict(shape.tree, r.layout, change.next, change.runs) }); checks != 1 || !sameRefusal(got, wholeErr) {
+				t.Errorf("%s: %s, which the whole verdict refuses (%v), takes the whole read-back check %d times and answers %v; want once, with that refusal", shape.name, change.name, wholeErr, checks, got)
+			}
+			refused = append(refused, shape.name)
+			continue
+		}
 		if checks, renders := wholeWork(func() {
 			verdict(shape.tree, r.layout, change.next, change.runs)
 			readsBack(shape.tree, r.layout, change.next, change.runs)
@@ -2439,6 +2458,7 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 		shapes++
 	}
 	t.Logf("shapes that read back: %d", shapes)
+	t.Logf("shapes whose write the whole verdict refuses, each taking the whole check once: %d %v", len(refused), refused)
 
 	for _, row := range misreadVerdictRows(t) {
 		if row.checks < 0 {
@@ -2458,11 +2478,17 @@ func TestTheReadBackRendersNoWholeDocument(t *testing.T) {
 // TestTheFragmentParseReadsFrontMatterOnlyAtTheStart holds P4's parse of one block's bytes: with
 // front-matter recognition off `---\nx\n---` reads as a rule and a heading, as the whole parse
 // reads it after a paragraph, and with it on as front matter; and every block of every corpus
-// shape but the first, parsed with it off, reads as that block of the whole ParseRendering. It
-// runs at the head alone: the option is the head's.
+// shape but the first, parsed with it off, reads as that block of the whole ParseRendering, apart
+// from a block that calls a footnote label, which reads as a call only beside its definition: that
+// block is parsed through Layout.ParseBlocks, which reads it with front matter off and the
+// layout's labels, and equals that block of the whole ParseRendering too. It runs at the head
+// alone: the option is the head's.
 func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 	t.Parallel()
-	fragment := headPrimitive[func(markdown string, frontMatter bool) (*Node, error)](t, editCostProbe(t), "ParseRenderingFragment")
+	probe := editCostProbe(t)
+	fragment := headPrimitive[func(markdown string, frontMatter bool) (*Node, error)](t, probe, "ParseRenderingFragment")
+	parseBlocks := headPrimitive[func(markdown string, layout *Layout, touched []int) ([]*Node, error)](t, probe, "ParseTouchedBlocks")
+	verbatim := headPrimitive[func(block *Node, first bool) string](t, probe, "VerbatimTextCause")
 	delimited := "---\nx\n---\n"
 	off, err := fragment(delimited, false)
 	if err != nil {
@@ -2483,14 +2509,43 @@ func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 		t.Errorf("%q with front matter on reads as\n%s\nwant one front-matter node", delimited, readerDump(on))
 	}
 
-	shapes, blocks := 0, 0
+	shapes, blocks, calls, wholeCalls := 0, 0, 0, 0
 	for _, shape := range editCostCorpus(t) {
 		r := renderingOf(t, shape.tree)
 		groups, err := renderingBlocks(r.markdown, r.layout)
 		if err != nil {
 			t.Fatalf("%s: the whole parse of its rendering: %v", shape.name, err)
 		}
+		// A document holding verbatim text is one ParseBlocks reads whole (no block reads as its
+		// own bytes there), so its label-calling blocks are counted apart.
+		holdsVerbatim := false
+		for index, block := range asWritten(shape.tree).Children {
+			holdsVerbatim = holdsVerbatim || verbatim(block, index == 0) != ""
+		}
 		for index := 1; index < len(r.layout.ends); index++ {
+			if callsALabel(groups[index]) {
+				// A call reads as a call only beside the definition it names, which the block's
+				// bytes alone do not hold: ParseBlocks gives the block the layout's labels.
+				got, err := parseBlocks(r.markdown, r.layout, []int{index})
+				if err != nil {
+					t.Errorf("%s: block %d through the layout's parse: %v", shape.name, index, err)
+					continue
+				}
+				if len(got) != len(groups[index]) {
+					t.Errorf("%s: block %d through the layout's parse reads %d nodes; the whole parse reads %d", shape.name, index, len(got), len(groups[index]))
+					continue
+				}
+				for node := range got {
+					if !got[node].Equal(groups[index][node]) {
+						t.Errorf("%s: node %d of block %d through the layout's parse reads as\n%s\nthe whole parse reads it as\n%s", shape.name, node, index, readerDump(got[node]), readerDump(groups[index][node]))
+					}
+				}
+				calls++
+				if holdsVerbatim {
+					wholeCalls++
+				}
+				continue
+			}
 			bytes := r.markdown[r.layout.start(index):r.layout.ends[index]]
 			got, err := fragment(bytes, false)
 			if err != nil {
@@ -2505,7 +2560,21 @@ func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 		shapes++
 	}
 	t.Logf("shapes: %d", shapes)
-	t.Logf("blocks parsed apart from each document's first: %d", blocks)
+	t.Logf("blocks parsed apart from each document's first, by the fragment parse: %d", blocks)
+	t.Logf("blocks calling a label their document defines, by the layout's parse: %d (of them in a document holding verbatim text, which it reads whole: %d)", calls, wholeCalls)
+}
+
+// callsALabel reports whether nodes, a block of the whole parse, hold a footnote call, which the
+// parse resolved against a definition elsewhere in its document.
+func callsALabel(nodes []*Node) bool {
+	found := false
+	for _, node := range nodes {
+		Walk(node, func(n *Node) bool {
+			found = found || n.Type == "footnote_reference"
+			return !found
+		})
+	}
+	return found
 }
 
 // The inventory of P7's seventh case: every node type, mark type, attribute and text field of the

@@ -344,6 +344,7 @@ func renderingBlocks(markdown string, layout *Layout) ([][]*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	EnsureBlockIDs(tree)
 	groups := make([][]*Node, len(layout.ends))
 	if len(groups) == 0 {
 		return groups, nil

@@ -423,21 +423,20 @@ func editCostGuardedRows() []editCostGuardedRow {
 	// holds a table of a hundred thousand cells, the spans unpadded, which the Job runs rather
 	// than a pod shared with other work.
 	for _, table := range []struct {
-		name  string
-		table func() *pmdoc.Node
+		name   string
+		tables func() []*pmdoc.Node
 	}{
-		{"a table spending the whole span budget", wholeBudgetTable},
-		{"a table spending a cell past the span budget", editCostOverBudgetTable},
-		{"a table whose gap fill the span budget stops", editCostGapFilledTable},
+		{"a table spending the whole span budget", func() []*pmdoc.Node { return []*pmdoc.Node{wholeBudgetTable()} }},
+		{"a table spending a cell past the span budget", func() []*pmdoc.Node { return []*pmdoc.Node{editCostOverBudgetTable()} }},
+		{"a table whose gap fill the span budget stops", func() []*pmdoc.Node { return []*pmdoc.Node{wholeBudgetTable(), editCostGapFilledTable()} }},
 	} {
+		blocks := []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}}}
+		blocks = append(blocks, table.tables()...)
+		blocks = append(blocks, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph stands untouched beside it."}}})
 		rows = append(rows, editCostGuardedRow{
 			name: table.name,
-			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{
-				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Alpha paragraph holds the words the edit rewrites."}}},
-				table.table(),
-				{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Bravo paragraph stands untouched beside it."}}},
-			}},
-			ops: replaceBravo,
+			tree: &pmdoc.Node{Type: "doc", Children: blocks},
+			ops:  replaceBravo,
 		})
 	}
 	return rows
@@ -455,25 +454,25 @@ func editCostOverBudgetTable() *pmdoc.Node {
 	return table
 }
 
-// editCostGapFilledTable is the shape of pmdoc/render_table_test.go's "gaps up to a rowspan" at
-// the budget: a header whose first cell spans 999 columns and whose second spans every row below
-// it, so each row below fills 998 empty cells up to that column.
+// editCostGapFilledTable is the shape of pmdoc/render_table_test.go's "gaps up to a rowspan", put
+// after a table that spends the whole span budget (wholeBudgetTable): its last row stands one cell
+// wide under a rowspan in the fourth column, so the render fills the two cells between them, and
+// the spent budget stops that fill. A gap of its own past the budget, as a table whose thousand
+// rows each fill 998 cells, pads more cells than one write may, so the growth weigh refuses any
+// edit of it before a splice could decline.
 func editCostGapFilledTable() *pmdoc.Node {
-	cell := func(kind string, colspan, rowspan int) *pmdoc.Node {
+	cell := func(kind string, rowspan int) *pmdoc.Node {
 		return &pmdoc.Node{
 			Type:     kind,
-			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": colspan, "colwidth": nil, "rowspan": rowspan},
+			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": 1, "colwidth": nil, "rowspan": rowspan},
 			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "x"}}}},
 		}
 	}
-	table := &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{{
-		Type:     "table_header_row",
-		Children: []*pmdoc.Node{cell("table_header", 999, 1), cell("table_header", 1, 1001)},
-	}}}
-	for range 1000 {
-		table.Children = append(table.Children, &pmdoc.Node{Type: "table_row", Children: []*pmdoc.Node{cell("table_cell", 1, 1)}})
-	}
-	return table
+	return &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{
+		{Type: "table_header_row", Children: []*pmdoc.Node{cell("table_header", 1), cell("table_header", 1), cell("table_header", 1), cell("table_header", 1)}},
+		{Type: "table_row", Children: []*pmdoc.Node{cell("table_cell", 1), cell("table_cell", 1), cell("table_cell", 1), cell("table_cell", 2)}},
+		{Type: "table_row", Children: []*pmdoc.Node{cell("table_cell", 1)}},
+	}}
 }
 
 // editCostBody is the two paragraphs most rows edit: one the edit rewrites and one it leaves.
@@ -635,19 +634,24 @@ func TestARefusedOrRolledBackEditLeavesTheLiveRoomUnchanged(t *testing.T) {
 				const marker = "PANICKED"
 				rolled := errors.New("the row rolls its transaction back, so nothing it took commits")
 				err := joinedWrite(service, func(ctx context.Context) error {
-					// One operation first, so the transaction holds a fork the base's observer
-					// can be installed on.
+					// One operation first, so the transaction holds a live write: at the base its
+					// fork, which the base's observer is installed on; at the head the speculation
+					// hook panics instead, and the write keeps no fork.
 					if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph firmly holds"}}, editCostActor, nil); err != nil {
 						t.Fatalf("the operation before the panic: %v", err)
 					}
 					write := joinedLiveWrite(ctx, artifactID)
-					if write == nil || write.fork == nil {
-						t.Fatal("the transaction holds no fork to panic on")
+					if write == nil {
+						t.Fatal("the transaction holds no live write to panic in")
 					}
 					stop := func() {}
 					panicking := func() { panic("the row panics after the speculative mutation") }
 					if _, held := callServiceHookForTest(t, service, "SetAfterSpeculativeMutationForTest", panicking); !held {
-						text := openingText(write.fork, "Bravo paragraph")
+						fork := baseForkOf(write)
+						if fork == nil {
+							t.Fatal("the transaction holds no fork to panic on")
+						}
+						text := openingText(fork, "Bravo paragraph")
 						if text == nil {
 							t.Fatal("the fork holds no paragraph for the observer to panic in")
 						}

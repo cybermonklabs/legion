@@ -105,10 +105,17 @@ func (row editWorkRow) run(t *testing.T) {
 	row.check(t, service, artifactID, work)
 }
 
-// editWorkNoWhole fails for every whole read or whole render the edit made.
+// editWorkNoWhole fails for every whole read or whole render the edit made, the cold load's own
+// excepted: a cold write's load is one row of its own, its read of the document it decoded and
+// its render of that same document together, which every cold row holds and no warm one does.
 func editWorkNoWhole(t *testing.T, what string, work blockWork) {
 	t.Helper()
+	load := false
 	for _, whole := range work.Whole {
+		if whole.Cause == "load" && !load {
+			load = true
+			continue
+		}
 		t.Errorf("%s read or rendered the document whole at %s (cause %q), want neither", what, whole.Site, whole.Cause)
 	}
 }

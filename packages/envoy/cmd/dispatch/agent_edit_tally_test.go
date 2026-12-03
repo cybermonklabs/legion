@@ -4,9 +4,17 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -29,10 +37,13 @@ import (
 //
 // The lines are the server's own: the edits run through the API's edits route in this process,
 // against a test database, and the lines are read from the logger the server writes them to, in
-// the slog text form a pod's log holds. The first edit of each document is cold, since no room of
-// this process holds it, and the second is warm; the document holding an inline `html` node makes
-// its cold edit render whole twice over, for its load and for the text the renderer writes as it
-// stands, so that line names two causes, `load,verbatim text`.
+// the slog text form a pod's log holds. The first edit of each document is cold, since no room
+// of this process holds it; the second is warm, since a browser's socket holds the room open
+// across it, as the agent edit benchmarks of docs and api hold a room for their warm rows. A
+// cold write loads no room of its own and no settlement runs between the two edits, so without
+// that reader both edits would fork the store cold. The document holding an inline `html` node
+// makes its cold edit render whole twice over, for its load and for the text the renderer writes
+// as it stands, so that line names two causes, `load,verbatim text`.
 func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's
 	// that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault), and a run points
@@ -42,6 +53,10 @@ func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
+	// The document socket the room's reader dials, which api.Register mounts for a document
+	// service that serves one (api/server.go, `/ws/doc/{room}`).
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
 	seedEditCostIssue(t, ctx, database)
 
 	shapes := editCostDocuments()
@@ -52,16 +67,19 @@ func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 		id, _ := seedEditCostDocument(t, ctx, database, document)
 		first, second := "the first edit of "+name, "the second edit of "+name
 		path := "/api/v1/artifacts/" + id + "/edits"
-		// The first edit finds no room of this process holding the document and loads it, which
-		// is the cold path; the second finds the room the first left resident.
-		for _, edit := range []struct{ find, with string }{{document.marker, first}, {first, second}} {
+		edit := func(find, with string) {
+			t.Helper()
 			status, _, _ := editThroughTheRoute(t, router, path, map[string]any{
-				"op": "replace", "find": edit.find, "with": edit.with,
+				"op": "replace", "find": find, "with": with,
 			})
 			if status != http.StatusOK {
-				t.Logf("the edit replacing %q in the %s document answered %d", edit.find, name, status)
+				t.Logf("the edit replacing %q in the %s document answered %d", find, name, status)
 			}
 		}
+		edit(document.marker, first)
+		reader := holdEditCostRoom(t, server.URL, id)
+		edit(first, second)
+		reader.Close()
 	}
 
 	lines := written.Lines(`msg="dispatch: agent edit"`)
@@ -85,4 +103,38 @@ func TestTheAgentEditTallyCountsEachPathAndCause(t *testing.T) {
 	} {
 		requireOutputLine(t, out, want)
 	}
+}
+
+// editCostRoomWait bounds each wait on the room a reader holds open: a room that takes longer
+// than this to load or to answer is stuck rather than slow.
+const editCostRoomWait = 2 * time.Minute
+
+// holdEditCostRoom opens the document's room and keeps it resident, so the edit that follows is
+// a warm one: a browser's socket, as the agent edit benchmarks of docs and api hold a room for
+// their warm rows, dialled in this process since nothing here is measured. It returns once the
+// room has answered with the document, which is when the room stands; the caller closes the peer
+// after its warm edit.
+func holdEditCostRoom(t *testing.T, serverURL, artifactID string) *docstest.Peer {
+	t.Helper()
+	// The document socket admits a caller by their sign-in cookie alone (api/server.go), the
+	// one signedIn puts on a request of this package's router.
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("alice", 0, testSigningKey, true))
+	if err != nil {
+		t.Fatalf("issue the reader's session cookie: %v", err)
+	}
+	peer := docstest.Dial(t, "ws"+strings.TrimPrefix(serverURL, "http")+"/ws/doc/"+artifactID,
+		http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}}, artifactID, crdt.New())
+	if _, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), editCostRoomWait); err != nil {
+		peer.Close()
+		t.Fatalf("the room did not admit the reader holding it open: %v", err)
+	}
+	select {
+	case <-peer.Answers:
+	case <-peer.Ended:
+		t.Fatal("the room closed the reader's socket before it answered with the document")
+	case <-time.After(editCostRoomWait):
+		peer.Close()
+		t.Fatalf("the room did not answer the reader with the document within %s", editCostRoomWait)
+	}
+	return peer
 }

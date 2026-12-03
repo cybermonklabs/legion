@@ -149,8 +149,8 @@ func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
 		if len(work.Loaded) != 1 || work.Loaded[0].Tag != "cold load" {
 			t.Errorf("%s: the cold edit holds loads %+v, want the cold load alone", row.name, work.Loaded)
 		}
-		if len(work.Whole) != 2 {
-			t.Errorf("%s: the cold edit holds whole work %+v, want the load's read and its render alone", row.name, work.Whole)
+		if len(work.Whole) != 1 || work.Whole[0].Cause != "load" {
+			t.Errorf("%s: the cold edit holds whole work %+v, want the one row of its load alone, its read and its render together", row.name, work.Whole)
 		}
 		if len(rendered) != 1 {
 			t.Errorf("%s: the cold edit rendered %d documents whole, want the load's render alone:\n%s", row.name, len(rendered), renderedList(rendered))
