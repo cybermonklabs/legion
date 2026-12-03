@@ -35,10 +35,11 @@ const sharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 // the shared pool, so outside the commit step: the shared pool's own bare statements, and every
 // pool or connection handed out beside it, whose transactions the step never joins either.
 var poolStatementReceivers = map[string]bool{
-	sharedPool:                             true,
-	"github.com/jackc/pgx/v5/pgxpool.Pool": true,
-	"github.com/jackc/pgx/v5/pgxpool.Conn": true,
-	"github.com/jackc/pgx/v5.Conn":         true,
+	sharedPool: true,
+	"github.com/sjawhar/envoy/internal/dispatch/store.LeasePool": true,
+	"github.com/jackc/pgx/v5/pgxpool.Pool":                       true,
+	"github.com/jackc/pgx/v5/pgxpool.Conn":                       true,
+	"github.com/jackc/pgx/v5.Conn":                               true,
 }
 
 // keyedWriteGuardStops are the functions the guard does not follow, each with the reason what it
@@ -62,9 +63,13 @@ var keyedWriteGuardStops = map[string]string{
 	// sends the batch in a read-only transaction of its own (store.Pool.SendBatch), which refuses
 	// every write.
 	"api.server.versionAtTheCut": "reads at a cut, which no keyed write's context carries",
-	// The pool itself: its statement methods are what the guard looks for at their call sites.
+	// The pools themselves: their statement methods are what the guard looks for at their call
+	// sites. The lease pool (store.LeasePool) wraps the pgx pool it opens on demand, so following
+	// into it would judge every call an interface could send there.
 	"store.Pool.Exec": "", "store.Pool.Query": "", "store.Pool.QueryRow": "", "store.Pool.SendBatch": "",
 	"store.Pool.CopyFrom": "", "store.Pool.Begin": "", "store.Pool.BeginTx": "", "store.Pool.begin": "",
+	"store.LeasePool.Exec": "", "store.LeasePool.Query": "", "store.LeasePool.QueryRow": "",
+	"store.LeasePool.Begin": "", "store.LeasePool.BeginTx": "",
 }
 
 // keyedWriteGuardAllowed are the bare writes a keyed route may make, each with the reason the

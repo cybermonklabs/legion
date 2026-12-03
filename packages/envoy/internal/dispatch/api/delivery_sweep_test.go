@@ -1230,7 +1230,7 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer holder.Rollback(ctx)
+			defer func() { _ = holder.Rollback(ctx) }()
 			if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 				t.Fatal(err)
 			}
