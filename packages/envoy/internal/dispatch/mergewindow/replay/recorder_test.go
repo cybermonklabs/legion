@@ -27,10 +27,12 @@ func recSHA(c byte) string { return strings.Repeat(string(c), 40) }
 func ts(d time.Duration) string { return stamp(at(d)) }
 
 // The recorder fixture's commits: the heads of #1 (h1, h2), #2 (h3, h4, h6; h5 is the before of
-// the push that breaks its chain) and #3 (h7), and the default branch's (m00, m0, m1).
+// the push that breaks its chain) and #3 (h7), and the default branch's (m00, m0, m1); and the
+// heads of #4, which forkFour adds (fk1 to fk5).
 var (
 	h1, h2, h3, h4, h5, h6, h7 = recSHA('1'), recSHA('2'), recSHA('3'), recSHA('4'), recSHA('5'), recSHA('6'), recSHA('7')
 	m00, m0, m1                = recSHA('8'), recSHA('a'), recSHA('b')
+	fk1, fk2, fk3, fk4, fk5    = recSHA('c'), recSHA('d'), recSHA('e'), recSHA('f'), recSHA('9')
 )
 
 // recorderReadAt is when the fixture's recorder reads, and recorderReset the rate limit's reset.
@@ -105,6 +107,14 @@ func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[st
 		if op[1] == "RecorderWriters" && !strings.Contains(query, "writersOnly:true") {
 			f.t.Errorf("a page of the writers does not send writersOnly again: %s", query)
 		}
+	case "RecorderCommits":
+		key = fmt.Sprintf("commits|%v|%v", variables["number"], variables["after"])
+		if !f.fork(variables["number"]) {
+			f.t.Errorf("the recorder read the commits of #%v, which is no fork's pull request", variables["number"])
+		}
+		if !strings.Contains(query, "commits(first:100,after:$after)") || !strings.Contains(query, "checkSuites(first:10)") {
+			f.t.Errorf("the commits query does not page the commits by 100 with ten check suites of each: %s", query)
+		}
 	case "RecorderChecks":
 		key = "checks"
 		if f.refuseWideChecks && strings.Count(query, ":object(oid:") > 1 {
@@ -136,6 +146,14 @@ func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[st
 	}
 	maps.Copy(data, answer.(map[string]any))
 	return json.Marshal(data)
+}
+
+// fork is whether the fixture's pull request n is a fork's, as its own query answers it.
+func (f *recorderFake) fork(n any) bool {
+	answer, _ := f.graphQL[fmt.Sprintf("pull|%v", n)].(map[string]any)
+	repository, _ := answer["repository"].(map[string]any)
+	pull, _ := repository["pullRequest"].(map[string]any)
+	return pull["isCrossRepository"] == true
 }
 
 func (f *recorderFake) REST(_ context.Context, path string) (json.RawMessage, string, error) {
@@ -248,6 +266,28 @@ func cmpOr(a, b string) string {
 	return b
 }
 
+// commitsPage is a page of a pull request's commits as the commits query answers it.
+func commitsPage(next string, commits ...any) map[string]any {
+	return map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"commits": page(next, commits...)}}}
+}
+
+// prCommit is a commit of a pull request as the commits query answers it: committed at d, with
+// suites, and more suites past them where more is set.
+func prCommit(sha string, d time.Duration, more bool, suites ...any) map[string]any {
+	return map[string]any{"commit": map[string]any{"oid": sha, "committedDate": ts(d),
+		"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": more}, "nodes": append([]any{}, suites...)}}}
+}
+
+// checkSuite is a check suite created at d by a workflow run of event, or by no workflow run
+// where event is "".
+func checkSuite(event string, d time.Duration) map[string]any {
+	s := map[string]any{"createdAt": ts(d), "workflowRun": nil}
+	if event != "" {
+		s["workflowRun"] = map[string]any{"event": event}
+	}
+	return s
+}
+
 // item is a timeline item.
 func item(typename string, d time.Duration, fields map[string]any) map[string]any {
 	it := map[string]any{"__typename": typename, "createdAt": ts(d)}
@@ -317,7 +357,8 @@ const (
 //     does not hold (h4 to h5), to h6 at 35m; its base moves from one to main at 20m and its title
 //     changes at 25m; ci is in progress at h4. Dispatch's resolve names no issue. Its body's
 //     Dispatch: trailer names RPL-2, and RPL-2's log moves it to RPL-3 at 30m.
-//   - #3 (a fork's branch) opens at 50m at h7, its reviews' second page fails four times, and
+//   - #3 (a fork's branch) opens at 50m at h7, committed at 45m, whose one check suite is a push
+//     workflow run's, which bounds no push; its reviews' second page fails four times, and
 //     Dispatch resolves it to RPL-4, whose event log reads fail four times.
 //   - RPL-1's priority falls from 1 to 0 and its rank moves from b to c at 20m, and its parent
 //     moves from RPL-9 to RPL-8 (made at 44m) at 45m.
@@ -368,6 +409,7 @@ func recorderFixture(t *testing.T) *recorderFake {
 		"pull|3": detail(three, "from a fork", nil,
 			map[string]any{"totalCount": 2, "pageInfo": page("r1")["pageInfo"], "nodes": []any{review(301, "dave", "APPROVED", min(52), h7)}},
 			page("", map[string]any{"__typename": "PullRequestCommit", "commit": map[string]any{"oid": h7, "committedDate": ts(min(45))}})),
+		"commits|3|<nil>": commitsPage("", prCommit(h7, min(45), false, checkSuite("push", min(46)))),
 	}
 	f.limits = map[string]map[string]any{"pulls|null|<nil>": {"remaining": 100}}
 	f.fail["RecorderReviews|3|r1"] = 4
@@ -1032,6 +1074,125 @@ func TestRecorderDecidesAnAttributionByEventsByLinkOrNone(t *testing.T) {
 			same(t, fmt.Sprintf("the Unread attribution of #%d", row.pull), unread, row.unread)
 			if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
 				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
+			}
+		})
+	}
+}
+
+// forkFour adds #4 to the fixture: a fork's pull request (branch patch of fork/r) open from -120m,
+// with no review and no Dispatch issue, whose timeline gives its heads:
+//
+//   - fk1, committed at -130m, whose first pull_request check suite is created at -119m: its head
+//     at its opening, its push time read before the window;
+//   - fk2, committed at 10m, whose suites are one no workflow run made (11m), a push run's (12m), a
+//     pull_request_target run's (18m) and a pull_request run's (15m): its head from 15m, its push
+//     time unread from 10m to 15m;
+//   - fk3, committed at 30m, with no check suite: its head from its commit date, its push time
+//     unread to the next head;
+//   - fk4, committed at 35m, whose suites run past the ten read: as fk3, to the force push;
+//   - a force push from fk4 to fk5 at 40m: its head from 40m, exactly.
+//
+// Its commits are two pages: fk1 and fk2, then fk3 and fk4.
+func forkFour(f *recorderFake) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	four := pullNode(4, "four", "patch", fk5, "fork/r", -2*time.Hour, min(41), nil, nil, "")
+	open := f.graphQL[`pulls|["OPEN"]|<nil>`].(map[string]any)["repository"].(map[string]any)["pullRequests"].(map[string]any)
+	open["nodes"] = append(open["nodes"].([]any), four)
+	commit := func(sha string, d time.Duration) map[string]any {
+		return map[string]any{"__typename": "PullRequestCommit", "commit": map[string]any{"oid": sha, "committedDate": ts(d)}}
+	}
+	f.graphQL["pull|4"] = detail(four, "from another fork", nil,
+		map[string]any{"totalCount": 0, "pageInfo": page("")["pageInfo"], "nodes": []any{}},
+		page("", commit(fk1, min(-130)), commit(fk2, min(10)), commit(fk3, min(30)), commit(fk4, min(35)),
+			item("HeadRefForcePushedEvent", min(40), map[string]any{"beforeCommit": map[string]any{"oid": fk4}, "afterCommit": map[string]any{"oid": fk5}})))
+	f.graphQL["commits|4|<nil>"] = commitsPage("k1",
+		prCommit(fk1, min(-130), false, checkSuite("pull_request", min(-119))),
+		prCommit(fk2, min(10), false, checkSuite("", min(11)), checkSuite("push", min(12)), checkSuite("pull_request_target", min(18)),
+			checkSuite("pull_request", min(15))))
+	f.graphQL["commits|4|k1"] = commitsPage("", prCommit(fk3, min(30), false), prCommit(fk4, min(35), true, checkSuite("pull_request", min(36))))
+	f.dispatch["resolve|o/r#4"] = fakeNotFound{}
+	for _, sha := range []string{fk1, fk2, fk3, fk4, fk5} {
+		f.commits[sha] = map[string]any{"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}}
+	}
+}
+
+// A fork's pull request's heads come from its timeline, each commit's push bounded by its first
+// check suite of a pull_request or pull_request_target workflow run (forkFour): a commit with such
+// a suite is its head from the suite's creation, its push time unread from its commit date to then
+// alone, and not at all where the suite comes before the window; a commit with none, or with more
+// suites than the ten read, is its head from its commit date, its push time unread to the next
+// head; a force push is exact. Where a page of its commits is unread, every commit is its head
+// from its commit date as before, the notes say why, and its other facts stand read. The fake
+// fails the test on a read of the commits of a pull request that is no fork's.
+func TestRecorderBoundsAForksPushTimesByItsFirstPullRequestSuites(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	opened := -2 * time.Hour
+	pushTime := func(from, to time.Duration) Unread {
+		return Unread{Fact: "the push time of #4", Pull: 4, Kind: UnreadState, From: at(from), To: at(to)}
+	}
+	byCommitDate := []HeadAt{{At: at(opened), SHA: fk1}, {At: at(min(10)), SHA: fk2}, {At: at(min(30)), SHA: fk3},
+		{At: at(min(35)), SHA: fk4}, {At: at(min(40)), SHA: fk5}}
+	unreadByCommitDate := []Unread{pushTime(0, min(10)), pushTime(min(10), min(30)), pushTime(min(30), min(35)), pushTime(min(35), min(40))}
+	for _, row := range []struct {
+		name   string
+		fail   string
+		heads  []HeadAt
+		unread []Unread
+		sent   map[string]int
+		note   string
+	}{
+		{"its commits read", "",
+			[]HeadAt{{At: at(opened), SHA: fk1}, {At: at(min(15)), SHA: fk2}, {At: at(min(30)), SHA: fk3}, {At: at(min(35)), SHA: fk4}, {At: at(min(40)), SHA: fk5}},
+			[]Unread{pushTime(min(10), min(15)), pushTime(min(30), min(35)), pushTime(min(35), min(40))},
+			map[string]int{"commits|3|<nil>": 1, "commits|4|<nil>": 1, "commits|4|k1": 1},
+			"#4: " + short(fk4) + ": each holds more check suites than the ten read, so its first pull_request check suite is not known"},
+		{"the first page of its commits unread", "commits|4|<nil>", byCommitDate, unreadByCommitDate,
+			map[string]int{"commits|4|<nil>": readAttempts, "commits|4|k1": 0},
+			"#4: the check suites of its commits are unread (4 reads failed, the last with: the fake fails commits|4|<nil>), so each head its timeline gives by a commit is held from the commit's date"},
+		{"the second page of its commits unread", "commits|4|k1", byCommitDate, unreadByCommitDate,
+			map[string]int{"commits|4|<nil>": 1, "commits|4|k1": readAttempts},
+			"#4: the check suites of its commits are unread (4 reads failed, the last with: the fake fails commits|4|k1)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			forkFour(f)
+			if row.fail != "" {
+				f.fail[row.fail] = readAttempts
+			}
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rec.Pulls) != 4 || rec.Pulls[3].Number != 4 {
+				t.Fatalf("the record holds %d pull requests, want #1 to #4", len(rec.Pulls))
+			}
+			got := rec.Pulls[3]
+			same(t, "#4's Heads", got.Heads, row.heads)
+			same(t, "#4's States, Bases, Drafts, Titles, Bodies, Reviews, Attribution",
+				[]any{got.States, got.Bases, got.Drafts, got.Titles, got.Bodies, got.Reviews, got.Attribution},
+				[]any{[]StateAt{{At: at(opened), State: "open"}}, []BaseAt{{At: at(opened), Ref: "main"}}, []DraftAt{{At: at(opened)}},
+					[]TextAt{{At: at(opened), Text: "four"}}, []TextAt{{At: at(opened), Text: "from another fork"}}, []Review(nil),
+					[]AttributionAt{{At: at(opened)}}})
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Pull == 4 {
+					unread = append(unread, u)
+				}
+			}
+			same(t, "the Unread of #4", unread, row.unread)
+			for key, want := range row.sent {
+				if f.sent[key] != want {
+					t.Errorf("the recorder sent %s %d times, want %d", key, f.sent[key], want)
+				}
+			}
+			for _, note := range []string{
+				row.note,
+				"#3, #4: a fork's branch is no part of the repository activity, so the heads come from the timeline: a force push's after at its time; " +
+					"a commit at the creation of its first check suite of a pull_request or pull_request_target workflow run",
+			} {
+				if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, note) }) {
+					t.Errorf("the notes say nothing of %q:\n%s", note, strings.Join(rec.Notes, "\n"))
+				}
 			}
 		})
 	}

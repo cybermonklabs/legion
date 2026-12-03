@@ -18,7 +18,8 @@ import (
 // (dispatch://INFRA-7584/artifact/windowsim-collector-logic-txt): the population by two walks of
 // the repository's pull requests and a search of each day of the window; each pull request's
 // timeline, reviews and writers, each connection paged by itself; the heads and push times from
-// the repository activity; the required checks' runs at each head; the required checks from the
+// the repository activity, a fork's from its timeline, each commit's push bounded by its first
+// pull_request check suite; the required checks' runs at each head; the required checks from the
 // default branch's rules.
 
 // pullFields are the fields of a pull request the population walks and the search read.
@@ -99,6 +100,13 @@ func (c connection) page() string {
 var pullQuery = `query RecorderPull($owner:String!,$name:String!,$number:Int!){` + rateLimitSelection +
 	`repository(owner:$owner,name:$name){pullRequest(number:$number){` + pullFields + ` body stack{number baseRefName} ` +
 	writersConnection.first() + reviewsConnection.first() + timelineConnection.first() + `}}}`
+
+// commitsQuery is a page of a pull request's commits, each with its first ten check suites and the
+// event of each one's workflow run. The recorder reads it of a fork's pull request alone
+// (readPushBounds).
+const commitsQuery = `query RecorderCommits($owner:String!,$name:String!,$number:Int!,$after:String){` + rateLimitSelection +
+	`repository(owner:$owner,name:$name){pullRequest(number:$number){commits(first:100,after:$after){pageInfo{hasNextPage endCursor} ` +
+	`nodes{commit{oid committedDate checkSuites(first:10){pageInfo{hasNextPage} nodes{createdAt workflowRun{event}}}}}}}}}`
 
 // ghPull is a pull request as GitHub answers it.
 type ghPull struct {
@@ -193,6 +201,31 @@ type ghItem struct {
 	} `json:"review"`
 }
 
+// ghPullCommit is a commit of a pull request as commitsQuery answers it.
+type ghPullCommit struct {
+	Commit struct {
+		Oid           string    `json:"oid"`
+		CommittedDate time.Time `json:"committedDate"`
+		CheckSuites   struct {
+			PageInfo pageInfo `json:"pageInfo"`
+			Nodes    []struct {
+				CreatedAt time.Time `json:"createdAt"`
+				// WorkflowRun is null for a suite no GitHub Actions workflow made.
+				WorkflowRun *struct {
+					Event string `json:"event"`
+				} `json:"workflowRun"`
+			} `json:"nodes"`
+		} `json:"checkSuites"`
+	} `json:"commit"`
+}
+
+// pushBound is the span a commit became a pull request's head in: not before its commit date, and
+// not after the creation of its first check suite of a pull_request or pull_request_target workflow
+// run, which GitHub creates when the pull request's head moves to the commit.
+type pushBound struct {
+	committed, suite time.Time
+}
+
 // pullRead is one pull request of the population as the recorder reads it.
 type pullRead struct {
 	ghPull
@@ -205,7 +238,10 @@ type pullRead struct {
 	reviews                                []ghReview
 	timeline                               []ghItem
 	writersRead, reviewsRead, timelineRead bool
-	pull                                   Pull
+	// pushBounds is, of a fork's pull request, the push bound of each of its commits a first
+	// pull_request check suite bounds, by oid (readPushBounds); nil where its commits are unread.
+	pushBounds map[string]pushBound
+	pull       Pull
 	// resolved is Dispatch's resolve of the pull request, as of the read, and candidates the
 	// issue keys whose event logs may attribute it (recorder_dispatch.go).
 	resolved   resolution
@@ -439,8 +475,9 @@ func (r *recorder) readPulls(ctx context.Context) error {
 	return nil
 }
 
-// readPull reads p's own query and pages each of its connections. A read that fails makes its
-// facts unread: the whole pull request's where its own query fails, else the reviews where the
+// readPull reads p's own query and pages each of its connections, and of a fork's pull request
+// whose timeline is read the push bounds of its commits (readPushBounds). A read that fails makes
+// its facts unread: the whole pull request's where its own query fails, else the reviews where the
 // writers or the reviews fail, and the timeline, the queue, the stack and the reviews (their
 // dismissals) where the timeline fails.
 func (r *recorder) readPull(ctx context.Context, p *pullRead) error {
@@ -502,6 +539,78 @@ func (r *recorder) readPull(ctx context.Context, p *pullRead) error {
 	} else {
 		r.unreadPull(p, err, UnreadState, UnreadQueue, UnreadStack, UnreadReviews)
 	}
+	if p.IsCrossRepository && p.timelineRead {
+		return r.readPushBounds(ctx, p)
+	}
+	return nil
+}
+
+// readPushBounds pages the commits of p, a fork's pull request whose timeline gives its heads, and
+// keeps the push bound of each one that has a check suite of a pull_request or
+// pull_request_target workflow run among the ten read: from its commit date to the earliest such
+// suite's creation. A commit whose suites run past the ten read gets no bound, and the notes say
+// so. Where a page's read fails p gets no bound at all, and the notes say why; it answers only an
+// error that ends the record.
+func (r *recorder) readPushBounds(ctx context.Context, p *pullRead) error {
+	n := p.Number
+	what := fmt.Sprintf("the commits of #%d", n)
+	bounds := map[string]pushBound{}
+	var unbounded []string
+	for after := ""; ; {
+		var answer struct {
+			Repository struct {
+				PullRequest *struct {
+					Commits ghConnection[ghPullCommit] `json:"commits"`
+				} `json:"pullRequest"`
+			} `json:"repository"`
+		}
+		variables := map[string]any{"owner": r.owner, "name": r.name, "number": n, "after": nullable(after)}
+		err := r.graphQL(ctx, commitsQuery, variables, &answer)
+		if err == nil && answer.Repository.PullRequest == nil {
+			err = fmt.Errorf("GitHub answers no pull request #%d", n)
+		}
+		next := ""
+		if err == nil {
+			commits := answer.Repository.PullRequest.Commits
+			for _, node := range commits.Nodes {
+				c := node.Commit
+				if c.CheckSuites.PageInfo.HasNextPage {
+					unbounded = append(unbounded, short(c.Oid))
+					continue
+				}
+				var first time.Time
+				for _, s := range c.CheckSuites.Nodes {
+					if s.WorkflowRun == nil || s.WorkflowRun.Event != "pull_request" && s.WorkflowRun.Event != "pull_request_target" {
+						continue
+					}
+					if first.IsZero() || s.CreatedAt.Before(first) {
+						first = s.CreatedAt
+					}
+				}
+				if !first.IsZero() {
+					bounds[c.Oid] = pushBound{committed: c.CommittedDate, suite: first}
+				}
+			}
+			next, err = advance(commits.PageInfo, after, what)
+		}
+		if err != nil {
+			if fatal(ctx, err) {
+				return err
+			}
+			r.note("#%d: the check suites of its commits are unread (%v), so each head its timeline gives by a commit is held from the commit's date, its push time unread to the next head",
+				n, err)
+			return nil
+		}
+		if next == "" {
+			break
+		}
+		after = next
+	}
+	if len(unbounded) > 0 {
+		r.note("#%d: %s: each holds more check suites than the ten read, so its first pull_request check suite is not known: it is held as a head from its commit date, its push time unread to the next head",
+			n, strings.Join(unbounded, ", "))
+	}
+	p.pushBounds = bounds
 	return nil
 }
 
@@ -893,9 +1002,9 @@ func (r *recorder) readActivity(ctx context.Context) error {
 	var forks, early []string
 	for _, p := range r.pulls {
 		if p.IsCrossRepository {
-			heads, inferred := timelineHeads(p)
+			heads, unread := timelineHeads(p, r.rec.To)
 			p.pull.Heads = heads
-			r.unreadPushTimes(p, heads, inferred)
+			r.unreadPushTimes(p, unread)
 			forks = append(forks, fmt.Sprintf("#%d", p.Number))
 			continue
 		}
@@ -905,7 +1014,9 @@ func (r *recorder) readActivity(ctx context.Context) error {
 		p.pull.Heads = r.activityHeads(p)
 	}
 	if len(forks) > 0 {
-		r.note("%s: a fork's branch is no part of the repository activity, so the heads come from the timeline: a force push's at its time, else the newest commit by commit date, which is no push time",
+		r.note("%s: a fork's branch is no part of the repository activity, so the heads come from the timeline: a force push's after at its time; "+
+			"a commit at the creation of its first check suite of a pull_request or pull_request_target workflow run, its push time unread from its commit date to then; "+
+			"else a commit at its commit date, which is no push time, its push time unread to the next head. The head at the opening is the newest of them by then",
 			strings.Join(forks, ", "))
 	}
 	if len(early) > 0 {
@@ -1047,7 +1158,7 @@ func (r *recorder) activityHeads(p *pullRead) []HeadAt {
 	start := latest(p.CreatedAt, r.coverage)
 	head, k := headAt(chain, start, p.HeadRefOid)
 	if !headSHA(head) {
-		fromTimeline, _ := timelineHeads(p)
+		fromTimeline, _ := timelineHeads(p, r.rec.To)
 		head = fromTimeline[0].SHA
 		to := r.rec.To
 		if k+1 < len(chain) {
@@ -1077,21 +1188,37 @@ func (r *recorder) openAt(p *pullRead, t time.Time) bool {
 	return ok && s.State == "open"
 }
 
-// timelineHeads is a pull request's head over time from its timeline: at each force push its
-// after, at its own time; at each commit's commit date its newest commit by commit date, which is
-// no push time. Its head at its opening is the newest of them by then (else the first, else its
-// head now). inferred is the index of each head no force push gives (unreadPushTimes).
-func timelineHeads(p *pullRead) (heads []HeadAt, inferred []int) {
+// pushSpan is a span in which a pull request's head moved at a time the record does not hold.
+type pushSpan struct {
+	from, to time.Time
+}
+
+// timelineHeads is a pull request's head over time from its timeline, up to to, and the spans its
+// push times are unread in. Each force push gives its after at its own time, which is its push
+// time. Each commit with a push bound (readPushBounds) gives itself at its suite's creation, its
+// push time unread from its commit date (or the opening) to then. Each other commit gives itself
+// at its commit date, which is no push time: its push time is unread from then to the next head
+// (or to). Its head at its opening is the newest of them by their times by then (else the first,
+// else its head now), its push time unread as its own witness's is, from the opening; a force push
+// at the opening is exact.
+func timelineHeads(p *pullRead, to time.Time) (heads []HeadAt, unread []pushSpan) {
 	type witness struct {
 		at    time.Time
 		sha   string
 		exact bool
+		// bounded is whether a check suite bounds the push, which lies in [committed, at].
+		bounded   bool
+		committed time.Time
 	}
 	var witnesses []witness
 	for _, it := range p.timeline {
 		switch {
 		case it.Typename == "PullRequestCommit" && it.Commit != nil && it.Commit.CommittedDate != nil:
-			witnesses = append(witnesses, witness{at: *it.Commit.CommittedDate, sha: it.Commit.Oid})
+			w := witness{at: *it.Commit.CommittedDate, sha: it.Commit.Oid}
+			if b, ok := p.pushBounds[w.sha]; ok {
+				w.at, w.bounded, w.committed = b.suite, true, b.committed
+			}
+			witnesses = append(witnesses, w)
 		case it.Typename == "HeadRefForcePushedEvent" && it.AfterCommit != nil && it.CreatedAt != nil:
 			witnesses = append(witnesses, witness{at: *it.CreatedAt, sha: it.AfterCommit.Oid, exact: true})
 		}
@@ -1105,29 +1232,33 @@ func timelineHeads(p *pullRead) (heads []HeadAt, inferred []int) {
 	}
 	head := first.sha
 	heads = []HeadAt{{At: p.CreatedAt, SHA: head}}
-	if !first.exact || !first.at.Equal(p.CreatedAt) {
-		inferred = append(inferred, 0)
-	}
+	held := []witness{first}
 	for _, w := range witnesses {
 		if w.at.After(p.CreatedAt) && w.sha != head && headSHA(w.sha) {
-			heads, head = append(heads, HeadAt{At: w.at, SHA: w.sha}), w.sha
-			if !w.exact {
-				inferred = append(inferred, len(heads)-1)
-			}
+			heads, held, head = append(heads, HeadAt{At: w.at, SHA: w.sha}), append(held, w), w.sha
 		}
 	}
-	return heads, inferred
+	for i, w := range held {
+		switch {
+		case w.exact && (i > 0 || w.at.Equal(p.CreatedAt)):
+		case w.bounded:
+			unread = append(unread, pushSpan{from: latest(w.committed, p.CreatedAt), to: w.at})
+		default:
+			end := to
+			if i+1 < len(heads) {
+				end = heads[i+1].At
+			}
+			unread = append(unread, pushSpan{from: heads[i].At, to: end})
+		}
+	}
+	return heads, unread
 }
 
-// unreadPushTimes makes the span of each of p's heads inferred names unread: an Unread of kind
-// state naming "the push time of #n".
-func (r *recorder) unreadPushTimes(p *pullRead, heads []HeadAt, inferred []int) {
-	for _, i := range inferred {
-		to := r.rec.To
-		if i+1 < len(heads) {
-			to = heads[i+1].At
-		}
-		r.addUnread(Unread{Fact: fmt.Sprintf("the push time of #%d", p.Number), Pull: p.Number, Kind: UnreadState, From: heads[i].At, To: to})
+// unreadPushTimes makes each of spans unread: an Unread of kind state naming "the push time of
+// #n". A span outside the window, or one that ends where it starts, makes none.
+func (r *recorder) unreadPushTimes(p *pullRead, spans []pushSpan) {
+	for _, s := range spans {
+		r.addUnread(Unread{Fact: fmt.Sprintf("the push time of #%d", p.Number), Pull: p.Number, Kind: UnreadState, From: s.from, To: s.to})
 	}
 }
 
