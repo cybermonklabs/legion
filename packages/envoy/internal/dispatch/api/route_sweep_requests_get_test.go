@@ -144,13 +144,16 @@ func (w *sweepWorld) getValues() map[string]sweepValue {
 	}
 	title := "The " + sweepWord + "issue " + rlsCommonWord + " issue"
 	values := map[string]sweepValue{
-		"session":          {value: sweepTargetSession, missing: sweepMissingSession},
-		"person":           {value: rlsOwner},
-		"project":          {value: sweepTarget, missing: rlsMissingProject},
-		"relatedProject":   {value: sweepTarget, missing: rlsMissingProject},
-		"repo":             {value: sweepTargetRepo, missing: sweepMissingRepo},
-		"searchFrom":       moment(at.Add(-time.Hour)),
-		"searchTo":         moment(at.Add(22 * time.Hour)),
+		"session":        {value: sweepTargetSession, missing: sweepMissingSession},
+		"person":         {value: rlsOwner},
+		"project":        {value: sweepTarget, missing: rlsMissingProject},
+		"relatedProject": {value: sweepTarget, missing: rlsMissingProject},
+		"repo":           {value: sweepTargetRepo, missing: sweepMissingRepo},
+		// The window of the search records the world was cloned with (searchedFrom and
+		// searchedThrough): TGT's among them, and none of the records the sweep's own searches
+		// store, each its own caller's (searchRecordSeenSQL).
+		"searchFrom":       {value: url.QueryEscape(w.searchedFrom.UTC().Format(time.RFC3339Nano))},
+		"searchTo":         {value: url.QueryEscape(w.searchedThrough.Add(time.Microsecond).UTC().Format(time.RFC3339Nano))},
 		"word":             {value: sweepWord, missing: sweepMissingWord},
 		"relatedTitle":     {value: url.QueryEscape(title)},
 		"relatedText":      {value: url.QueryEscape(title + ".")},

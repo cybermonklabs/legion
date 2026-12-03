@@ -241,6 +241,11 @@ type sweepWorld struct {
 	runs atomic.Int64
 	// controllerRevs is the monotonic revision used when seeding a TGT controller before clearing it.
 	controllerRevs atomic.Int64
+	// searchedFrom and searchedThrough are the oldest and the newest searched_at of the search
+	// records the world was cloned with, read as the owner as it opens: the window the search
+	// records' read names (getValues), which holds the template's records and none a request of
+	// the sweep makes, each of which is its own caller's and no row of TGT.
+	searchedFrom, searchedThrough time.Time
 	// readers is the credential of each reader of R2, by its role (sweepReaderRoles).
 	readers map[string]sweepCredential
 	// The control credentials, each a caller that reads its target and may make its operation:
@@ -303,6 +308,10 @@ func newSweepWorldOn(t *testing.T, options sweepWorldOptions) *sweepWorld {
 		stream:   agentstream.NewMemory(),
 	}
 	world.runs.Store(sweepFreshRuns)
+	if err := database.Pool.QueryRow(context.Background(),
+		`select coalesce(min(searched_at), now()), coalesce(max(searched_at), now()) from search_records`).Scan(&world.searchedFrom, &world.searchedThrough); err != nil {
+		t.Fatalf("read the window of the template's search records: %v", err)
+	}
 	if full {
 		world.hidden = sweepSeeded.hidden
 	}
