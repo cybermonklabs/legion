@@ -2,11 +2,13 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -36,12 +38,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the seed's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	for _, step := range []struct{ what, statement string }{
+	seedInOneTransaction(t, ctx, database.Pool, "seed", []struct{ what, statement string }{
 		{"create the project", `insert into projects (key, name, default_assignee) values ('COST', 'COST', 'alice')`},
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
@@ -86,14 +83,7 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 			insert into refs (from_kind, from_id, to_kind, to_id)
 			select 'comment', md5(n::text || '-' || k), 'issue', 'OTHER-' || n
 			from generate_series(1, 10000) n cross join generate_series(1, 2) k`},
-	} {
-		if _, err := tx.Exec(ctx, step.statement); err != nil {
-			t.Fatalf("%s: %v", step.what, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the seed: %v", err)
-	}
+	})
 	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, block_refs, refs, graph_nodes, document_blocks, artifacts`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
@@ -125,22 +115,9 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 		t.Fatalf("acquire a connection for the plans: %v", err)
 	}
 	defer connection.Release()
-	// buffers is what text, run under mode's plan, reads in shared buffers, hit and read, with
-	// the plan, whose outline a failure prints.
-	buffers := func(mode, name, text string) (float64, []byte) {
-		t.Helper()
-		var plan []byte
-		if mode == "generic" {
-			plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, name, text, types, literals)
-		} else {
-			plan = explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, nil, args...)
-		}
-		root := explaintest.Nodes(t, plan)[0]
-		return root.SharedHitBlocks + root.SharedReadBlocks, plan
-	}
 	for _, mode := range []string{"custom", "generic"} {
-		read, plan := buffers(mode, "issue_count", statement)
-		atMain, atMainPlan := buffers(mode, "issue_count_main", mainStatement)
+		read, plan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count", statement, types, literals, args...)
+		atMain, atMainPlan := planBuffers(t, ctx, connection, database.Pool, mode, "issue_count_main", mainStatement, types, literals, args...)
 		t.Logf("the issue's count under its %s plan reads %.0f buffers; main's statement at 16d6d3e2 reads %.0f", mode, read, atMain)
 		if read > issueCountBuffers[mode] {
 			t.Errorf("the issue's count under its %s plan reads %.0f buffers, more than %.0f, for 3,000 counted sources:\n%s",
@@ -154,15 +131,14 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 }
 
 // askCountBuffers is, for each plan, the most shared buffers the count of six asks may read on
-// TestAskBacklinkCountStaysKeyedUnderStaleStatistics's seed: 20,000 block nodes the statistics
-// were taken before, five of which cite the asks. Measured on that seed on the issue pod's test
-// server (Postgres 18.7), under the custom plan and the generic one: this statement read 67
-// buffers under each; with the tuples' from-kind test written under the default collation, which
+// TestAskBacklinkCountStaysKeyedUnderStaleStatistics's seed: 20,000 block nodes its statistics
+// predate, five of which cite the asks. Measured on that seed on the issue pod's test server
+// (Postgres 18.7), under the custom plan and the generic one: this statement read 67 buffers
+// under each; with the tuples' from-kind test written under the default collation, which
 // graph_tuples_as_of_out takes as its key (currentRelations), 58,019 under each; with the test of
 // a tuple's source node free to be pulled up into a join, which graph_nodes_pkey then reads on the
-// kind alone (liveVisibleNode without its offset 0), 769,340 under each; with both, the statement
-// as it stood before either, no answer inside 120 s. Each bound stands between this statement's
-// read and the nearest of the others.
+// kind alone (liveVisibleNode without its offset 0), 769,340 under each; with both, no answer
+// inside 120 s. Each bound stands between this statement's read and the nearest of the others.
 var askCountBuffers = map[string]float64{"custom": 2_000, "generic": 2_000}
 
 // askCountTimeout is the statement timeout every read of that test runs under, on the one
@@ -188,23 +164,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seed := func(what string, steps []struct{ what, statement string }) {
-		t.Helper()
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the %s's transaction: %v", what, err)
-		}
-		defer tx.Rollback(ctx)
-		for _, step := range steps {
-			if _, err := tx.Exec(ctx, step.statement); err != nil {
-				t.Fatalf("%s: %v", step.what, err)
-			}
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the %s: %v", what, err)
-		}
-	}
-	seed("asks", []struct{ what, statement string }{
+	seedInOneTransaction(t, ctx, database.Pool, "asks", []struct{ what, statement string }{
 		{"create the project", `insert into projects (key, name, default_assignee) values ('STAT', 'STAT', 'alice')`},
 		{"create the issue", `
 			insert into issues (key, project_key, number, title, created_by, rank)
@@ -233,7 +193,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	seed("blocks", []struct{ what, statement string }{
+	seedInOneTransaction(t, ctx, database.Pool, "blocks", []struct{ what, statement string }{
 		{"list the document's blocks", `
 			create temporary table stat_blocks on commit drop as
 			select a.id as artifact_id, a.ref_key, n, 'b' || n as block_id, a.ref_key || '#b' || n as node_id
@@ -302,18 +262,54 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 	types := []string{address.sqlType, "text[]", "jsonb", "text[]"}
 	literals := []string{address.literal, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`, textArrayLiteral(AskBacklinkExclusions)}
 	for _, mode := range []string{"custom", "generic"} {
-		var plan []byte
-		if mode == "generic" {
-			plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, "ask_count", statement, types, literals)
-		} else {
-			plan = explaintest.AnalyzedPlanUnder(t, ctx, connection, statement, nil, args...)
-		}
-		root := explaintest.Nodes(t, plan)[0]
-		read := root.SharedHitBlocks + root.SharedReadBlocks
+		read, plan := planBuffers(t, ctx, connection, connection, mode, "ask_count", statement, types, literals, args...)
 		t.Logf("the asks' count under its %s plan reads %.0f buffers", mode, read)
 		if read > askCountBuffers[mode] {
 			t.Errorf("the asks' count under its %s plan reads %.0f buffers, more than %.0f, for five citing blocks of 20,000:\n%s",
 				mode, read, askCountBuffers[mode], explaintest.Outline(t, plan))
 		}
 	}
+}
+
+// seedInOneTransaction runs steps on pool in one transaction and commits it. A step that fails
+// fails t with its own what; what names the seed in a failure to begin or commit.
+func seedInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, what string, steps []struct{ what, statement string }) {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the %s's transaction: %v", what, err)
+	}
+	defer tx.Rollback(ctx)
+	for _, step := range steps {
+		if _, err := tx.Exec(ctx, step.statement); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the %s: %v", what, err)
+	}
+}
+
+// planBuffers is what statement reads in shared buffers, hit and read, at the root of its plan
+// under mode, with that plan, whose outline a failure prints: the generic plan prepared as name
+// on connection with types and literals (explaintest.AnalyzedGenericPlan), or else the custom
+// plan for args, read on db (explaintest.AnalyzedPlanUnder).
+func planBuffers(
+	t *testing.T,
+	ctx context.Context,
+	connection explaintest.Session,
+	db explaintest.Beginner,
+	mode, name, statement string,
+	types, literals []string,
+	args ...any,
+) (float64, json.RawMessage) {
+	t.Helper()
+	var plan json.RawMessage
+	if mode == "generic" {
+		plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement, types, literals)
+	} else {
+		plan = explaintest.AnalyzedPlanUnder(t, ctx, db, statement, nil, args...)
+	}
+	root := explaintest.Nodes(t, plan)[0]
+	return root.SharedHitBlocks + root.SharedReadBlocks, plan
 }

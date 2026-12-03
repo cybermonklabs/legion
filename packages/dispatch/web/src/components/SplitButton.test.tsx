@@ -99,9 +99,10 @@ test("the chevron opens the menu while the action is refused", async () => {
 });
 
 // A host that divides its own words from an author's hands the split button its mark, which each
-// of its controls carries on its own: the action, the action's hidden reason and each menu item. A
-// mark on a box around the action and its reason reads them as one run ("AnswerPick an option").
-test("the host's mark is on the action, its hidden reason and each item, never on a box of two", async () => {
+// of its words carries on its own: the action, the action's hidden reason and each menu item's
+// label. A mark on a box of two reads them as one run: the action and its reason as "AnswerPick
+// an option", an item's label and its key as "Ask backb".
+test("the host's mark is on the action, its hidden reason and each item's label, never on a box of two", async () => {
   const user = userEvent.setup();
   const reason = "Pick an option or write an answer.";
   const view = render(
@@ -120,15 +121,27 @@ test("the host's mark is on the action, its hidden reason and each item, never o
       PAGE_CHROME_ATTRIBUTE
     );
     await user.click(screen.getByRole("button", { name: "More actions" }));
+    const askBack = screen.getByRole("menuitem", { name: "Ask back" });
+    const label = within(askBack).getByText("Ask back");
+    const hotkey = askBack.querySelector("kbd");
+    expect(hotkey?.textContent).toBe("b");
+    expect(label, "a menu item's label does not carry the mark").toHaveAttribute(
+      PAGE_CHROME_ATTRIBUTE
+    );
     expect(
-      screen.getByRole("menuitem", { name: "Ask back" }),
-      "a menu item does not carry the mark"
-    ).toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
+      askBack,
+      "a menu item carries the mark around its label and its key"
+    ).not.toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
+    const marked = [...document.querySelectorAll(`[${PAGE_CHROME_ATTRIBUTE}]`)];
     expect(
-      [...document.querySelectorAll(`[${PAGE_CHROME_ATTRIBUTE}]`)]
-        .map((marked) => marked.textContent ?? "")
+      marked
+        .map((element) => element.textContent ?? "")
         .filter((text) => text.includes("Answer") && text.includes(reason)),
       "one marked element holds both the action and its reason"
+    ).toEqual([]);
+    expect(
+      marked.filter((element) => element.contains(label) && element.contains(hotkey)),
+      "one marked element holds both an item's label and its key"
     ).toEqual([]);
   } finally {
     view.unmount();

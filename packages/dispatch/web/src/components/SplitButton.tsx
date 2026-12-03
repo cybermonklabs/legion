@@ -123,8 +123,9 @@ export function SplitButton({
   onMenuOpenChange: (open: boolean) => void;
   /** The mark of the words each of its controls holds, where its host divides its own words
    *  from an author's (the ask body's `marks.pageChrome`, `features/ask-body/ask-text.tsx`):
-   *  set on the action, on its own hidden reason and on each menu item, never on a box that
-   *  holds two of them, so no two read as one run. */
+   *  set on the action, on its own hidden reason, and on each menu item's label and hidden
+   *  reason, never on a box that holds two of them - an item with its key among them - so no
+   *  two read as one run. */
   wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const tooltips = useTooltips();
@@ -307,16 +308,15 @@ export function SplitButton({
                       role="menuitem"
                       title={tooltips ? item.refused : undefined}
                       type="button"
-                      {...wordsMark}
                     >
-                      <span>{item.label}</span>
+                      <span {...wordsMark}>{item.label}</span>
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
                         {item.hotkey}
                       </kbd>
                       {described ? (
-                        <span className="sr-only" id={`${reasonId}-${item.id}`}>
+                        <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>
                           {item.refused}
                         </span>
                       ) : null}
