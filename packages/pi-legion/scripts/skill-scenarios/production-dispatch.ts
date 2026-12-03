@@ -1,7 +1,8 @@
 /**
- * The one reader of production Dispatch that label-comments.ts and fetch-spec-sources.ts use. It
- * finds Dispatch as the calling session does, through @legion/envoy-client: the envoy.json that
- * `envoyConfigPath("command")` chooses, or DISPATCH_URL with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE.
+ * The production Dispatch reader shared by label-comments.ts, fetch-spec-sources.ts, and
+ * rebuild.ts. It finds Dispatch through @legion/envoy-client, as the calling session does:
+ * `envoyConfigPath("command")` chooses envoy.json, or the environment supplies DISPATCH_URL
+ * with DISPATCH_TOKEN or DISPATCH_TOKEN_FILE.
  * It sends GET requests only. HTTP and the wait between two tries are injected, so a test passes
  * fakes.
  *
@@ -203,17 +204,24 @@ export class ProductionDispatch {
     for (let attempt = 1; attempt <= READ_TRIES; attempt++) {
       if (attempt > 1) await this.#sleep(backoffMs(attempt - 1));
       let response: Response;
-      let text: string | undefined;
       try {
         response = await dispatchGet(this.#credential, this.#fetch, url.toString());
-        const { status } = response;
-        if (status < 300 || status >= 400 || status === 304) text = await response.text();
       } catch (error) {
         last = `failed: ${messageFor(error)}`;
         continue;
       }
-      if (text === undefined) {
-        throw new Error(`GET ${shown} answered ${response.status}; redirects are not followed`);
+      const { status } = response;
+      if (status >= 300 && status < 400 && status !== 304) {
+        // A failed cancellation does not make a redirect eligible for retry.
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`GET ${shown} answered ${status}; redirects are not followed`);
+      }
+      let text: string;
+      try {
+        text = await response.text();
+      } catch (error) {
+        last = `failed: ${messageFor(error)}`;
+        continue;
       }
       if (response.ok) {
         try {

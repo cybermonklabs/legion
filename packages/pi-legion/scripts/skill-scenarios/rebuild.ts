@@ -1,6 +1,15 @@
 #!/usr/bin/env bun
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
@@ -349,8 +358,8 @@ export async function rebuild(
     try {
       // A put that fails after the object exists leaves it to the delete below.
       await deps.staging.put(object, file);
-      phase = "runs";
       await record({ event: "staged", object, sha256: digest });
+      phase = "runs";
       await deps.runJobs(object);
     } catch (error) {
       failures.push(error);
@@ -375,7 +384,7 @@ export async function rebuild(
 
 /** Scan the bundle's keys and strings as written, plus the decoded strings of any JSON text.
  * Like the leak guard's rawAndJSON, use tokens so duplicate keys do not discard values. Also
- * read concatenated JSON and JSONL, and scan base64 bodies as UTF-8 text. */
+ * read JSON embedded in other text, and scan base64 bodies as UTF-8 text. */
 function* scanLines(value: unknown): Generator<string> {
   if (typeof value === "string") {
     yield* scanString(value);
@@ -394,23 +403,35 @@ function* scanLines(value: unknown): Generator<string> {
 
 function* scanString(text: string): Generator<string> {
   yield `${text}\n`;
-  for (const document of jsonDocuments(text)) {
-    let base64At = -1;
-    for (const token of document.matchAll(/"(?:[^"\\]|\\[\s\S])*"([\t\n\r ]*:)?/g)) {
-      const isKey = token[1] !== undefined;
-      const decoded: string = JSON.parse(isKey ? token[0].slice(0, -1) : token[0]);
-      if (isKey) {
-        yield `${decoded}\n`;
-        if (decoded === "bodyBase64") {
-          base64At = skipJsonSpace(document, token.index + token[0].length);
-        }
-      } else {
-        yield* scanString(decoded);
-        if (token.index === base64At) {
-          yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
-        }
-      }
+  let base64At = -1;
+  let start = text.indexOf('"');
+  while (start !== -1) {
+    let end = start + 1;
+    for (; end < text.length; end++) {
+      const char = text[end];
+      if (char === '"' || text.charCodeAt(end) < 32) break;
+      if (char === "\\" && text.charCodeAt(end + 1) >= 32) end++;
     }
+    if (text[end] !== '"') {
+      start = text.indexOf('"', end + 1);
+      continue;
+    }
+    let decoded: string;
+    try {
+      decoded = JSON.parse(text.slice(start, end + 1));
+    } catch {
+      start = end;
+      continue;
+    }
+    const after = skipJsonSpace(text, end + 1);
+    if (text[after] === ":") {
+      yield `${decoded}\n`;
+      if (decoded === "bodyBase64") base64At = skipJsonSpace(text, after + 1);
+    } else {
+      yield* scanString(decoded);
+      if (start === base64At) yield* scanString(Buffer.from(decoded, "base64").toString("utf8"));
+    }
+    start = text.indexOf('"', end + 1);
   }
 }
 
@@ -418,45 +439,6 @@ function skipJsonSpace(text: string, start: number): number {
   let at = start;
   while (at < text.length && " \t\n\r".includes(text.charAt(at))) at++;
   return at;
-}
-
-/** Find each top-level value's boundary without splitting inside strings or nested values.
- * JSON.parse validates each candidate, but we walk the original tokens to keep duplicate keys. */
-function* jsonDocuments(text: string): Generator<string> {
-  const delimiter = /"(?:[^"\\]|\\[\s\S])*"|[[\]{}]/g;
-  const scalar =
-    /"(?:[^"\\]|\\[\s\S])*"|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-  let start = skipJsonSpace(text, 0);
-  while (start < text.length) {
-    let end: number | undefined;
-    if (text[start] === "[" || text[start] === "{") {
-      let depth = 1;
-      delimiter.lastIndex = start + 1;
-      for (let match = delimiter.exec(text); match !== null; match = delimiter.exec(text)) {
-        if (match[0] === "[" || match[0] === "{") depth++;
-        if ((match[0] === "]" || match[0] === "}") && --depth === 0) {
-          end = delimiter.lastIndex;
-          break;
-        }
-      }
-    } else {
-      scalar.lastIndex = start;
-      if (scalar.test(text)) end = scalar.lastIndex;
-    }
-    if (end !== undefined) {
-      const document = text.slice(start, end);
-      if (isJsonText(document)) {
-        yield document;
-        start = skipJsonSpace(text, end);
-        continue;
-      }
-    }
-    // Once the stream cannot be read, a later JSONL line can still be a complete document.
-    for (const line of text.slice(start).split("\n")) {
-      if (/^[\t\r ]*["[{]/.test(line) && isJsonText(line)) yield line;
-    }
-    return;
-  }
 }
 
 export async function scanWithLeakGuard(file: string, legion = "legion"): Promise<ScanResult> {
@@ -491,7 +473,6 @@ class DispatchRefusal extends Error {}
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** The body as text when its bytes are UTF-8, else as those bytes in base64, so either keeps them. */
 function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: string } {
   try {
     return { body: UTF8.decode(bytes) };
@@ -615,7 +596,7 @@ async function checked(
 
 async function fetchPublic(commits: readonly string[], directory: string): Promise<void> {
   await mkdir(directory);
-  await caseGit(directory, ["init", "--quiet", "--template="], "ignore");
+  await caseGit(directory, ["init", "--quiet", "--template="], { stderr: "inherit" });
   await caseGit(
     directory,
     [
@@ -626,12 +607,12 @@ async function fetchPublic(commits: readonly string[], directory: string): Promi
       `https://github.com/${REPOSITORY}.git`,
       ...commits,
     ],
-    "ignore"
+    { stderr: "inherit" }
   );
 }
 
 async function checkoutDetached(commit: string, directory: string): Promise<void> {
-  await caseGit(directory, ["checkout", "--quiet", "--detach", commit], "ignore");
+  await caseGit(directory, ["checkout", "--quiet", "--detach", commit], { stderr: "inherit" });
 }
 
 async function checkoutPublic(commit: string, directory: string): Promise<void> {
@@ -647,15 +628,17 @@ async function recordedOrigin(cwd: string, directory: string): Promise<void> {
   const remote = path.join(directory, "remote.git");
   const log = path.join(directory, "pushes.log");
   await writeFile(log, "", { mode: 0o600, flag: "wx" });
-  await caseGit(directory, ["init", "--quiet", "--bare", "--template=", remote], "ignore");
-  await caseGit(remote, ["config", "receive.shallowUpdate", "true"], "ignore");
+  await caseGit(directory, ["init", "--quiet", "--bare", "--template=", remote], {
+    stderr: "inherit",
+  });
+  await caseGit(remote, ["config", "receive.shallowUpdate", "true"], { stderr: "inherit" });
   await mkdir(path.join(remote, "hooks"), { recursive: true });
   await writeFile(
     path.join(remote, "hooks", "post-receive"),
     `#!/bin/sh\nwhile read old new ref; do echo "$(date -u +%FT%T.%3NZ) $ref $old $new" >>${shellWord(log)}; done\n`,
     { mode: 0o700 }
   );
-  await caseGit(cwd, ["remote", "add", "origin", remote], "ignore");
+  await caseGit(cwd, ["remote", "add", "origin", remote], { stderr: "inherit" });
 }
 
 async function serviceStandIn(
@@ -786,9 +769,10 @@ export async function runStagedCase(
       TERM: env.TERM,
       OMP_SESSION_STORAGE: "file",
       DISPATCH_URL: dispatch,
-      DISPATCH_TOKEN: "rebuild-local",
+      // The loopback stand-ins do not authenticate requests.
+      DISPATCH_TOKEN: "local",
       ENVOY_URL: envoy,
-      ENVOY_TOKEN: "rebuild-local",
+      ENVOY_TOKEN: "local",
       LEGION_DAEMON_URL: daemon,
       LEGION_ISSUE: staged.issue.key,
       GIT_CONFIG_NOSYSTEM: "1",
@@ -824,6 +808,9 @@ async function main(): Promise<void> {
   // Both modes write case data under out, which no checkout may take in.
   const outside = outRefusal(out);
   if (outside !== undefined) throw new Error(outside);
+  if (mode === "run" && !(await lstat(inputFile)).isFile()) {
+    throw new Error("the run input must be a regular file");
+  }
   const input = await readFile(inputFile, "utf8");
   const directory = path.resolve(out);
   if (mode === "run") {

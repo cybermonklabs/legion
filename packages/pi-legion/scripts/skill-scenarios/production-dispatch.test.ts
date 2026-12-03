@@ -197,6 +197,31 @@ test("a redirect is refused once without sending a request to its destination", 
   }
 });
 
+test("a redirect body is cancelled without reading or retrying it", async () => {
+  let cancelled = false;
+  let read = false;
+  const body = new ReadableStream(
+    {
+      pull(controller) {
+        read = true;
+        controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  const { fetch, sent } = fakeFetch(() => new Response(body, { status: 307 }));
+  const dispatch = new ProductionDispatch(credentials, fetch, noSleep);
+  await expect(dispatch.issues()).rejects.toThrow(
+    "GET /api/v1/issues answered 307; redirects are not followed"
+  );
+  expect(cancelled).toBe(true);
+  expect(read).toBe(false);
+  expect(sent).toHaveLength(1);
+});
+
 // An outage (`@legion/contracts/http-status`: a 5xx, a 408 or a 429) is no answer about the read:
 // Dispatch, or a hop in front of it, may answer the same read the next time.
 test.each([408, 429, 500, 501, 503])("a read answered %i is read again", async (status) => {

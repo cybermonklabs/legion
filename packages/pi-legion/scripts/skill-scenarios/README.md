@@ -7,7 +7,8 @@
 
 Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
 Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`.
-The tool trades a read-only Dispatch token cut at the case's time (`at`, at most six fractional digits), sends only `GET` requests, requires every 2xx or 304 answer to name that cut in `Dispatch-As-Of`, keeps a 404, and refuses any other status.
+The tool trades a read-only Dispatch token cut at the case's time (`at`, at most six fractional digits), sends only `GET` requests, and requires every 2xx or 304 answer to name that cut in `Dispatch-As-Of`.
+It refuses a case if the issue returns 404, but keeps a 404 for any other read. It records outages as `unavailable` and refuses other unsuccessful statuses.
 Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
 Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
 The repository contains no defaults for those inputs.
@@ -75,7 +76,7 @@ bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/t
 ```
 
 The launcher runs in a detached checkout whose `origin` is a bare repository (`remote.git`) in the run's record directory.
-The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` reads and unlinks the downloaded bundle before starting the launcher, so the input must be a disposable local copy. The agent gets the task that the head's label daemon writes for the case's moment.
+The stored task is for the Job's trusted step to check the case's role and moment against its row. `rebuild.ts run` requires a regular file and unlinks it before starting the launcher, so the input must be a disposable local copy. The agent gets the task that the head's label daemon writes for the case's moment.
 If the bundle carries a patch, the Job applies it with the patch author's name, email, and date as the committer's, so every run gets the same head.
 It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
 Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.

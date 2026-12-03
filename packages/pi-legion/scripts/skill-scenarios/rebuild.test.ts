@@ -1,7 +1,9 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { spawnWithin, spawnWithinAsync } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -46,6 +48,9 @@ const commentsPath = `${issuePath}/comments`;
 const before = { id: "before", created_at: kase.at };
 const later = { id: "later", created_at: "2026-01-01T00:00:01Z" };
 const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
+const plantedToken = `ghp_${randomBytes(18).toString("hex")}`;
+const escapedToken = plantedToken.replace(/^g/, "\\u0067");
+const wordBoundedPlantedShape = /\bghp_[A-Za-z0-9]{36}\b/;
 
 function fixture(task = "Decide the next action.") {
   const dir = fresh();
@@ -135,7 +140,7 @@ test("rebuild reads Dispatch as of the case's time", async () => {
   const requests: { method: string; route: string }[] = [];
   const trades: URLSearchParams[] = [];
   const noCutPath = `${commentsPath}?limit=10`;
-  const access = "fixture-access";
+  const access = fixtureSecret("access");
   const broker = listen(async (request) => {
     const trade = new URLSearchParams(await request.text());
     trades.push(trade);
@@ -171,11 +176,11 @@ test("rebuild reads Dispatch as of the case's time", async () => {
     return new Response(null, { status: 404 });
   });
   const projected = path.join(dir, "machine-token");
-  await writeFile(projected, "stand-in-machine-token\n", { mode: 0o600 });
+  await writeFile(projected, `${fixtureSecret("machine")}\n`, { mode: 0o600 });
   const env = {
     HOME: dir,
     DISPATCH_URL: dispatch,
-    DISPATCH_TOKEN: "not-the-read-trade",
+    DISPATCH_TOKEN: fixtureSecret("dispatch"),
     DISPATCH_SESSION_ID: "demo-rebuild",
     AGENT_SECRETS_URL: broker,
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
@@ -346,7 +351,10 @@ test("rebuild keeps each write of the agent in the run's record", async () => {
   ).toBe(pushedHead);
 });
 
-async function credentialScanner(dir: string, rule: RegExp = /ghp_[A-Za-z]{36}/): Promise<string> {
+async function credentialScanner(
+  dir: string,
+  rule: RegExp = /ghp_[A-Za-z0-9]{36}/
+): Promise<string> {
   const legion = path.join(dir, "legion");
   await writeFile(
     legion,
@@ -364,7 +372,7 @@ SCAN_INPUT="$0.stdin" exec ${JSON.stringify(process.execPath)} -e '
 }
 
 test("rebuild stages no case that holds a credential shape", async () => {
-  const { dir, deps, uploads } = fixture(`ghp_${"m".repeat(36)}`);
+  const { dir, deps, uploads } = fixture(plantedToken);
   const legion = await credentialScanner(dir);
   const result = await rebuild(
     kase,
@@ -396,7 +404,7 @@ test("rebuild stages no case whose world holds a credential shape", async () => 
     ...kase,
     world: {
       ...kase.world,
-      github: [{ match: "^gh pr view 1 --json body$", stdout: { body: `ghp_${"m".repeat(36)}` } }],
+      github: [{ match: "^gh pr view 1 --json body$", stdout: { body: plantedToken } }],
     },
   });
   const result = await rebuild(
@@ -615,18 +623,19 @@ test("rebuild refuses a patch that does not apply before staging", async () => {
 
 test("rebuild shows checkout diagnostics and suppresses patch diagnostics", async () => {
   const dir = fresh();
+  const { input, checkout } = await patchFixture(dir);
   const repository = path.join(dir, "repository");
-  await checkoutWithCommit(kase.commit, repository);
+  await checkout(input.commit, repository);
   const script = path.join(import.meta.dir, "case-patch.ts");
-  const runGit = (args: string[], patch?: string) =>
+  const runGit = (expression: string) =>
     spawnWithin(
       { ...SCRIPT_RUN, part: "case Git diagnostics" },
       [
         process.execPath,
         "-e",
-        `import { caseGit } from ${JSON.stringify(script)};
+        `import { applyRebuildPatch, caseGit } from ${JSON.stringify(script)};
         try {
-          await caseGit(process.cwd(), ${JSON.stringify(args)}, ${patch === undefined ? '"ignore"' : `new Blob([${JSON.stringify(patch)}])`});
+          await ${expression};
         } catch (error) {
           console.error(error.message);
           process.exitCode = 1;
@@ -634,10 +643,15 @@ test("rebuild shows checkout diagnostics and suppresses patch diagnostics", asyn
       ],
       { cwd: repository }
     );
-  const checkoutFailure = runGit(["checkout", "--detach", "no-such-case-ref"]);
+  const checkoutFailure = runGit(
+    'caseGit(process.cwd(), ["checkout", "--detach", "no-such-case-ref"], { stderr: "inherit" })'
+  );
   expect(checkoutFailure.exitCode).toBe(1);
   expect(checkoutFailure.stderr.toString()).toContain("no-such-case-ref");
-  const patchFailure = runGit(["am"], "not a patch");
+  const patch = input.patch.replace("-before\n", "-different base\n");
+  const patchFailure = runGit(
+    `applyRebuildPatch(${JSON.stringify(input.commit)}, ${JSON.stringify(patch)}, process.cwd())`
+  );
   expect(patchFailure.exitCode).toBe(1);
   expect(patchFailure.stderr.toString().trim()).toMatch(/^git am exited \d+$/);
 });
@@ -646,7 +660,7 @@ test("rebuild stages no case whose patch holds a credential shape", async () => 
   const { dir, deps, uploads } = fixture();
   const legion = await credentialScanner(dir);
   const { input, fetchCommits } = await patchFixture(dir);
-  const patch = input.patch.replace("+after\n", `+ghp_${"m".repeat(36)}\n`);
+  const patch = input.patch.replace("+after\n", `+${plantedToken}\n`);
   const result = await rebuild(
     { ...input, patch },
     dir,
@@ -676,7 +690,7 @@ async function brokerDispatchFixture(
   dir: string,
   respond: (route: string, headers: Record<string, string>) => Response
 ) {
-  const access = "fixture-access";
+  const access = fixtureSecret("access");
   const broker = listen(async (request) => {
     const trade = new URLSearchParams(await request.text());
     return Response.json({
@@ -697,7 +711,7 @@ async function brokerDispatchFixture(
     return respond(route, headers);
   });
   const projected = path.join(dir, "machine-token");
-  await writeFile(projected, "stand-in-machine-token\n", { mode: 0o600 });
+  await writeFile(projected, `${fixtureSecret("machine")}\n`, { mode: 0o600 });
   return {
     HOME: dir,
     DISPATCH_URL: dispatch,
@@ -708,9 +722,6 @@ async function brokerDispatchFixture(
   };
 }
 
-const plantedToken = `ghp_${"m".repeat(36)}`;
-const escapedToken = `\\u0067hp_${"m".repeat(36)}`;
-
 function githubStdout(stdout: string): RebuildCase {
   return RebuildCase.parse({
     ...kase,
@@ -720,6 +731,9 @@ function githubStdout(stdout: string): RebuildCase {
     },
   });
 }
+
+// Past Bun's regex budget for a string literal (about 1.8M characters).
+const longText = "x".repeat(2 * 1024 * 1024);
 
 test.each([
   {
@@ -782,20 +796,32 @@ test.each([
     commentsBody: JSON.stringify([before]),
   },
   {
-    name: "a token in the first value of a duplicate Dispatch key",
-    input: kase,
-    commentsBody: `{"body":"${plantedToken}","body":"clean"}`,
-  },
-  {
     name: "an escaped token in the first value of a duplicate Dispatch key",
     input: kase,
     commentsBody: `{"body":"${escapedToken}","body":"clean"}`,
+  },
+  {
+    name: "a token after a line break at the end of a 2 MB Dispatch body",
+    input: kase,
+    commentsBody: JSON.stringify([{ id: "c1", body: `${longText}\n${plantedToken}` }]),
+  },
+  {
+    name: "a token after a line break at the end of a 2 MB world.github stdout string",
+    input: githubStdout(JSON.stringify({ body: `${longText}\n${plantedToken}` })),
+    commentsBody: JSON.stringify([before]),
+  },
+  {
+    name: "a token in a multi-line JSON document after a non-JSON line of world.github stdout",
+    input: githubStdout(
+      `Sample output:\n${JSON.stringify({ body: `line\n${plantedToken}` }, null, 2)}`
+    ),
+    commentsBody: JSON.stringify([before]),
   },
 ])(
   "rebuild refuses a case with $name under a word-bounded scan rule",
   async ({ input, commentsBody }) => {
     const { dir, deps, uploads } = fixture();
-    const legion = await credentialScanner(dir, /\bghp_[A-Za-z]{36}\b/);
+    const legion = await credentialScanner(dir, wordBoundedPlantedShape);
     const result = await rebuild(
       input,
       dir,
@@ -821,9 +847,22 @@ test.each([
   }
 );
 
+test("rebuild sends the decoded first value of a duplicate key to the scanner", async () => {
+  const dir = fresh();
+  const file = path.join(dir, "scan-text.json");
+  const legion = await credentialScanner(dir);
+  await writeFile(
+    file,
+    JSON.stringify({ output: '{"body":"First value.\\nNext line.","body":"Second value."}' })
+  );
+  expect(await scanWithLeakGuard(file, legion)).toBe("clean");
+  const scanned = await readFile(`${legion}.stdin`, "utf8");
+  expect(scanned.includes("First value.\nNext line.\n")).toBe(true);
+});
+
 test("rebuild also scans the raw Dispatch body with the key next to its value", async () => {
   const { dir, deps, uploads } = fixture();
-  const legion = await credentialScanner(dir, /"body":"\bghp_[A-Za-z]{36}\b"/);
+  const legion = await credentialScanner(dir, /"body":"\bghp_[A-Za-z0-9]{36}\b"/);
   const input = {
     ...kase,
     world: {
@@ -929,6 +968,24 @@ console.log(JSON.stringify({
       },
     }
   );
+});
+
+test("rebuild CLI refuses a symbolic link as the run input", async () => {
+  const dir = fresh();
+  const target = path.join(dir, "regular.json");
+  const input = path.join(dir, "linked.json");
+  const out = path.join(dir, "run");
+  await writeFile(target, "{}");
+  await symlink(target, input);
+  const proc = spawnWithin(
+    { ...SCRIPT_RUN, part: "rebuild run input type" },
+    [process.execPath, path.join(import.meta.dir, "rebuild.ts"), "run", input, out, "--", "true"],
+    { cwd: dir }
+  );
+  expect(proc.exitCode).toBe(1);
+  expect(proc.stderr.toString()).toContain("the run input must be a regular file");
+  expect(await readFile(input, "utf8")).toBe("{}");
+  expect(await stat(out).catch(() => undefined)).toBeUndefined();
 });
 
 test.each(["stage", "run"] as const)(
@@ -1127,7 +1184,7 @@ test("rebuild keeps binary Dispatch bytes intact and scans their text", async ()
     Buffer.from([0x0a, 0xff]),
   ]);
   const refused = fixture();
-  const legion = await credentialScanner(refused.dir, /\bghp_[A-Za-z]{36}\b/);
+  const legion = await credentialScanner(refused.dir, wordBoundedPlantedShape);
   await expect(
     rebuild(
       kase,
@@ -1188,6 +1245,37 @@ test("rebuild names the upload and cleanup failures when no run starts", async (
   if (!(result instanceof AggregateError)) throw new Error("expected both failures");
   expect(result.message).toStartWith(`upload and cleanup failed for case ${kase.id}`);
   expect(result.errors).toEqual([putError, new Error("the staging stand-in has no such object")]);
+});
+
+test("rebuild reports the upload phase if writing the staged row fails", async () => {
+  const { dir, deps } = fixture();
+  const record = path.join(dir, "rebuild.jsonl");
+  const deleteError = new Error("cleanup failed");
+  let ranJobs = false;
+  const result = await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      staging: {
+        async put() {
+          await rename(record, path.join(dir, "before-upload.jsonl"));
+          await mkdir(record);
+        },
+        async delete() {
+          throw deleteError;
+        },
+      },
+      async runJobs() {
+        ranJobs = true;
+      },
+    }
+  ).catch((error: unknown) => error);
+  expect(ranJobs).toBe(false);
+  if (!(result instanceof AggregateError)) throw new Error("expected both failures");
+  expect(result.message).toStartWith(`upload and cleanup failed for case ${kase.id}`);
+  expect(result.errors).toEqual([expect.objectContaining({ code: "EISDIR" }), deleteError]);
 });
 
 test("rebuild deletes a staged object when put fails after uploading it", async () => {
