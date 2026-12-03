@@ -2776,6 +2776,8 @@ TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_C
 # (.github/ci-gates/lint.quality_tools.py), and the models runner's Apalache server test, behind
 # another, in a fourth (.github/ci-gates/lint.apalache_server.py).
 TOOLS_TEST_STEP = "Test the tools module"
+# The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
+TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
 QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"

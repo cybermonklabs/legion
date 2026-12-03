@@ -406,6 +406,7 @@ packages/envoy:
       - internal/dispatch/evals/independent/cmd
       - internal/dispatch/specform/ste
       - internal/dispatch/routefile
+      - internal/dispatch/prclose               # 12 s (local Postgres run)
       - internal/dispatch/agentstream
       - internal/dispatch/envoy
       - internal/dispatch/rank

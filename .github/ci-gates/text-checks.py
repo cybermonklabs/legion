@@ -35,4 +35,9 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, runs=[
     pinned_step(TEXT_CHECK_JOB, TOOLS_TEST_STEP, QUALITY_TOOLS_MODULE, TOOLS_TEST_SCRIPT, [
         (QUALITY_TOOLS_MODULE, ["./..."], "go test -skip of the tools module's integration tests and the Apalache server test in ./...", {}),
     ]),
-], reads=setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + go_test_runner(TEXT_CHECK_JOB))
+], reads=(setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + go_test_runner(TEXT_CHECK_JOB)
+          + install_jj(TEXT_CHECK_JOB) + reads(
+    (EDITED_MIGRATIONS_BASE, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)} runs it for the commit TestRegistryMoves reads as origin/main"),
+    (".github/scripts/fetch-depth-if-shallow.sh",
+     f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)}: edited-migrations-base.sh fetches that commit through it"),
+)))

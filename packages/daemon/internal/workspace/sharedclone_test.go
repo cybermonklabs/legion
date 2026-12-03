@@ -1,6 +1,6 @@
 package workspace
 
-//ci:reads packages/daemon/docker/worker.Dockerfile TestTheWorkerImageWritesPackWindowConfig reads ../../docker/worker.Dockerfile
+//ci:reads packages/daemon/docker/worker.Dockerfile requireImagePackWindows reads ../../docker/worker.Dockerfile
 
 import (
 	"bufio"
