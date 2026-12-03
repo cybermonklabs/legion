@@ -200,7 +200,12 @@ func newPrivateRig(t *testing.T, options privateRigOptions) *privateRig {
 	}
 
 	listenerURL := privateRigUser(t, uri, "listener")
-	rig.relayRig = newRelayRigUnownedOn(t, listenerURL, relayPauseFirst, relayPauseMax, nil)
+	client, err := bus.ConnectOwningStream([]string{listenerURL}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig.relayRig = newRelayRigUnownedOn(t, client, listenerURL, relayPauseFirst, relayPauseMax)
 	rig.relays.receiptWait = relayReceiptWait
 	withPublishRoute(t, rig.deps)
 	logger := rig.harness.config.logger

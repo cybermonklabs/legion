@@ -1027,38 +1027,19 @@ func OpenWorkers(issue record.Issue) []claim.Role {
 }
 
 // OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
-// order: none while the issue is held, whose hold holds each step it runs, and each other whose
-// role is not the architect, whose steps (the owner's acceptance) are the architect's own turn
-// rather than a worker's. An issue that stands at no step has none (record.RunningOf: admitted,
-// awaiting_person, awaiting_children, verifying and done), a stopped task's step is no running
-// step, and a held issue's steps come back only with a release of the hold. For an issue of one
-// task it answers the one step whose role works the phase it stands in, and none where no worker
-// does. It is the one statement of "the steps that take work" each path that brings a worker back
-// to its work reads.
+// order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
+// awaiting_children, verifying and done), a stopped task's step is no running step, and a held
+// issue's steps come back only with a release of the hold. For an issue of one task it answers
+// the one step whose role works the phase it stands in, and none where no worker does. Whether a
+// step takes work is record.Issue.TakesWork.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
-		if takesWork(issue, step) {
+		if issue.TakesWork(step) {
 			open = append(open, step)
 		}
 	}
 	return open
-}
-
-// takesWork says whether step, a running step of issue, takes work (OpenStepsOf).
-func takesWork(issue record.Issue, step record.RunningStep) bool {
-	return issue.Hold == nil && step.Role != claim.RoleArchitect
-}
-
-// FirstOpenStep is the first of issue's steps that take work (OpenStepsOf), in task id order,
-// and false where none does, with no slice built.
-func FirstOpenStep(issue record.Issue) (record.RunningStep, bool) {
-	for _, step := range issue.Running {
-		if takesWork(issue, step) {
-			return step, true
-		}
-	}
-	return record.RunningStep{}, false
 }
 
 // OpenRoleSteps is the first of issue's steps that take work (OpenStepsOf) of each role that

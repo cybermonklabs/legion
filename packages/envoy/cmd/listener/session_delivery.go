@@ -181,7 +181,6 @@ type sessionRelay interface {
 // connection fails, and only a test builds a listener without one.
 type sessionDelivery struct {
 	consumers *bus.SessionConsumers
-	reconnect relayReconnect
 	// stream is the client whose verdict decides which topics /v1/interests/subscribe adds to a
 	// session's row (splitUncapturedTopics, bus.Client.ReachesNoSession): every topic but one
 	// neither the deployed stream, as the client last read its subjects, nor this build captures.
@@ -669,13 +668,11 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	if sessions == nil {
 		return nil, errors.New("a session delivery needs the listener's session registry")
 	}
-	delivery := &sessionDelivery{stream: stream, privateProjects: view, sessions: sessions, logger: logger, now: time.Now, grantHeld: make(chan struct{})}
-	// A caller's start check takes precedence. If it adds one, it must also register the hook.
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
-		append([]bus.ConnectOption{bus.WithStartCheck(delivery.reconnect.register)}, options...)...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
 	}
+	delivery := &sessionDelivery{consumers: consumers, stream: stream, privateProjects: view, sessions: sessions, logger: logger, now: time.Now, grantHeld: make(chan struct{})}
 	// A change of a consumer's filter that drops a subject the new filter does not contain, while
 	// the stream holds messages on it from the consumer's position on, passes them over
 	// (bus.SessionConsumers.SetNarrowed): a topic of the row the filter now leaves out, which an
@@ -711,7 +708,6 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	// it and one whose connection failed logs no threshold at all.
 	logger.Info("session consumer inactive threshold resolved; the server removes a session consumer this long after its last pull, which stands above the sweep's own bound",
 		slog.String("inactive_threshold", inactiveThreshold.String()))
-	delivery.consumers = consumers
 	return delivery, nil
 }
 

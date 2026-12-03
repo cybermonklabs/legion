@@ -105,7 +105,9 @@ func handoverOf(subject string) (role, previous, successor string, ok bool) {
 // successor for as long as the stream keeps it, since the copies it made stay on the successor's
 // subject. A previous no session consumer can be named for (SessionConsumerName) has no record,
 // and answers none, as does a previous that no record names. Its errors are the stream's own,
-// named with the lane and previous.
+// named with the lane and previous. Each STREAM.INFO waits under a watch of the connection it went
+// out on (RequestOnConnection), as TakeoverRecords' does, so a read whose answer was lost with its
+// connection fails at the reconnect with ErrRequestLostWithConnection rather than at ctx's end.
 func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]string, error) {
 	if _, ok := SessionConsumerName(previous); !ok {
 		return nil, nil
@@ -264,7 +266,12 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 // the lane as its filter (eachHeldSubject), and one read of the newest message on each subject
 // they name, except a subject whose finished record this client holds (finishedTakeovers). A
 // record no read can decode is left out, since no pass can act on it. Its errors are the stream's
-// own, named with the lane.
+// own, named with the lane. Each STREAM.INFO waits under a watch of the connection it went out on
+// (RequestOnConnection, in eachHeldSubject), as each stored-message read waits under its own
+// (requestConfirmed): nats.go fails no request whose connection drops, so a read whose answer was
+// lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather than
+// holding its caller to ctx's end, which for the claim route's handover (cmd/listener's
+// runTakenRoleDrain) is a window of 10 minutes under the role's guard.
 //
 // The rule of finishedTakeovers, which ErrTakeoverRecordFinished and WriteTakeoverRecordAt point
 // to: this client reads a finished record's subject again only when the STREAM.INFO count of its
