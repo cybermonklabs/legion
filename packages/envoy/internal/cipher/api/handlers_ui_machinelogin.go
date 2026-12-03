@@ -127,13 +127,14 @@ func (s *server) listLauncherCredentials(w http.ResponseWriter, r *http.Request,
 // A person's own logins stay theirs to list and end whatever Dispatch answers, as a lost machine's
 // login must, and a service's login is out of reach of a person the broker cannot read, as it is
 // of a restricted member. route names the route for the log line. It asks Dispatch through the
-// enroll service's client within projectaccess.RelayedReadBound, and asks nothing on a broker with
-// no client of Dispatch.
+// enroll service's client within projectaccess.RelayedReadBound, armed on the server's clock
+// (Deps.Clock, clock.Real() in a deployment), and asks nothing on a broker with no client of
+// Dispatch.
 func (s *server) machineLoginsOwnOnly(r *http.Request, person, route string) bool {
 	if s.deps.Enroll.Projects == nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
+	ctx, cancel := s.clock.WithTimeout(r.Context(), projectaccess.RelayedReadBound)
 	defer cancel()
 	login := record.CanonicalLogin(person)
 	restricted, err := projectaccess.Restricted(ctx, s.deps.Enroll.Projects, login)

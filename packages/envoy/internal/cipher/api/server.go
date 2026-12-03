@@ -206,10 +206,12 @@ type Deps struct {
 	ProjectRepositories ProjectRepositoriesReader
 	// Clock is the clock the server arms its request timers on: a held read of
 	// GET /v1/requests/{id}?wait= counts its wait on it (readHeld) from the request's arrival,
-	// which the answer recorder reads on the clock answer.MiddlewareOn is given, and handle arms
-	// each bounded route's bound on it (routeHandler.bound, bounded). The two are one clock. nil
-	// is clock.Real(), as cmd/cipherd leaves both (answer.Middleware); a test of the hold or of a
-	// route's bound hands one clocktest.Fake to both.
+	// which the answer recorder reads on the clock answer.MiddlewareOn is given, handle arms each
+	// bounded route's bound on it (routeHandler.bound, bounded), and the machine-login routes'
+	// member-kind read arms projectaccess.RelayedReadBound on it (machineLoginsOwnOnly). The
+	// server's clock and the answer recorder's are one clock. nil is clock.Real(), as cmd/cipherd
+	// leaves both (answer.Middleware); a test of the hold, of a route's bound, or of a
+	// machine-login route's member-kind read hands one clocktest.Fake to both.
 	Clock clock.Clock
 }
 
