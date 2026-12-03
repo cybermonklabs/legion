@@ -76,8 +76,7 @@ export const realStackReasons: Record<string, string> = {
   "artifact-dry-run.e2e.ts":
     "runs the real `dispatch artifact` with `--dry-run` and without against the server over every text an upload refuses for the text alone, and compares the two answers with what the server stored",
   "artifacts.e2e.ts": "uploads, version compare, document sockets and a 503 refetch",
-  "ask-blocks.e2e.ts":
-    "decision answers the server records, and pastes in the live document editor",
+  "ask-blocks.e2e.ts": "decision answers the server records",
   "ask-concurrent-edit.e2e.ts": "two editors crossing in one `/ws/doc` room",
   "ask-part-references.e2e.ts": "the reference and backlink index the server builds from the write",
   "asked-of-cli.e2e.ts":
@@ -95,6 +94,8 @@ export const realStackReasons: Record<string, string> = {
   "broker-approval.e2e.ts":
     "decisions made on the real broker, with sign-in and cross-origin refusals",
   "btw.e2e.ts": "delivery modes and sends asserted against the fake Envoy",
+  "build-typing.e2e.ts":
+    "its row types into the live document editor and reads back the markdown the server stored",
   "claim-refilling.e2e.ts": "the claim's lapse is the server's judgement against the agent list",
   "claim-unresponsive.e2e.ts":
     "unresponsive, takeable and a second agent's refusal are server decisions",

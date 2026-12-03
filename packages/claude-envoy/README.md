@@ -750,11 +750,11 @@ in the session's Dispatch state directory carries the same name. Its negative co
 first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
 `0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
 It needs `bun`, `curl`, `jq`, `go` and `nats-server`
-(`go install github.com/nats-io/nats-server/v2@v2.15.1`, the hub's version: the listener refuses a
-nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude authentication: the two
-hook payloads are written by the script, and that the field arrives at all rests on Claude Code's
-documentation. Claude Code is not installed in an issue pod's image, though it runs there from
-`bunx --package @anthropic-ai/claude-code@<version> claude`, as
+(`go install github.com/nats-io/nats-server/v2@v2.15.1`, the version `packages/envoy/go.mod`
+pins: the listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
+authentication: the two hook payloads are written by the script, and that the field arrives
+at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
+image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
 `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
 
 ```bash
@@ -767,7 +767,7 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
 bun run --cwd packages/claude-envoy test
-(cd packages/claude-envoy && bun test --timeout=60000 tests/mod.test.ts)   # one file
+(cd packages/claude-envoy && bun run test tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
@@ -781,9 +781,16 @@ The real-binary tests skip unless `LEGION_TEST_CLAUDE` names a Claude Code binar
 repository root pins, against a stand-in Messages endpoint and Dispatch: the list reaches the model
 at startup, on `--resume`, after `/compact` and in a subagent. It skips without `LEGION_TEST_CLAUDE`,
 except on GitHub Actions, where `.github/actions/install-claude-code` installs the pin.
-`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, which it builds
-with Go, so it runs only with `LEGION_E2E_ENVOY_STACK=1` and `go` on `PATH`.
-Locally:
+`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
+with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
+directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
+`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
+set as the job sets it: that script is the
+command the `envoy-session-stall` job's step queues in that job's harness pool, with the one guard
+of that command, its `--timeout`, and the row-deadline preload, where a bare `bun test` of the file
+gets Bun's 5 s.
+
+To run `tests/answers-claude.test.ts` locally:
 
 ```bash
 mkdir -p "$TMPDIR/claude-code" && bun add --cwd "$TMPDIR/claude-code" --exact --no-save "@anthropic-ai/claude-code@$(<.claude-code-pin)"

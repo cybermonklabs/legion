@@ -543,7 +543,7 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	s.publish(ctx, event)
-	s.storeDisplayTrees(ctx, message.ID, input.Body)
+	s.storeBodyDisplayTrees(ctx, message.ID, input.Body)
 	if message.Target != nil {
 		message.Deliveries = []model.MessageDelivery{attempt}
 		// The request waits for the relay's outcome of the attempt it opened and answers the

@@ -79,8 +79,9 @@ var unreleasedVersionsBelowTheBackfill = []int{
 	20261110224508, 20261116015042, 20261116015056, 20261116015736, 20261116035709, 20261116081157,
 	20261116085957, 20261116094741, 20261116112354, 20261116232217, 20261117025900, 20261117025901,
 	20261117025902, 20261117025903, 20261117025904, 20261117025905, 20261117025906, 20261117025907,
-	20261117025908, 20261117025909, 20261117025910, 20261117100008, 20261117100010, 20261117100015,
-	20261117100016, 20261117100023, 20261118161237, 20261118181230, 20261118212431, 20261119020700,
+	20261117025908, 20261117025909, 20261117025910, 20261117100000, 20261117100001, 20261117100002,
+	20261117100003, 20261117100007, 20261117100008, 20261117100010, 20261117100015, 20261117100016,
+	20261117100019, 20261117100023, 20261118161237, 20261118181230, 20261118212431, 20261119020700,
 	20261119020800, 20261119020900, 20261119021000, 20261120004315, 20261120004316, 20261120004317,
 	20261120020130, 20261120023712, 20261120131444, 20261120140001, 20261120140002, 20261120140003,
 	20261120140004, 20261120140005, 20261120140006, 20261120140007, 20261120140008, 20261120150130,
@@ -158,7 +159,6 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
 	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
-	requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t, ctx)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)
@@ -961,7 +961,7 @@ func (d *schemaDrift) report(t *testing.T) {
 		what, versions, typeMigrationShape)
 }
 
-// requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs every type migration written before
+// TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes runs every type migration written before
 // the store's backfill again, in order, over the store as they left it (openAtTheBackfill), and
 // holds every node row and every tuple to being the one the first run left, and each type node's
 // values to its tuples. A type migration written after the backfill runs once: it writes only
@@ -970,8 +970,12 @@ func (d *schemaDrift) report(t *testing.T) {
 // unchanged, and the runner applies each file once anyway. Only typeMigrations runs here, and a
 // later change adds no migration to it. The store is not the fully migrated one: over a store a
 // later type migration moved, the earlier ones run again would put back the version they set.
-func requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T, ctx context.Context) {
-	t.Helper()
+//
+// A serial top-level test holds the serial phase until each subtest ends. This check runs as a
+// parallel top-level test so the backfill template can be built in the parallel phase.
+func TestASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
 	pool := openAtTheBackfill(t).Pool
 	before, beforeTuples := schemaRows(t, ctx, pool)
 	for _, migration := range typeMigrations {

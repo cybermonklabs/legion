@@ -1099,7 +1099,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	s.publish(r.Context(), appendedEvents(events...)...)
-	s.storeDisplayTrees(r.Context(), comment.ID, input.Body)
+	s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	// The answer carries each attempt as it committed, pending: the outbox's relay settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts

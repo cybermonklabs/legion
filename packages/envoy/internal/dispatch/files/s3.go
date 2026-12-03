@@ -30,14 +30,10 @@ type S3 struct {
 
 var _ Store = (*S3)(nil)
 
-// NewS3 stores files in bucket with the AWS SDK's default credential chain. Loading the
-// configuration reads only the environment and the shared config files; credentials are fetched
-// on the first request. A configuration that names no region is refused here: the SDK accepts it
-// and then fails every call, which would show only on the first upload. The bucket is addressed
-// in the request path (`<endpoint>/<bucket>/<key>`), which AWS serves and every S3-compatible
-// server takes; the SDK's default, the bucket as a host label, needs a wildcard DNS name in
-// front of an endpoint named by AWS_ENDPOINT_URL_S3, which a test container or a loopback
-// stand-in has none of.
+// NewS3 stores files in bucket with the AWS SDK's default credential chain (NewS3FromConfig).
+// Loading the configuration reads only the environment and the shared config files; credentials
+// are fetched on the first request. A configuration that names no region is refused here: the SDK
+// accepts it and then fails every call, which would show only on the first upload.
 func NewS3(ctx context.Context, bucket string) (*S3, error) {
 	cfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithLogger(logging.LoggerFunc(LogSDK)))
 	if err != nil {
@@ -46,10 +42,20 @@ func NewS3(ctx context.Context, bucket string) (*S3, error) {
 	if cfg.Region == "" {
 		return nil, errors.New("the file store needs an AWS region: set AWS_REGION, or a region in the shared AWS config")
 	}
+	return NewS3FromConfig(cfg, bucket), nil
+}
+
+// NewS3FromConfig stores files in bucket with the configuration cfg, which the caller made; it
+// refuses nothing, so the caller owns the region. The bucket is addressed in the request path
+// (`<endpoint>/<bucket>/<key>`), which AWS serves and every S3-compatible server takes; the SDK's
+// default, the bucket as a host label, needs a wildcard DNS name in front of an endpoint named by
+// AWS_ENDPOINT_URL_S3 or cfg.BaseEndpoint, which a test container or a loopback stand-in has none
+// of.
+func NewS3FromConfig(cfg aws.Config, bucket string) *S3 {
 	return &S3{client: s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.UsePathStyle = true
 		o.HTTPClient = awsbody.Client(o.HTTPClient)
-	}), bucket: bucket}, nil
+	}), bucket: bucket}
 }
 
 // LogSDK hands the AWS SDK's log lines to slog, so they are structured like Dispatch's own and its
