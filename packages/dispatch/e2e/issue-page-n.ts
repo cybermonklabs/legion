@@ -1787,10 +1787,10 @@ export type PhoneView = Preset | "document";
  * phone rules, so the row "each view keeps its phone column below 762 px"
  * (`e2e/issue-page-n-views.e2e.ts`) finds each edge here, within 1 px.
  *
- * The numbers are that row's own readings from before R24's change, recorded in an e2e-rows
- * builds Job with this row and the marks it reads carried as a patch, which move no box. To
- * record them again, run the row with
- * `RECORD_PHONE_COLUMNS=1`: it compares nothing and prints one line, `PHONE-COLUMNS <json>`,
+ * The numbers are that row's own readings with R24's change reverted, recorded in an e2e-rows
+ * builds Job at the branch's head with that reversal carried as a patch. Record them again so
+ * after a merge of `main` that moves a phone column: run the row with R24 reverted and
+ * `RECORD_PHONE_COLUMNS=1`, and it compares nothing and prints one line, `PHONE-COLUMNS <json>`,
  * whose object, each edge rounded to one decimal, is this table. A view the table has no entry
  * for fails the row, which says to record it.
  */
@@ -1803,7 +1803,7 @@ export const PHONE_COLUMNS: Readonly<Partial<Record<PhoneView, PhoneColumn>>> = 
   decisions: { left: 14, right: 376, top: 336 },
   threads: { left: 14, right: 376, top: 326 },
   documents: { left: 14, right: 376, top: 326 },
-  document: { left: 14, right: 376, top: 382 },
+  document: { left: 14, right: 376, top: 364 },
 });
 // ---------------------------------------------------------------------------------------------
 // R25: every act of a tall focused row stays above the box and takes a press where it is drawn.
