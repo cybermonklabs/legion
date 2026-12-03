@@ -92,6 +92,8 @@ root="$(cd "${scripts_dir}/../../.." && pwd)"
 readonly scripts_dir root
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-export.sh
 . "${scripts_dir}/lib/dispatch-export.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-blocks.sh
+. "${scripts_dir}/lib/dispatch-blocks.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh
 . "${root}/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
@@ -99,7 +101,10 @@ readonly scripts_dir root
 
 # dispatch_export_open checks DISPATCH_URL, DISPATCH_TOKEN_FILE, curl and jq, sets umask 077, base
 # and workdir (under TMPDIR), and writes the token header curl reads; get and uri come from the
-# same file. Its EXIT trap is replaced by cleanup below, which removes workdir too.
+# same file. Its EXIT trap is replaced by cleanup below, which removes workdir too. The node and
+# block checks and the cut of a version (node_visible, blocks_document, read_version_text,
+# cut_version and the Python half they run, blocks) are lib/dispatch-blocks.sh's, which the
+# replay's export (ask-repeat-replay.sh) cuts every version with.
 dispatch_export_open ask-repeat-scan-cost
 readonly base workdir
 
@@ -130,207 +135,20 @@ database_url=""
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "the scan creates and drops a database there" ||
   fail "$database_url"
 
-# The helper that reads JSON answers and cuts byte ranges: a block's from and to are byte offsets
-# of the markdown the text route answered.
-cat >"$workdir/scan.py" <<'PY'
-import hashlib, json, random, sys
+# The helper that draws the questions: N of the files' `## ` headings, `## Replaced` left out,
+# drawn with SEED, one per line.
+cat >"$workdir/headings.py" <<'PY'
+import random, sys
 
-def blocks_of(path):
-    with open(path, encoding="utf-8") as f:
-        text = json.load(f)
-    return text["markdown"].encode(), [(b.get("id") or "", b["type"], b["from"], b["to"]) for b in text.get("blocks") or []]
-
-def states_of(path):
-    states = {}
+found = []
+for path in sys.argv[3:]:
     with open(path, encoding="utf-8") as f:
         for line in f:
-            if line.strip():
-                block, state = line.rstrip("\n").split("\t")
-                states[block] = state
-    return states
-
-def lines_of(path):
-    with open(path, encoding="utf-8") as f:
-        return {line.strip() for line in f if line.strip()}
-
-def level_of(text):
-    text = text.strip()
-    return len(text) - len(text.lstrip(b"#"))
-
-# A block's text travels between the commands as the hex of its bytes, one per line, so a text of
-# any bytes is one line.
-command = sys.argv[1]
-if command == "ids":
-    # ids TEXT: each established block id of the answer, once.
-    _, blocks = blocks_of(sys.argv[2])
-    print("\n".join(sorted({b for b, _, _, _ in blocks if b})))
-elif command == "texts":
-    # texts TEXT IDS: the text of each block of the answer whose established id IDS lists.
-    markdown, blocks = blocks_of(sys.argv[2])
-    ids = lines_of(sys.argv[3])
-    print("\n".join(sorted({markdown[f:t].hex() for b, _, f, t in blocks if b in ids})))
-elif command == "wanted":
-    # wanted TEXT VISIBLE: the text of each block of the answer with no established id that
-    # VISIBLE, the texts of visible established blocks, does not hold.
-    markdown, blocks = blocks_of(sys.argv[2])
-    visible = lines_of(sys.argv[3])
-    print("\n".join(sorted({markdown[f:t].hex() for b, _, f, t in blocks if not b} - visible)))
-elif command == "candidates":
-    # candidates TEXT WANTED: each established id of the answer whose block's text WANTED lists.
-    markdown, blocks = blocks_of(sys.argv[2])
-    wanted = lines_of(sys.argv[3])
-    print("\n".join(sorted({b for b, _, f, t in blocks if b and markdown[f:t].hex() in wanted})))
-elif command == "cut":
-    # cut VERSION TEXT STATES VISIBLE OUT: writes the markdown to load to OUT and prints
-    # "<stored|cut> <hidden> <unverified> <no established id>". STATES is each established id's
-    # state; VISIBLE the texts of the visible established blocks of every version and the live
-    # document.
-    with open(sys.argv[2], encoding="utf-8") as f:
-        stored = json.load(f)["markdown"].encode()
-    markdown, blocks = blocks_of(sys.argv[3])
-    states = states_of(sys.argv[4])
-    visible = lines_of(sys.argv[5])
-    counts = {"hidden": 0, "unverified": 0, "none": 0}
-    withheld = []
-    for block, kind, start, end in blocks:
-        if block:
-            state = states.get(block)
-            if state == "visible":
-                continue
-            counts["hidden" if state == "hidden" else "unverified"] += 1
-        elif markdown[start:end].hex() in visible:
-            continue
-        else:
-            counts["none"] += 1
-        withheld.append((kind, start, end))
-    out = stored
-    if withheld:
-        headings = sorted((f, level_of(markdown[f:t])) for _, kind, f, t in blocks if kind == "heading")
-        ranges = []
-        for kind, start, end in withheld:
-            if kind == "heading":
-                level = level_of(markdown[start:end])
-                end = next((f for f, l in headings if f > start and 0 < l <= level), len(markdown))
-            ranges.append((start, end))
-        ranges.sort()
-        kept, at = [], 0
-        for start, end in ranges:
-            if start > at:
-                kept.append(markdown[at:start])
-            at = max(at, end)
-        kept.append(markdown[at:])
-        out = b"".join(kept)
-    with open(sys.argv[6], "wb") as f:
-        f.write(out)
-    print("cut" if withheld else "stored", counts["hidden"], counts["unverified"], counts["none"])
-elif command == "headings":
-    # headings SEED N FILE...: N of the files' `## ` headings, `## Replaced` left out, drawn with
-    # SEED, one per line.
-    found = []
-    for path in sys.argv[4:]:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("## ") and line[3:].strip() and line[3:].strip() != "Replaced":
-                    found.append(line[3:].strip())
-    random.Random(int(sys.argv[2])).shuffle(found)
-    print("\n".join(found[: int(sys.argv[3])]))
-elif command == "sha256":
-    # sha256 FILE: the sha256 of the file's bytes.
-    with open(sys.argv[2], "rb") as f:
-        print(hashlib.sha256(f.read()).hexdigest())
+            if line.startswith("## ") and line[3:].strip() and line[3:].strip() != "Replaced":
+                found.append(line[3:].strip())
+random.Random(int(sys.argv[1])).shuffle(found)
+print("\n".join(found[: int(sys.argv[2])]))
 PY
-scan() { python3 "$workdir/scan.py" "$@"; }
-
-# node_visible REF: 0 where the token may read the node REF names, 4 where the route answers 404
-# for it (hidden or gone); any other answer stops the run.
-node_visible() {
-  local status=0
-  get "/references?to=$(uri "$1")" >/dev/null 2>"$workdir/get.err" || status=$?
-  case $status in
-    0 | 4) return "$status" ;;
-    *) cat "$workdir/get.err" >&2; fail "reading the node of $1 failed" ;;
-  esac
-}
-
-# probe REF: what the block reference REF answers: visible (the route reads it), unrecorded (404:
-# the version it is pinned to has no record of its blocks) or absent (404 `no block`: a block the
-# item rule hides, or one the version does not hold). A failed read stops the run; a caller that
-# assigns what it prints adds `|| exit 1` where it runs in a subshell of its own.
-probe() {
-  local status=0
-  get "/references?to=$(uri "$1")" >/dev/null 2>"$workdir/get.err" || status=$?
-  case $status in
-    0) printf 'visible' ;;
-    4)
-      if jq -e '(.error // "") | contains("has no record of its blocks")' "$workdir/body" >/dev/null 2>&1; then
-        printf 'unrecorded'
-      else
-        printf 'absent'
-      fi
-      ;;
-    *) cat "$workdir/get.err" >&2; fail "reading the block $1 failed" ;;
-  esac
-}
-
-# holds NUMBER BLOCK: whether version NUMBER of the document being read holds the typed block
-# BLOCK, as its own text names it (the version read with ?blocks=true lists a version's typed
-# blocks, the only blocks whose id a version's text names).
-holds() {
-  get "/artifacts/$(uri "$id")/versions/$1?blocks=true" >"$workdir/held.json" ||
-    fail "reading version $1 of $ref failed"
-  jq -e --arg block "$2" 'any(.blocks[]?; .id == $block)' "$workdir/held.json" >/dev/null
-}
-
-# block_state BLOCK: visible, hidden or unverified, for the id BLOCK the latest version's record
-# establishes. The id is read at the latest version where the block index recorded it: there a 404
-# `no block` is a block the item rule hides, since the record established the id. Where the latest
-# version has no record of its blocks (only a typed block, whose id its own text names, then has
-# an id), the id is read at another version that holds it and that the index recorded, newest
-# first ($workdir/others.tsv), and with none it is unverified. Its caller assigns what it prints,
-# so a failed read stops the run.
-block_state() {
-  local encoded state other _
-  encoded="$(block_id_ref "$1")" || exit 1
-  state="$(probe "$ref#b-$encoded@v$number")" || exit 1
-  case $state in
-    visible) printf 'visible'; return ;;
-    absent) printf 'hidden'; return ;;
-  esac
-  while IFS=$'\t' read -r other _; do
-    state="$(probe "$ref#b-$encoded@v$other")" || exit 1
-    case $state in
-      visible) printf 'visible'; return ;;
-      absent) if holds "$other" "$1"; then printf 'hidden'; return; fi ;;
-    esac
-  done <"$workdir/others.tsv"
-  printf 'unverified'
-}
-
-# add_visible_texts PIN: the texts of the blocks of $workdir/other.json, the live document or
-# another version, whose established id is visible (read at PIN, "" for the live document or
-# @v<n>) and whose text a block of the latest version with no established id holds, added to
-# $workdir/visible.hex, and $workdir/wanted.hex made again from them.
-add_visible_texts() {
-  local block state
-  scan candidates "$workdir/other.json" "$workdir/wanted.hex" >"$workdir/candidates"
-  : >"$workdir/twins.ids"
-  while read -r block; do
-    [[ -n "$block" ]] || continue
-    state="$(probe "$ref#b-$(block_id_ref "$block")$1")"
-    [[ "$state" != visible ]] || printf '%s\n' "$block" >>"$workdir/twins.ids"
-  done <"$workdir/candidates"
-  scan texts "$workdir/other.json" "$workdir/twins.ids" >>"$workdir/visible.hex"
-  scan wanted "$workdir/text.json" "$workdir/visible.hex" >"$workdir/wanted.hex"
-}
-
-# block_id_ref ID writes a block id as a reference writes it (text.EncodeBlockID): letters, digits
-# and `-` as they are, every other byte %XX.
-block_id_ref() {
-  jq -rn --arg id "$1" '$id | explode | map(
-    if (. >= 97 and . <= 122) or (. >= 65 and . <= 90) or (. >= 48 and . <= 57) or . == 45 then [.] | implode
-    elif . < 128 then "%" + ("0123456789ABCDEF"[(. / 16 | floor):(. / 16 | floor) + 1]) + ("0123456789ABCDEF"[(. % 16):(. % 16) + 1])
-    else [.] | implode | @uri end) | join("")'
-}
 
 mkdir "$workdir/docs"
 list_issue_keys "$project" "$workdir/keys"
@@ -377,46 +195,17 @@ while read -r key; do
   fi
   # The version's blocks, each with the id the block index's record of that version establishes.
   # A version the route will not read is withheld whole, and counted by the code it answered.
-  if ! get "/artifacts/$(uri "$id")/text?as_of=$(uri "$at")&blocks=true" >"$workdir/text.json" 2>"$workdir/get.err"; then
-    code="$(jq -r '.code // empty' "$workdir/body" 2>/dev/null || true)"
-    [[ -n "$code" ]] || code="HTTP $(sed -n 's/.* answered //p' "$workdir/get.err")"
-    printf '%s\n' "$code" >>"$workdir/refused"
+  blocks_document
+  if ! read_version_text; then
+    printf '%s\n' "$refused_code" >>"$workdir/refused"
     continue
   fi
-  scan ids "$workdir/text.json" >"$workdir/ids"
-  : >"$workdir/states.tsv"
-  while read -r block; do
-    [[ -n "$block" ]] || continue
-    state="$(block_state "$block")"
-    printf '%s\t%s\n' "$block" "$state" >>"$workdir/states.tsv"
-  done <"$workdir/ids"
-  # The texts of the visible established blocks: of this version, then, while a block of it with
-  # no established id has a text none of them holds, of the live document and of each other
-  # version, newest first. A version the text route will not read gives none.
-  awk -F'\t' '$2 == "visible" { print $1 }' "$workdir/states.tsv" >"$workdir/visible.ids"
-  scan texts "$workdir/text.json" "$workdir/visible.ids" >"$workdir/visible.hex"
-  scan wanted "$workdir/text.json" "$workdir/visible.hex" >"$workdir/wanted.hex"
-  if [[ -s "$workdir/wanted.hex" ]]; then
-    get "/artifacts/$(uri "$id")/text?blocks=true" >"$workdir/other.json"
-    add_visible_texts ""
-  fi
-  while [[ -s "$workdir/wanted.hex" ]] && IFS=$'\t' read -r other other_at; do
-    if get "/artifacts/$(uri "$id")/text?as_of=$(uri "$other_at")&blocks=true" >"$workdir/other.json" 2>"$workdir/get.err"; then
-      add_visible_texts "@v$other"
-    fi
-  done <"$workdir/others.tsv"
-  get "/artifacts/$(uri "$id")/versions/$number" >"$workdir/version.json"
-  jq -j .markdown "$workdir/version.json" >"$workdir/stored.md"
-  [[ "$(scan sha256 "$workdir/stored.md")" == "$(jq -r .sha256 "$workdir/version.json")" ]] ||
-    fail "version $number of $ref does not match its own sha256"
-  cut_result="$(scan cut "$workdir/version.json" "$workdir/text.json" \
-    "$workdir/states.tsv" "$workdir/visible.hex" "$workdir/docs/$id.md")"
-  read -r how hidden unverified none <<<"$cut_result"
-  withheld_hidden=$((withheld_hidden + hidden))
-  withheld_unverified=$((withheld_unverified + unverified))
-  withheld_unestablished=$((withheld_unestablished + none))
-  [[ "$how" == stored ]] || cut_versions=$((cut_versions + 1))
-  sum="$(scan sha256 "$workdir/docs/$id.md")"
+  cut_version "$workdir/docs/$id.md"
+  withheld_hidden=$((withheld_hidden + cut_hidden))
+  withheld_unverified=$((withheld_unverified + cut_unverified))
+  withheld_unestablished=$((withheld_unestablished + cut_none))
+  [[ "$cut_how" == stored ]] || cut_versions=$((cut_versions + 1))
+  sum="$(blocks sha256 "$workdir/docs/$id.md")"
   printf '%s\t%s\t%s\n' "$id" "$sum" "$(wc -c <"$workdir/docs/$id.md")" >>"$workdir/loaded.tsv"
 done <"$workdir/keys"
 
@@ -537,7 +326,7 @@ printf 'loaded and compared: %d versions, each sha256 as read\n' "$(wc -l <"$wor
 # ---- the questions -------------------------------------------------------------------------------
 docs=()
 while IFS=$'\t' read -r id _ _; do docs+=("$workdir/docs/$id.md"); done <"$workdir/loaded.tsv"
-scan headings "$seed" "$questions" "${docs[@]}" >"$workdir/questions"
+python3 "$workdir/headings.py" "$seed" "$questions" "${docs[@]}" >"$workdir/questions"
 asked="$(wc -l <"$workdir/questions")"
 ((asked > 0)) || fail "the loaded documents hold no \`## \` heading to ask"
 refused=0

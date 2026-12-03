@@ -1,0 +1,61 @@
+{
+  "project": "SHP",
+  "issue": "SHP-1",
+  "session": "ses_fixture_last",
+  "statistics_pass": "2026-12-03T14:50:00Z",
+  "questions": [
+    {
+      "question": "Which way should the quokka enclosure fence face?",
+      "status": 201,
+      "refusal": null,
+      "ask": "efb0568a-e663-4575-b459-282de9493bc3",
+      "outcome": "passed",
+      "refuse_score": 0.8,
+      "nudge_score": 0,
+      "read_stage": "decisions",
+      "checked_at": "2026-12-03T14:51:16.345724Z",
+      "candidates": []
+    },
+    {
+      "question": "When does the morning ferry leave the north pier on Sundays?",
+      "status": 201,
+      "refusal": null,
+      "ask": "d8854ba5-c0b8-4ab3-ae78-f1160d4a7113",
+      "outcome": "passed",
+      "refuse_score": 0.8,
+      "nudge_score": 0,
+      "read_stage": "decisions",
+      "checked_at": "2026-12-03T14:51:16.465143Z",
+      "candidates": []
+    },
+    {
+      "question": "Which wick length suits the brass hall lantern?",
+      "status": 409,
+      "refusal": [
+        {
+          "kind": "ask",
+          "ref": "dispatch://SHP-1/ask/dc3bdd43-24a6-4711-926a-ce1359fe8d11",
+          "href": "/issues/SHP-1/asks/dc3bdd43-24a6-4711-926a-ce1359fe8d11",
+          "question": "Which wick length suits the brass hall lantern?",
+          "answer": "Medium wick for the hall lanterns.",
+          "answered_at": "2026-12-03T14:10:56Z",
+          "answered_by": "alice"
+        }
+      ],
+      "ask": null,
+      "outcome": "refused",
+      "refuse_score": 0.8,
+      "nudge_score": 0,
+      "read_stage": "decisions",
+      "checked_at": "2026-12-03T14:51:16.566682Z",
+      "candidates": [
+        {
+          "key": "dispatch://SHP-1/ask/dc3bdd43-24a6-4711-926a-ce1359fe8d11",
+          "kind": "ask",
+          "title": "Which wick length suits the brass hall lantern?",
+          "score": 1
+        }
+      ]
+    }
+  ]
+}

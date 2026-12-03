@@ -315,6 +315,8 @@ packages/envoy:
       - internal/dispatch/sessionanswers        # 4 s
       - internal/dispatch/outbox/copyrule       # 2 s
       - internal/dispatch/itemblocks
+      - internal/dispatch/askreplay
+      - internal/dispatch/searchterms
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
       - dispatchblocks
