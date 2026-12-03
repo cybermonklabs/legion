@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -182,11 +181,21 @@ func miscTourSteps() []tourStep {
 		{
 			// A program of its own for each send, so each send records a deploy rather than naming
 			// another send's build again. GitHub answers no installation of the repository, so the
-			// commit is not proven absent and the deploy is recorded.
+			// commit is not proven absent and the deploy is recorded. A deploy of a repository no
+			// project the caller sees holds answers 404 (deployRepositoryKnown), so a project of its
+			// own holds the repository as its default, as alice's own project would.
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
-			Setup: func(_ *testing.T, tour *routeTour) tourRequest {
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				repo := tour.fixedRepo
+				if repo == "" {
+					repo = "acme/widgets"
+					project := tour.project(t)
+					if _, err := tour.database.Pool.Exec(t.Context(), `update projects set default_repo = $2 where key = $1`, project, repo); err != nil {
+						t.Fatalf("make %s's default repository %s: %v", project, repo, err)
+					}
+				}
 				return tourRequest{Body: map[string]any{
-					"repo": cmp.Or(tour.fixedRepo, "acme/widgets"), "program": "tour-" + uuid.NewString()[:8], "commit": tourDeployCommit,
+					"repo": repo, "program": "tour-" + uuid.NewString()[:8], "commit": tourDeployCommit,
 				}, As: alice}
 			},
 		},
