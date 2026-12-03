@@ -55,9 +55,10 @@
 #      a run, with that service's container id (`${{ job.services.<service id>.id }}`) as its
 #      first argument on the same line: the id in a comment or another command reads nothing. The
 #      command line is the server's settings (crash safety off, max_connections,
-#      max_prepared_transactions), and the step reads them back from the running server; that
-#      script's header says what each setting costs or buys. A service the check cannot tell is
-#      Postgres by its key or its image is not its business.
+#      max_prepared_transactions, and what an error logs: backtrace_functions,
+#      log_error_verbosity), and the step reads them back from the running server; that script's
+#      header says what each setting costs or buys. A service the check cannot tell is Postgres by
+#      its key or its image is not its business.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant

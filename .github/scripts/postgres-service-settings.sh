@@ -9,7 +9,7 @@
 # .github/workflows must carry. .github/scripts/check-workflow-files.sh (rule 7) runs this form and
 # refuses a Postgres service whose `command:` is any other line; it refuses the lines that differ
 # and writes none of them, so a change to a setting edits this file and each Postgres service's
-# `command:` with it (16 services in 14 files at this writing; the check names each one it
+# `command:` with it (21 services in 15 files at this writing; the check names each one it
 # refuses). The second form reads each setting back from the server in the container and fails
 # unless each is what the command line asks for. Every job with a Postgres service runs it in its
 # step "Read the service's settings back", and check-workflow-files.sh refuses a job with no such
@@ -57,6 +57,15 @@
 #     TestAnObservationFindsAnEventWriterThatPreparesDuringItsRead prepares a transaction, and it
 #     skips on a server that allows none, which is Postgres's default. One test prepares one
 #     transaction at a time, so 10 is room enough.
+#   backtrace_functions = ResourceOwnerEnlarge, log_error_verbosity = verbose. On 2026-11-25 the
+#     server of CI job 139182217230 crashed with `PANIC:  ERRORDATA_STACK_SIZE exceeded` after
+#     `ResourceOwnerEnlarge called after release started`, while a backend aborted a cancelled
+#     statement, and a second fault in that backend, which the log did not name, raised the crash.
+#     With these two, a recurrence logs the backtrace of the call that raised that error, and the
+#     SQLSTATE and the source file, line and function of each message. backtrace_functions takes
+#     a backtrace only when a function it names raises an error; any other message costs one
+#     comparison of its function's name with that name. dispatch://INFRA-7577 carries that
+#     crash's cause.
 #
 # The read-back also holds the container's /dev/shm to 1 GiB, the service's `--shm-size=1g`.
 # Docker gives a container 64 MiB, and Postgres keeps its dynamic shared memory there (parallel
@@ -86,7 +95,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1000 max_prepared_transactions=10)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1000 max_prepared_transactions=10 backtrace_functions=ResourceOwnerEnlarge log_error_verbosity=verbose)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 
