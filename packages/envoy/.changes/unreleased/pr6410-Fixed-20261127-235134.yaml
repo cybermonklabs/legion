@@ -7,4 +7,4 @@ body: |-
   Elsewhere no process group is waited for, so the files are read as soon as the binary's own process exits. What a process the binary started writes after that exit is not read, and the run does not fail for it. Before, such output was read while the process held the output up to a second past the exit, and the run failed with `exec: WaitDelay expired before I/O complete` when it held it longer.
 time: 2026-11-27T23:51:34Z
 custom:
-    Issue: pr5975
+    Issue: pr6410

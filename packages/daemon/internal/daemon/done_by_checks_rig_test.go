@@ -1324,7 +1324,7 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 // reads Dispatch's answer: yes, with main's merge_commit M. Then a fail at C1, a later commit of
 // main that holds M, and the answer: no, for reason fail, naming the fail, at C1. Dispatch reads
 // GitHub at the rig's stand-in, and the log names each request the stand-in was sent. When the
-// issue closes is no part of it: the daemon of main closes it at its merge.
+// issue closes is no part of it: this test stops at Dispatch's own check answer and attribution.
 func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
 	t.Parallel()
 	r := newDoneByChecksRig(t)
