@@ -21,7 +21,7 @@ The pre-deploy census now admits `rename table` if the catalog reads are still o
 It refused table renames before for one reason: it checks all pending migrations before any applies, so a later statement using the new name found nothing and went unchecked for table size and lock holders.
 It now records a catalog-confirmed rename and checks the size and lock holders of the original table when a later pending statement uses the new name.
 Quoted names keep their case, and a schema qualifier selects that schema, both for a pending new name and for other tables the census sizes.
-The census follows Postgres in clipping each name part to 63 bytes without splitting a character, and reports each table once per migration.
+The census follows Postgres in clipping each name part to 63 bytes without splitting a character, and reports each table once per migration even if several names, indexes or foreign keys reach it.
 The size refusal closes the reason for the old refusal without weakening what the census protects.
 `TestCensusRefusesAStatementOnARenamedTableByItsNewName` and its negative control prove the refusal; `TestCensusRefusesAStatementOnARenamedTableUnderEverySpellingOfItsNewName` and `TestCensusSizesATableNamedWithQuotesOrItsSchema` hold it to the names Postgres resolves.
 `TestCensusRefusesWritesUnderAnOverlengthPendingRename` checks names that Postgres clips.

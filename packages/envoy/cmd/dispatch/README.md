@@ -4361,7 +4361,8 @@ Postgres reads `pg_stat_activity` once per transaction and serves that copy unti
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
 A quoted part of a table name keeps its case, a schema qualifier selects that schema, and an unqualified name follows the reset `search_path`.
 Postgres clips each name part to 63 bytes without splitting a character, and the census uses the same limit.
-The same rules apply to pending rename targets and other table names; the report gives a directly named table once, using a spelling the migration writes.
+The same rules apply to pending rename targets and other table names; the report lists each table once, even if the migration reaches it through an index or foreign key as well as by name.
+For a directly named table, it uses a spelling the migration writes.
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:

@@ -116,7 +116,7 @@ func TestCensusTablesSkipsForeignKeysForAMigrationThatDoesNotWriteRows(t *testin
 type refusingForeignKeyQuerier struct{ *pgx.Conn }
 
 func (q refusingForeignKeyQuerier) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if strings.Contains(sql, "pg_constraint") {
+	if sql == foreignKeysQuery {
 		return nil, errors.New("unexpected foreign key query")
 	}
 	return q.Conn.Query(ctx, sql, args...)
@@ -740,15 +740,27 @@ func TestCensusRefusesWritesUnderAnOverlengthPendingRename(t *testing.T) {
 func TestCensusReportsEachTableAndRefusalOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	conn := renameCensusDatabase(t, ctx, "create table big (id integer); insert into big values (1)")
-	for _, row := range []struct{ name, sql string }{
-		{"two spellings", "alter table big alter column id type bigint; alter table public.big alter column id type integer"},
-		{"before and after a rename", "alter table big rename to retired; alter table public.retired alter column id type bigint"},
+	conn := renameCensusDatabase(t, ctx, "create table big (id integer); create index big_idx on big (id); insert into big values (1)")
+	for _, row := range []struct {
+		name, table string
+		sql         []string
+	}{
+		{"two spellings", "big", []string{"alter table big alter column id type bigint; alter table public.big alter column id type integer"}},
+		{"before and after a rename", "public.retired", []string{"alter table big rename to retired; alter table public.retired alter column id type bigint"}},
+		{"through an index and by the new name", "retired", []string{
+			"alter table big rename to retired",
+			"alter index big_idx set (fillfactor = 50); alter table retired alter column id type bigint",
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			entry := censusOf(t, ctx, conn, []string{row.sql})[0]
-			if len(entry.Tables) != 1 || !sizesATableAboveTheLimit(entry) || len(entry.Refusals) != 1 || !refusalSays(entry, aboveTheLimit) {
-				t.Fatalf("census tables %+v, refusals %q; want one table and one refusal on size", entry.Tables, entry.Refusals)
+			pending := censusOf(t, ctx, conn, row.sql)
+			entry := pending[len(pending)-1]
+			if len(entry.Tables) != 1 || entry.Tables[0].Name != row.table || !sizesATableAboveTheLimit(entry) || len(entry.Refusals) != 1 {
+				t.Fatalf("census tables %+v, refusals %q; want one row and one refusal for %s", entry.Tables, entry.Refusals, row.table)
+			}
+			size, _ := sizesAbove(entry.Tables[0].Bytes, 1)
+			if !refusalSays(entry, row.table+" is "+size, aboveTheLimit) {
+				t.Errorf("census refusals %q; want the size refusal for %s at %s", entry.Refusals, row.table, size)
 			}
 		})
 	}

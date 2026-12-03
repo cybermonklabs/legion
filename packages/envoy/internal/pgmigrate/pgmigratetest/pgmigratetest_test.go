@@ -192,3 +192,19 @@ func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {
 		t.Fatalf("CheckTouchedTablesAreKnown = %v, want it to name 0004_d.up.sql and ghost", err)
 	}
 }
+
+func TestCheckTouchedTablesAreKnownClipsCreatedAndRenamedNames(t *testing.T) {
+	t.Parallel()
+	longName := strings.Repeat("a", 64)
+	for _, row := range []struct{ name, sql string }{
+		{"create", "create table " + longName + " (id integer); insert into " + longName + " values (1)"},
+		{"rename", "create table original (id integer); alter table original rename to " + longName + "; insert into " + longName + " values (1)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			set := fstest.MapFS{"migrations/0001_table.up.sql": {Data: []byte(row.sql)}}
+			if err := CheckTouchedTablesAreKnown(set, "migrations"); err != nil {
+				t.Fatalf("CheckTouchedTablesAreKnown: %v", err)
+			}
+		})
+	}
+}

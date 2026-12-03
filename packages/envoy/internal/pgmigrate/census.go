@@ -341,7 +341,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		return nil, fmt.Errorf("census: %w", err)
 	}
 	// Names later pending migrations use for tables that a pending migration renames.
-	var renames pendingTableRenames
+	renames := pendingTableRenames{}
 	// Where an enabled event trigger runs on a kind catalogOnlyStatements admits
 	// (ddlEventTriggersQuery), it runs code of its own, which may read any table, so no
 	// migration is exempt from the limit as catalog-only or as a concurrent index build. An insert
@@ -442,9 +442,6 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		}
 		// The runner takes the first locks before any statements run, but statements after a
 		// rename see the new name. Read the touches and added keys in that order.
-		if classified.rename != nil && renames == nil {
-			renames = make(pendingTableRenames)
-		}
 		tables, keysAfter, err := renames.migrationTouches(ctx, tx, migration.SQL, text, matches, keys, classified.rename)
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: read touched tables and foreign keys: %w", migration.Name, err)
@@ -778,7 +775,7 @@ func (l Locking) censusTable(ctx context.Context, tx pgx.Tx, touched TouchedTabl
 	defer func() { entry.Tables = append(entry.Tables, table) }()
 	var relation string
 	var pastFreezeAge bool
-	err := tx.QueryRow(ctx, tableQuery, cmp.Or(touched.catalogName, name)).Scan(&table.oid, &relation, &pastFreezeAge)
+	err := tx.QueryRow(ctx, tableQuery, cmp.Or(touched.identity, name)).Scan(&table.oid, &relation, &pastFreezeAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

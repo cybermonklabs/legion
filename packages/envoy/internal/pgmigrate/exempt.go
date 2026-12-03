@@ -54,7 +54,7 @@ import (
 //   - alter table, of a table, with only the subcommands catalogOnlyAlterTable admits;
 //   - rename column, of a table (catalogOnlyRename): it rewrites the column's pg_attribute row,
 //     and no row of the table stores a column's name;
-//   - rename table (catalogOnlyRename): it writes the table's pg_class.relname and its row
+//   - rename table (resolveTableRename): it writes the table's pg_class.relname and its row
 //     type's name and reads no row. It takes ACCESS EXCLUSIVE on the table alone, for a catalog
 //     change whose time does not grow with the table;
 //   - create table, without INHERITS or PARTITION OF (catalogOnlyCreateTable): the new table
@@ -566,8 +566,17 @@ type renameStmt struct {
 	NewName      string   `json:"newname"`
 }
 
-// catalogOnlyRename admits a table's column rename. tableSizeExemption separately admits a
-// table rename only after resolving its source in the catalog (resolveTableRename).
+// catalogOnlyRename admits a table's column rename.
+func (*classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
+	var rename renameStmt
+	if json.Unmarshal(node, &rename) == nil && rename.RenameType == "OBJECT_COLUMN" && rename.RelationType == "OBJECT_TABLE" {
+		return "rename column", nil
+	}
+	return "", nil
+}
+
+// resolveTableRename reads the one candidate supplied by catalogReadsOff. An ALTER TABLE can
+// name a view, an index or a sequence with the same parse node; the catalog must find a table.
 //
 // The census now admits a table rename, which it refused before for one reason: it reads every
 // pending migration against the database as it stands before any of them applies, and finds a
@@ -589,16 +598,6 @@ type renameStmt struct {
 // finds an index by its name and records no pending index rename; a constraint rename counts,
 // because Postgres renames a primary key's, a unique constraint's or an exclusion constraint's
 // index with it.
-func (*classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
-	var rename renameStmt
-	if json.Unmarshal(node, &rename) == nil && rename.RenameType == "OBJECT_COLUMN" && rename.RelationType == "OBJECT_TABLE" {
-		return "rename column", nil
-	}
-	return "", nil
-}
-
-// resolveTableRename reads the one candidate supplied by catalogReadsOff. An ALTER TABLE can
-// name a view, an index or a sequence with the same parse node; the catalog must find a table.
 func (c *classifier) resolveTableRename(s statement, end int) (*tableRename, error) {
 	var rename renameStmt
 	if json.Unmarshal(s.body, &rename) != nil || rename.RenameType != "OBJECT_TABLE" {

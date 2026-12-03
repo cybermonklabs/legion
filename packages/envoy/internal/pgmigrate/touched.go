@@ -213,21 +213,27 @@ func eachRelationName(text string, yield func(raw, lookup string)) {
 					return r
 				}, text[token.start:token.end])
 			}
-			const maxIdentifierBytes = 63
-			if len(part) > maxIdentifierBytes {
-				cut := maxIdentifierBytes
-				for cut > 0 && !utf8.RuneStart(part[cut]) {
-					cut--
-				}
-				part = part[:cut]
-			}
-			parts[n] = part
+			parts[n] = TruncateIdentifier(part)
 			n++
 			end = token.end
 		}
 		return nil
 	})
 	emit()
+}
+
+// TruncateIdentifier clips a decoded PostgreSQL identifier to NAMEDATALEN-1 bytes without
+// splitting a UTF-8 character, as PostgreSQL's truncate_identifier does.
+func TruncateIdentifier(part string) string {
+	const maxBytes = namedatalen - 1
+	if len(part) <= maxBytes {
+		return part
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(part[cut]) {
+		cut--
+	}
+	return part[:cut]
 }
 
 // relationLookup represents decoded name parts as the same spelling for to_regclass and for
@@ -278,12 +284,10 @@ type TouchedTable struct {
 	// through an index: the block can branch on what the database holds, so whether the migration
 	// locks the table can depend on its rows. The census reads it all the same.
 	Conditional bool
-	// catalogName is a lookup different from the reported spelling. renamed says the
-	// lookup follows a pending rename rather than just a different spelling.
-	catalogName string
-	renamed     bool
 	// identity is how the snapshot names the table, even for a pending rename.
 	identity string
+	// renamed says whether the migration uses the pending new name.
+	renamed bool
 }
 
 // CensusTables is the census's one reading of the tables a migration locks above ACCESS SHARE,
@@ -335,39 +339,44 @@ func censusTables(ctx context.Context, q Querier, text migrationText, matches []
 	}
 	writes := map[string]rowWrite{}
 	named := map[string]TouchedTable{}
-	read := func(name, lookup string, w rowWrite, offset int) {
-		renamed := renames[lookup]
-		key := cmp.Or(identities[lookup], renamed.key, lookup)
-		writes[key] |= w
-		table, found := named[key]
-		if !found {
-			table = TouchedTable{Name: name, Conditional: true, renamed: renamed.source != "", identity: cmp.Or(renamed.source, key)}
-			if catalog := cmp.Or(renamed.source, lookup); catalog != name {
-				table.catalogName = catalog
-			}
+	add := func(name, identity string, offset int, renamed bool) {
+		table, found := named[identity]
+		conditional := text.conditionalAt(offset) && (!found || table.Conditional)
+		if !found || renamed && !table.renamed {
+			table = TouchedTable{Name: name, renamed: renamed, identity: identity}
 		}
-		table.Conditional = table.Conditional && text.conditionalAt(offset)
-		named[key] = table
+		table.Conditional = conditional
+		named[identity] = table
 	}
 	for _, touch := range matches {
-		read(touch.name, touch.lookup, touch.writes, touch.offset)
+		renamed := renames[touch.lookup]
+		key := cmp.Or(identities[touch.lookup], renamed.key, touch.lookup)
+		writes[key] |= touch.writes
+		add(touch.name, cmp.Or(renamed.source, key), touch.offset, renamed.source != "")
 	}
 	indexed, err := indexedTableTouches(ctx, q, text.code)
 	if err != nil {
 		return nil, err
 	}
 	for _, table := range indexed {
-		read(table.name, table.lookup, 0, table.offset)
+		add(table.name, table.lookup, table.offset, false)
+	}
+	for name, through := range reachedByForeignKeys(writes, keys) {
+		renamed := renames[name]
+		identity := cmp.Or(renamed.source, name)
+		if previous, ok := named[identity]; ok && (previous.Through == "" || previous.Name < name) {
+			continue
+		}
+		// Prefer the written name of a direct touch. A cascading key may instead be
+		// reached from another indirect touch, which has only a catalog name.
+		if direct, ok := named[cmp.Or(renames[through].source, through)]; ok && direct.Through == "" {
+			through = direct.Name
+		}
+		named[identity] = TouchedTable{Name: name, Through: through, identity: identity, renamed: renamed.source != ""}
 	}
 	tables := make([]TouchedTable, 0, len(named))
 	for _, table := range named {
 		tables = append(tables, table)
-	}
-	for name, through := range reachedByForeignKeys(writes, keys) {
-		if _, direct := named[name]; !direct {
-			renamed := renames[name]
-			tables = append(tables, TouchedTable{Name: name, Through: cmp.Or(named[through].Name, through), catalogName: renamed.source, renamed: renamed.source != "", identity: cmp.Or(renamed.source, name)})
-		}
 	}
 	slices.SortFunc(tables, func(a, b TouchedTable) int { return strings.Compare(a.Name, b.Name) })
 	return tables, nil
@@ -440,7 +449,7 @@ func mergeCensusTouches(before, after []TouchedTable) []TouchedTable {
 }
 
 // migrationTouches reads a pending migration and the foreign keys it adds. The part after a
-// rename sees the new name and the keys added before it; first-lock reads use the starting names.
+// rename sees the new name and the keys added before it.
 func (renames pendingTableRenames) migrationTouches(ctx context.Context, q Querier, sql string, text migrationText, matches []touch, keys []foreignKey, rename *tableRename) ([]TouchedTable, []foreignKey, error) {
 	var tables []TouchedTable
 	read := func(text migrationText, matches []touch) error {
@@ -533,11 +542,13 @@ type foreignKey struct {
 	from, to, onDelete string
 }
 
-func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
-	rows, err := q.Query(ctx, `
+const foreignKeysQuery = `
 		select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text
 		from pg_constraint where contype = 'f'
-		order by 1, 2, conname`)
+		order by 1, 2, conname`
+
+func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
+	rows, err := q.Query(ctx, foreignKeysQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
 	}
@@ -754,14 +765,12 @@ func firstLockNames(ctx context.Context, q Querier, code string, matches []touch
 			dropped[touch.lookup] = dropsTable
 		}
 	}
-	for _, index := range indexMatches(code) {
-		table, err := indexTable(ctx, q, index.lookup)
-		if err != nil {
-			return nil, err
-		}
-		if table != "" {
-			names = append(names, table)
-		}
+	indexed, err := indexedTableTouches(ctx, q, code)
+	if err != nil {
+		return nil, err
+	}
+	for _, table := range indexed {
+		names = append(names, table.lookup)
 	}
 	if len(keys) > 0 && len(dropped) > 0 {
 		identities := make(map[string]string, len(dropped))

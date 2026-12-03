@@ -141,10 +141,10 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 	known := map[string]bool{}
 	for _, migration := range migrations {
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
-			known[strings.ToLower(match[1])] = true
+			known[pgmigrate.TruncateIdentifier(strings.ToLower(match[1]))] = true
 		}
 		for _, match := range renameTable.FindAllStringSubmatch(migration.SQL, -1) {
-			known[strings.ToLower(match[2])] = true
+			known[pgmigrate.TruncateIdentifier(strings.ToLower(match[2]))] = true
 		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
