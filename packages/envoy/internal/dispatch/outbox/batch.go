@@ -85,11 +85,10 @@ type destination struct {
 	// evaluates decidePostIntentCopy, which skips it where a mention of postIntentTargets - the
 	// mentions this event carries intents of - ended sent or queued for the session, keys it
 	// under the failed mention's key where the newest ended failed, and holds it where one is
-	// still pending.
+	// still pending. A copy that decision skips settles in sendState skipped, which sends nothing
+	// and records nothing.
 	postIntentComment string
 	postIntentTargets []string
-	// intentSkipped is set on a postIntentComment copy skipped because the mention landed.
-	intentSkipped bool
 }
 
 // ownerTopicKey is the destination key of an owner's topic family (destinationKey).
@@ -176,6 +175,20 @@ type batchEvent struct {
 	outcome outcome
 }
 
+// skippedSubject reports whether the batch made no send at all to subject for this event
+// (sendState skipped): the copy of a comment whose mention's own intent delivered it to that
+// session (decidePostIntentCopy, D4). Nothing went there, so the event owes it nothing, as a role
+// route reached with nothing to send and a copy a comment_fallback_copies row owns owe nothing
+// (owedKeys).
+func (e *batchEvent) skippedSubject(subject string) bool {
+	for _, send := range e.sends {
+		if send.state == skipped && send.dest.subject == subject {
+			return true
+		}
+	}
+	return false
+}
+
 // blocker is what held an event's send to a destination back: an earlier event of its owner that
 // had that destination unreached, or, on any key, the owner's topic family neither reached nor
 // refused for good; or whose list is incomplete and neither names nor reached it. It is either an
@@ -214,6 +227,22 @@ const (
 	// held: an earlier send of the chain failed, or the earlier event's topic send this one waited
 	// for (chainSend.after) failed or was held back itself, so this one was not made.
 	held
+	// skipped: the batch decided to make no send to this destination at all - the copy of a
+	// comment whose mention's own intent delivered it to that session (decidePostIntentCopy, D4).
+	// Nothing was offered to NATS, so the event records the subject in neither
+	// published_destinations nor refused_destinations and owes it nothing (settleEvent,
+	// owedKeys): that record is what says a session was sent the event (sessionanswers,
+	// deliveryaudit, deliveredGraph), and this copy was sent to nobody. The chain goes on past
+	// it (chainSend.passed).
+	skipped
+	// waiting: the batch made no send to this destination because a mention of this comment is
+	// still being sent to that session, and the copy behind it cannot be decided until that
+	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
+	// NATS and nothing failed, so the event settles blocked rather than backed off, as it does
+	// for a mention the base is still sending (settleEvent, batchEvent.mentionPending): no
+	// attempt is counted, no publish failure is counted and no ERROR is logged. The destination
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	waiting
 )
 
 // chainSend is one send of a chain: event's envelope to dest. Its answer is classified once, as it
@@ -240,14 +269,35 @@ type chainSend struct {
 	// (standInEnvelope): the same event with its payload left out. It is set once, so a
 	// stand-in NATS refuses too settles the send refused.
 	standIn *contracts.Envelope
+	// intentDecided is that D4's rule has been evaluated for this copy (decidePostIntentCopy),
+	// and intentKey the dedupe key it gave it, "" where it gave none. The decision is read once
+	// and kept, so a stand-in of a copy NATS refused carries the key the copy itself carried -
+	// the failed mention's, which a host that holds that mention drops it by - rather than the
+	// event's own.
+	intentDecided bool
+	intentKey     string
 }
 
 // sent reports whether the send counts as one the batch made: its answer is in, it was not refused
-// for the hold's deadline, and it is not a role route reached with nothing to send
-// (roleForward.skip), which delivers nothing to anyone.
+// for the hold's deadline, and the batch did offer it to NATS - which it does not for a role route
+// reached with nothing to send (roleForward.skip), for a copy D4 skipped, or for one waiting on a
+// mention still being sent, none of which delivers anything to anyone.
 func (s *chainSend) sent() bool {
-	skipped := (s.dest.forward != nil && s.dest.forward.skip != "") || s.dest.intentSkipped
-	return s.state != unsent && s.state != held && !s.fenced && !skipped
+	if s.dest.forward != nil && s.dest.forward.skip != "" {
+		return false
+	}
+	switch s.state {
+	case unsent, held, skipped, waiting:
+		return false
+	}
+	return !s.fenced
+}
+
+// passed reports whether the chain goes on past this send: its destination was reached, NATS
+// refused it for good, or the batch made no send to it at all (skipped). Every other state -
+// unsent, held, failed, lost - stops the chain where it is.
+func (s *chainSend) passed() bool {
+	return s.state == reached || s.state == refused || s.state == skipped
 }
 
 // heldByHolder is the hold behind a send that sent nothing and failed nothing: a role forward its
@@ -545,7 +595,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			return
 		}
 		send := c.sends[c.next]
-		if send.after != nil && send.after.state != reached && send.after.state != refused {
+		if send.after != nil && !send.after.passed() {
 			parked = append(parked, c)
 			return
 		}
@@ -564,7 +614,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
-		if send.dest.postIntentComment != "" && send.standIn == nil {
+		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
+		// NATS refused carries the key the copy carried and asks the attempts no second time.
+		if send.dest.postIntentComment != "" && !send.intentDecided {
 			sessionID := ""
 			if send.dest.forward != nil {
 				sessionID = send.dest.forward.holder
@@ -573,21 +625,36 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 			if sessionID != "" {
 				skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, sessionID, send.dest.postIntentTargets)
+				if errors.Is(err, errIntentCopyWaits) {
+					// Sent to nobody yet: a mention of this comment is still being sent to that
+					// session, so this copy waits for its outcome and the event settles blocked
+					// rather than backed off (settleEvent). The state is settled here, and the
+					// answer only brings the send back to settle, which leaves it as it is.
+					send.state = waiting
+					send.answer = failedAnswer(nil)
+					inflight = append(inflight, c)
+					return
+				}
 				if err != nil {
 					send.answer = failedAnswer(err)
 					inflight = append(inflight, c)
 					return
 				}
 				if skip {
-					send.dest.intentSkipped = true
+					// Sent to nobody: the mention delivered this comment to that session. The
+					// state is settled here, and the answer only carries the send to settle,
+					// which leaves it as it is (sendChains' settle).
+					send.state = skipped
 					send.answer = failedAnswer(nil)
 					inflight = append(inflight, c)
 					return
 				}
-				if key != "" {
-					routed.DedupeKey = key
-				}
+				send.intentKey = key
 			}
+			send.intentDecided = true
+		}
+		if send.intentKey != "" {
+			routed.DedupeKey = send.intentKey
 		}
 		switch forward := send.dest.forward; {
 		case forward == nil:
@@ -612,7 +679,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			switch {
 			case stopped || ctx.Err() != nil:
 				finish(c)
-			case after.state == reached, after.state == refused:
+			case after.passed():
 				issue(c)
 			case after.state == failed:
 				holdRest(c, after.event)
@@ -632,6 +699,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline)
 		switch {
+		case send.state == skipped, send.state == waiting:
+			// D4 decided this copy before any send was made: skipped, the mention having
+			// delivered the comment to that session, or waiting for a mention still being sent
+			// (issue, decidePostIntentCopy). There is no answer to read, the state is settled
+			// already, and the chain is taken on from there.
 		case err == nil:
 			if send.standIn != nil {
 				// Logged here, where the stand-in is answered, rather than where it was made:
@@ -707,9 +779,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		c.next++
 		switch {
-		case send.state == failed:
+		case send.state == failed, send.state == waiting:
 			holdRest(c, send.event)
-		case send.state != reached && send.state != refused:
+		case !send.passed():
 			c.next = len(c.sends)
 			finish(c)
 		case c.next < len(c.sends):

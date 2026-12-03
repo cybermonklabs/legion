@@ -144,7 +144,14 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 // starts.
 func (rig *relayRig) runRelay(t *testing.T, timers *clocktest.Fake) (*Outbox, func(what string)) {
 	t.Helper()
-	outbox := New(rig.deps(t))
+	return rig.runRelayOn(t, rig.deps(t), timers)
+}
+
+// runRelayOn is runRelay on deps, for a test that hands the outbox a Deps of its own: one with a
+// publish-failure counter it reads (countingRefusals).
+func (rig *relayRig) runRelayOn(t *testing.T, deps Deps, timers *clocktest.Fake) (*Outbox, func(what string)) {
+	t.Helper()
+	outbox := New(deps)
 	if timers != nil {
 		outbox.clock = timers
 	}

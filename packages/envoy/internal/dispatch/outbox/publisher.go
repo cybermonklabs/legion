@@ -711,9 +711,11 @@ type outcome struct {
 // record - a claim taken over, or one that could not be read becoming readable - and planChains
 // keys the route on whoever holds it at each batch; the copy's road reads the holder when it asks
 // (model.MentionCopyRolesSQL). A copy that waits on a mention is owed, and holds its key as
-// planChains holds it. A copy a comment_fallback_copies row owns (destination.heldAsARow) and a
-// role route reached with nothing to send (roleForward.skip) are not: planChains reads neither as
-// holding anything back. An event whose list ends at a recipient read that failed owes
+// planChains holds it. A copy a comment_fallback_copies row owns (destination.heldAsARow), a role
+// route reached with nothing to send (roleForward.skip) and a copy the batch made no send to at
+// all (sendState skipped, batchEvent.skippedSubject) are not: nothing of the event is left for
+// that destination, so none of the three holds anything back.
+// An event whose list ends at a recipient read that failed owes
 // model.OwedAnySession beside its list, the sessions that read would name, as planChains holds the
 // owner's later events from every session key it does not name. An event the outbox cannot read
 // or publish - its row did not scan, its list holds a null, or its actor or payload does not
@@ -734,7 +736,7 @@ func owedKeys(event *batchEvent, reached []string, refused []refusedDestination)
 		if slices.ContainsFunc(refused, func(r refusedDestination) bool { return r.subject == dest.subject }) {
 			continue
 		}
-		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") {
+		if dest.heldAsARow || (dest.forward != nil && dest.forward.skip != "") || event.skippedSubject(dest.subject) {
 			continue
 		}
 		key := dest.key()
@@ -777,7 +779,12 @@ type refusedDestination struct {
 // mentionPendingDelay at most when a copy of it waits on a mention; and one with neither is
 // published. A destination NATS refused for good (sendState refused) is neither a failure nor a
 // hold: the outcome carries it, with its error, for refused_destinations, so an event whose sends
-// all reached their destinations or were refused is published and never sent again.
+// all reached their destinations or were refused is published and never sent again. A copy the
+// batch made no send to at all is neither of the two either: one D4 skipped, the comment its
+// mention's intent having delivered it (sendState skipped), is recorded nowhere and the event is
+// published with that subject in neither list; one waiting for a mention still being sent
+// (sendState waiting) blocks the event exactly as a copy the base holds back for a mention does,
+// with no attempt counted and nothing logged as a failure.
 // A held-back copy so blocks the event only when no send of it failed or was lost: a denied or
 // failed send backs the event off with its attempt counted, and a lost one releases it, as they
 // would without the mention.
@@ -794,6 +801,10 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 		failures = append(failures, event.resolveErr)
 	}
 	release := event.resolveLost
+	// waits is a copy of this event that waits for a mention of its comment still being sent
+	// (sendState waiting), the delivery intents' side of event.mentionPending: the event is
+	// blocked on either, and neither costs it an attempt.
+	waits := false
 	blockers := slices.Clone(event.held)
 	for _, send := range event.sends {
 		switch send.state {
@@ -812,6 +823,18 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
 		case held:
 			blockers = append(blockers, blocker{event: send.heldBy})
+		case skipped:
+			// Sent to nobody and recorded nowhere: the mention's own intent delivered this comment
+			// to that session (D4, decidePostIntentCopy). The subject goes into neither
+			// published_destinations nor refused_destinations - that record is what says the
+			// session was sent the event (sessionanswers, deliveryaudit, deliveredGraph) - and the
+			// event is published all the same, this copy being nothing it still owes (owedKeys).
+		case waiting:
+			// Sent to nobody yet: a mention of this comment is still being sent to that session,
+			// so the copy behind it is decided again on the next try (decidePostIntentCopy). It
+			// is no failure of the bus and no destination reached, so the event is blocked on it
+			// and the subject stays owed (owedKeys).
+			waits = true
 		default:
 			release = true
 		}
@@ -826,14 +849,14 @@ func settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome {
 			return waitForHolders(result, event.pendingEvent, holds, errors.Join(failures...))
 		}
 		return backOff(result, event.pendingEvent, "dispatch outbox: publish event", errors.Join(failures...))
-	case len(blockers) > 0 || event.mentionPending:
+	case len(blockers) > 0 || event.mentionPending || waits:
 		if len(blockers) > 0 {
 			result = holdBack(result, blockers)
 		} else {
 			slog.Debug("dispatch outbox: event waits on a mention's delivery", "event_id", event.event.ID)
 			result.state = blocked
 		}
-		if event.mentionPending && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
+		if (event.mentionPending || waits) && result.state == blocked && (result.delay == nil || mentionPendingDelay < *result.delay) {
 			result.delay = new(mentionPendingDelay)
 		}
 		return result
@@ -1328,6 +1351,26 @@ func (d *destinations) addWorkingSession(sessionID, label, id string) {
 	})
 }
 
+// mentionDecidesCopy reports whether a mention of this event's comment decides the copy bound for
+// sessionID, which the two rules that would otherwise leave a session out ask before they drop it
+// (addAuthorRoutes.considerCredit, threadLeave.keeps): the credits of a document on an issue a
+// session claims, and a session that left the thread.
+//
+// For an event that has delivery intents the build reads no mention attempts at all
+// (eventDestinations), so mentionDeliveries answers mentionFailed for every session and would
+// drop one this event's own mention is on its way to; what decides the copy there is the event's
+// intents, and a copy kept by them is decided behind the intent on the session's chain
+// (decidePostIntentCopy): skipped where that mention reached the session, sent under the failed
+// mention's key where it did not (D4). Only a session: target is read, and a role: target is
+// not, for the reason mentionDeliveries.decidesCopyFor reads named and not state: one role
+// mention no session is pinned to yet would otherwise keep every credit of the document.
+func (d *destinations) mentionDecidesCopy(sessionID string) bool {
+	if d.hasIntents {
+		return slices.Contains(d.intentTargets, "session:"+sessionID)
+	}
+	return d.mentions.decidesCopyFor(sessionID)
+}
+
 // addSessions adds each session's own subject, named by label and the session.
 func (d *destinations) addSessions(sessionIDs []string, label string) {
 	for _, sessionID := range sessionIDs {
@@ -1700,7 +1743,10 @@ func eventThread(event model.Event) string {
 type threadLeave struct {
 	left           map[string]bool
 	failedMentions map[string]string
-	mentions       mentionDeliveries
+	// dests is the destination build the leave was read for, whose mention rule says whether a
+	// mention of the comment decides a session's copy (destinations.mentionDecidesCopy). It is
+	// nil only on the zero value, an event of no thread, which leaves nobody out.
+	dests *destinations
 }
 
 // keeps reports whether the event still reaches sessionID by a route that leaving the thread
@@ -1710,7 +1756,7 @@ func (leave threadLeave) keeps(sessionID string) bool {
 		return true
 	}
 	_, failed := leave.failedMentions[sessionID]
-	return failed || leave.mentions.decidesCopyFor(sessionID)
+	return failed || leave.dests.mentionDecidesCopy(sessionID)
 }
 
 // readThreadLeave reads who left the thread of event (eventThread) through the batch's read of
@@ -1732,7 +1778,7 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 	if err != nil {
 		return threadLeave{}, err
 	}
-	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, mentions: d.mentions}
+	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, dests: d}
 	for _, sessionID := range sessions {
 		leave.left[sessionID] = true
 	}
@@ -1852,7 +1898,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// (destinations.addSession, destinations.leftTo).
 	mentionDecides := func(sessionID string) bool {
 		_, failed := failedMentions[sessionID]
-		return failed || d.mentions.decidesCopyFor(sessionID)
+		return failed || d.mentionDecidesCopy(sessionID)
 	}
 	// considerCredit adds a session a document credits, unless the claim leaves it out and no
 	// mention of the comment decides its copy.
