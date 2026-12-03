@@ -1145,7 +1145,7 @@ resource:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen stub-embed -key-file <path> \
-  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0]
+  [-listen 127.0.0.1:8443] [-cert-out $LOADTEST_ROOT/stub-embed.pem] [-host <name or address>] [-throttle-every 0] [-latency 0s]
 ```
 
 Dispatch's own client is the contract (`internal/dispatch/embed/azure.go`): the stub serves the
@@ -1158,12 +1158,13 @@ writes to `-cert-out` as PEM, because Dispatch refuses an endpoint that is not a
 URL with a host and no query or fragment (`cmd/dispatch/embedder.go`); whoever starts Dispatch
 points `SSL_CERT_FILE` at that file and Dispatch trusts the stub with no other change.
 
-**The pace is Dispatch's own, never the stub's.**
+**The default pace is Dispatch's own.**
 `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE` bounds what Dispatch spends — 1,000,000 for the
-production deployment — and background work gets two thirds of it. The stub answers as fast as it
-can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on this
-server. `-throttle-every n` answers 429 to every nth batch, which is the one way to exercise the
-queue's throttle path without a real quota.
+production deployment — and background work gets two thirds of it. By default the stub answers as
+fast as it can hash, which is faster than that pace, so a seed waits on Dispatch's queue and not on
+this server. `-latency <duration>` adds that delay to each successful answer after the request
+passes its checks. It defaults to zero and does not delay refusals. `-throttle-every n` answers 429
+to every nth batch, which is the one way to exercise the queue's throttle path without a real quota.
 
 `LOADTEST_DISPATCH_ENV` names a file of `NAME=value` lines that `stack.sh` appends to Dispatch's
 environment when it starts it. It is a file rather than a variable so a key never reaches another
@@ -1894,8 +1895,8 @@ block-index backfill (`document_block_versions` with a null version and `block_g
 empty, when they exist; at most 3,600 s, logged every 30 s). For the comparison, it also waits
 for the embedding backlog, up to 10,800 s, when an embedder is configured via
 `LOADTEST_DISPATCH_ENV`; `LOADTEST_PREPARE_DISPATCH_ENV`, when set, replaces that file for the
-prepare's Dispatch alone, which the comparison Job uses to give the unmeasured prepare a quota
-of 100,000,000 tokens a minute while its steps keep 1,000,000. Then
+prepare's Dispatch alone, which the comparison Job uses to give the unmeasured prepare a stub
+that answers at once and a quota of 100,000,000 tokens a minute while its steps keep 1,000,000. Then
 `wait_quiet` waits for no owed work and below 0.05 cores over 30 s, and Dispatch stops.
 The head (identified by `embedding_queue`) applies `internal/dispatch/store/kepttriggers/drop.sql`
 to the template only. Both comparison builds install the write and vector-store witnesses
@@ -2146,25 +2147,30 @@ done
 B is the commit before the change and H is its head; the six steps are `base-1`, `head-1`,
 `base-2`, `head-2`, `base-3`, `head-3`, in that order.
 
-For the embedding and coverage comparison, start one [stub embedder](#the-embedding-gate-and-the-stub-embedder)
-and give both builds the same `LOADTEST_DISPATCH_ENV` file, including the same model budget.
-The replay Job does this for you. The base template keeps its triggers; the head template
-applies `kepttriggers/drop.sql` after migrating and preparing its seed. That lets the head measure
-the work after commit without running the old triggers in each measured write as well.
+For the embedding and coverage comparison, prepare both builds' templates with a
+[stub embedder](#the-embedding-gate-and-the-stub-embedder) that answers at once. For the measured
+steps, give both builds the same `LOADTEST_DISPATCH_ENV` file, including the same model budget,
+and a stub that waits the calibrated `--stub-latency` before answering so both builds have
+work left at the end of the load window. The replay Job does this for you. The base template
+keeps its triggers; the head template applies `kepttriggers/drop.sql` after migrating and
+preparing its seed. That lets the head measure the work after commit without running the
+old triggers in each measured write as well.
 
 The Job at `jobs/compare-replay.yaml` runs all six steps in one pod, under gVisor so that the quiet
 box gate's `/proc/stat` is the pod's own and not the node's, with 48 GiB of memory for the sandbox's
 page cache, a 100 GiB scratch volume for the seed, both templates and a step's copy, and a 2 GiB
 `/dev/shm` for Postgres's parallel work. Supply `BUILD_NAMESPACE`,
 `BUILD_WORKER`, `BUILD_BUCKET`, `LABEL_DOMAIN`, `COMPARE_SESSION`, `COMPARE_RUN`, `COMPARE_IMAGE`,
-`BASE_COMMIT`, `HEAD_COMMIT`, `REPLAY_RATE`, `REPLAY_RNG_SEED` and `REPLAY_GOMAXPROCS`. Use a digest-pinned image
-with the tools in [Requirements](#requirements) and a non-root user at UID/GID 1000. The two
+`BASE_COMMIT`, `HEAD_COMMIT`, `REPLAY_RATE`, `REPLAY_RNG_SEED`, `REPLAY_GOMAXPROCS`,
+`REPLAY_STUB_LATENCY` (whole seconds, such as `20s`) and `REPLAY_MODE` (`calibrate` or `compare`).
+Use a digest-pinned image with the tools in [Requirements](#requirements) and a non-root user
+at UID/GID 1000. The two
 commits must be full hashes that the public repository serves. Render only those inputs so
 the shell expressions in the manifest remain intact:
 
 ```bash
 export LABEL_DOMAIN="${LABEL_DOMAIN:?Set LABEL_DOMAIN to the deployment label domain}"
-envsubst '${BUILD_NAMESPACE} ${BUILD_WORKER} ${BUILD_BUCKET} ${LABEL_DOMAIN} ${COMPARE_SESSION} ${COMPARE_RUN} ${COMPARE_IMAGE} ${BASE_COMMIT} ${HEAD_COMMIT} ${REPLAY_RATE} ${REPLAY_RNG_SEED} ${REPLAY_GOMAXPROCS}' \
+envsubst '${BUILD_NAMESPACE} ${BUILD_WORKER} ${BUILD_BUCKET} ${LABEL_DOMAIN} ${COMPARE_SESSION} ${COMPARE_RUN} ${COMPARE_IMAGE} ${BASE_COMMIT} ${HEAD_COMMIT} ${REPLAY_RATE} ${REPLAY_RNG_SEED} ${REPLAY_GOMAXPROCS} ${REPLAY_STUB_LATENCY} ${REPLAY_MODE}' \
   <packages/envoy/loadtest/jobs/compare-replay.yaml >"$TMPDIR/compare-replay.yaml"
 KUBECONFIG="$MANAGER_KUBECONFIG" kubectl -n "$BUILD_NAMESPACE" create --dry-run=server -f "$TMPDIR/compare-replay.yaml"
 ```
@@ -2174,7 +2180,25 @@ checks each part's generation and SHA-256. It uploads `<step>.tar.gz` as soon as
 to `out/INFRA-7301/<run>/<pod UID>/`. Keep the six compared steps from one pod UID; if
 Kubernetes restarts the pod on another machine, its results go under a different UID.
 
-What to compare, from each step's `summary.json` and `samples.json`:
+Before the first step, the Job prepares the base template and, in compare mode, the head
+template with the zero-latency stub. It then replaces that stub with one that serves the
+measured steps at the logged `--stub-latency`. The replacement has its own certificate but
+uses the same address and port: Dispatch includes them in the model identity and would
+otherwise re-embed the seed. Each step logs that it reused its prepared template. A missing
+template refuses preparation rather than using the delayed stub.
+
+Run the calibration first with `REPLAY_MODE=calibrate`. It runs a base pilot and doubles
+the starting latency until a pilot ends with pending embeddings, without reaching Dispatch's
+60 s Azure request deadline. At that delay it runs `cal-1`, `cal-2` and `cal-3`, all on the
+base; each must end with work pending. The Job uploads `calibration.json` alongside the step
+archives. Take the keyword fill's default from `p99`, the 99th percentile of the three
+steps' one-second in-window database load readings, rounded up to an observed count.
+For the comparison, set `REPLAY_MODE=compare` and use that file's `stub_latency`, the same
+rate, random seed and `GOMAXPROCS`, and the head commit that carries the calibrated default.
+If any of the six runs has no backlog at window end, the comparison fails; choose a longer
+common latency and repeat, not just for one build.
+
+What to compare from each step's files:
 
 | Read | Where | What it says |
 | --- | --- | --- |
@@ -2182,7 +2206,7 @@ What to compare, from each step's `summary.json` and `samples.json`:
 | The same work | `summary.json` `replay.succeeded.sha256` and `replay.end_state.sha256` | Equal success hashes show that the same action ids succeeded. Read the ids to explain a mismatch. Equal end-state hashes also show those writes left the same documents and anchors. `base_docs.replanned` says when a build's served text changed the plan. |
 | Not saturated | `summary.json` `replay.saturated` | False in every one of the six runs that are compared. A saturated run measures the box's limit, not the change (A saturated run, below). |
 | Memory | `samples.json` `rss_kib` key `dispatch`, over the samples with `in_window` true | Dispatch's resident size during the window. It is the memory figure of a replay: a replay is compared on Dispatch's CPU, so it is run without `-heap-samples` and reads no heap profile in the window (Resources, below). |
-| Drain time | `drain.json` | Compare `seconds` on runs with `reason: "drained"`. The wait starts after `loadgen run`, separate from the replay's action drain. It ends when no live embedding job waits and the coverage route's counts match a read-only source count. The upkeep build also waits for marks of sources `issue_text`, `issue_item`, `count` and `window` to drain. |
+| Drain time | `drain.json` | Compare `embedding_drain_seconds_from_window_end` on runs with `reason: "drained"`: the time from `window_end` to the first empty `embed-pending` sample after `pending_read_at`. Report `pending_at_window_end` for each run; it must be greater than zero on every base and head run. `seconds` measures the drain step itself after `loadgen run`, separate from the replay's action drain. It includes the drain step's own reads even when nothing is pending: the coverage route's counts must match a read-only source count. The upkeep build also waits for marks of sources `issue_text`, `issue_item`, `count` and `window` to drain. |
 | Enqueue lag | `enqueue-lag.json` | At the head, compare `owed`, `misses`, `p95_seconds` and `p99_seconds`. Each receipt must name the same write transaction, issue and changed text hash. Writes with unchanged text owe nothing; a write with no receipt by the drain's end is a miss. Percentiles use the matched writes only. The base reports `available: false`. |
 | Postgres writes and size | `pg-counters-start.json` and `pg-counters-end.json` | Subtract the start values of `n_tup_ins`, `n_tup_upd` and `vectors_stored` from the end values. Divide the sum of inserted and updated embedding rows by vectors stored (check that the delta is nonzero). At each phase divide heap, TOAST and index bytes by `n_live_tup` and report `n_dead_tup`. On the head, also read the slot table's HOT updates versus all updates, the age table's heap bytes per live row and model-index bytes, and the mark table's size and dead rows. |
 
@@ -2429,7 +2453,9 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | `heap-start.pprof`, `heap-end.pprof` | Under `-source replay`: Dispatch's heap profile at the window's start and end (The replay, above). |
 | `end_state.json` | Under `-source replay`: the end state of every document the run wrote, read after the drain, and its sha256 (`replay.end_state`, The replay, above). |
 | `last-reset.json` | A `--replay` step's copy of `$LOADTEST_ROOT/replay/last-reset.json` (The replay, above). |
-| `drain.json` | On a comparison replay after a successful load: `start`, `end`, elapsed `seconds` and `reason` (`drained`, `bound`, or `error`). `detail` says what did not drain. |
+| `embed-pending.json` | On a comparison replay, a one-second series of pending embedding counts with the database time of each read. It starts before the load and continues through the drain. `meta.json` holds the independent timer's read, `pending_at_window_end` and `pending_read_at`, beside `window_end`. |
+| `load-signal.json` | On calibration replays, one reading per second during the window. Each `count` is the number of other client backends of the Dispatch database in a transaction, at the database time `at`. |
+| `drain.json` | On a comparison replay after a successful load: `start`, `end`, elapsed `seconds` and `reason` (`drained`, `bound`, or `error`). `detail` says what did not drain. `pending_at_window_end` and `pending_read_at` copy the single read in `meta.json`. For a positive backlog, `embedding_drained_at` is the first later empty sample, even during the load generator's grace period. `embedding_drain_seconds_from_window_end` is the time from `window_end` to that sample, rounded to milliseconds. |
 | `pg-counters-start.json`, `pg-counters-end.json` | Postgres table statistics and relation sizes after replay reset and after the drain. The end reading is after Dispatch stops, so its backends have flushed their statistics. The end value of `vectors_stored` counts the store witness's commits through the drain end. |
 | `enqueue-lag.json` | Owed and missed enqueues and p95/p99 commit lag on the head, through the drain end; `available: false` on the base. |
 | `heap.txt` | The same heap profile as text (`/debug/pprof/heap?debug=1`), with the runtime's memory statistics (`# runtime.MemStats`, which `loadgen codepaths` reads). `loadgen run` fetches it once, after the window, the CPU profile, the goroutine dump and `heap.pprof`, so its 500 MB render falls outside the window and outside the CPU profile; on the VM deployment nothing else reads Dispatch's profiling port either (The profiling tunnel, below). Its fetch has 10 minutes, since with a heap of tens of GiB the text is over 500 MB; a fetch cut short leaves no `# runtime.MemStats` block, and `loadgen codepaths` then shows `-` in each row from runtime.MemStats, with a note saying why. |

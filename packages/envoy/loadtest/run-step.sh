@@ -161,6 +161,30 @@ not_run_tee_err=$!
 # meta.json names is this run's. not_run_dispatch_up: the reset has started Dispatch, which the step
 # stops as it ends.
 not_run_step_ours=false not_run_dispatch_up=false
+not_run_sampler_pids=()
+not_run_sampler_stop=$not_run_attempt/samplers-stop
+
+start_sampler() {
+  local command=$1 ready=$not_run_attempt/$1-ready pid
+  "$not_run_stack" loadgen "$command" -step "$out" -ready-file "$ready" -stop-file "$not_run_sampler_stop" &
+  pid=$!
+  not_run_sampler_pids+=("$pid")
+  until [ -f "$ready" ]; do
+    kill -0 "$pid" 2>/dev/null || die "step $name: $command exited before its first reading"
+    sleep 0.05
+  done
+}
+
+stop_samplers() {
+  ((${#not_run_sampler_pids[@]} > 0)) || return 0
+  local pid status=0
+  : >"$not_run_sampler_stop"
+  for pid in "${not_run_sampler_pids[@]}"; do
+    wait "$pid" || status=$?
+  done
+  not_run_sampler_pids=()
+  return "$status"
+}
 
 # finish, on every exit: stop Dispatch and the listener's latency proxy when the reset started them;
 # then, unless this run's window opened, write the not-run record: the step's name and directory,
@@ -174,6 +198,7 @@ finish() {
   set +e
   # Read before the stop below, whose own refusal would take its place.
   [ ! -s "$LOADTEST_DIE_FILE" ] || refusal=$(<"$LOADTEST_DIE_FILE")
+  stop_samplers
   if $not_run_dispatch_up; then "$not_run_stack" stop dispatch envoy_proxy; fi
   if $not_run_step_ours && window_start "$not_run_dir" >/dev/null; then opened=true; fi
   # Close this shell's ends of the tees' pipes, and give the tees 5 s to write out what they hold.
@@ -369,6 +394,8 @@ if $replay; then
   if jq -e '.prepared.comparison' "$out/last-reset.json" >/dev/null; then
     comparison=true
     "$stack" loadgen pg-counters -phase start -step "$out"
+    start_sampler embed-pending
+    if [ "${LOADTEST_SAMPLE_LOAD_SIGNAL:-}" = 1 ]; then start_sampler load-signal; fi
   fi
   args=(-source replay -events 0 -requests 0 -replay-inputs "$ROOT/replay/bundle" "${args[@]}")
 else
@@ -380,6 +407,8 @@ drain_rc=0
 if $comparison && ((rc == 0)); then
   "$stack" drain "$out" "$drain_bound" || drain_rc=$?
 fi
+sampler_rc=0
+stop_samplers || sampler_rc=$?
 "$stack" stop dispatch envoy_proxy
 not_run_dispatch_up=false
 if $comparison && ((rc == 0)); then
@@ -413,4 +442,5 @@ fi
 "$stack" loadgen tables "$out"
 set_aside_note
 ((drain_rc == 0)) || die "step $name did not drain; see $out/drain.json"
+((sampler_rc == 0)) || die "step $name: replay sampler failed"
 note "step $name done in $((SECONDS - started)) s: $out"

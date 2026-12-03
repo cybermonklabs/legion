@@ -52,6 +52,8 @@ commands:
   pg-counters      replay table counters, relation sizes and vectors stored: -phase start|end
   enqueue-lag      owed replay writes, missed receipts and enqueue commit lag after the drain
   replay-drain     wait for the local replay stack's embedding work and exact coverage
+  embed-pending    sample pending embedding rows once a second; writes embed-pending.json
+  load-signal      sample database transactions once a second; writes load-signal.json
   curves           CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories
   step-check       one step directory judged against acceptance A3 of dispatch://INFRA-988: every
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
@@ -135,6 +137,8 @@ func main() {
 		err = runReplayEnqueueLag(os.Args[2:])
 	case "replay-drain":
 		err = runReplayDrain(os.Args[2:])
+	case "embed-pending", "load-signal":
+		err = runReplaySampler(os.Args[1], os.Args[2:])
 	case "curves":
 		err = runCurves(os.Args[2:])
 	case "step-check":

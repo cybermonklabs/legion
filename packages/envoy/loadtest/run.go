@@ -747,15 +747,17 @@ type populationSummary struct {
 }
 
 type metaFile struct {
-	Step        string    `json:"step"`
-	Args        []string  `json:"args"`
-	Start       time.Time `json:"start"`
-	WindowStart time.Time `json:"window_start"`
-	WindowEnd   time.Time `json:"window_end"`
-	End         time.Time `json:"end,omitzero"`
-	Nproc       int       `json:"nproc"`
-	CPUModel    string    `json:"cpu_model"`
-	Kernel      string    `json:"kernel"`
+	Step               string    `json:"step"`
+	Args               []string  `json:"args"`
+	Start              time.Time `json:"start"`
+	WindowStart        time.Time `json:"window_start"`
+	WindowEnd          time.Time `json:"window_end"`
+	PendingAtWindowEnd *int      `json:"pending_at_window_end,omitempty"`
+	PendingReadAt      time.Time `json:"pending_read_at,omitzero"`
+	End                time.Time `json:"end,omitzero"`
+	Nproc              int       `json:"nproc"`
+	CPUModel           string    `json:"cpu_model"`
+	Kernel             string    `json:"kernel"`
 	// BoxBusyBefore is the box's busy fraction over the BoxBusyBeforeWindowS seconds before the
 	// step, from /proc/stat; null when /proc/stat gave no ticks.
 	BoxBusyBefore        *float64 `json:"box_busy_before"`
@@ -884,6 +886,23 @@ func execute(cfg runConfig, sf seedFile) error {
 		meta.Replay = &st.replay.meta
 	}
 
+	var pendingConn *pgx.Conn
+	var pendingQuery string
+	if st.replay != nil && st.replay.comparison {
+		setup, stopSetup := context.WithTimeout(ctx, pgReadTimeout)
+		pendingConn, _, err = localReplayDB(setup, "dispatch")
+		if err != nil {
+			stopSetup()
+			return fmt.Errorf("replay: connect for embedding backlog read: %w", err)
+		}
+		defer pendingConn.Close(context.Background())
+		pendingQuery, err = replayPendingQuery(setup, pendingConn)
+		stopSetup()
+		if err != nil {
+			return fmt.Errorf("replay: prepare embedding backlog read: %w", err)
+		}
+	}
+
 	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
 
 	ns, err := st.subscribeSessions()
@@ -897,6 +916,17 @@ func execute(cfg runConfig, sf seedFile) error {
 
 	st.openWindow(time.Now())
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd
+	var pendingAtEnd chan replayCountSample
+	if pendingConn != nil {
+		pendingAtEnd = make(chan replayCountSample, 1)
+		go func() {
+			backlog, err := readReplayPendingAt(ctx, pendingConn, pendingQuery, st.winEnd)
+			if err != nil {
+				lg.Printf("replay: read embedding backlog at window end: %v", err)
+			}
+			pendingAtEnd <- backlog
+		}()
+	}
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
@@ -941,6 +971,12 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
 	pr.wait()
+	if pendingAtEnd != nil {
+		if backlog := <-pendingAtEnd; !backlog.At.IsZero() {
+			meta.PendingAtWindowEnd = &backlog.Count
+			meta.PendingReadAt = backlog.At
+		}
+	}
 	cancel()
 	if ed != nil {
 		ed.wait()

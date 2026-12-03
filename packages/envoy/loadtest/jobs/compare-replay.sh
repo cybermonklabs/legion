@@ -2,6 +2,19 @@
 # Runs in the comparison Job, after it clones the public repository at HEAD_COMMIT.
 set -euo pipefail
 
+calibrate=false
+stub_latency=
+while (($#)); do
+  case $1 in
+    --calibrate) calibrate=true; shift ;;
+    --stub-latency) stub_latency=${2:?--stub-latency needs a duration}; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+# Dispatch's Azure request deadline is 60 s. Whole seconds also let the pilot double the delay.
+[[ $stub_latency =~ ^([1-9]|[1-5][0-9])s$ ]] ||
+  { echo '--stub-latency must be a whole number of seconds from 1s through 59s' >&2; exit 2; }
+
 : "${LABEL_DOMAIN:?}" "${BUILD_BUCKET:?}" "${COMPARE_RUN:?}" "${COMPARE_POD_UID:?}" "${COMPARE_SCRATCH:?}"
 : "${BASE_COMMIT:?}" "${HEAD_COMMIT:?}" "${REPLAY_RATE:?}" "${REPLAY_RNG_SEED:?}" "${REPLAY_GOMAXPROCS:?}"
 [[ $COMPARE_RUN =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'COMPARE_RUN must be a path component' >&2; exit 2; }
@@ -11,11 +24,14 @@ for tool in go uv gcc jq curl flock taskset git tar; do
 done
 ((EUID != 0)) || { echo 'Postgres will not initialize as root' >&2; exit 2; }
 
+printf 'Embedding stub latency: prepare 0s, initial replay steps %s\n' "$stub_latency"
+
 export LOADTEST_SRC=$COMPARE_SCRATCH/src LOADTEST_ROOT=$COMPARE_SCRATCH/stack
 export TMPDIR=$COMPARE_SCRATCH/tmp GOCACHE=$COMPARE_SCRATCH/go-build GOMODCACHE=$COMPARE_SCRATCH/go-mod
 export GOFLAGS=-p=4 GOWORK=off LOADTEST_REPLAY_ISSUE=INFRA-639
 export LOADTEST_GOMAXPROCS=$REPLAY_GOMAXPROCS
 export LOADTEST_DISPATCH_ENV=$COMPARE_SCRATCH/stub.env
+export LOADTEST_PREPARE_DISPATCH_ENV=$COMPARE_SCRATCH/stub-prepare.env
 mkdir -p -- "$TMPDIR"
 loadtest=$LOADTEST_SRC/packages/envoy/loadtest
 stack=$loadtest/stack.sh
@@ -40,10 +56,10 @@ object_url() {
 }
 
 upload() {
-  local name=$1 file=$2 encoded
+  local name=$1 file=$2 content_type=${3:-application/gzip} encoded
   encoded=$(jq -rn --arg name "$out_prefix/$name" '$name | @uri')
   gcs --max-time 900 --request POST --upload-file "$file" --output /dev/null \
-    --header 'Content-Type: application/gzip' \
+    --header "Content-Type: $content_type" \
     "$storage/upload/storage/v1/b/$BUILD_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$encoded"
   printf 'Uploaded %s/%s\n' "$out_prefix" "$name"
 }
@@ -68,40 +84,74 @@ while IFS=$'\t' read -r object generation file hash; do
 done <"$parts/verified-list.tsv"
 
 stub_pid=
-cleanup() {
-  bash "$stack" stop || true
+stub_addr=127.0.0.1:8443
+stop_stub() {
   if [ -n "$stub_pid" ]; then
     kill "$stub_pid" 2>/dev/null || true
     wait "$stub_pid" || true
+    stub_pid=
   fi
+}
+cleanup() {
+  bash "$stack" stop || true
+  stop_stub
+}
+start_stub() {
+  local cert=$1 latency=$2 i
+  "$LOADTEST_ROOT/bin/loadgen" stub-embed -listen "$stub_addr" -key-file "$COMPARE_SCRATCH/stub.key" \
+    -cert-out "$cert" -latency "$latency" &
+  stub_pid=$!
+  for ((i = 0; i < 50; i++)); do
+    [ ! -s "$cert" ] || break
+    kill -0 "$stub_pid" || exit 1
+    sleep 0.1
+  done
+  [ -s "$cert" ] || { echo "stub did not write its TLS certificate: $cert" >&2; exit 1; }
+}
+write_stub_env() {
+  local env_file=$1 cert=$2 quota=$3
+  cat >"$env_file" <<EOF
+DISPATCH_EMBEDDER=azure
+DISPATCH_AZURE_EMBED_ENDPOINT=https://$stub_addr
+DISPATCH_AZURE_EMBED_KEY=$stub_key
+DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=$quota
+SSL_CERT_FILE=$cert
+EOF
+}
+prepare_template() {
+  bash "$stack" start
+  bash "$stack" replay-get --from-dir "$parts"
+  bash "$stack" replay-prepare
 }
 trap cleanup EXIT
 LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT bash "$stack" setup
-# A local test key, not a credential for a remote service. Both builds share this stub and budget.
-printf '%s\n' 'replay-local-stub' >"$COMPARE_SCRATCH/stub.key"
-"$LOADTEST_ROOT/bin/loadgen" stub-embed -listen 127.0.0.1:8443 -key-file "$COMPARE_SCRATCH/stub.key" \
-  -cert-out "$COMPARE_SCRATCH/stub.pem" &
-stub_pid=$!
-for ((i = 0; i < 50; i++)); do
-  [ ! -s "$COMPARE_SCRATCH/stub.pem" ] || break
-  kill -0 "$stub_pid" || exit 1
-  sleep 0.1
-done
-[ -s "$COMPARE_SCRATCH/stub.pem" ] || { echo 'stub did not write its TLS certificate' >&2; exit 1; }
-cat >"$LOADTEST_DISPATCH_ENV" <<EOF
-DISPATCH_EMBEDDER=azure
-DISPATCH_AZURE_EMBED_ENDPOINT=https://127.0.0.1:8443
-DISPATCH_AZURE_EMBED_KEY=replay-local-stub
-DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=1000000
-SSL_CERT_FILE=$COMPARE_SCRATCH/stub.pem
-EOF
+# A local test key, not a credential for a remote service.
+stub_key=replay-local-stub
+printf '%s\n' "$stub_key" >"$COMPARE_SCRATCH/stub.key"
+write_stub_env "$LOADTEST_DISPATCH_ENV" "$COMPARE_SCRATCH/stub.pem" 1000000
 # The prepare drains the seed's embedding backlog, which it does not measure. At 1,000,000 tokens a
 # minute the base build had embedded 52,416 texts in 37 minutes and still owed more at the drain's
 # 1,800 s bound (run infra7301-d726ee3e, 2026-12-02), so the prepare runs Dispatch with a quota
-# that does not pace it; the six steps keep the quota above.
-export LOADTEST_PREPARE_DISPATCH_ENV=$COMPARE_SCRATCH/stub-prepare.env
-sed 's/^DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=.*/DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE=100000000/' \
-  "$LOADTEST_DISPATCH_ENV" >"$LOADTEST_PREPARE_DISPATCH_ENV"
+# that does not pace it and a stub that answers at once; the measured steps keep the quota above.
+write_stub_env "$LOADTEST_PREPARE_DISPATCH_ENV" "$COMPARE_SCRATCH/stub-prepare.pem" 100000000
+start_stub "$COMPARE_SCRATCH/stub-prepare.pem" 0s
+LOADTEST_DISPATCH_COMMIT=$BASE_COMMIT LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1} prepare_template
+if ! $calibrate; then
+  LOADTEST_DISPATCH_COMMIT=$HEAD_COMMIT bash "$stack" setup
+  LOADTEST_DISPATCH_COMMIT=$HEAD_COMMIT LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1} prepare_template
+fi
+
+# The steps reuse the prepared templates. If one is missing, refuse to start its prepare
+# instead of draining the seed against the delayed stub.
+rm -- "$LOADTEST_PREPARE_DISPATCH_ENV"
+# Dispatch includes the endpoint's host and port in the model identity. Keep them so the
+# measured steps use the seed vectors rather than discarding and re-embedding them.
+start_step_stub() {
+  stop_stub
+  rm -f -- "$COMPARE_SCRATCH/stub.pem"
+  start_stub "$COMPARE_SCRATCH/stub.pem" "$stub_latency"
+}
+start_step_stub
 
 archive_step() {
   local name=$1 out=$LOADTEST_ROOT/runs archive=$COMPARE_SCRATCH/$1.tar.gz
@@ -117,10 +167,10 @@ archive_step() {
 
 saturations=0
 run_slot() {
-  local name=$1 commit=$2 rc summary
+  local name=$1 commit=$2 sample_signal=${3:-0} rc summary
   while :; do
     rc=0
-    bash "$loadtest/run-step.sh" "$name" --replay --dispatch-commit "$commit" --from-dir "$parts" \
+    LOADTEST_SAMPLE_LOAD_SIGNAL=$sample_signal bash "$loadtest/run-step.sh" "$name" --replay --dispatch-commit "$commit" --from-dir "$parts" \
       --rate "$REPLAY_RATE" --rng-seed "$REPLAY_RNG_SEED" --gomaxprocs "$REPLAY_GOMAXPROCS" || rc=$?
     archive_step "$name"
     summary=$LOADTEST_ROOT/runs/$name/summary.json
@@ -137,11 +187,60 @@ run_slot() {
     ((rc == 0)) || return "$rc"
     jq -e '.replay.saturated == false and (.replay.succeeded.ids | length > 0)' "$summary" >/dev/null
     jq -e '.reason == "drained"' "$LOADTEST_ROOT/runs/$name/drain.json" >/dev/null
+    completed_step=$LOADTEST_ROOT/runs/$name
     return 0
   done
 }
 
-for i in 1 2 3; do
-  run_slot "base-$i" "$BASE_COMMIT"
-  run_slot "head-$i" "$HEAD_COMMIT"
-done
+require_backlog() {
+  local step=$1
+  if ! jq -e '(.pending_at_window_end | type == "number" and . > 0)
+      and (.pending_read_at | type == "string")
+      and (.embedding_drain_seconds_from_window_end | type == "number")' "$step/drain.json" >/dev/null; then
+    echo "${step##*/}: no measured embedding backlog at $stub_latency; repeat at a longer common latency" >&2
+    return 64
+  fi
+}
+
+if $calibrate; then
+  for ((i = 1; ; i++)); do
+    run_slot "pilot-$i" "$BASE_COMMIT"
+    pending=$(jq -er '.pending_at_window_end | numbers' "$completed_step/drain.json")
+    if ((pending > 0)); then
+      require_backlog "$completed_step"
+      break
+    fi
+    seconds=$(( ${stub_latency%s} * 2 ))
+    if ((seconds >= 60)); then
+      echo "no backlog at $stub_latency; doubling would reach Dispatch's 60s Azure deadline" >&2
+      exit 64
+    fi
+    stub_latency=${seconds}s
+    printf 'Pilot had no backlog at window end; repeating at %s\n' "$stub_latency"
+    start_step_stub
+  done
+  signal_paths=()
+  for i in 1 2 3; do
+    run_slot "cal-$i" "$BASE_COMMIT" 1
+    require_backlog "$completed_step"
+    signal_paths+=("$completed_step/load-signal.json")
+  done
+  # The percentile is the observed count at rank ceil(p * n), starting at one.
+  jq -es --arg latency "$stub_latency" --arg rate "$REPLAY_RATE" --arg rng_seed "$REPLAY_RNG_SEED" \
+    --arg gomaxprocs "$REPLAY_GOMAXPROCS" '
+      def rank($p): .[((length * $p | ceil) - 1)];
+      if length != 3 or any(.[]; length == 0) then error("a calibration step has no in-window load-signal readings")
+      else [ .[][] | .count ] | sort
+      | {stub_latency: $latency, rate: $rate, rng_seed: $rng_seed, gomaxprocs: $gomaxprocs,
+         samples: length, p50: rank(0.5), p95: rank(0.95), p99: rank(0.99), max: .[-1]}
+      end
+    ' "${signal_paths[@]}" >"$COMPARE_SCRATCH/calibration.json"
+  upload calibration.json "$COMPARE_SCRATCH/calibration.json" application/json
+else
+  for i in 1 2 3; do
+    run_slot "base-$i" "$BASE_COMMIT"
+    require_backlog "$completed_step"
+    run_slot "head-$i" "$HEAD_COMMIT"
+    require_backlog "$completed_step"
+  done
+fi

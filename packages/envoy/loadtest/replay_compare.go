@@ -15,7 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-const replayDrainFile = "drain.json"
+const (
+	replayDrainFile   = "drain.json"
+	baseEmbeddingRows = " from public.embeddings where embedded_hash is distinct from content_hash and not dead"
+	headEmbeddingRows = " from public.embedding_queue where not dead"
+)
 
 func localReplayDB(ctx context.Context, db string) (*pgx.Conn, *stackFile, error) {
 	st, err := loadStack(filepath.Join(loadtestRoot(), "stack.json"))
@@ -31,12 +35,22 @@ func localReplayDB(ctx context.Context, db string) (*pgx.Conn, *stackFile, error
 	return conn, st, err
 }
 
+func replayUsesEmbeddingQueue(ctx context.Context, conn *pgx.Conn) (bool, error) {
+	var head bool
+	err := conn.QueryRow(ctx, `select to_regclass('public.embedding_queue') is not null`).Scan(&head)
+	return head, err
+}
+
 type replayDrain struct {
-	Start   time.Time `json:"start"`
-	End     time.Time `json:"end"`
-	Seconds float64   `json:"seconds"`
-	Reason  string    `json:"reason"`
-	Detail  string    `json:"detail,omitempty"`
+	Start              time.Time  `json:"start"`
+	End                time.Time  `json:"end"`
+	Seconds            float64    `json:"seconds"`
+	Reason             string     `json:"reason"`
+	Detail             string     `json:"detail,omitempty"`
+	EmbeddingDrainedAt *time.Time `json:"embedding_drained_at,omitempty"`
+	PendingAtWindowEnd *int       `json:"pending_at_window_end,omitempty"`
+	PendingReadAt      time.Time  `json:"pending_read_at,omitzero"`
+	EmbeddingDrainSecs *float64   `json:"embedding_drain_seconds_from_window_end,omitempty"`
 }
 
 func runReplayDrain(args []string) error {
@@ -52,7 +66,6 @@ func runReplayDrain(args []string) error {
 	if fs.NArg() != 0 || *bound <= 0 || *baseOracle == "" || *headOracle == "" {
 		return errors.New("replay-drain needs -base-oracle, -head-oracle and a positive -bound")
 	}
-
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), *bound)
 	defer cancel()
@@ -79,13 +92,11 @@ func runReplayDrain(args []string) error {
 	return nil
 }
 
-const baseDrainPending = `select exists (
-    select from public.embeddings where embedded_hash is distinct from content_hash and not dead
-)`
+const baseDrainPending = `select exists (select` + baseEmbeddingRows + `)`
 
 const upkeepDrainPending = `select exists (
     select from public.search_upkeep_marks where source = any($1)
-) or exists (select from public.embedding_queue where not dead)`
+) or exists (select` + headEmbeddingRows + `)`
 
 func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (string, error) {
 	conn, st, err := localReplayDB(ctx, db)
@@ -93,8 +104,8 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 		return "", err
 	}
 	defer conn.Close(context.Background())
-	var head bool
-	if err := conn.QueryRow(ctx, `select to_regclass('public.embedding_queue') is not null`).Scan(&head); err != nil {
+	head, err := replayUsesEmbeddingQueue(ctx, conn)
+	if err != nil {
 		return "", err
 	}
 	pendingSQL, path := baseDrainPending, baseOracle
@@ -109,31 +120,42 @@ func waitReplayDrain(ctx context.Context, db, baseOracle, headOracle string) (st
 	}
 	reader := dispatchCoverage{a: newAPI(fmt.Sprintf("http://127.0.0.1:%d", st.Ports.Dispatch), st.DispatchToken, 1)}
 	oracleSQL := string(oracle)
+	read := func() (bool, error) {
+		var pending bool
+		err := conn.QueryRow(ctx, pendingSQL, pendingArgs...).Scan(&pending)
+		return pending, err
+	}
+	checkCoverage := func() (string, error) {
+		report, err := reader.readCoverage(ctx)
+		if err != nil {
+			return err.Error(), nil
+		}
+		identity := ""
+		if report.Identity != nil {
+			identity = *report.Identity
+		}
+		return compareCoverage(ctx, conn, oracleSQL, identity, report)
+	}
 	var detail string
 	for {
 		if !procAlive(st.PIDs.Dispatch) {
 			return "", fmt.Errorf("Dispatch process %d is not running", st.PIDs.Dispatch)
 		}
-		var pending bool
-		if err := conn.QueryRow(ctx, pendingSQL, pendingArgs...).Scan(&pending); err != nil {
+		pending, err := read()
+		if err != nil {
 			return detail, err
 		}
 		if pending {
 			detail = "embedding or upkeep work is pending"
-		} else if report, err := reader.readCoverage(ctx); err != nil {
-			detail = err.Error()
 		} else {
-			identity := ""
-			if report.Identity != nil {
-				identity = *report.Identity
-			}
-			detail, err = compareCoverage(ctx, conn, oracleSQL, identity, report)
+			detail, err = checkCoverage()
 			if err != nil {
 				return detail, err
 			}
 			if detail == "" {
 				// Do not accept a sample if new work arrived during the two coverage reads.
-				if err := conn.QueryRow(ctx, pendingSQL, pendingArgs...).Scan(&pending); err != nil {
+				pending, err = read()
+				if err != nil {
 					return detail, err
 				}
 				if !pending && ctx.Err() == nil {

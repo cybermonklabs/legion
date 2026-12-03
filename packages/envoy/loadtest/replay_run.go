@@ -185,14 +185,15 @@ func replayTurns(actions []*replayAction) map[*replayAction]*replayTurn {
 
 // replayRun is one run's replay state.
 type replayRun struct {
-	setup   *replaySetup
-	ids     map[[2]string]string // public.loadtest_replay_ids
-	futures map[replayRef]*replayFuture
-	pid     int
-	pprof   string
-	pg      string // the stack's Postgres URL
-	out     string
-	lg      *log.Logger
+	setup      *replaySetup
+	ids        map[[2]string]string // public.loadtest_replay_ids
+	futures    map[replayRef]*replayFuture
+	pid        int
+	pprof      string
+	pg         string // the stack's Postgres URL
+	out        string
+	lg         *log.Logger
+	comparison bool
 	// turns orders each document's writes (replayTurns); read-only once the run starts.
 	turns map[*replayAction]*replayTurn
 
@@ -259,6 +260,14 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 		}
 	}
 	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot())
+	var reset struct {
+		Prepared struct {
+			Comparison bool `json:"comparison"`
+		} `json:"prepared"`
+	}
+	if json.Unmarshal(rr.meta.LastReset, &reset) == nil {
+		rr.comparison = reset.Prepared.Comparison
+	}
 	st.lg.Printf("replay: %d actions (%d writes, %d reads), %d requests, %d issues kept; %d logged ids mapped; GOMAXPROCS %d",
 		rs.plan.Counts.Actions, rs.plan.Counts.WriteActions, rs.plan.Counts.ReadActions, rs.plan.Counts.Requests, rs.plan.Counts.IssuesKept,
 		len(rr.ids), rr.meta.Inputs.GOMAXPROCS)

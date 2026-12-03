@@ -324,6 +324,18 @@ case "$1" in
         printf '%s\n' "pg-counters $4" >>"$LOADTEST_ROOT/comparison-calls"
         printf '{}\n' >"$6/pg-counters-$4.json"
         ;;
+      embed-pending | load-signal)
+        printf '%s start\n' "$2" >>"$LOADTEST_ROOT/comparison-calls"
+        : >"$6"
+        until [ -f "$8" ]; do sleep 0.05; done
+        printf '%s stop\n' "$2" >>"$LOADTEST_ROOT/comparison-calls"
+        printf '[{"at":"2026-12-03T00:00:01.100Z","count":0}]\n' >"$4/$2.json"
+        if [ "$2" = embed-pending ] && [ -f "$4/drain.json" ]; then
+          jq --slurpfile meta "$4/meta.json" '. + ($meta[0] | {pending_at_window_end, pending_read_at})
+            | .embedding_drain_seconds_from_window_end = 1.1' "$4/drain.json" >"$4/drain.tmp"
+          mv -- "$4/drain.tmp" "$4/drain.json"
+        fi
+        ;;
       enqueue-lag)
         printf '%s\n' enqueue-lag >>"$LOADTEST_ROOT/comparison-calls"
         printf '{}\n' >"$4/enqueue-lag.json"
@@ -345,7 +357,7 @@ case "$1" in
             exit 1
             ;;
           comparison)
-            printf '{"window_start":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$2/meta.json"
+            printf '%s\n' '{"window_start":"2026-12-02T23:59:59Z","window_end":"2026-12-03T00:00:00Z","pending_at_window_end":2,"pending_read_at":"2026-12-03T00:00:00.100Z"}' >"$2/meta.json"
             printf '{}\n' >"$2/summary.json"
             ;;
           window)
@@ -604,25 +616,36 @@ comparison_step() {
     bash "$relay_dir/run-step.sh" "$step" --replay "$@" >"$temporary_dir/comparison-output" 2>&1 || rc=$?
 }
 comparison_step comparison-ok comparison drained
-if ((rc != 0)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nrun\ndrain 1800\nstop\npg-counters end\nenqueue-lag' ]] ||
-  ! jq -e '.reason == "drained"' "$relay_root/runs/comparison-ok/drain.json" >/dev/null; then
+if ((rc != 0)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nembed-pending start\nrun\ndrain 1800\nembed-pending stop\nstop\npg-counters end\nenqueue-lag' ]] ||
+  ! jq -e '.reason == "drained" and .pending_at_window_end == 2 and .pending_read_at == "2026-12-03T00:00:00.100Z"
+    and .embedding_drain_seconds_from_window_end == 1.1' "$relay_root/runs/comparison-ok/drain.json" >/dev/null ||
+  ! jq -e 'length == 1' "$relay_root/runs/comparison-ok/embed-pending.json" >/dev/null; then
   cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
   exit 1
 fi
-printf 'PASS: a replay drains after the load and before the stop, with counters on either side\n'
+printf 'PASS: a replay samples embeddings through the drain, records the backlog, and reads counters on either side\n'
 
 comparison_step comparison-failed early drained
-if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nrun\nstop' ]] ||
+if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nembed-pending start\nrun\nembed-pending stop\nstop' ]] ||
   [[ -e "$relay_root/runs/comparison-failed/drain.json" ]]; then
   cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
   exit 1
 fi
-printf 'PASS: a failed replay skips the drain\n'
+printf 'PASS: a failed replay skips the drain and still stops the sampler\n'
 
 comparison_step comparison-bound comparison bound --drain-bound 3
-if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nrun\ndrain 3\nstop\npg-counters end\nenqueue-lag' ]] ||
+if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nembed-pending start\nrun\ndrain 3\nembed-pending stop\nstop\npg-counters end\nenqueue-lag' ]] ||
   ! jq -e '.reason == "bound" and .seconds == 3' "$relay_root/runs/comparison-bound/drain.json" >/dev/null; then
   cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
   exit 1
 fi
 printf 'PASS: a replay that reaches its drain bound fails and keeps its measurements\n'
+
+LOADTEST_SAMPLE_LOAD_SIGNAL=1 comparison_step calibration-ok comparison drained
+if ((rc != 0)) ||
+  ! jq -e 'length == 1' "$relay_root/runs/calibration-ok/load-signal.json" >/dev/null ||
+  [[ $(<"$relay_root/comparison-calls") != *$'embed-pending start\nload-signal start\nrun\ndrain 1800\n'* ]]; then
+  cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
+  exit 1
+fi
+printf 'PASS: a calibration replay also samples the database load signal\n'
