@@ -10,7 +10,7 @@ import type {
   DispatchScope,
   DispatchTokenScope,
 } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldChoice, heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -190,16 +190,13 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
             className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
           >
             <input
-              aria-disabled={held || undefined}
+              {...heldChoice(held, (event) =>
+                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.currentTarget.checked))
+              )}
               aria-label={`${scope.label} (${subject})`}
               checked={chosen.includes(scope.id)}
               className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " refused:opacity-50"}`}
               disabled={disabled}
-              onChange={(event) => {
-                // Held, a change writes nothing, and the box, controlled, shows the set as it was.
-                if (held) return;
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked));
-              }}
               type="checkbox"
             />
             {scope.label}

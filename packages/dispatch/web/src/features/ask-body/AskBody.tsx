@@ -635,7 +635,7 @@ export function AskBody({
       >
         {(displayedAsk.options ?? []).length === 0 ? null : (
           // Mark the group and its controls as held without removing the options from the
-          // tab order. The change handlers refuse changing either an option or Other.
+          // tab order. AskChoiceRow refuses changes while held.
           <fieldset aria-disabled={refusing || undefined} className="min-w-0 space-y-2">
             <legend className="sr-only" {...marks?.pageChrome}>
               {ASK_FORM_WORDS.options}
@@ -649,7 +649,6 @@ export function AskBody({
                 multiple={displayedAsk.multiple}
                 name={`ask-${displayedAsk.id}`}
                 onChange={() => {
-                  if (refusing) return;
                   focusReasonOnShow.current = requiresReason(option.label);
                   selectRealOption(option.label);
                 }}
@@ -665,9 +664,7 @@ export function AskBody({
                 held={refusing}
                 multiple={displayedAsk.multiple}
                 name={`ask-${displayedAsk.id}`}
-                onChange={() => {
-                  if (!refusing) toggleOther();
-                }}
+                onChange={toggleOther}
                 option={{ label: ASK_FORM_WORDS.other }}
                 palette={palette}
                 renderText={renderText}

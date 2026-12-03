@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: happy-dom does not commit a native select's keyboard pick.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,7 +7,9 @@ import { type ReactNode, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { pressIsArmedOwn } from "./focus-place";
 import {
+  heldChoice,
   heldField,
   heldOrDisabled,
   heldPress,
@@ -187,5 +189,49 @@ test.each([
     disarm();
     view.unmount();
     stopFocusFixup();
+  }
+});
+
+test.each([
+  ["heldChoice refuses a change and keeps the checked box focused", true],
+  ["heldChoice arms the hand-off before accepting a change", false],
+] as const)("%s", async (_name, held) => {
+  const user = userEvent.setup();
+  const change = mock((_checked: boolean, _armed: boolean) => {});
+  function Choice(): ReactNode {
+    const [checked, setChecked] = useState(true);
+    return (
+      <input
+        {...heldChoice(held, ({ currentTarget }) => {
+          change(currentTarget.checked, pressIsArmedOwn(currentTarget));
+          setChecked(currentTarget.checked);
+        })}
+        aria-label="Include"
+        checked={checked}
+        type="checkbox"
+      />
+    );
+  }
+  const view = render(<Choice />);
+  try {
+    const box = screen.getByRole("checkbox", { name: "Include" });
+    expect(box).toBeChecked();
+    await user.tab();
+    expect(document.activeElement).toBe(box);
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(box);
+    if (held) {
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toBeChecked();
+      expect(change).not.toHaveBeenCalled();
+    } else {
+      expect(box).not.toHaveAttribute("aria-disabled");
+      expect(box).not.toBeChecked();
+      expect(change).toHaveBeenCalledTimes(1);
+      expect(change).toHaveBeenCalledWith(false, true);
+    }
+  } finally {
+    disarm();
+    view.unmount();
   }
 });

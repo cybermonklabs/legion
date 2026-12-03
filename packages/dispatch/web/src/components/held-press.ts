@@ -2,8 +2,9 @@
  * The hold on a control that cannot be pressed now: while the write or the read its press started
  * is out, while its step has no page to go to, or while it has nothing to do, as Rename with no
  * new name (`SessionGroupsEditor`) and Move with no epic staged (`IssueTableSelection`). It holds
- * by `aria-disabled` and a press that does nothing (`heldPress`), by a read-only text field
- * (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
+ * by `aria-disabled` and a press that does nothing (`heldPress`, `heldOrDisabled`), by a
+ * select or choice that takes no change (`heldSelect`, `heldChoice`), by a read-only text
+ * field (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
  * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
  * and `RefusableButton`'s `busy` holds by the same rule. A control arms the shared focus hand-off
  * at its own press (`armHeldControl`), even outside a component that hands on its own focus.
@@ -82,6 +83,23 @@ export function heldSelect(held: boolean): {
   return {
     "aria-disabled": held || undefined,
     onChangeCapture: held ? undefined : ({ currentTarget }) => armHeldControl(currentTarget),
+  };
+}
+
+/** What a controlled checkbox or radio spreads onto itself while its write is out. It keeps
+ *  its focus and Tab stop with `aria-disabled` and refuses a change, so its checked state stays
+ *  as it was. An accepted change arms the hand-off before the caller's handler runs. */
+export function heldChoice(
+  held: boolean,
+  change: (event: ChangeEvent<HTMLInputElement>) => void
+): { "aria-disabled": true | undefined; onChange: (event: ChangeEvent<HTMLInputElement>) => void } {
+  return {
+    "aria-disabled": held || undefined,
+    onChange: (event) => {
+      if (held) return;
+      armHeldControl(event.currentTarget);
+      change(event);
+    },
   };
 }
 

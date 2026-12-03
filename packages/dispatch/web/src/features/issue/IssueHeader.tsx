@@ -23,7 +23,7 @@ import type {
   UserState,
 } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { heldPress } from "../../components/held-press";
+import { heldPress, heldSelect } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -698,7 +698,7 @@ export function IssueHeader({
               />
               <select
                 aria-describedby={statusSaving ? statusSavingId : undefined}
-                aria-disabled={statusRefused || undefined}
+                {...heldSelect(statusRefused)}
                 aria-label="Status"
                 className={`min-w-0 appearance-none font-inherit outline-none refused:cursor-not-allowed refused:opacity-50 ${bgTransparent} ${statusPill.text}`}
                 onChange={(event) => {
