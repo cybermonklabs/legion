@@ -43,19 +43,26 @@ import (
 // one transaction, a larger one a version a transaction, and a version over either from a plan in
 // sub-batches of them. copyByteCap is also the size past which a key is a large key: one whose own
 // text or whose holder's text passes it is copied, detached, compared and held in a transaction
-// of its own. copyRowsPerTick is the most rows one tick writes and the verification sweep checks;
+// of its own. One comparison of a key at the cap fits the locked statement_timeout
+// (TestOneComparisonAtTheByteCapFitsTheLockedDeadline: 74 ms of copyStatementBound's 500 ms for a
+// short text at the end of a multibyte holder of 8 MiB, on 2026-12-03 in the issue pod, Postgres
+// 18.7). copyRowsPerTick is the most rows one tick writes and the verification sweep checks;
 // verifyBatchKeys the most keys of one document a check range compares; copyBatchDeadline the Go
 // deadline of a locked batch, which only stops its work early, since the server's bounds
 // (copyStatementBound, copyTransactionBound) are the ones that hold. oversizedCopyBytesPerSecond
-// is the rate a large key's limits are scaled at, with a margin of two: it is provisional, 8 MiB a
-// second, until TestAnOversizedTextIsCopiedInATransactionOfItsOwn measures it.
+// is the rate a large key's limits are scaled at (copyLimits.scaled), with a margin of two:
+// TestAnOversizedTextIsCopiedInATransactionOfItsOwn measured, in three runs on 2026-12-03 in the
+// issue pod, the copy of a 20 MB text at 130 to 175 MB a second, and its slowest transaction of a
+// large key, a 9 MB span checked and read back through a 9 MB multibyte holder (substr), at 43 to
+// 46 MB a second; one rate scales every step, so it is the slowest, rounded down to 32 MiB a
+// second, which gives a 20 MB text limits of 1.19 s and that slowest step 2.6 times its time.
 const (
 	copyBatchRows                     = 2000
 	copyByteCap                 int64 = 8 << 20
 	copyRowsPerTick                   = 20000
 	verifyBatchKeys                   = 2000
 	copyBatchDeadline                 = 500 * time.Millisecond
-	oversizedCopyBytesPerSecond int64 = 8 << 20
+	oversizedCopyBytesPerSecond int64 = 32 << 20
 )
 
 // copyStatementBound and copyTransactionBound are a locked batch's server bounds: each statement
@@ -247,9 +254,10 @@ const (
 )
 
 // copyEvent is what the copy hands a test hook: the step and its stage, the document and the
-// version (0 for a batch of several), the key of a large key's transaction and its text's bytes,
-// the rows the step wrote, Held of them as spans, or the keys it compared, and the transaction
-// while one is open.
+// version (0 for a batch of several), the key of a large key's transaction (for a detach, the
+// holder until it has detached a dependent, and that dependent from then on) and the bytes that
+// scale its limits, the rows the step wrote, Held of them as spans, or the keys it compared, and
+// the transaction while one is open.
 type copyEvent struct {
 	Step, Stage string
 	Artifact    string
@@ -417,8 +425,9 @@ type BlockTextsCopied struct {
 	ReholdOldestAge time.Duration
 	// LockHeldMax is the longest any of its transactions held a document's owner lock.
 	LockHeldMax time.Duration
-	// OversizedTexts is how many transactions of a large key it ran, OversizedLargestBytes the
-	// largest text among them and OversizedLockHeldMax the longest one held the owner lock.
+	// OversizedTexts is how many large keys its transactions of their own held, each once however
+	// many of them it ran, OversizedLargestBytes the largest text among them and
+	// OversizedLockHeldMax the longest one of those transactions held the owner lock.
 	OversizedTexts        int
 	OversizedLargestBytes int64
 	OversizedLockHeldMax  time.Duration
@@ -743,15 +752,22 @@ func (r *runeIndex) slice(start, length int) string {
 	return r.text[r.offset(start):r.offset(start+length)]
 }
 
-// copyTick is one tick of the copy: its budget of rows left, what it did, and whether a hook
-// stopped it.
+// copyTick is one tick of the copy: its budget of rows left, what it did, the large keys its
+// transactions of their own held, and whether a hook stopped it.
 type copyTick struct {
-	s       *Service
-	c       *blockTextsCopy
-	budget  int
-	stats   BlockTextsCopied
-	stopped bool
-	missed  bool
+	s         *Service
+	c         *blockTextsCopy
+	budget    int
+	stats     BlockTextsCopied
+	largeKeys map[copyLargeKey]bool
+	stopped   bool
+	missed    bool
+}
+
+// copyLargeKey is a large key of a document, which a tick counts once.
+type copyLargeKey struct {
+	document string
+	copyKeyRef
 }
 
 // over reports that the tick has no rows left or was stopped.
@@ -1367,20 +1383,23 @@ func (tick *copyTick) repairVersion(ctx context.Context, document string, number
 }
 
 // runRepair copies what repairOps found: for each holder, its dependents' own texts in batches of
-// the cap (one a transaction where the holder is a large key), then, in a batch of its own that
-// first counts again the rows held in it, the holder; then the other keys in batches. Every batch
-// names the version in rehold first. It answers whether every batch committed.
+// the cap, then, in a batch of its own that first counts again the rows held in it, the holder;
+// then the other keys in batches. A large holder's dependents are each a large key: they take
+// their own texts one a transaction, as many as the plan read held in it, so no transaction of a
+// large key detaches nothing, and the replacement's count finds any held since. Every batch names
+// the version in rehold first. It answers whether every batch committed.
 func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVersion, holders []string, others []copyOp) (bool, error) {
 	byteCap := tick.c.limits.cap()
 	for _, holder := range holders {
 		holderBytes := max(v.storedHolderBytes(holder), v.holderBytes(holder))
-		for {
+		large, left := holderBytes > byteCap, len(v.deps[holder])
+		for !large || left > 0 {
 			if tick.over() {
 				return false, nil
 			}
 			limit := min(tick.c.capOf(document), tick.budget)
 			spec := copyTx{step: copyStepDetach, document: document, version: v.number}
-			if holderBytes > byteCap {
+			if large {
 				limit, spec.oversized, spec.bytes, spec.block = 1, true, holderBytes, holder
 			}
 			detached := 0
@@ -1397,6 +1416,9 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 					return err
 				}
 				detached = len(ids)
+				if spec.oversized && detached == 1 {
+					event.Block = ids[0]
+				}
 				event.wrote(len(ids), 0)
 				if err := stage(copyStageWritten); err != nil {
 					return err
@@ -1410,6 +1432,7 @@ func (tick *copyTick) runRepair(ctx context.Context, document string, v *copyVer
 			if err != nil || tick.stopped {
 				return false, err
 			}
+			left -= detached
 			if detached < limit {
 				break
 			}
@@ -2011,13 +2034,18 @@ type copyTx struct {
 	unlocked  bool
 }
 
+// oversizedLine is the message of the line each transaction of a large key logs (inTx).
+const oversizedLine = "dispatch: block text over the byte cap held in a transaction of its own"
+
 // inTx runs work in one transaction of the copy: it begins with the server bounds (its first
 // statement), takes the document's owner lock (lockArtifactOwner) unless it is the owed entry's,
 // runs work, which calls stage at its stages, and commits. Its Go deadline is copyBatchDeadline, a
 // check range's the range deadline; a large key's limits, server and Go alike, grow with its bytes
-// at oversizedCopyBytesPerSecond with a margin of two, and it logs a line of its own. It hands
-// each stage to its hook, and the step to the stop hook once it commits. A transaction that passes
-// its deadline answers an error wrapping errCopyDeadline.
+// at oversizedCopyBytesPerSecond with a margin of two, and it logs a line of its own
+// (oversizedLine) once it ends: its key (the event's Block, which a detach sets to the dependent
+// it detached), its step, its bytes, how long it held the owner lock, to the microsecond, and how
+// it ended. It hands each stage to its hook, and the step to the stop hook once it commits. A
+// transaction that passes its deadline answers an error wrapping errCopyDeadline.
 func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx context.Context, tx pgx.Tx, event *copyEvent, stage func(string) error) error) error {
 	c := tick.c
 	deadline := c.limits.batchDeadline()
@@ -2093,12 +2121,16 @@ func (tick *copyTick) inTx(ctx context.Context, spec copyTx, work func(ctx conte
 		tick.stats.Held += event.Held
 	}
 	if spec.oversized {
-		tick.stats.OversizedTexts++
+		if tick.largeKeys == nil {
+			tick.largeKeys = map[copyLargeKey]bool{}
+		}
+		tick.largeKeys[copyLargeKey{spec.document, copyKeyRef{event.Block, spec.version}}] = true
+		tick.stats.OversizedTexts = len(tick.largeKeys)
 		tick.stats.OversizedLargestBytes = max(tick.stats.OversizedLargestBytes, spec.bytes)
 		tick.stats.OversizedLockHeldMax = max(tick.stats.OversizedLockHeldMax, held)
-		tick.s.log().Info("dispatch: block text over the byte cap copied in a transaction of its own",
-			"artifact", spec.document, "block", spec.block, "version", spec.version, "step", spec.step,
-			"bytes", spec.bytes, "lock_held_ms", held.Milliseconds(), "outcome", ended)
+		tick.s.log().Info(oversizedLine,
+			"artifact", spec.document, "block", event.Block, "version", spec.version, "step", spec.step,
+			"bytes", spec.bytes, "lock_held_ms", float64(held.Microseconds())/1000, "outcome", ended)
 	}
 	_ = call(ctx, ended, nil)
 	if err == nil {

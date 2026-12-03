@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -38,6 +40,13 @@ import (
 // document_block_texts and the item whose bound it passes.
 var blockTextsRuleOff = flag.Bool("block-texts-rule-off", false,
 	"store every block text as its own text, in the writer and in the copy, which TestTheBlockTextRuleHoldsTheStatedBytesPerItem must then fail")
+
+// oversizedFixedDeadline is the negative control of TestAnOversizedTextIsCopiedInATransactionOfItsOwn's
+// row a copy longer than the batch's Go deadline: the hook oversizedGoDeadline gives a large key's
+// transaction the fixed Go deadline of a locked batch, copyBatchDeadline, in place of its scaled
+// one, so the row's copy is cancelled and rolls back, and the row must fail.
+var oversizedFixedDeadline = flag.Bool("oversized-fixed-deadline", false,
+	"give a large key's transaction the fixed copyBatchDeadline as its Go deadline, which TestAnOversizedTextIsCopiedInATransactionOfItsOwn's row a copy longer than the batch's Go deadline must then fail")
 
 // The bounds of the rule's bytes per item (check c-block-texts-rule): document_block_spans' bytes,
 // heap, TOAST and indexes (pg_total_relation_size), over each item of the block-text fixture of
@@ -624,7 +633,14 @@ func TestTheStoredFormOfALargeVersionIsSetInBoundedBatches(t *testing.T) {
 		return nil
 	}
 	loop := &copyLoop{service: service}
-	loop.tick(t)
+	// A batch that passes its deadline on a loaded machine rolls back and leaves the version to the
+	// next tick at half the cap, so the test ticks until the stored form's first batch commits,
+	// whose hook writes the version: the tick that commits it must commit no batch after the write.
+	for range copyTicksBound {
+		if loop.tick(t); len(batches) > 0 {
+			break
+		}
+	}
 	found, _, rehold, reholdSince := owedEntry(t, database, document.ID)
 	if !found || derefInt(rehold) != 1 || reholdSince == nil || !reholdSince.Equal(since) {
 		t.Fatalf("after a write between two batches the entry is found %v, rehold %v since %v, want version 1 still named since %s", found, rehold, reholdSince, since)
@@ -2030,6 +2046,969 @@ func TestEveryCopyStepIsBoundedOnALargeDocument(t *testing.T) {
 		}
 	}
 	t.Logf("the copy of a document of %d blocks and its later version ran every step in %s", largeCopyBlocks, time.Since(began).Round(time.Second))
+}
+
+// The texts of TestAnOversizedTextIsCopiedInATransactionOfItsOwn, each over copyByteCap: a large
+// text of 20 MB, a child of about 9 MB held in one, and two texts A and B of 9 MB of which neither
+// holds the other. oversizedTestRate is the rate the test's first two rows scale a large key's
+// limits at, 4 MB a second, so a text of oversizedBytes is given oversizedTestLimit, 10 s.
+// oversizedPause and oversizedLongerPause are how long the first and the second row's copy sleeps
+// in its transaction after its insert (pg_sleep): longer than a second, and longer than
+// copyBatchDeadline.
+const (
+	oversizedBytes       = 20_000_000
+	oversizedChildBytes  = 9_000_000
+	oversizedABytes      = 9_000_000
+	oversizedBBytes      = 8_999_000
+	oversizedTestRate    = 4_000_000
+	oversizedTestLimit   = 10 * time.Second
+	oversizedPause       = 1500 * time.Millisecond
+	oversizedLongerPause = 700 * time.Millisecond
+)
+
+// Every step of the copy that reads or writes a large key, a key whose own text or whose holder's
+// text is over the byte cap, does so for that key alone, in a transaction of its own under the
+// document's owner lock, whose statement_timeout, transaction_timeout and Go deadline are scaled to
+// the larger of the two texts at oversizedCopyBytesPerSecond with a margin of two. It is a table
+// test, one database a row, its texts generated here (largeText). In every row, the hook
+// duringOversizedCopy records each such transaction from its lock to its end (largeKeyTxs): each
+// held the owner lock and ran under the server bounds of a locked batch, its statement_timeout,
+// transaction_timeout and Go deadline scaled to its bytes, and each logged a line of its own naming
+// its key and its step, with the bytes of a text over the cap the row wrote and its lock time
+// within 10 % of the time the hook recorded. In every row too, the copy then runs to its end, the
+// document leaves the owed table, the rule holds (refstest.RequireSpansConsistent), and after the
+// contract migrations each text reads back byte for byte. The first row measures the bytes a
+// second of the copy of a 20 MB text, and gives its lock time that Task 9's handoff quotes. Each
+// row measures the bytes a second of each of its large keys' transactions, its bytes over the time
+// it worked, its lock to its end without a pause its hook made, and the test logs the slowest of
+// any row, a span checked and read back through its holder's text: oversizedCopyBytesPerSecond is
+// set at or below it, since every step's limits are scaled at that one rate.
+func TestAnOversizedTextIsCopiedInATransactionOfItsOwn(t *testing.T) {
+	// Not parallel: it times writes against copyLockBound's one second and each large key's
+	// transaction against its lock time, and holds texts of 20 MB, which the package's parallel
+	// tests would load.
+	var slowest largeKeyTx
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T, r *oversizedRow)
+	}{
+		{"a missing key", oversizedMissingKey},
+		{"a copy longer than the batch's Go deadline", oversizedCopyPastTheBatchDeadline},
+		{"a 9 MB child in a 20 MB holder", oversizedChildInAHolder},
+		{"a repair of that holder", oversizedRepairOfTheHolder},
+		{"a short child near the end of a large holder", oversizedShortChildNearTheEnd},
+		{"a legacy rewrite into a substring during an initial copy, before B's write", oversizedSubstringBeforeTheWrite},
+		{"a legacy rewrite into a substring during an initial copy, after B's write", oversizedSubstringAfterTheWrite},
+		{"a text over the cap in the verification sweep", oversizedVerification},
+		{"a text over the cap in the verification sweep, its spans row changed first", oversizedVerificationOfAChangedKey},
+		{"a legacy rewrite of a key the spans hold", oversizedLegacyRewrite},
+		{"a legacy rewrite of a key the spans hold, between two of the copy's transactions", oversizedLegacyRewriteBetweenTransactions},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newOversizedRow(t)
+			row.run(t, r)
+			if tx := r.finish(t); slowest.step == "" || tx.rate() < slowest.rate() {
+				slowest = tx
+			}
+		})
+	}
+	if slowest.step != "" {
+		t.Logf("measured: the slowest transaction of a large key in any row, the %s of %s, worked %s for %d bytes: %.0f bytes a second, against oversizedCopyBytesPerSecond of %d, which gives it limits of %s",
+			slowest.step, slowest.block, slowest.work().Round(time.Microsecond), slowest.bytes, slowest.rate(), oversizedCopyBytesPerSecond, copyLimits{}.scaled(slowest.bytes))
+	}
+}
+
+// oversizedMissingKey is the row a missing key: an old row, written by main's statement, holds a
+// 20 MB text, and the copy, its large key's limits scaled at oversizedTestRate to 10 s, copies it
+// under the owner lock in a transaction of its own that sleeps oversizedPause after its insert.
+// While it sleeps, this build's write of a document of another issue, and a read of the copied
+// text, each from a connection of its own, finish within a second of the insert; this build's write
+// of a sibling document of the same issue waits behind the copy's transaction, and answers only
+// after the pause. The tick's line gives oversized_texts 1, the text's bytes as
+// oversized_largest_bytes, and oversized_lock_held_max_ms within 10 % of the time the copy's
+// transaction held the lock as the hook recorded it, which Task 9's handoff quotes. The time the
+// transaction worked, its lock to its commit without the pause, gives the bytes a second of the
+// copy of a large key's own text, which the row logs.
+func oversizedMissingKey(t *testing.T, r *oversizedRow) {
+	big := largeText(1, oversizedBytes)
+	r.legacyWrite(t, []string{"big"}, []string{big})
+	r.service.blockTextsCopy.limits.oversizedBytesPerSecond = oversizedTestRate
+	other := newOtherIssueDocument(t, r.database, "another-owner")
+	sibling := newCopyDocument(t, r.database, "sibling")
+	otherConn := testConn(t, r.database, "oversized-other-write")
+	readConn := testConn(t, r.database, "oversized-read")
+	siblingConn := testConn(t, r.database, "oversized-sibling-write")
+	const written = "A version this build wrote while the copy held a large key."
+	write := func(document string) func(ctx context.Context, conn *pgx.Conn) error {
+		return func(ctx context.Context, conn *pgx.Conn) error {
+			return writeVersionAsThisBuild(ctx, conn, document, 1, written, []handBlock{{"w", 0, len(written)}})
+		}
+	}
+	var otherWrote, read, siblingWrote <-chan timedAnswer
+	var queued <-chan error
+	var signal time.Time
+	r.large.during = func(ctx context.Context, event copyEvent) error {
+		if event.Step != copyStepSubBatch || event.Block != "big" || event.Stage != copyStageWritten {
+			return nil
+		}
+		signal = time.Now()
+		otherWrote = callFrom(otherConn, signal, write(other))
+		read = callFrom(readConn, signal, func(ctx context.Context, conn *pgx.Conn) error {
+			text, err := refs.CurrentBlockText(ctx, conn, r.document.ID, "big")
+			if err == nil && text != big {
+				err = fmt.Errorf("big reads %s, want its text of %d bytes", quotedOf(&text), len(big))
+			}
+			return err
+		})
+		siblingWrote = callFrom(siblingConn, signal, write(sibling.ID))
+		queued = watchBlocked(r.database, siblingConn.PgConn().PID(), event.Tx.Conn().PgConn().PID(), oversizedPause)
+		return r.large.pause(ctx, event.Tx, oversizedPause)
+	}
+	mark := len(r.logs.String())
+	copied := r.loop.tick(t)
+	r.large.during = nil
+	if signal.IsZero() {
+		t.Fatal("no transaction of the large key's copy reached its insert")
+	}
+	requireWithinTheBound(t, "this build's write of a document of another issue", awaitAnswer(t, "the write of another issue's document", otherWrote, 10*time.Second))
+	requireWithinTheBound(t, "a read of the copied text", awaitAnswer(t, "the read of the copied text", read, 10*time.Second))
+	const what = "this build's write of a sibling document of the same issue"
+	answer := awaitAnswer(t, what, siblingWrote, 30*time.Second)
+	t.Logf("%s answered %s after the copy's insert", what, answer.took)
+	if answer.err != nil {
+		t.Errorf("%s: %v", what, answer.err)
+	}
+	copies := r.large.of(copyStepSubBatch, "big")
+	if len(copies) != 1 || copies[0].ended != copyStageCommitted {
+		t.Fatalf("the copy of the large key ran %d transactions of its own, ended %v, want one committed", len(copies), endings(copies))
+	}
+	if answer.took < copies[0].paused {
+		t.Errorf("%s answered %s after the copy's insert, before the copy's pause of %s ended, so it did not wait for the copy's commit", what, answer.took, copies[0].paused)
+	}
+	if err := <-queued; err != nil {
+		t.Errorf("%s did not wait behind the copy's transaction: %v", what, err)
+	}
+	t.Logf("measured: the copy of a text of %d bytes worked %s under the owner lock, its lock to its commit without the hook's pause: %.0f bytes a second, against oversizedCopyBytesPerSecond of %d",
+		oversizedBytes, copies[0].work().Round(time.Microsecond), copies[0].rate(), oversizedCopyBytesPerSecond)
+	line := linesHolding(r.logs.String()[mark:], "dispatch: block texts copied")
+	match := oversizedTickLine.FindStringSubmatch(line)
+	if match == nil {
+		t.Fatalf("the tick logged no line with its large keys:\n%s", line)
+	}
+	texts, _ := strconv.Atoi(match[1])
+	largest, _ := strconv.ParseInt(match[2], 10, 64)
+	heldMS, _ := strconv.ParseInt(match[3], 10, 64)
+	if texts != 1 || largest != oversizedBytes || copied.OversizedTexts != 1 {
+		t.Errorf("the tick's line gives oversized_texts %d and oversized_largest_bytes %d, its stats %d texts, want 1 text of %d bytes:\n%s",
+			texts, largest, copied.OversizedTexts, oversizedBytes, line)
+	}
+	held := time.Duration(heldMS) * time.Millisecond
+	if diff := (held - copies[0].held).Abs(); diff > copies[0].held/10 {
+		t.Errorf("the tick's line gives oversized_lock_held_max_ms %d, not within 10 %% of the %s the copy's transaction held the lock as the hook recorded it", heldMS, copies[0].held)
+	}
+	t.Logf("the 20 MB text's lock time: oversized_lock_held_max_ms=%d, the hook's %s, of which the hook's pause %s", heldMS, copies[0].held.Round(time.Millisecond), copies[0].paused.Round(time.Millisecond))
+}
+
+// oversizedTickLine finds a tick's large keys in its line, dispatch: block texts copied.
+var oversizedTickLine = regexp.MustCompile(`oversized_texts=(\d+) oversized_largest_bytes=(\d+) oversized_lock_held_max_ms=(\d+)`)
+
+// oversizedCopyPastTheBatchDeadline is the row a copy longer than the batch's Go deadline: the
+// large key's limits scaled at oversizedTestRate are 10 s, and its transaction sleeps
+// oversizedLongerPause after its insert, past copyBatchDeadline and well inside those limits. With
+// the scaled Go deadline it commits on its first try, and the tick leaves the key owed nothing.
+// Under -oversized-fixed-deadline (oversizedGoDeadline answers copyBatchDeadline), the transaction
+// is cancelled and rolls back, and the row fails, quoting the tick's line, whose rolled_back counts
+// it, and naming the key still owed.
+func oversizedCopyPastTheBatchDeadline(t *testing.T, r *oversizedRow) {
+	big := largeText(2, oversizedBytes)
+	r.legacyWrite(t, []string{"big"}, []string{big})
+	c := &r.service.blockTextsCopy
+	c.limits.oversizedBytesPerSecond = oversizedTestRate
+	if *oversizedFixedDeadline {
+		c.oversizedGoDeadline = func(time.Duration) time.Duration { return copyBatchDeadline }
+	}
+	r.large.during = func(ctx context.Context, event copyEvent) error {
+		if event.Step == copyStepSubBatch && event.Stage == copyStageWritten {
+			return r.large.pause(ctx, event.Tx, oversizedLongerPause)
+		}
+		return nil
+	}
+	mark := len(r.logs.String())
+	copied := r.loop.tick(t)
+	r.large.during = nil
+	copies := r.large.of(copyStepSubBatch, "big")
+	if len(copies) != 1 || copies[0].ended != copyStageCommitted || copied.RolledBack != 0 {
+		t.Fatalf("the copy of the %d-byte text, which slept %s past its insert inside its scaled limits of %s, ended %v on its first try, want it committed: the tick's line reads %s and the key is owed %v after the tick",
+			oversizedBytes, oversizedLongerPause, oversizedTestLimit, endings(copies),
+			strings.TrimSpace(linesHolding(r.logs.String()[mark:], "dispatch: block texts copied")), owedOf(t, r.database, r.document.ID))
+	}
+	if copies[0].held <= copyBatchDeadline {
+		t.Errorf("the copy held the owner lock %s, not past copyBatchDeadline of %s", copies[0].held, copyBatchDeadline)
+	}
+	if owedOf(t, r.database, r.document.ID) {
+		t.Error("the tick whose large key's copy committed left the document owed")
+	}
+}
+
+// oversizedChildInAHolder is the row a 9 MB child in a 20 MB holder: an initial copy of a version
+// whose 20 MB text holds a 9 MB text, both written by main's statement. The holder is copied in a
+// transaction of its own, and then the child, as a span of it, its check that the holder holds it
+// there in that transaction; each is compared in one of its own before the entry goes, and the
+// child is held in the holder.
+func oversizedChildInAHolder(t *testing.T, r *oversizedRow) {
+	holder, child, at := childInHolder(3)
+	r.legacyWrite(t, []string{"child", "holder"}, []string{child, holder})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	requireLargeSpan(t, r.database, r.document.ID, "child", spanIn("holder", holder, at, child))
+	for _, step := range [][2]string{{copyStepSubBatch, "holder"}, {copyStepSubBatch, "child"}, {copyStepCheck, "child"}, {copyStepCheck, "holder"}} {
+		if !r.large.committed(step[0], step[1]) {
+			t.Errorf("no transaction of its own committed the %s of %s", step[0], step[1])
+		}
+	}
+}
+
+// oversizedRepairOfTheHolder is the row a repair of that holder: after the copy of the 9 MB child's
+// version, main's statement rewrites its 20 MB holder at the same version, to a text of the same
+// length that still holds the child. The child takes its own text in a transaction of its own under
+// the lock, then the holder is replaced in one, then the version's stored form makes the child a
+// span of it again, in one; the child is held in the new holder.
+func oversizedRepairOfTheHolder(t *testing.T, r *oversizedRow) {
+	holder, child, at := childInHolder(4)
+	r.legacyWrite(t, []string{"child", "holder"}, []string{child, holder})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	head, _ := runeAligned(holder, 0, len(holder)-1_000_000)
+	rewritten := head + largeText(5, len(holder)-len(head))
+	r.legacyWrite(t, []string{"holder"}, []string{rewritten})
+	mark := len(r.large.txs)
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	var steps []string
+	for _, tx := range r.large.txs[mark:] {
+		if tx.step != copyStepCheck {
+			steps = append(steps, fmt.Sprintf("%s of %s %s", tx.step, tx.block, tx.ended))
+		}
+	}
+	if want := []string{"detach of child committed", "replace of holder committed", "stored form of child committed"}; !slices.Equal(steps, want) {
+		t.Errorf("the repair ran the transactions of its own %q, want %q", steps, want)
+	}
+	requireLargeSpan(t, r.database, r.document.ID, "child", spanIn("holder", rewritten, at, child))
+}
+
+// oversizedShortChildNearTheEnd is the row a short child near the end of a large holder: a
+// version's 20 MB holder of multibyte text holds a 40-byte child near its end, both written by
+// main's statement. The child is a large key, since its holder's text is large, so each comparison
+// of it, the copy's own check's and the verification sweep's, runs in a transaction of its own
+// with limits scaled to the holder's bytes; the copy and the verification end, and the child is
+// held in the holder.
+func oversizedShortChildNearTheEnd(t *testing.T, r *oversizedRow) {
+	const child = "A short child, near its holder's end: 40"
+	if len(child) != 40 {
+		t.Fatalf("the short child is %d bytes, want 40", len(child))
+	}
+	tail := largeText(6, 1000)
+	body := largeText(7, oversizedBytes-len(child)-len(tail))
+	holder := body + child + tail
+	r.legacyWrite(t, []string{"child", "holder"}, []string{child, holder})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	verifyAgain(t, r.database)
+	r.loop.toTheEnd(t, r.database)
+	requireLargeSpan(t, r.database, r.document.ID, "child", spanIn("holder", holder, len(body), child))
+	for _, step := range []string{copyStepCheck, copyStepVerify} {
+		compared := r.large.of(step, "child")
+		if len(compared) == 0 || compared[0].ended != copyStageCommitted || compared[0].bytes != oversizedBytes {
+			t.Errorf("the child's %s ran in no committed transaction of its own scaled to its holder's %d bytes: %d ran", step, oversizedBytes, len(compared))
+		}
+	}
+}
+
+// oversizedSubstringBeforeTheWrite is the row a legacy rewrite into a substring during an initial
+// copy, its first try: a version holds two separate texts over the cap, A and B, written by main's
+// statement, and once A's transaction of its own has committed, main's statement rewrites B to a
+// part of A. B's own transaction finds the generation raised and rolls back, writing nothing, and
+// the document stays owed; the next tick decides B's storage again, and B is held in A.
+func oversizedSubstringBeforeTheWrite(t *testing.T, r *oversizedRow) {
+	a, b, part, at := substringTexts()
+	r.legacyWrite(t, []string{"a", "b"}, []string{a, b})
+	var once sync.Once
+	r.large.during = func(_ context.Context, event copyEvent) error {
+		if event.Step == copyStepSubBatch && event.Block == "a" && event.Stage == copyStageCommitted {
+			once.Do(func() { r.legacyWrite(t, []string{"b"}, []string{part}) })
+		}
+		return nil
+	}
+	mark := len(r.logs.String())
+	r.loop.tick(t)
+	r.large.during = nil
+	written := copyCount(t, r.database, `select count(*) from document_block_spans where artifact_id = $1 and block_id = 'b'`, r.document.ID)
+	if copies := r.large.of(copyStepSubBatch, "b"); len(copies) != 1 || copies[0].ended != copyStageRolledBack || written != 0 {
+		t.Fatalf("B's own transaction after the rewrite ended %v and the spans hold %d rows of B, want it rolled back writing nothing", endings(copies), written)
+	}
+	if failed := linesHolding(r.logs.String()[mark:], "left a document owed"); failed != "" {
+		t.Errorf("B's own transaction rolled back on an error, not on the raised generation, which logs none:\n%s", failed)
+	}
+	if !owedOf(t, r.database, r.document.ID) {
+		t.Fatal("the tick whose plan the rewrite made stale left the document owed nothing")
+	}
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	requireLargeSpan(t, r.database, r.document.ID, "b", spanIn("a", a, at, part))
+}
+
+// oversizedSubstringAfterTheWrite is the row a legacy rewrite into a substring during an initial
+// copy, its second try: the rewrite of B to a part of A lands once B's own transaction has written
+// B as its own text. The fresh storage decision before the entry's delete names the version in
+// rehold, and the next tick repairs B and sets the version's stored form, so B is held in A before
+// the entry goes, as read at the delete's hook.
+func oversizedSubstringAfterTheWrite(t *testing.T, r *oversizedRow) {
+	a, b, part, at := substringTexts()
+	r.legacyWrite(t, []string{"a", "b"}, []string{a, b})
+	c := &r.service.blockTextsCopy
+	var once sync.Once
+	r.large.during = func(_ context.Context, event copyEvent) error {
+		if event.Step == copyStepSubBatch && event.Block == "b" && event.Stage == copyStageCommitted {
+			once.Do(func() { r.legacyWrite(t, []string{"b"}, []string{part}) })
+		}
+		return nil
+	}
+	reheld := false
+	c.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+		reheld = reheld || event.Artifact == r.document.ID && event.Step == copyStepRehold && event.Stage == copyStageCommitted
+		return nil
+	}
+	r.loop.tick(t)
+	r.large.during = nil
+	if !r.large.committed(copyStepSubBatch, "b") {
+		t.Fatal("B was not written in a transaction of its own before the rewrite")
+	}
+	if !reheld {
+		t.Error("no fresh storage decision named the version in rehold")
+	}
+	requireRehold(t, r.database, r.document.ID, 1, time.Time{})
+	var atDelete *spanAs
+	c.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+		if event.Artifact == r.document.ID && event.Stage == copyStageChecked {
+			atDelete = new(readSpan(t, r.database, r.document.ID, "b", 1))
+		}
+		return nil
+	}
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	switch want := spanIn("a", a, at, part); {
+	case atDelete == nil:
+		t.Error("the copy never reached the delete of the entry")
+	case *atDelete != want:
+		t.Errorf("before the entry's delete, B is stored as %s, want %s", sizedSpan(*atDelete), sizedSpan(want))
+	}
+}
+
+// oversizedVerification is the row a text over the cap in the verification sweep: after the copy
+// of a 20 MB text written by main's statement, the verification sweep reaches it, compares it in a
+// transaction of its own, which marks nothing, and ends, setting verified_at, and the document
+// stays owed nothing; the contract migrations then commit.
+func oversizedVerification(t *testing.T, r *oversizedRow) {
+	big := largeText(8, oversizedBytes)
+	r.legacyWrite(t, []string{"big"}, []string{big})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	verifyAgain(t, r.database)
+	mark := len(r.large.txs)
+	verifyToTheEnd(t, r.service, r.database)
+	verified := largeKeyTxsOf(r.large.txs[mark:], copyStepVerify, "big")
+	if len(verified) != 1 || verified[0].ended != copyStageCommitted || verified[0].marked {
+		t.Errorf("the verification compared the large key in %d transactions of its own, ended %v, want one committed that marks nothing", len(verified), endings(verified))
+	}
+	if ended := copyCount(t, r.database, `select count(*) from document_block_spans_copy where verified_at is not null and not verifying`); ended != 1 {
+		t.Error("the verification sweep did not end")
+	}
+	if owedOf(t, r.database, r.document.ID) {
+		t.Error("the verification of a key the spans hold alike marked its document owed")
+	}
+}
+
+// oversizedVerificationOfAChangedKey is the row a text over the cap in the verification sweep, its
+// second try: the key's spans row is changed after its copy, and the verification's comparison of
+// it, in its transaction of its own, counts the mismatch, names the key and marks the document
+// owed; the copy then copies it again.
+func oversizedVerificationOfAChangedKey(t *testing.T, r *oversizedRow) {
+	big := largeText(9, oversizedBytes)
+	r.legacyWrite(t, []string{"big"}, []string{big})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		update document_block_spans set text = text || ' (changed after its copy)' where artifact_id = $1 and block_id = 'big' and version = 1
+	`, r.document.ID); err != nil {
+		t.Fatalf("change the spans row of the large key: %v", err)
+	}
+	verifyAgain(t, r.database)
+	before := copyCount(t, r.database, `select mismatches from document_block_spans_copy`)
+	mark, logMark := len(r.large.txs), len(r.logs.String())
+	verifyToTheEnd(t, r.service, r.database)
+	verified := largeKeyTxsOf(r.large.txs[mark:], copyStepVerify, "big")
+	if len(verified) != 1 || verified[0].ended != copyStageCommitted || !verified[0].marked {
+		t.Errorf("the verification compared the changed key in %d transactions of its own, ended %v, want one committed that marks its document owed", len(verified), endings(verified))
+	}
+	if !owedOf(t, r.database, r.document.ID) {
+		t.Error("the verification of a changed large key left its document owed nothing")
+	}
+	if counted := copyCount(t, r.database, `select mismatches from document_block_spans_copy`) - before; counted != 1 {
+		t.Errorf("the verification counted %d mismatches, want the changed key", counted)
+	}
+	named := fmt.Sprintf("artifact=%s block=big version=1", r.document.ID)
+	if !strings.Contains(linesHolding(r.logs.String()[logMark:], "verification found a key"), named) {
+		t.Errorf("the verification's log names no %s", named)
+	}
+}
+
+// oversizedLegacyRewrite is the row a legacy rewrite of a key the spans hold: this build writes a
+// 20 MB text (refs.IndexBlocks), and main's statement then rewrites it at the same key. The copy
+// replaces it in its repair's transaction of its own under the lock, and the spans hold the later
+// text.
+func oversizedLegacyRewrite(t *testing.T, r *oversizedRow) {
+	big, newer := largeText(10, oversizedBytes), largeText(11, oversizedBytes)
+	r.thisBuildWrites(t, big)
+	r.legacyWrite(t, []string{"big"}, []string{newer})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	if repairs := r.large.of(copyStepRepair, "big"); len(repairs) != 1 || repairs[0].ended != copyStageCommitted {
+		t.Errorf("the copy replaced the rewritten key in %d transactions of its own, ended %v, want one committed", len(repairs), endings(repairs))
+	}
+	requireLargeSpan(t, r.database, r.document.ID, "big", spanAs{text: newer})
+}
+
+// oversizedLegacyRewriteBetweenTransactions is the row a legacy rewrite of a key the spans hold, its
+// second try: main's statement rewrites the key again between two of the copy's transactions, its
+// last comparison of the key and the delete of the document's entry. The generation rose, so the
+// delete writes nothing and the entry stays, with the spans holding the text the tick copied; the
+// next tick copies the later text, which reads back after the contract migrations.
+func oversizedLegacyRewriteBetweenTransactions(t *testing.T, r *oversizedRow) {
+	big, newer, newest := largeText(12, oversizedBytes), largeText(13, oversizedBytes), largeText(14, oversizedBytes)
+	r.thisBuildWrites(t, big)
+	r.legacyWrite(t, []string{"big"}, []string{newer})
+	c := &r.service.blockTextsCopy
+	var once sync.Once
+	deleted := -1
+	c.duringOwedEntry = func(_ context.Context, event copyEvent) error {
+		switch {
+		case event.Artifact != r.document.ID:
+		case event.Stage == copyStageChecked:
+			once.Do(func() { r.legacyWrite(t, []string{"big"}, []string{newest}) })
+		case event.Step == copyStepOwedDelete && event.Stage == copyStageCommitted:
+			deleted = event.Rows
+		}
+		return nil
+	}
+	r.loop.tick(t)
+	c.duringOwedEntry = nil
+	if !r.large.committed(copyStepCheck, "big") {
+		t.Fatal("the tick compared the large key in no transaction of its own before the delete")
+	}
+	if deleted != 0 || !owedOf(t, r.database, r.document.ID) {
+		t.Fatalf("the delete after the rewrite deleted %d entries and left the document owed %v, want none deleted and the entry kept", deleted, owedOf(t, r.database, r.document.ID))
+	}
+	requireLargeSpan(t, r.database, r.document.ID, "big", spanAs{text: newer})
+	r.loop.untilCopied(t, r.database, r.document.ID)
+	requireLargeSpan(t, r.database, r.document.ID, "big", spanAs{text: newest})
+}
+
+// oversizedRow is one row of TestAnOversizedTextIsCopiedInATransactionOfItsOwn: its database, its
+// document, of the block-text fixture's issue, the copy's service and log on it, its ticks, the
+// record of each transaction of a large key of the document, and the bytes of each text over the
+// byte cap the row wrote.
+type oversizedRow struct {
+	database *store.Store
+	document *blocktexttest.Document
+	service  *Service
+	logs     *storetest.LockedLog
+	loop     *copyLoop
+	large    *largeKeyTxs
+	overCap  []int64
+}
+
+func newOversizedRow(t *testing.T) *oversizedRow {
+	t.Helper()
+	database := storetest.Open(t)
+	document := newCopyDocument(t, database, "oversized")
+	service, logs := copyService(t, database)
+	large := &largeKeyTxs{t: t, database: database, document: document.ID}
+	service.blockTextsCopy.duringOversizedCopy = large.hook
+	return &oversizedRow{database: database, document: document, service: service, logs: logs, loop: &copyLoop{service: service}, large: large}
+}
+
+// legacyWrite writes texts at version 1 of the row's document by main's statement (legacyWrite),
+// and keeps the bytes of each over the byte cap.
+func (r *oversizedRow) legacyWrite(t *testing.T, ids, texts []string) {
+	t.Helper()
+	r.keepOverCap(texts...)
+	legacyWrite(t, r.database, r.document.ID, 1, ids, texts)
+}
+
+// thisBuildWrites writes version 1 of the row's document, text as its one block, big, as this
+// build's writer does (writeHandVersion), and keeps its bytes.
+func (r *oversizedRow) thisBuildWrites(t *testing.T, text string) {
+	t.Helper()
+	r.keepOverCap(text)
+	writeHandVersion(t, r.database, r.document.ID, 1, text, false, handBlock{"big", 0, len(text)})
+}
+
+func (r *oversizedRow) keepOverCap(texts ...string) {
+	for _, text := range texts {
+		if bytes := int64(len(text)); bytes > r.service.blockTextsCopy.limits.cap() && !slices.Contains(r.overCap, bytes) {
+			r.overCap = append(r.overCap, bytes)
+		}
+	}
+}
+
+// finish is what every row holds once its own steps are done: the copy runs to its end, so the
+// document is owed nothing and both sweeps have ended; the rule holds; after the contract
+// migrations each text reads back byte for byte; and each transaction of a large key logged its
+// line and ran as one (largeKeyTxs.require). It answers the row's slowest committed transaction
+// of a large key.
+func (r *oversizedRow) finish(t *testing.T) largeKeyTx {
+	t.Helper()
+	c := &r.service.blockTextsCopy
+	r.large.during, c.duringCopyBatch, c.duringOwedEntry = nil, nil, nil
+	r.loop.toTheEnd(t, r.database)
+	requireConsistent(t, r.database)
+	want := textsOf(t, r.database, oldTextsQuery)
+	refstest.ApplyContract(t, r.database.Pool)
+	requireSameTexts(t, "the history after the contract migrations", textsOf(t, r.database, historyTextsQuery), want)
+	return r.large.require(t, r.logs.String(), c.limits, r.overCap)
+}
+
+// largeKeyTx is one transaction of a large key that the hook duringOversizedCopy saw: its step, its
+// key, the bytes that scale its limits and how it ended; whether it took its lock (locked), and,
+// read there, whether its backend held the document's issue's owner lock (owner), its
+// statement_timeout, transaction_timeout, idle_in_transaction_session_timeout and lock_timeout in
+// milliseconds (bounds) and the time left to its Go deadline; whether it marked its document owed;
+// held, the time from its lock to its end, and paused, how much of it a row's hook slept in it
+// (largeKeyTxs.pause).
+type largeKeyTx struct {
+	step, block, ended string
+	version            int
+	bytes              int64
+	locked, owner      bool
+	bounds             [4]int64
+	deadline           time.Duration
+	marked             bool
+	held, paused       time.Duration
+}
+
+// work is the time tx held the owner lock but for a row's pause in it.
+func (tx largeKeyTx) work() time.Duration { return tx.held - tx.paused }
+
+// rate is the bytes a second tx worked at: its bytes over its work.
+func (tx largeKeyTx) rate() float64 { return float64(tx.bytes) / tx.work().Seconds() }
+
+// largeKeyTxs records, as the hook duringOversizedCopy, each transaction of a large key of
+// document, and runs during, a row's own work, at each stage after the record.
+type largeKeyTxs struct {
+	t        *testing.T
+	database *store.Store
+	document string
+	txs      []largeKeyTx
+	open     *largeKeyTx
+	lockedAt time.Time
+	during   func(ctx context.Context, event copyEvent) error
+}
+
+func (r *largeKeyTxs) hook(ctx context.Context, event copyEvent) error {
+	if event.Artifact == r.document {
+		switch event.Stage {
+		case copyStageLocked:
+			r.lockedAt = time.Now()
+			r.open = &largeKeyTx{locked: true, owner: holdsIssueOwnerLock(r.t, r.database, event.Tx.Conn().PgConn().PID(), blocktexttest.Issue)}
+			if deadline, ok := ctx.Deadline(); ok {
+				r.open.deadline = time.Until(deadline)
+			}
+			if err := event.Tx.QueryRow(ctx, `
+				select (select setting::bigint from pg_settings where name = 'statement_timeout'),
+				       (select setting::bigint from pg_settings where name = 'transaction_timeout'),
+				       (select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout'),
+				       (select setting::bigint from pg_settings where name = 'lock_timeout')
+			`).Scan(&r.open.bounds[0], &r.open.bounds[1], &r.open.bounds[2], &r.open.bounds[3]); err != nil {
+				return err
+			}
+		case copyStageMarked:
+			if r.open != nil {
+				r.open.marked = true
+			}
+		case copyStageCommitted, copyStageRolledBack:
+			var tx largeKeyTx
+			if r.open != nil {
+				tx, tx.held = *r.open, time.Since(r.lockedAt)
+			}
+			tx.step, tx.block, tx.ended, tx.version, tx.bytes = event.Step, event.Block, event.Stage, event.Version, event.Bytes
+			r.txs, r.open = append(r.txs, tx), nil
+		}
+	}
+	if r.during != nil {
+		return r.during(ctx, event)
+	}
+	return nil
+}
+
+// pause sleeps d in tx, the open transaction of a large key, inside one statement (pg_sleep), and
+// keeps the time it slept out of the transaction's work.
+func (r *largeKeyTxs) pause(ctx context.Context, tx pgx.Tx, d time.Duration) error {
+	from := time.Now()
+	_, err := tx.Exec(ctx, `select pg_sleep($1::float8)`, d.Seconds())
+	if r.open != nil {
+		r.open.paused += time.Since(from)
+	}
+	return err
+}
+
+// of is the recorded transactions of step of block.
+func (r *largeKeyTxs) of(step, block string) []largeKeyTx { return largeKeyTxsOf(r.txs, step, block) }
+
+// committed reports whether a recorded transaction of step of block committed.
+func (r *largeKeyTxs) committed(step, block string) bool {
+	return slices.ContainsFunc(r.of(step, block), func(tx largeKeyTx) bool { return tx.ended == copyStageCommitted })
+}
+
+// largeKeyTxsOf is the transactions of txs of step of block.
+func largeKeyTxsOf(txs []largeKeyTx, step, block string) []largeKeyTx {
+	var of []largeKeyTx
+	for _, tx := range txs {
+		if tx.step == step && tx.block == block {
+			of = append(of, tx)
+		}
+	}
+	return of
+}
+
+// endings is how each of txs ended.
+func endings(txs []largeKeyTx) []string {
+	ended := make([]string, len(txs))
+	for index, tx := range txs {
+		ended[index] = tx.ended
+	}
+	return ended
+}
+
+// largeKeyLine finds a line of a large key's transaction (oversizedLine): its document, its key,
+// its step, its bytes, the time it held the owner lock in milliseconds and how it ended.
+var largeKeyLine = regexp.MustCompile(`msg="` + regexp.QuoteMeta(oversizedLine) +
+	`" artifact=(\S+) block=(\S+) version=(\d+) step=("[^"]*"|\S+) bytes=(\d+) lock_held_ms=(\S+) outcome=("[^"]*"|\S+)`)
+
+// require fails t unless the copy's log, logged, holds one line of a large key's transaction of the
+// document for each transaction the hook recorded, in the same order, naming its key, its step and
+// how it ended, with the bytes the hook was handed, which must be the bytes of one of overCap, the
+// texts over the byte cap the row wrote, and the time it held the owner lock within 10 % of the
+// time the hook recorded, or of a millisecond for a transaction shorter than 10 ms, since the copy
+// and the hook read the clock a few microseconds apart on a loaded runner. Each that took its lock
+// must also have held the owner lock of the document's issue and run under a locked batch's idle
+// and lock bounds, with its statement_timeout and transaction_timeout, and its Go deadline, the
+// larger of a locked batch's and its bytes scaled by limits. It logs each transaction's bytes a
+// second over the time it worked, and answers the slowest committed one.
+func (r *largeKeyTxs) require(t *testing.T, logged string, limits copyLimits, overCap []int64) largeKeyTx {
+	t.Helper()
+	type line struct {
+		block, step, outcome string
+		version              int
+		bytes                int64
+		held                 time.Duration
+	}
+	var lines []line
+	for _, match := range largeKeyLine.FindAllStringSubmatch(logged, -1) {
+		if match[1] != r.document {
+			continue
+		}
+		version, _ := strconv.Atoi(match[3])
+		bytes, _ := strconv.ParseInt(match[5], 10, 64)
+		ms, err := strconv.ParseFloat(match[6], 64)
+		if err != nil {
+			t.Fatalf("a large key's line gives lock_held_ms %q: %v", match[6], err)
+		}
+		lines = append(lines, line{match[2], unquotedValue(match[4]), unquotedValue(match[7]), version, bytes, time.Duration(ms * float64(time.Millisecond))})
+	}
+	if len(r.txs) == 0 {
+		t.Fatal("the copy ran no transaction of a large key")
+	}
+	if len(lines) != len(r.txs) {
+		t.Fatalf("the copy logged %d lines of a large key's transaction for the %d transactions the hook recorded:\n%s", len(lines), len(r.txs), linesHolding(logged, oversizedLine))
+	}
+	var slowest largeKeyTx
+	for index, tx := range r.txs {
+		got := lines[index]
+		t.Logf("the %s of %s@v%d %s in a transaction of its own: %d bytes, the owner lock held %s by the hook, %s of it paused, and %s by its line; %.1f MB a second of work",
+			tx.step, tx.block, tx.version, tx.ended, tx.bytes, tx.held.Round(time.Microsecond), tx.paused.Round(time.Microsecond), got.held, tx.rate()/1e6)
+		if tx.ended == copyStageCommitted && (slowest.step == "" || tx.rate() < slowest.rate()) {
+			slowest = tx
+		}
+		if got.block != tx.block || got.step != tx.step || got.version != tx.version || got.outcome != tx.ended || got.bytes != tx.bytes {
+			t.Errorf("the %s of %s@v%d that %s, %d bytes, logged the line of the %s of %s@v%d that %s, %d bytes",
+				tx.step, tx.block, tx.version, tx.ended, tx.bytes, got.step, got.block, got.version, got.outcome, got.bytes)
+		}
+		if !slices.Contains(overCap, tx.bytes) {
+			t.Errorf("the %s of %s gives %d bytes, the bytes of no text over the byte cap the row wrote, %v", tx.step, tx.block, tx.bytes, overCap)
+		}
+		if diff := (got.held - tx.held).Abs(); diff > max(tx.held/10, time.Millisecond) {
+			t.Errorf("the %s of %s logged the owner lock held %s, not within 10 %% of the %s the hook recorded", tx.step, tx.block, got.held, tx.held)
+		}
+		if !tx.locked {
+			continue
+		}
+		scaled := limits.scaled(tx.bytes)
+		deadline := limits.batchDeadline()
+		if tx.step == copyStepCheck || tx.step == copyStepVerify {
+			deadline = limits.checkDeadline()
+		}
+		deadline = max(deadline, scaled)
+		if want := [4]int64{max(copyStatementBound, scaled).Milliseconds(), max(copyTransactionBound, scaled).Milliseconds(), 200, 500}; tx.bounds != want {
+			t.Errorf("the %s of %s ran under the statement, transaction, idle and lock bounds %v ms, want %v ms", tx.step, tx.block, tx.bounds, want)
+		}
+		if tx.deadline > deadline || tx.deadline < deadline-time.Second {
+			t.Errorf("the %s of %s had %s left to its Go deadline at its lock, want at most %s and within a second of it", tx.step, tx.block, tx.deadline, deadline)
+		}
+		if !tx.owner {
+			t.Errorf("the %s of %s did not hold the owner lock of %s", tx.step, tx.block, blocktexttest.Issue)
+		}
+	}
+	return slowest
+}
+
+// unquotedValue is a value of a log line, unquoted where slog quoted it.
+func unquotedValue(value string) string {
+	if unquoted, err := strconv.Unquote(value); err == nil {
+		return unquoted
+	}
+	return value
+}
+
+// largeWords are the words of a large text: ASCII, and multibyte of two, three and four bytes a
+// character, so a large text counts fewer characters, which Postgres's substr counts, than bytes.
+// No word holds a digit, so a text that does occurs in a large text only where a test puts it.
+var largeWords = strings.Fields(`block text copy holder span version lock owner write read table row the of and a
+	café naïve façade über straße señal ação Ωμέγα δέλτα λόγος Ελλάδα Привет мир текст
+	日本語 文章 字 中文 テキスト 한국어 글 ✓ → 🙂 🧱`)
+
+// largeText is a text of exactly bytes bytes: largeWords, each followed by a space, picked one after
+// the other by a generator seeded with seed, and full stops to the last byte. So it compresses about
+// as prose does, and of two seeds' texts neither holds a long part of the other.
+func largeText(seed uint64, bytes int) string {
+	random := rand.New(rand.NewPCG(seed, seed))
+	var text strings.Builder
+	text.Grow(bytes)
+	for {
+		word := largeWords[random.IntN(len(largeWords))]
+		if text.Len()+len(word)+1 > bytes {
+			break
+		}
+		text.WriteString(word)
+		text.WriteByte(' ')
+	}
+	text.WriteString(strings.Repeat(".", bytes-text.Len()))
+	return text.String()
+}
+
+// runeAligned is the part of text from its first character that starts at or after byte from to
+// its last that ends at or before byte to, and the byte it starts at.
+func runeAligned(text string, from, to int) (string, int) {
+	for from < len(text) && !utf8.RuneStart(text[from]) {
+		from++
+	}
+	for to > from && to < len(text) && !utf8.RuneStart(text[to]) {
+		to--
+	}
+	return text[from:to], from
+}
+
+// spanIn is how the rule holds text, which starts at byte at of holder, the text of block heldIn:
+// in heldIn, from the characters before at, for text's characters.
+func spanIn(heldIn, holder string, at int, text string) spanAs {
+	return spanAs{heldIn: heldIn, start: utf8.RuneCountInString(holder[:at]), length: utf8.RuneCountInString(text)}
+}
+
+// sizedSpan is span as a failure names it, a text of its own by its first characters and its bytes.
+func sizedSpan(span spanAs) string {
+	if span.heldIn == "" {
+		return "its own text " + quotedOf(&span.text)
+	}
+	return span.String()
+}
+
+// requireLargeSpan fails t unless document_block_spans stores block at version 1 of document as
+// want, naming a text of its own by its first characters and its bytes.
+func requireLargeSpan(t *testing.T, database *store.Store, document, block string, want spanAs) {
+	t.Helper()
+	if got := readSpan(t, database, document, block, 1); got != want {
+		t.Errorf("%s@v1 is stored as %s, want %s", block, sizedSpan(got), sizedSpan(want))
+	}
+}
+
+// childInHolder is a holder of oversizedBytes and a child of about oversizedChildBytes, which starts
+// in its first kilobytes, and the byte it starts at.
+func childInHolder(seed uint64) (holder, child string, at int) {
+	holder = largeText(seed, oversizedBytes)
+	child, at = runeAligned(holder, 1000, 1000+oversizedChildBytes)
+	return holder, child, at
+}
+
+// substringTexts is the two texts A and B of a version, over the byte cap and neither holding the
+// other, the part of A over the cap that a rewrite of B gives it, and the byte of A it starts at.
+func substringTexts() (a, b, part string, at int) {
+	a, b = largeText(15, oversizedABytes), largeText(16, oversizedBBytes)
+	part, at = runeAligned(a, 500, 500+oversizedBBytes)
+	return a, b, part, at
+}
+
+// newOtherIssueDocument creates an empty document slug of another issue of the block-text fixture's
+// project, whose writes take that issue's owner lock and not the fixture issue's, and answers its id.
+func newOtherIssueDocument(t *testing.T, database *store.Store, slug string) string {
+	t.Helper()
+	ctx := context.Background()
+	other := blocktexttest.Project + "-2"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, $2, 2, 'Another issue', '{"kind":"user","id":"alice"}', 'V')
+	`, other, blocktexttest.Project); err != nil {
+		t.Fatalf("create the issue %s: %v", other, err)
+	}
+	var id string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, $2, $3, $3 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		returning id::text
+	`, other, blocktexttest.Project, slug).Scan(&id); err != nil {
+		t.Fatalf("create the document %s of %s: %v", slug, other, err)
+	}
+	return id
+}
+
+// The version of TestOneComparisonAtTheByteCapFitsTheLockedDeadline holds atCapChildren short texts
+// near its holder's end; atCapTicks is the most ticks its copy, and then its verification, take
+// before it fails naming the cap: enough to halve a batch or a range from the full cap to one key
+// and to compare its keys one a range.
+const (
+	atCapChildren = 100
+	atCapTicks    = 60
+)
+
+// atCapVersion is the version of TestOneComparisonAtTheByteCapFitsTheLockedDeadline: its holder, h,
+// is multibyte text of exactly copyByteCap bytes whose last atCapChildren lines are each a block
+// of its own, c001 on, a short text held in it near its end.
+func atCapVersion() (ids, texts []string) {
+	for number := 1; number <= atCapChildren; number++ {
+		ids, texts = append(ids, atCapChild(number)), append(texts, fmt.Sprintf("Short text %03d near the end of its holder.", number))
+	}
+	tail := "\n" + strings.Join(texts, "\n")
+	return append(ids, "h"), append(texts, largeText(17, int(copyByteCap)-len(tail))+tail)
+}
+
+// atCapChild is the block id of short text number of atCapVersion.
+func atCapChild(number int) string { return fmt.Sprintf("c%03d", number) }
+
+// A version's holder of multibyte text at the byte cap, copyByteCap bytes, holds atCapChildren short
+// texts near its end, written by main's statement: each a span of the holder, whose comparison
+// reads the holder's text from its first character to the span's (substr), and the holder itself a
+// key within the cap, compared in a locked batch. The copy's batches and the verification's ranges
+// that compare many of the short texts at once pass the locked deadline, roll back and halve, down
+// to one key, and the copy and the verification end within atCapTicks ticks each. One key's
+// comparison, of the last short text and of the holder, each in a check range of one key and in a
+// read-back of one key, each in a locked transaction of the copy (inTx), is then measured from its
+// lock to its commit and logged: each fits the locked statement_timeout of copyStatementBound, or
+// the test fails naming the cap, which is then lowered. verified_at is set, the rule holds, and C1
+// and C2 commit, after which each text reads back as the old table held it.
+func TestOneComparisonAtTheByteCapFitsTheLockedDeadline(t *testing.T) {
+	// Not parallel: it times one comparison against copyStatementBound's 500 ms, which the
+	// package's parallel tests would load.
+	ctx := context.Background()
+	database := storetest.Open(t)
+	document := newCopyDocument(t, database, "at-the-cap")
+	ids, texts := atCapVersion()
+	legacyWrite(t, database, document.ID, 1, ids, texts)
+	service, _ := copyService(t, database)
+	c := &service.blockTextsCopy
+	type ended struct {
+		committed, rolledBack, most int
+	}
+	ends := map[string]*ended{}
+	c.duringCopyBatch = func(_ context.Context, event copyEvent) error {
+		if event.Artifact == document.ID && (event.Stage == copyStageCommitted || event.Stage == copyStageRolledBack) {
+			step := ends[event.Step]
+			if step == nil {
+				step = &ended{}
+				ends[event.Step] = step
+			}
+			if event.Stage == copyStageRolledBack {
+				step.rolledBack++
+			} else {
+				step.committed, step.most = step.committed+1, max(step.most, event.Rows)
+			}
+		}
+		return nil
+	}
+	c.duringVerifyRange = c.duringCopyBatch
+	loop := &copyLoop{service: service}
+	tickUntil := func(what string, done func() bool) {
+		t.Helper()
+		for range atCapTicks {
+			if loop.tick(t); done() {
+				return
+			}
+		}
+		t.Fatalf("%s did not end in %d ticks, its batches and ranges halved down to one key: one key at the byte cap of %d bytes (copyByteCap) does not fit the locked deadline, so copyByteCap must be lowered: %s",
+			what, atCapTicks, copyByteCap, copyState(t, database))
+	}
+	tickUntil("the copy of the version", func() bool { return !owedOf(t, database, document.ID) })
+	verifyAgain(t, database)
+	tickUntil("the verification sweep", func() bool {
+		return copyCount(t, database, `select count(*) from document_block_spans_copy where verifying or verified_at is null`) == 0
+	})
+	for _, step := range slices.Sorted(maps.Keys(ends)) {
+		t.Logf("%s: %d transactions committed, the most rows or keys one wrote or compared %d, and %d rolled back past the locked deadline",
+			step, ends[step].committed, ends[step].most, ends[step].rolledBack)
+	}
+
+	var lockedAt time.Time
+	var took time.Duration
+	c.duringCopyBatch, c.duringVerifyRange = nil, func(_ context.Context, event copyEvent) error {
+		switch event.Stage {
+		case copyStageLocked:
+			lockedAt = time.Now()
+		case copyStageCommitted, copyStageRolledBack:
+			took = time.Since(lockedAt)
+		}
+		return nil
+	}
+	tick := &copyTick{s: service, c: c, budget: c.limits.perTick()}
+	rangeOf := func(from, key copyKeyRef) func() error {
+		return func() error {
+			result, err := tick.checkRange(ctx, document.ID, from, 1, false)
+			if err == nil && (result.compared != 1 || result.last != key || result.mismatched != 0) {
+				err = fmt.Errorf("the range compared %d keys, the last %s@v%d, and found %d otherwise, want %s@v%d alike", result.compared, result.last.id, result.last.version, result.mismatched, key.id, key.version)
+			}
+			return err
+		}
+	}
+	readBackOf := func(key copyKeyRef) func() error {
+		return func() error {
+			return tick.inTx(ctx, copyTx{step: copyStepCheck, document: document.ID}, func(ctx context.Context, tx pgx.Tx, _ *copyEvent, _ func(string) error) error {
+				return readBack(ctx, tx, document.ID, []copyKeyRef{key})
+			})
+		}
+	}
+	last, before, holder := copyKeyRef{atCapChild(atCapChildren), 1}, copyKeyRef{atCapChild(atCapChildren - 1), 1}, copyKeyRef{"h", 1}
+	for _, one := range []struct {
+		what    string
+		compare func() error
+	}{
+		{"a check range of the last short text", rangeOf(before, last)},
+		{"a check range of the holder", rangeOf(last, holder)},
+		{"a read-back of the last short text", readBackOf(last)},
+		{"a read-back of the holder", readBackOf(holder)},
+	} {
+		took = 0
+		err := one.compare()
+		t.Logf("one comparison at the byte cap of %d bytes, %s, held the owner lock %s, against the locked statement_timeout of %s",
+			copyByteCap, one.what, took.Round(time.Microsecond), copyStatementBound)
+		if err != nil || took >= copyStatementBound {
+			t.Errorf("one comparison at the byte cap of %d bytes (copyByteCap), %s, took %s under the owner lock and answered %v: it does not fit the locked statement_timeout of %s, so copyByteCap must be lowered",
+				copyByteCap, one.what, took, err, copyStatementBound)
+		}
+	}
+	if verified := copyCount(t, database, `select count(*) from document_block_spans_copy where verified_at is not null and not verifying`); verified != 1 {
+		t.Error("the verification sweep did not set verified_at")
+	}
+	requireConsistent(t, database)
+	want := textsOf(t, database, oldTextsQuery)
+	refstest.ApplyContract(t, database.Pool)
+	requireSameTexts(t, "the history after the contract migrations", textsOf(t, database, historyTextsQuery), want)
 }
 
 // copyTicksBound is the most ticks a test runs the copy for before it fails, naming what is left.
