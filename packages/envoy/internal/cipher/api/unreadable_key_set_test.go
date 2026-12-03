@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,6 +137,40 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 				bearerCall(t, ts.URL, route.Method, path, ts.accountToken(t, account, "", time.Hour)))
 		})
 	}
+}
+
+// TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound: a pod's RFC 8693 exchange at
+// POST /v1/oauth/token, on the server api.Register mounts, so the route's own bound applies
+// (wire.OAuthDeadline, 8 s, below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s). The
+// exchange's key set has never been read, and the issuer's key-set endpoint holds its answer past
+// that bound (oidctest.Issuer.HoldKeys), so no key can check the pod's subject token: the exchange
+// stops waiting for the set at its keys deadline, inside the bound, and answers 503
+// temporarily_unavailable ISSUER_UNAVAILABLE with Retry-After 5, the outage it is, before the bound
+// ends the request. The route takes its token in the body rather than as a bearer, so
+// api.KeySetRoutes names no row of it, and TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound
+// does not reach it.
+//
+// The named revert: exchangeKeysContext (internal/cipher/oauth) answering the exchange's context
+// unchanged, so the key lookup waits with no keys deadline, and the exchange is answered at its
+// bound, not before it.
+func TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	ts.podIssuer.HoldKeys(t)
+	subject := ts.audienceToken(t, ciphertest.ExchangeAccount, "pod-uid-exchange", ciphertest.ExchangeAudience, time.Hour)
+	// A set the server read at its start would hold the pod's key and answer the check from its
+	// cache, so the exchange would never wait for the held read.
+	if reads := ts.podIssuer.JWKSFetches(); reads != 0 {
+		t.Fatalf("the server's start read the issuer's key set %d times, want none: the exchange's set must hold no key yet", reads)
+	}
+	const what = "a pod's token exchange whose key set was never read, its read held past the route's bound"
+	start := time.Now()
+	got := ts.exchangeCall(t, subject)
+	if elapsed := time.Since(start); elapsed >= wire.OAuthDeadline {
+		t.Errorf("%s was answered after %s, want before the route's bound, %s: the exchange stops waiting for the key set at its keys deadline, inside the bound",
+			what, elapsed, wire.OAuthDeadline)
+	}
+	answeredTemporarilyUnavailable(t, what, got)
 }
 
 // bodyTokenRow is one route of TestATokenInTheBodyThroughAnUnreadableKeySetIsAnswered503, each
