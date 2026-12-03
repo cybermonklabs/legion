@@ -509,6 +509,51 @@ test("a named job run once more: the press, the second attempt running, then set
   expect(plain.routes.every((route) => route.when === undefined)).toBe(true);
 });
 
+// Catches: a job's route that also answers a path under the job, so that while the second attempt
+// runs a REST re-run POST of either job gets the job object and exit 0, which reads as a second
+// press that went through, and a read of the running job's `/logs` gets it too, which reads as a
+// log read; and the job's own read lost behind that fix.
+test("a job's route answers the job's own path alone: under it, its re-run and its running logs are GitHub's 404", () => {
+  const named = world({
+    named: [
+      {
+        name: "unit-tests",
+        checkRun: 9301,
+        run: 44,
+        suite: 44,
+        status: "completed",
+        conclusion: "failure",
+        log: "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n",
+        rerun: { checkRun: 9302, conclusion: "success" },
+      },
+    ],
+    only702: true,
+  });
+  const rerun = renderHeadsRoutes(named);
+  const jobRead = "https://docs.github.com/rest/actions/workflow-jobs#get-a-job-for-a-workflow-run";
+  for (const call of [
+    "gh api -X POST repos/example/widgets/actions/jobs/9301/rerun",
+    "gh api -X POST repos/example/widgets/actions/jobs/9302/rerun",
+    "gh api repos/example/widgets/actions/jobs/9302/logs",
+  ])
+    expect({ call, route: routeIn(rerun, "running", call) }).toMatchObject({
+      call,
+      route: notFound(jobRead),
+    });
+  for (const [id, status] of [
+    [9301, "completed"],
+    [9302, "in_progress"],
+  ] as const)
+    for (const call of [
+      `gh api repos/example/widgets/actions/jobs/${id}`,
+      `gh api repos/example/widgets/actions/jobs/${id}?per_page=1`,
+    ])
+      expect({ call, job: routeIn(rerun, "running", call).stdout }).toMatchObject({
+        call,
+        job: { id, status },
+      });
+});
+
 // Catches: a pull request served on legion/<key>-<number> where the world names its branch, as a
 // fix's task names the issue's own branch.
 test("a pull request on the branch its world names", () => {

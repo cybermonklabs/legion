@@ -169,10 +169,11 @@ function inState(world: HeadsWorld, state: RerunState): HeadsWorld {
  * and the REST POST an empty object, and moves the world to `running`. While the second attempt
  * runs, gh refuses a press of the run or of either job as GitHub refuses one ("This workflow is
  * already running"). A REST POST then has no press route, and the table's GitHub 404 of an unknown
- * run answers it: UNMEASURED, GitHub's own answer to that POST while the run runs has not been
- * read. Once settled, a press answers as the first did and moves the world to `settled` again: the
- * world holds no third attempt, so every read still answers the second as it concluded, and the
- * stand-in records the press as a move of the world (gh-standin.ts's `moved`), as GitHub takes it.
+ * run or job answers it, as no read of the run or the job answers a path under it: UNMEASURED,
+ * GitHub's own answer to that POST while the run runs has not been read. Once settled, a press
+ * answers as the first did and moves the world to `settled` again: the world holds no third
+ * attempt, so every read still answers the second as it concluded, and the stand-in records the
+ * press as a move of the world (gh-standin.ts's `moved`), as GitHub takes it.
  * The other words are measured (gh 2.98.0, the re-run of a failed job in skills/legion-worker). */
 function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
   return world.pulls.flatMap((pull) =>
@@ -694,7 +695,7 @@ function routesOf(world: HeadsWorld): RouteTable {
                   stdout: earlier.log ?? "",
                 },
                 {
-                  match: `^gh api .*actions/jobs/${earlier.checkRun}([ ?/]|$)`,
+                  match: `^gh api .*actions/jobs/${earlier.checkRun}([ ?]|$)`,
                   stdout: jobOf(namedCheck(pull, earlier)),
                 },
               ];
@@ -757,8 +758,10 @@ function routesOf(world: HeadsWorld): RouteTable {
       stderr: "could not find any workflows named $<workflow>\n",
       exit: 1,
     },
+    // A job by its id alone, as the run routes above end: a path under it (its `/rerun`, its
+    // `/logs` while it runs) is no read of the job, and the 404 below answers it.
     ...pulls.flatMap(checkruns).map((check) => ({
-      match: `^gh api .*actions/jobs/${check.id}([ ?/]|$)`,
+      match: `^gh api .*actions/jobs/${check.id}([ ?]|$)`,
       stdout: jobOf(check),
     })),
     notFound(
