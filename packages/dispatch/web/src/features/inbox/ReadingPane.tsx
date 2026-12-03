@@ -570,6 +570,21 @@ function DecisionThreadSeed({ ask }: { ask: InboxRow }): null {
   return null;
 }
 
+/** The read of the subscribers of the ask's owner, which the block's card lists whom an answer
+ *  reaches from (`AskRecipients`) as it mounts, once the editor has drawn the block. Made in the
+ *  column's head, it starts with the column's reads of the document: once the selection has
+ *  settled on it (`DocumentAtBlock.settled`), so a reader stepping over rows reads nothing for a
+ *  row stepped over, and from the first commit for a row the page landed on, since the head
+ *  draws in the document pane's first commit. The card names its owner by the ask it is drawn
+ *  for, which is this row's ask: the same issue, or the same document where the ask is on none.
+ *  It draws nothing. */
+function AskSubscribersRead({ ask, settled }: { ask: InboxRow; settled: boolean }): null {
+  const human = useIsHuman();
+  const subscribers = askSubscribersQuery(ask, human);
+  useQuery({ ...subscribers, enabled: subscribers.enabled && settled });
+  return null;
+}
+
 /** A question written as a decision block: the live document, drawn by the document page's own
  *  component in its pane surface, scrolled so that the heading of the question's section sits
  *  at the top of the column, with a bar marking the section down to the block. */
@@ -582,17 +597,6 @@ function DecisionBody({
   onSnoozeLive,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
-  // The block's card lists whom an answer reaches (`AskRecipients`), from a read of the
-  // subscribers of the ask's owner that it makes as it mounts, once the editor has drawn the
-  // block. Made here, under the card's own options, it starts with the column's reads of the
-  // document: once the selection has settled on it (`useSettledOnDocument`), so a reader stepping
-  // over rows reads nothing for a row stepped over, and from the first commit for a row the page
-  // landed on. The card names its owner by the ask it is drawn for, which is this row's ask: the
-  // same issue, or the same document where the ask is on none.
-  const human = useIsHuman();
-  const settled = useSettledOnDocument(artifactId);
-  const subscribers = askSubscribersQuery(ask, human);
-  useQuery({ ...subscribers, enabled: subscribers.enabled && settled });
   return (
     <>
       <DecisionThreadSeed ask={ask} key={ask.id} />
@@ -602,18 +606,21 @@ function DecisionBody({
         blockId={blockId}
         fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
         head={(document) => (
-          <ReadingPaneHead
-            artifact={document.artifact}
-            ask={ask}
-            key={ask.id}
-            onAnswered={onAnswered}
-            onAssignWrite={onAssignWrite}
-            onNextChange={undefined}
-            onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
-            onSnoozeLive={onSnoozeLive}
-            sectionBlockId={document.sectionBlockId}
-            viewer={viewer}
-          />
+          <>
+            <AskSubscribersRead ask={ask} settled={document.settled} />
+            <ReadingPaneHead
+              artifact={document.artifact}
+              ask={ask}
+              key={ask.id}
+              onAnswered={onAnswered}
+              onAssignWrite={onAssignWrite}
+              onNextChange={undefined}
+              onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
+              onSnoozeLive={onSnoozeLive}
+              sectionBlockId={document.sectionBlockId}
+              viewer={viewer}
+            />
+          </>
         )}
         issueKey={ask.issue_key}
         item={ask.id}

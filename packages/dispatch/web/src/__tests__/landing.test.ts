@@ -964,19 +964,19 @@ test("an inbox landing carries the address's narrowing, and another page's searc
 
 test("landingReadOf sends column=1 only on the Inbox when the reading column shows or ?item= is named", () => {
   // Inbox at wide width: column=1 with or without ?item=.
-  expect(landingReadOf("/", "", undefined, true)).toEqual({ column: "1", page: "inbox" });
-  expect(landingReadOf("/", "?item=ask-1", undefined, true)).toEqual({
+  expect(landingReadOf("/", "", { readingColumn: true })).toEqual({ column: "1", page: "inbox" });
+  expect(landingReadOf("/", "?item=ask-1", { readingColumn: true })).toEqual({
     column: "1",
     item: "ask-1",
     page: "inbox",
   });
   // Inbox below reading-column width: column=1 only when ?item= opens a reading view.
-  expect(landingReadOf("/", "", undefined, false)).toEqual({ page: "inbox" });
-  expect(landingReadOf("/", "?show=dismissed", undefined, false)).toEqual({
+  expect(landingReadOf("/", "", { readingColumn: false })).toEqual({ page: "inbox" });
+  expect(landingReadOf("/", "?show=dismissed", { readingColumn: false })).toEqual({
     page: "inbox",
     show: "dismissed",
   });
-  expect(landingReadOf("/", "?item=ask-1", undefined, false)).toEqual({
+  expect(landingReadOf("/", "?item=ask-1", { readingColumn: false })).toEqual({
     column: "1",
     item: "ask-1",
     page: "inbox",
@@ -990,22 +990,26 @@ test("landingReadOf sends column=1 only on the Inbox when the reading column sho
     "/priorities",
     "/people/alice",
   ]) {
-    expect(landingReadOf(pathname, "?item=ask-1", undefined, true)).toEqual({ page: "inbox" });
+    expect(landingReadOf(pathname, "?item=ask-1", { readingColumn: true })).toEqual({
+      page: "inbox",
+    });
   }
   // Non-Inbox landing arms never carry column=1.
-  expect(landingReadOf("/issues/CORE-1", "", undefined, true)).toEqual({
+  expect(landingReadOf("/issues/CORE-1", "", { readingColumn: true })).toEqual({
     key: "CORE-1",
     page: "issue",
   });
-  expect(landingReadOf("/projects/CORE", "", undefined, true)).toEqual({
+  expect(landingReadOf("/projects/CORE", "", { readingColumn: true })).toEqual({
     page: "board",
     project: "CORE",
   });
-  expect(landingReadOf("/projects/CORE/documents/rollout-md", "", undefined, true)).toEqual({
-    page: "document",
-    project: "CORE",
-    slug: "rollout-md",
-  });
+  expect(landingReadOf("/projects/CORE/documents/rollout-md", "", { readingColumn: true })).toEqual(
+    {
+      page: "document",
+      project: "CORE",
+      slug: "rollout-md",
+    }
+  );
 
   // Default readingColumn reads window.matchMedia(READING_PANE_QUERY).matches and guards an absent matchMedia.
   const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
@@ -1031,6 +1035,20 @@ test("landingReadOf sends column=1 only on the Inbox when the reading column sho
       item: "ask-1",
       page: "inbox",
     });
+
+    // The window is asked only where its answer decides the landing's `column`: the Inbox's own
+    // address with no `?item=`.
+    let asked = 0;
+    setMatchMedia(() => {
+      asked += 1;
+      return { matches: true };
+    });
+    landingReadOf("/agents");
+    landingReadOf("/issues/CORE-1");
+    landingReadOf("/", "?item=ask-1");
+    expect(asked).toBe(0);
+    landingReadOf("/");
+    expect(asked).toBe(1);
   } finally {
     if (originalMatchMedia !== undefined) {
       Object.defineProperty(window, "matchMedia", originalMatchMedia);

@@ -419,10 +419,18 @@ export async function indexedRow(
   match: (row: InboxRow) => boolean,
   message?: string
 ): Promise<InboxRow> {
-  await expect.poll(async () => (await getInbox()).some(match), { message }).toBe(true);
-  const row = (await getInbox()).find(match);
-  if (row === undefined) throw new Error("the seeded question left the Inbox before it was read");
-  return row;
+  const found: { row?: InboxRow } = {};
+  await expect
+    .poll(
+      async () => {
+        found.row = (await getInbox()).find(match);
+        return found.row !== undefined;
+      },
+      { message }
+    )
+    .toBe(true);
+  if (found.row === undefined) throw new Error("the Inbox poll passed without a row");
+  return found.row;
 }
 
 /**

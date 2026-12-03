@@ -83,11 +83,15 @@ export interface ReferenceLinking {
 }
 
 /** The name a host holds for a reference its words cite (`HeldReferenceNames`): the words drawn
- *  in place of the reference's, an issue's title apart from its key, and whether its post is
- *  deleted, which draws them in the deleted line's italic. */
+ *  in place of the reference's, an issue's title apart from its key, whether its post is
+ *  deleted, which draws them in the deleted line's italic, and whether Dispatch holds a record
+ *  of the party it names (`known`), which a mention of draws as the mention sign and the party's
+ *  short form where it holds no words for it (`mentionDrawn`). A name holds words, a record of a
+ *  party, or both. */
 export interface HeldReferenceName {
   readonly deleted: boolean;
-  readonly words: string;
+  readonly known?: boolean;
+  readonly words: string | undefined;
 }
 
 /** How a host whose words already name every reference they cite names the one `route` names:
@@ -165,7 +169,7 @@ export function RefLink({
 }): ReactNode {
   // Under a host that names the link nothing is read for it but its href.
   const target = useReferenceTarget(held === undefined ? route : undefined, { text: false });
-  const { known, missing, picture } = target;
+  const { missing, picture } = target;
   // A link whose words its author wrote keeps them, so it reads no label and makes none of the
   // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
   // a post as its citation only where its words are its address.
@@ -174,10 +178,13 @@ export function RefLink({
     target,
     address
   );
-  // A host that names the link names it in place of the label.
-  const hostName = held?.(route);
+  // A host that names the link names it in place of the label, and says whether it holds a
+  // record of the party in place of the target's read. A link whose words its author wrote is
+  // named by neither.
+  const hostName = reads === "words" ? undefined : held?.(route);
   const title = held === undefined ? label.text : hostName?.words;
   const deleted = held === undefined ? label.deleted : hostName?.deleted === true;
+  const known = held === undefined ? target.known : hostName?.known === true;
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);

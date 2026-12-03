@@ -251,3 +251,20 @@ test("a row's mention reads as its party's current name", async () => {
     view.unmount();
   }
 });
+
+// A session the registry lists with no title is one Dispatch holds a record of, so a mention of it
+// draws as the mention sign and the session's short form: the words its writer chose never pass
+// for a name the session has (`mentionDrawn`).
+test("a row's mention of a session with no title reads as its short form", async () => {
+  const view = drawComment("Ask [@Old](dispatch://agent/s1) first.", NOTHING_PUBLISHED, [
+    { ...planner, session_id: "s1", title: "" },
+  ]);
+  try {
+    const row = await commentRow(view);
+    const mention = await within(row).findByRole("link", { name: "@agent/session:s1…" });
+    expect(mention.getAttribute("href")).toBe("/agents/s1/live");
+    expect(within(row).queryByText("@Old")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});

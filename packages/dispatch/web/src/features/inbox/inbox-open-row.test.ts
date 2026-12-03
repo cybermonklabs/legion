@@ -145,7 +145,7 @@ test.each(INBOX_OPEN_ROWS.map((entry) => [entry.name, entry] as const))("%s", (_
   const store = storeOf(entry.folds);
   // The landing read the page sends from the address and the folds this browser keeps, with the
   // reading column shown (`columns: true` in `landedSelection`).
-  expect(landingReadOf("/", entry.search, store, true)).toEqual(entry.query);
+  expect(landingReadOf("/", entry.search, { readingColumn: true, store })).toEqual(entry.query);
   const folded = foldedBands(
     storedFoldsByLogin(store).get(entry.viewer) ?? {},
     parseInboxSearch(entry.search).group ?? "priority"

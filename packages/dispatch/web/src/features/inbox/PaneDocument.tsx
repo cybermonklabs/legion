@@ -244,6 +244,9 @@ interface DocumentAtBlock {
   readonly sectionBar: SectionBar | undefined;
   /** The heading of the section the column is opened at, once the block has drawn. */
   readonly sectionBlockId: string | undefined;
+  /** Whether the column has settled on the document (`useSettledOnDocument`), which is when the
+   *  reads that follow the selection start. */
+  readonly settled: boolean;
   readonly showsDocument: boolean;
   /** Puts the column back at the block it was opened for. */
   readonly skipToBlock: () => void;
@@ -461,6 +464,7 @@ function useDocumentAtBlock({
     scroller,
     sectionBar,
     sectionBlockId,
+    settled,
     showsDocument,
     skipToBlock,
     user,

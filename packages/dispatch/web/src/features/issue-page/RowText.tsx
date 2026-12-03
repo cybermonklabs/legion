@@ -186,11 +186,15 @@ function ParsedText({
 /** What a row draws the references of its words by (`useRowNames`). */
 interface RowNames {
   readonly ambiguous: ReadonlySet<string>;
+  /** The references to a party Dispatch holds a record of, whether or not it has a name: a
+   *  mention of one the registry lists with no title draws as the mention sign and its short
+   *  form (`HeldReferenceName.known`). */
+  readonly answered: ReadonlySet<string>;
   /** The references among `names` whose post its author deleted, which a row draws in the
    *  deleted line's italic (`KnownReferences.deleted`). */
   readonly deleted: ReadonlySet<string>;
-  /** The words each reference is drawn in, as one key, which changes only where one of them
-   *  does. */
+  /** The words each reference is drawn in, and whether it is a party Dispatch holds a record of,
+   *  as one key, which changes only where one of them does. */
   readonly drawn: string;
   /** The references whose post its author edited, which a row marks ` · edited` after the cut
    *  (`KnownReferences.edited`). */
@@ -272,17 +276,26 @@ function useRowNames(words: string, linked: string, issue: string | undefined): 
     () => new Set(found.map((one) => one.reference).filter((one) => deletions.has(one))),
     [deletions, found]
   );
+  const answered = useMemo(
+    () =>
+      new Set(
+        found
+          .map((one) => one.reference)
+          .filter((reference) => named.get(reference)?.mention !== undefined)
+      ),
+    [found, named]
+  );
   const drawn = useMemo(
     () =>
       found
         .map((one) => {
           const { key, words: name } = rowReferenceWords(one, names, issue, edited);
-          return `${key ?? ""} ${name}`;
+          return `${key ?? ""} ${name} ${answered.has(one.reference)}`;
         })
         .join("\n"),
-    [edited, found, issue, names]
+    [answered, edited, found, issue, names]
   );
-  return { ambiguous, deleted, drawn, edited, issues, names, reads };
+  return { ambiguous, answered, deleted, drawn, edited, issues, names, reads };
 }
 
 /** No issue keys: a link's address names no bare key. */
@@ -590,7 +603,7 @@ function DrawnText({
   const words = useMemo(() => wordsOf(tree), [tree]);
   const linked = useMemo(() => linkAddresses(tree), [tree]);
   const issue = source?.issue;
-  const { ambiguous, deleted, drawn, edited, issues, names, reads } = useRowNames(
+  const { ambiguous, answered, deleted, drawn, edited, issues, names, reads } = useRowNames(
     words,
     linked,
     issue
@@ -624,14 +637,19 @@ function DrawnText({
   // A link the paint drew to a reference - a dashboard address it autolinked, a Markdown link to
   // a Dispatch address, a mention - is named from the row's names, as the row's pass names a bare
   // one, so it reads no target of its own; where the row holds no name, `rowReferenceWords`
-  // answers the words written, here none, and the link keeps its author's words.
+  // answers the words written, here none, and the link keeps its author's words, but for a mention
+  // of a party Dispatch holds a record of, which draws as the mention sign and the party's short
+  // form (`mentionDrawn`).
   const held = useCallback(
     (route: DispatchReferenceRoute): HeldReferenceName | undefined => {
       const reference = buildDispatchReference(route);
       const { words } = rowReferenceWords({ reference, route, written: "" }, names, issue, edited);
-      return words === "" ? undefined : { deleted: deleted.has(reference), words };
+      const known = answered.has(reference);
+      return words === "" && !known
+        ? undefined
+        : { deleted: deleted.has(reference), known, words: words === "" ? undefined : words };
     },
-    [deleted, edited, issue, names]
+    [answered, deleted, edited, issue, names]
   );
   // The references the row's pass drew go to the page's one copy handler, read from the words at
   // the copy (`drawnRowReferences`), so a copy writes each one's address in place of its name.

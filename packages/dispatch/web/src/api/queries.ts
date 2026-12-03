@@ -977,6 +977,13 @@ export const nextOffsetPage = (last: {
  *  page's tab whose own reads it carries, and the Inbox's narrowing and folds. */
 export type LandingRead = Query<"/api/v1/landing", "get">;
 
+/** What `landingReadOf` takes beside the address: the store the Inbox's folds are read from, and
+ *  whether the Inbox shows its reading column, read from the window where not given. */
+interface LandingReadOptions {
+  readonly readingColumn?: boolean;
+  readonly store?: FoldStore;
+}
+
 /** The issue page's tabs whose own reads the landing carries beside the page's parts (the route's
  *  `tab`): the Plan and Verification tabs' documents, and the Conversation's asks with their
  *  threads and its handoffs, without which it draws none of its list. */
@@ -1007,12 +1014,16 @@ const LANDING_TABS = ["plan", "verification", "conversation"] as const;
  * row's reading view; every other page sends `page=inbox` alone, so the server reads only the
  * threads the shell's Inbox drawer draws (`app.tsx`, `features/inbox/InboxDrawer.tsx`) and skips
  * picking a row or reading `opened_reads`.
+ *
+ * `options` holds the store the Inbox's folds are read from (`store`) and whether the Inbox
+ * shows its reading column (`readingColumn`), which the window's width answers where it is not
+ * given. The window is asked only for the Inbox's own address with no `?item=`, the one landing
+ * whose `column` it decides.
  */
 export function landingReadOf(
   pathname: string,
   search = "",
-  store?: FoldStore,
-  readingColumn: boolean = windowHasReadingColumn()
+  options?: LandingReadOptions
 ): LandingRead {
   const issue = parseIssuePath(pathname);
   if (issue !== undefined) {
@@ -1028,9 +1039,7 @@ export function landingReadOf(
       ? { page: "document", project: project.project, slug: project.slug }
       : { page: "board", project: project.project };
   }
-  return routeIsInbox(pathname)
-    ? inboxLandingRead(search, store, readingColumn)
-    : { page: "inbox" };
+  return routeIsInbox(pathname) ? inboxLandingRead(search, options) : { page: "inbox" };
 }
 
 /** Whether the window is at least the Inbox reading column's width (`READING_PANE_QUERY`),
@@ -1066,8 +1075,7 @@ function windowHasReadingColumn(): boolean {
  */
 function inboxLandingRead(
   search: string,
-  store: FoldStore | undefined,
-  readingColumn: boolean
+  { readingColumn, store }: LandingReadOptions = {}
 ): LandingRead {
   const route = parseInboxSearch(search);
   const read: LandingRead = { page: "inbox" };
@@ -1095,7 +1103,7 @@ function inboxLandingRead(
     for (const key of keys) fold.push(`${login}:${key}`);
   }
   if (fold.length > 0) read.fold = fold;
-  if (readingColumn || route.item !== undefined) read.column = "1";
+  if (route.item !== undefined || (readingColumn ?? windowHasReadingColumn())) read.column = "1";
   return read;
 }
 
@@ -1140,7 +1148,7 @@ export async function readLanding(
   search = "",
   signal?: AbortSignal
 ): Promise<AuthenticatedUser> {
-  const read = landingReadOf(pathname, search, window.localStorage);
+  const read = landingReadOf(pathname, search, { store: window.localStorage });
   let answer: LandingResponse;
   try {
     answer = await api.getLanding(read, { signal });

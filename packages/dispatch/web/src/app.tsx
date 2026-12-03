@@ -1367,12 +1367,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           tabIndex={-1}
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
-            {/* Keyed by the hold, so the routes mount under a boundary that never showed the
-                page's fallback as its own content: a boundary whose committed content suspends
-                keeps that content in the page, hidden, beside its fallback, and `<main>` would
-                hold the hold's skeleton and the boundary's at once. */}
-            <Suspense fallback={pageFallback} key={chunksSettled ? "routes" : "hold"}>
-              {chunksSettled ? (
+            {/* The hold draws the page's fallback itself, and the routes mount under a boundary
+                that never showed it as its own content once the chunks settle: a boundary whose
+                committed content suspends keeps that content in the page, hidden, beside its
+                fallback, and `<main>` would hold the hold's skeleton and the boundary's at once. */}
+            {chunksSettled ? (
+              <Suspense fallback={pageFallback}>
                 <Routes>
                   <Route element={<InboxPage />} path="/" />
                   <Route element={<AnswersPage />} path={ANSWERS_PATH} />
@@ -1406,10 +1406,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <Route element={<PersonPage />} path={PERSON_PATH} />
                   <Route element={<NotFoundPage />} path="*" />
                 </Routes>
-              ) : (
-                pageFallback
-              )}
-            </Suspense>
+              </Suspense>
+            ) : (
+              pageFallback
+            )}
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and
               the iOS keyboard fit the live route already has, and beside the routes rather than

@@ -1,6 +1,7 @@
 import {
   type BlockInlinePiece,
   blockReferenceCandidates,
+  type ScannedReference,
   wordsPieceUnder,
 } from "@legion/contracts";
 import type { Mark, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
@@ -17,11 +18,7 @@ import { $prose } from "@milkdown/kit/utils";
 /** One reference the host's reader finds in a run of the editor's own text: `start` is the index
  *  of its first character, `end` one past its last, and `key` what the host resolves it by
  *  (`EditorReferences.targets`). Two candidates with the same key name the same target. */
-export interface ReferenceCandidate {
-  readonly start: number;
-  readonly end: number;
-  readonly key: string;
-}
+export type ReferenceCandidate = ScannedReference;
 
 /** One distinct reference the document's candidates name, as the editor offers it to the host
  *  (`EditorReferences.onKeys`): `key` the reader's key for it, and `mention` whether a mention
