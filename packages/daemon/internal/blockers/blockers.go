@@ -341,13 +341,13 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // mark is written and the line places it in no record.LineWaitingOnIssue entry for it. Under the
 // daemon's own rule both waits give it back.
 //
-// An issue whose phase keeps no slot (record.LineFacts.KeepsSlot: accepting, retro, merging or
-// awaiting_children, done, or out of the workflow, under the facts' rule) waits on nothing here,
-// whatever its links say. The wait this answers is the one a started issue gives its row back for,
-// and such an issue holds no row to give back, so the rule that states the wait term states the
-// phase term too: the release for a wait (admit's releaseSlotsForWaits) frees no row of it and
-// marks it with no release, the line places it in no entry of record.LineWaitingOnIssue, and none
-// of that rests on the order the admission pass runs its releases in.
+// An issue that keeps no slot where it stands (record.LineFacts.KeepsSlot, which reads
+// SlotRule.KeepsSlotAt) has no row to give back for a wait, whatever its links say. In accepting,
+// retro and merging, a rule with BindsPastReview keeps a slot only with a live binding of the
+// effective review approval; even a bound issue there gives no row back for a wait on another
+// issue. In either case, admit's releaseSlotsForWaits frees no row and marks no release, and the
+// line places the issue in no entry of record.LineWaitingOnIssue. None of that rests on the order
+// the admission pass runs its releases in.
 //
 // Three started issues wait on neither, though a rule names them. A root waiting on a person
 // (awaiting_person, answered or not) is waiting on that person and nothing else, and the slot it
@@ -364,7 +364,8 @@ func startedIssues(issues []record.Issue, slots []record.Slot, facts record.Line
 // spite of its links, and this one is about what a started issue holds a slot for, so an issue
 // carrying a run gives its row back like any other.
 func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []string {
-	if !facts.KeepsSlot(issue) {
+	rule := facts.Rule.OrMain()
+	if !facts.KeepsSlot(issue) || (rule.BindsPastReview && record.PastReviewSlotPhase(record.StandsAt(issue))) {
 		return nil
 	}
 	if issue.AwaitingPerson() {
@@ -377,7 +378,7 @@ func waitsOf(rows map[string]Row, issue record.Issue, facts record.LineFacts) []
 		return nil
 	}
 	var waits []string
-	if facts.Rule.OrMain().LinkWaitGivesBack {
+	if rule.LinkWaitGivesBack {
 		waits = Unfinished(rows, issue.Key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {

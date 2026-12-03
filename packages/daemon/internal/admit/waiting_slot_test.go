@@ -22,26 +22,21 @@ func seedStarted(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, s
 	seedSlottedInPhase(t, pool, testProject, key, key, at, shape)
 }
 
-// An issue the daemon has started and that waits on another issue holds no admission slot: the
-// cap counts the issues Legion is working on, and an issue waiting for another to finish is not
-// one of them. One admission pass takes the row of every such issue away, whatever phase it
-// stands in and whatever rule other deciders exempt it by, and leaves the row of every issue
-// that waits on nothing.
+// A started issue can give up its admission slot while it waits for another issue to finish.
+// This test reads which issues one pass releases, which keep their slots and which lose them
+// under the ordinary slot rule rather than because of the wait.
 //
 // Two waits count. A Dispatch blocker of the issue that is not done — in_progress, parked, or an
 // issue the daemon holds no mirror row of at all, which is the safe reading
 // (blockers.Unfinished) — and an open Dispatch child the issue's own first phase waits for
-// (record.LineFacts.ChildWaits). The phase the issue stands in does not enter it while that phase
-// keeps a slot: an issue in testing and one held from its implementing each gives its row back,
-// as one in implementing does.
+// (record.LineFacts.ChildWaits). An issue in testing or held from implementing gives its row
+// back, as one in implementing does.
 //
-// In accepting, retro or merging the phase rule decides first (record.KeepsSlot,
-// dispatch://INFRA-2560): those phases keep no slot (in the default steps, the phases after the
-// review), so an issue in merging or in accepting holds no row however it waits, the pass's
-// ordinary release takes the row it was seeded with (admit's releaseSlots), no mark of a release
-// for a wait is written, because such an issue waits on nothing (blockers.waitsOf), and the issue
-// stands in no waiting line at all, since it needs no slot (record.Waiting asks record.NeedsSlot
-// before it places an issue as LineWaitingOnIssue).
+// In accepting, retro or merging, an issue keeps its slot only with a live binding
+// (record.SlotRule.KeepsSlotAt). A wait in one of those phases gives no slot back
+// (blockers.waitsOf). The fixtures in merging and accepting are unbound, so the pass's
+// ordinary release takes back their seeded slots (admit's releaseSlots). Neither gets a
+// release-for-wait mark or enters the line for a slot (record.Waiting).
 //
 // Three started issues keep theirs though a wait names them. A root in awaiting_person waits on a
 // person, and the row it holds is what its resume takes back. A tree's own root whose design
@@ -99,8 +94,7 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 		seedStarted(t, pool, waiting.key, waiting.at, waiting.shape)
 		seedMirror(t, pool, waiting.key, "in_progress", blocker)
 	}
-	// The issues in merging and in accepting that a link holds as well: each was started on a
-	// row, and its phase holds none.
+	// The unbound issues in merging and accepting each start this test with a slot and a link.
 	for _, past := range []struct {
 		key string
 		at  phase.Phase
@@ -175,14 +169,14 @@ func TestAWaitingIssueHoldsNoSlot(t *testing.T) {
 			t.Errorf("%s stands in the waiting line %v, want it out of the line: it holds its slot and waits for none", key, line)
 		}
 	}
-	// The issues in merging and in accepting gave their rows back to the phase rule and not to the
-	// wait: no mark, and no place in the line, since an issue there needs no slot to wait for.
+	// The unbound issues need no slot. The ordinary release, not the wait, took their rows,
+	// so they have no release mark and no place in the line.
 	for _, key := range []string{merging, accepting} {
 		if marked := issue(t, pool, key).ReleasedForWaitAt; marked != nil {
-			t.Errorf("%s carries a release for a wait at %v, want none: in accepting or merging it holds no slot, so the wait has none to take", key, marked)
+			t.Errorf("%s carries a release for a wait at %v, want none: the unbound issue has no slot for the wait to take", key, marked)
 		}
 		if slices.Contains(line, key) {
-			t.Errorf("%s stands in the waiting line %v, want it out of the line: in accepting or merging it needs no slot", key, line)
+			t.Errorf("%s stands in the waiting line %v, want it out of the line: the unbound issue needs no slot", key, line)
 		}
 	}
 

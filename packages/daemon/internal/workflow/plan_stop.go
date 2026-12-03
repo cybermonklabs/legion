@@ -330,6 +330,11 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	if !s.walk.Stored || len(steps) == 0 {
 		return fmt.Errorf("restart task %s of %s: its line %v holds no first step", s.walk.Task, s.issue.Key, s.walk.Line)
 	}
+	if s.issue.SlotBinding != nil && s.issue.SlotBinding.Task == s.walk.Task {
+		if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+			return err
+		}
+	}
 	issue := s.issue
 	if s.walk.State != record.TaskWaiting {
 		counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task)

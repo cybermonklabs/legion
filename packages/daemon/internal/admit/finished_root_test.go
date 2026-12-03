@@ -86,9 +86,9 @@ func TestAFinishedRootSettlesItsUnfinishedChildrenWhenItsLingerEnds(t *testing.T
 	}
 }
 
-// A merged root's close waits for the rest of its tree: the merge leaves the root in merging,
-// holding no slot, since merging is past the root's own review (record.KeepsSlot). No child is
-// disturbed, and the close comes once the last of them leaves — here the architect parking each.
+// A merged root's close waits for the rest of its tree. This root stays in merging without a
+// slot because it has no live binding (record.KeepsSlot). No child is disturbed, and the close
+// comes once the last of them leaves — here the architect parking each.
 // That close lingers the tree and opens the root's production check, whose first look its
 // implementer reports, since the tree's close waits for an open check (the workflow's check
 // tests). Nothing is left mid-run by then, so the linger's end hands no child over. A pull
@@ -111,8 +111,8 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 	if got := issue(t, pool, finishedRoot); got.Phase != phase.Merging || got.Lingers() {
 		t.Fatalf("the merged root = %#v, want it still in merging, not lingering", got)
 	}
-	// A root that waits for its merge stands in merging, which keeps none of the cap's rows, so
-	// it holds none while it waits. Its tree runs on, which the untouched children below say.
+	// The root holds no slot while it waits in merging because it has no live binding.
+	// Its tree runs on, which the untouched children below say.
 	assertSlots(t, pool, nil)
 	for _, key := range []string{planning, heldTesting, inRetro, awaiting, inAccepting} {
 		if got := issue(t, pool, key); got.Generation != 1 || got.Tree != finishedRoot {
