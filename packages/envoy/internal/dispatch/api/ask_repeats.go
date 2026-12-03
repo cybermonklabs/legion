@@ -384,19 +384,13 @@ func (s *server) askRepeatGate(
 				}
 			}
 		}
-		askMatches, err := readAskRepeatCandidatesInTx(
+		var unreadable bool
+		matches, unreadable, _, err = s.readAskRepeatMatchesInTx(
 			ctx, read, project, question, issueAndParent, visibleProjects, caller, askRepeatRefuseScore,
 		)
 		if err != nil {
 			return err
 		}
-		decisionMatches, unreadable, err := s.readDecisionRepeatCandidatesInTx(
-			ctx, read, project, question, visibleProjects, caller, askRepeatRefuseScore,
-		)
-		if err != nil {
-			return err
-		}
-		matches = settleAskRepeatCandidates(askMatches, decisionMatches)
 		uncut = unreadable && len(matches) == 0
 		return askRepeatDecisionTimes(ctx, read.Tx, matches)
 	})
@@ -418,6 +412,25 @@ func (s *server) askRepeatGate(
 		ReadMS:            timing.ReadMS,
 		ReadStage:         timing.ReadStage,
 	}
+}
+
+// readAskRepeatMatchesInTx is the scored read shared by the gate and its historical replay.
+// Each bar settles its own list: a decision can cite an ask that only qualifies at a lower bar.
+func (s *server) readAskRepeatMatchesInTx(
+	ctx context.Context, read nearCopyReadTx,
+	project, question string, issueAndParent, visibleProjects []string, caller model.Actor, floor float64,
+) (matches []scoredAskRepeat, unreadable bool, decisionDocuments int, err error) {
+	askMatches, err := readAskRepeatCandidatesInTx(ctx, read, project, question, issueAndParent, visibleProjects, caller, floor)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	decisionMatches, unreadable, decisionDocuments, err := s.readDecisionRepeatCandidatesInTx(
+		ctx, read, project, question, visibleProjects, caller, floor,
+	)
+	if err != nil {
+		return nil, unreadable, decisionDocuments, err
+	}
+	return settleAskRepeatCandidates(askMatches, decisionMatches), unreadable, decisionDocuments, nil
 }
 
 // readAskRepeatCandidatesInTx runs the ask check's short-text or scoring statement over answered

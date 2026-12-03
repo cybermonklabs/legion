@@ -254,7 +254,7 @@ func (s *server) readDecisionRepeatCandidatesInTx(
 	visibleProjects []string,
 	caller model.Actor,
 	floor float64,
-) (matches []scoredAskRepeat, unreadable bool, err error) {
+) (matches []scoredAskRepeat, unreadable bool, documents int, err error) {
 	read.SetStage(nearCopyStageDecisions)
 	writerVis := refs.VisibilityArg(caller.Recorded())
 	everyVis := refs.VisibilityArg(everyReader)
@@ -267,7 +267,7 @@ func (s *server) readDecisionRepeatCandidatesInTx(
 			project, read.Terms.Lexemes, read.Terms.Weights, visibleProjects, writerVis, everyVis, floor, decisionsUncutBytes)
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (askRepeatDecisionVersion, error) {
 		var version askRepeatDecisionVersion
@@ -277,18 +277,18 @@ func (s *server) readDecisionRepeatCandidatesInTx(
 		return version, err
 	})
 	if err != nil || len(versions) == 0 {
-		return nil, false, err
+		return nil, false, 0, err
 	}
 	items, unreadable, err := askRepeatDecisionSections(ctx, read.Tx, versions, writerVis, everyVis)
 	if err != nil || len(items) == 0 {
-		return nil, unreadable, err
+		return nil, unreadable, len(versions), err
 	}
 	scores, err := scoreAskRepeatDecisionItems(ctx, read, question, items, floor)
 	if err != nil || len(scores) == 0 {
-		return nil, unreadable, err
+		return nil, unreadable, len(versions), err
 	}
 	matches, err = s.askRepeatDecisionMatches(ctx, read.Tx, items, scores)
-	return matches, unreadable, err
+	return matches, unreadable, len(versions), err
 }
 
 // askRepeatDecisionSections lists the decision sections of each kept version the writer may read.
