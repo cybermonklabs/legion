@@ -10,21 +10,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate (INFRA-6168 R5): one private
-// project that a search does not touch makes no full member's search outrun its bound. Bob, a full
-// member, searches the deployment with no project filter for a word only two issues of PUBA hold,
-// a full search with its meaning statement (the test embedder answers the word), while PUBA holds
-// 1,200 documents, first with every project public and then once SHUT, which no search here names,
-// is private. Each search answers 200 within searchStatementBound, not degraded, with the two
-// issues, and the private phase answers the hits the public phase did.
+// TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate: one private project that a
+// search does not touch makes no full member's search outrun its bound. Bob, a full member,
+// searches the deployment with no project filter for a word only two issues of PUBA hold, a full
+// search with its meaning statement (the test embedder answers the word), while PUBA holds 1,200
+// documents, first with every project public and then once SHUT, which no search here names, is
+// private. Each search answers 200 within searchStatementBound, not degraded, with the two issues,
+// and the private phase answers the hits the public phase did.
 //
 // The bulk is written as SQL, as document_search_test.go writes its own, and the planner is left
-// with no statistics, as on a database no ANALYZE has reached. The keyword statement's document
-// arm took its candidate function's matches from a call in its FROM list, whose place among the
-// arm's joins the planner chose: it put the 1,200 documents outside a nested loop and called
-// dispatch_document_matches once for each, and with SHUT private each call ran the document
-// rule on every document, so the statement ran 29 s and the search answered 503 SEARCH_TIMEOUT.
-// The arm now takes them from a materialized CTE, run once for the statement (matchedOnce).
+// with no statistics, as on a database no ANALYZE has reached, so it misjudges the document arm's
+// row count. The arm takes its candidate function's matches from a materialized CTE, run once for
+// the statement (matchedOnce); a call in its FROM list, whose place among the arm's joins is the
+// planner's, would be called once for each of the 1,200 documents, each call running the document
+// rule on every document while SHUT is private, and the search would answer 503 SEARCH_TIMEOUT.
 func TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
 	const word = "quillbbai"
