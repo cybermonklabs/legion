@@ -25,6 +25,7 @@ paths:
   - packages/envoy/internal/tests3
 ---
 The platform provides server configuration, routing, persistence, event delivery, process coordination, and test infrastructure to the Dispatch domains.
+Its layer in the module order is `platform`, above `lib`, the one module it may import.
 The platform holds the architecture note parser.
 `internal/dispatch/tables` loads the table records, database function owners and module path claims and generates the lint package list from those claims.
 `packages/envoy/sqlcheck` holds the `sqlowner` Go analyzer, its golangci-lint plugin and the `sqlbaseline` command.

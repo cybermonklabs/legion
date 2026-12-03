@@ -1,10 +1,11 @@
 ---
 title: Shared domain model
 parent: dispatch-server
-depends_on: [dispatch-lib]
+depends_on: [contracts, envoy-listener, dispatch-lib]
 paths: [packages/envoy/internal/dispatch/model]
 ---
 The legacy model module holds the database row and response shapes that Dispatch's API and document service share.
+Its layer in the module order is `legacy`: it may import `lib`, and only `api` and `app` may import it.
 The `asks` package for follower bookkeeping belongs to `dispatch-asks`, fractional rank allocation (`rank`) belongs to `dispatch-lib`, and actor resolution and the sign-in membership check (`identity`) belong to `dispatch-identity`.
 
 `model` carries the related-item check's result (`Suggestions`: its outcome, how it searched, the search words, the related items with each ask's answer state as `SearchAsk`, the near copies a `--force` create went past, and the likely duplicate an unforced one is told) and the records route's report (`RelatedChecksReport`). `Suggestions` also carries `OtherProjects`, which rides beside `Related`: for a write that asks a person a question, the answered questions of other projects that stand nearest to it in meaning. Each such item names its project in `Owner.Project`, which the one-project items fill for a document owner alone. `Suggestions` has no `Decision` field, and `WriteSuggestion` no `AnsweredBy` and no `AnsweredAt`. `RelatedChecksReport` carries `OtherProjectOffers`, the writes of the window that offered such a question, which the records route reads from `write_suggestions` and not from `related_checks`.

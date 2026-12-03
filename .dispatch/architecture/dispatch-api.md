@@ -1,10 +1,11 @@
 ---
 title: Dispatch API handlers
 parent: dispatch-server
-depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-identity, dispatch-github, dispatch-graph, dispatch-issues, dispatch-documents, dispatch-architecture, dispatch-priorities, dispatch-deploys, dispatch-legion, dispatch-asks, dispatch-posts, dispatch-checks, dispatch-agents, dispatch-search, dispatch-going, dispatch-usecases, dispatch-model]
+depends_on: [contracts, envoy-listener, dispatch-lib, dispatch-platform, dispatch-projects, dispatch-identity, dispatch-github, dispatch-graph, dispatch-issues, dispatch-documents, dispatch-architecture, dispatch-priorities, dispatch-deploys, dispatch-legion, dispatch-asks, dispatch-posts, dispatch-checks, dispatch-agents, dispatch-search, dispatch-going, dispatch-usecases, dispatch-model]
 paths: [packages/envoy/internal/dispatch/api]
 ---
 The legacy API module holds Dispatch's HTTP handlers until their domain modules take them, including the handlers for issues, artifacts, asks, comments, messages, projects, and search.
+Its layer in the module order is `legacy`: it may import `model` and every module but `app` and `loadtest`, and only `app` may import it.
 Its package no longer claims `sessionanswers`, which belongs to `dispatch-agents`, and the more specific notes for `api/apicode` and `api/apitest` put those packages in the platform and app modules.
 
 The per-session answers handlers (`session_answers.go`, `v2_misc.go`) serve the list of what people wrote to an agent at `GET /api/v1/agents/{session_id}/answers` and `GET /api/v2/agents/{session_id}/answers`.

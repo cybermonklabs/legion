@@ -3,11 +3,16 @@ title: Dispatch server
 parent: envoy
 depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
 ---
-Dispatch's server has no path of its own in these notes: `dispatch-app` holds `cmd/dispatch`, and `dispatch-platform` holds `internal/dispatch/routes`.
+Dispatch's server has no path of its own in these notes: each of its packages belongs to one module, and each module has one module note, a note named `dispatch-<module>.md` whose parent is this note.
+A module note holds the module's paths, the modules it may import (`depends_on`) and its layer: `dispatch-app` holds `cmd/dispatch`, for example, and `dispatch-platform` holds `internal/dispatch/routes`.
+The `depends_on` edges in the module notes give the allowed import order, including imports through another module's dependencies.
+The layers describe that order for readers; they do not add a rule.
+A module holds the paths in its note and in each descendant note, except where a more specific path belongs to another module.
+The list "Shared packages" below names the packages of `packages/envoy` that are not Dispatch's and that no module holds, each with its reason.
+
 `cmd/dispatch` reads its boot configuration from the environment and assembles the server.
 `internal/dispatch/routes` mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy, and the dashboard's files.
 The wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency.
-The module notes below list the server's code paths and the other modules each may import.
 
 It also starts the background loops. The README sorts most of them into three shapes (`cmd/dispatch/README.md`, "Background loops"): woken loops (the embedding queue, the reference excerpts, the edit notices, the suggestion outcomes, the intakes' delivery settings, the block schema, `schemanodes.Installer`, and the copy of the GitHub reads' record, `githubreads.Copy`, which `/healthz` answers `github` from), boot passes (embedding coverage, task progress), and timers that stay because nothing announces what they would miss (the delivery reconcile, the architecture import and the webhook redelivery sweep, each jittered every period, the CI reconcile pass, `cireconcile`, every 5 minutes under lease `ci-reconcile` and only with NATS and the App's private key, the keyed writes' maintenance sweep, `api.RunMaintenanceSweep`, once a minute under lease `suggestion-outcomes`, and the GitHub rate reading, `runRateReading`, in every process that has the App's private key, with no lease, which logs one `github_rate_reading` JSON line for each installation of the App, with its listed permissions, every ten minutes and in the last minute before each counter reset of any installation: a pass is due 45 s before each known reset it has not yet tried in that minute, or at once when one is already inside it, and a reset counts as tried once a line of its installation is written in that minute, failed or not; it keeps the resets a failed reading could not read, and counts the process's own calls by caller kind on the one `githubrate.Counter` that the process's clients calling with installation tokens count on: the API's, and the CI reconcile's where the process has NATS). The Legion state intake (`legion.StartIntake`, `dispatch-legion`) is no timer: it runs whenever the server has NATS, takes each Legion daemon's state events from the held durable `legion-state-events`, and reads a daemon's state whole only where the events cannot carry it, among other times when a write of the project's Legion setting wakes it. Every woken loop waits on one shared listener per process, a `pglisten.Hub` named `dispatch-listener <process id>` in `pg_stat_activity`, which the document rooms' room sync is registered on too, on one held connection of the store's listener pool. It LISTENs on `dispatch_embeddings`, `dispatch_excerpts_owed`, `dispatch_edit_notices`, `dispatch_events`, `dispatch_block_schema`, `dispatch_duty_holds`, `dispatch_delivery_settings`, `dispatch_legion_settings` and `dispatch_github_read_attempts`, beside the room-sync channels. It LISTENs on `dispatch_embeddings` only with an embedder, on `dispatch_delivery_settings` only with NATS and the GitHub App, on `dispatch_legion_settings` only with NATS, and on `dispatch_github_read_attempts` only with the GitHub App. It LISTENs on the other five in every process. It signals every loop after each successful LISTEN, since Postgres does not replay a notification sent while it was reconnecting. No loop waits for it: each runs its boot pass whether or not it has connected.
 
@@ -31,38 +36,6 @@ The server serves two versions of the API from the route table the handlers decl
 
 With `DISPATCH_TEST_HOOKS=1`, the setting `DISPATCH_TEST_CREATE_STAGED=1` makes a test process create each element that its manifest stages for the next version (`bootConfig.CreateStaged`, `pmdoc.CreateStagedForTest`). Without `DISPATCH_TEST_HOOKS=1`, the process refuses that setting and does not start. `TestEverySettingReachesItsReader` holds the setting to its reader: a process with the setting takes a document that holds a `decision` block and a plan that holds a `plan_role` block, both of which version 13 stages, and a process started the same way without it refuses each of them with the refusal that names its block. Both processes take a plan whose task names `merges`, which version 11 staged and version 12 creates.
 
-## Modules
-
-The `depends_on` edges in the module notes give the allowed import order, including imports through another module's dependencies.
-The layers describe that order for readers; they do not add a rule.
-A module holds the paths in its note and in each descendant note, except where a more specific path belongs to another module.
-
-| Layer | Module note |
-| --- | --- |
-| lib | [lib](dispatch-lib.md) |
-| platform | [platform](dispatch-platform.md) |
-| L0 | [projects](dispatch-projects.md) |
-| L0 | [identity](dispatch-identity.md) |
-| L0 | [github](dispatch-github.md) |
-| L1 | [graph](dispatch-graph.md) |
-| L2 | [issues](dispatch-issues.md) |
-| L3 | [documents](dispatch-documents.md) |
-| L3 | [architecture](dispatch-architecture.md) |
-| L3 | [priorities](dispatch-priorities.md) |
-| L3 | [deploys](dispatch-deploys.md) |
-| L3 | [legion](dispatch-legion.md) |
-| L4 | [asks](dispatch-asks.md) |
-| L5 | [posts](dispatch-posts.md) |
-| L5 | [checks](dispatch-checks.md) |
-| L6 | [agents](dispatch-agents.md) |
-| L6 | [search](dispatch-search.md) |
-| L6 | [going](dispatch-going.md) |
-| use cases | [usecases](dispatch-usecases.md) |
-| app | [app](dispatch-app.md) |
-| legacy | [api](dispatch-api.md) |
-| legacy | [model](dispatch-model.md) |
-| load test | [loadtest](dispatch-loadtest.md) |
-
 ## Shared packages
 
 - `packages/envoy/cmd/spec-check` — Other repositories check their specs through the published composite action.
@@ -73,13 +46,15 @@ A module holds the paths in its note and in each descendant note, except where a
 
 - `packages/envoy/internal/weborigin` — Dispatch and Cipher use the same web-origin rules.
 
+- `packages/envoy/internal/clock` — Dispatch, Cipher, the listener and the bus read the time through it, and `dispatch-lib` names its note `clock`, so every module may import it.
+
 - `packages/envoy/internal/principal` — Dispatch shares the principal type with the other Envoy services.
 
 - `packages/envoy/internal/pglisten` — Dispatch and Cipher both listen for Postgres notifications through it.
 
 - `packages/envoy/internal/routing` — The listener owns topic routing, which Dispatch also uses.
 
-- `packages/envoy/internal/cistore` — The listener stores CI observations and publishes settlements; Dispatch reads them, with the deploys module claiming `reader.go`.
+- `packages/envoy/internal/cistore` — The listener stores CI observations and publishes settlements; Dispatch reads them, with the deploys module claiming `reader.go` and the checks module claiming `verify_watch.go` and `marks.go` with their test files.
 
 - `packages/envoy/internal/envconf` — The listener uses it to read environment settings.
 
@@ -90,5 +65,7 @@ A module holds the paths in its note and in each descendant note, except where a
 - `packages/envoy/internal/explaintest` — The Envoy packages share this test support.
 
 - `packages/envoy/internal/pgmigrate` — Dispatch and Cipher share the Postgres migration runner and its packages.
+
+- `packages/envoy/internal/contracts` — The Go package of the `contracts` note: the listener, the bus, Cipher and Dispatch import it, and the daemon reads its rules through `steprecord` and `subjectforms`; the Going module claims one file of it, the generated tool catalogue `dispatch_tools_generated.go`.
 
 - `packages/envoy/subjectforms` — The daemon uses this facade for `internal/contracts`; no Dispatch package imports it.

@@ -2,9 +2,10 @@
 title: Architecture importer
 parent: dispatch-server
 depends_on: [dispatch-issues, dispatch-graph, dispatch-lib, dispatch-platform]
-paths: [packages/envoy/internal/dispatch/architecture, packages/envoy/dispatchwire/architecture]
+paths: [packages/envoy/internal/dispatch/architecture, packages/envoy/dispatchwire/architecture, packages/envoy/dispatchwire/events/architecture.go]
 ---
 The architecture module imports a project's architecture notes into Dispatch's component graph.
+Its layer in the module order is `L3`.
 The platform owns the more specific `internal/dispatch/architecture/notes` parser package, and the shared `architecture-check` note holds the CI command and composite action.
 
 The importer reads `.dispatch/architecture/*.md` from a project's source repository, validates the file set whole (`notes.Parse`), and projects it into immutable snapshots and the components tables.

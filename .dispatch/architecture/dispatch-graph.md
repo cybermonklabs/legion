@@ -9,5 +9,7 @@ paths:
   - packages/envoy/internal/dispatch/workflowstore
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
   - packages/envoy/dispatchwire/graph
+  - packages/envoy/dispatchwire/events/graph.go
 ---
 The graph module records and reads the links between Dispatch items, the nodes and edges that describe project workflow, and the graph data that document schemas use.
+Its layer in the module order is `L1`.

@@ -1,10 +1,11 @@
 ---
 title: Legion daemon state
 parent: dispatch-server
-depends_on: [dispatch-issues, dispatch-graph, dispatch-lib, dispatch-platform]
-paths: [packages/envoy/internal/dispatch/legion, packages/envoy/internal/dispatch/legionfacts, packages/envoy/steprecord, packages/envoy/dispatchwire/legion]
+depends_on: [contracts, envoy-listener, dispatch-issues, dispatch-graph, dispatch-lib, dispatch-platform]
+paths: [packages/envoy/internal/dispatch/legion, packages/envoy/internal/dispatch/legionfacts, packages/envoy/steprecord, packages/envoy/dispatchwire/legion, packages/envoy/dispatchwire/events/legion.go]
 ---
 The Legion module records daemon state and facts for Dispatch's board and metrics, and holds the `legionfacts` package and the `steprecord` facade shared with the daemon.
+Its layer in the module order is `L3`.
 
 The Legion board and delivery metrics read Dispatch's tables rather than a daemon.
 A project's daemon is one `legion_settings` row (`store.go`), which `GET`, `PUT` and `DELETE /api/v2/projects/{key}/legion/daemon` and the deprecated `/api/v1/projects/{key}/legion/daemon` read and write (`api/settings_legion.go`).
