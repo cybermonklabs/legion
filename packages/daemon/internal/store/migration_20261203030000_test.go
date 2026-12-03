@@ -17,9 +17,8 @@ func runTheMergedIntoIssueBaseWayBack(t *testing.T, conn *wayBackConn) {
 }
 
 // The database before the upgrade holds every lower migration, including
-// 20261202160500_branch_refusals. There is no migration above the stacked merge record.
-// Rolling back the stacked merge record leaves that earlier version in place, and rolling
-// forward backfills the same decisions again.
+// 20261202160500_branch_refusals. The rollback removes the stacked merge column and its
+// version row, and the roll forward backfills the same decisions again.
 func TestMergedIntoIssueBaseMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -70,8 +69,13 @@ func TestMergedIntoIssueBaseMigrationAndWayBack(t *testing.T) {
 	}
 	migrateAndRead()
 	runTheMergedIntoIssueBaseWayBack(t, openWayBackConn(t, st))
-	if got, err := st.SchemaVersion(ctx); err != nil || got != branchRefusalsVersion {
-		t.Fatalf("version after way back = %d, %v; want %d", got, err, branchRefusalsVersion)
+	if got := timesRecorded(t, st, mergedIntoIssueBaseVersion); got != 0 {
+		t.Fatalf("version %d rows after way back = %d, want none", mergedIntoIssueBaseVersion, got)
+	}
+	const column = `select count(*)::text from information_schema.columns
+		where table_schema = current_schema() and table_name = 'pull_requests' and column_name = 'merged_into_issue_base'`
+	if got := rowsAsText(t, st, column); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("merged_into_issue_base columns after way back = %v, want none", got)
 	}
 	migrateAndRead()
 }
