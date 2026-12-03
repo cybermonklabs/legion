@@ -1,13 +1,13 @@
 // The live proof of dispatch://INFRA-5602's todo-drops-held-task: the task of a retro after a
 // close that a claim holds unsent, behind a turn of its agent's own, is dropped once a todo ends
-// that retro, and never sent into the run the todo starts. That was review 1's defect, fixed in
-// 09a06c6b9cf5. This test is the one that runs what run wires for it: workflow's
-// retroAfterCloseHolds, which run hands the supervisor (daemon.go, plan.retroAfterCloseHolds and
-// RetroAfterCloseHolds). Supervise reads a missing check as "the task holds", and the faster tests
-// of the drop (outbox_retro_test.go's TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent and
-// supervise's TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen) each set the check
-// themselves, so a run that dropped either line passes them and fails here. The text of a retro's
-// task after a close is held by workflow's unit tests (retro_task_test.go, wake_retro_test.go).
+// that retro, and never sent into the run the todo starts. This test is the one that runs what
+// run wires for it: workflow's retroAfterCloseHolds, which run hands the supervisor (daemon.go,
+// plan.retroAfterCloseHolds and RetroAfterCloseHolds). Supervise reads a missing check as "the
+// task holds", and the faster tests of the drop (outbox_retro_test.go's
+// TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent and supervise's
+// TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen) each set the check themselves, so a
+// run that dropped either line passes them and fails here. The text of a retro's task after a
+// close is held by workflow's unit tests (retro_task_test.go, wake_retro_test.go).
 //
 // It is an ordinary test of the package, which CI's daemon-live job runs by name, on the job's
 // PostgreSQL and the package's test NATS server (newLiveProof), with the job's git and jj 0.38 or
@@ -126,9 +126,6 @@ func (r *retroLive) seedRoot() {
 	ctx := context.Background()
 	key := r.tree
 	r.board.show(key, "in_progress")
-	// Dispatch shows T's spec approved at its latest version, as its gate row records it, for the
-	// read before each start of a gated step (the outbox's designGateStandsInDispatch).
-	r.board.approve("spec-"+key, 1, 1)
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
@@ -236,7 +233,6 @@ type retroAgent struct {
 	openSince  time.Time
 	inTurn     bool
 	aloneTurns aloneTurnQueue
-	closed     bool
 	taken      int
 }
 
@@ -385,14 +381,9 @@ func (a *retroAgent) reportActivity() {
 	}
 }
 
-// connectionEnded says whether the proof closed the connection or began its cleanup.
+// connectionEnded says whether the proof has begun to end the connection.
 func (a *retroAgent) connectionEnded() bool {
-	if a.sh.ending() {
-		return true
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.closed
+	return a.sh.ending()
 }
 
 // send writes one frame to the daemon, and says whether the connection took it.

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // The listener the rig runs is the one production runs: built from the commit the pinned image
@@ -38,5 +39,27 @@ func TestAFileWithNoBuildInformationIsRefusedAsThePinnedListener(t *testing.T) {
 	}
 	if err := testenvoy.CheckPinned(script); err == nil {
 		t.Fatalf("a shell script was taken for the listener built from %s", testenvoy.PinnedRevision)
+	}
+}
+
+// With no listener named, PinnedBinary does what testprereq.Require does: under
+// GITHUB_ACTIONS=true it fails the test, naming PinnedListenerEnv and ci.yaml's agent-harness job,
+// and where GITHUB_ACTIONS is unset it skips it naming PinnedListenerEnv. A PinnedBinary that
+// skipped on GitHub Actions too would pass that job with every proof on the rig gone from it.
+// Both variables are set to "" rather than taken out of the environment, as
+// testdb.CheckMissingDSN sets them and for its reason.
+func TestPinnedBinaryFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	// Not parallel: it sets LEGION_E2E_ENVOY_LISTENER and GITHUB_ACTIONS for the whole process (t.Setenv).
+	t.Setenv(testenvoy.PinnedListenerEnv, "")
+	pinned := func(tb testing.TB) { testenvoy.PinnedBinary(tb) }
+	t.Setenv("GITHUB_ACTIONS", "true")
+	if failed, skipped := testdb.EndedBy(t, pinned); !strings.Contains(failed, testenvoy.PinnedListenerEnv) || !strings.Contains(failed, "ci.yaml's agent-harness job") || skipped != "" {
+		t.Errorf("with %s unset under GITHUB_ACTIONS=true PinnedBinary failed the test with %q and skipped it with %q, want a failure naming %s and ci.yaml's agent-harness job, and no skip",
+			testenvoy.PinnedListenerEnv, failed, skipped, testenvoy.PinnedListenerEnv)
+	}
+	t.Setenv("GITHUB_ACTIONS", "")
+	if failed, skipped := testdb.EndedBy(t, pinned); !strings.Contains(skipped, testenvoy.PinnedListenerEnv) || failed != "" {
+		t.Errorf("with %s and GITHUB_ACTIONS unset PinnedBinary skipped the test with %q and failed it with %q, want a skip naming %s and no failure",
+			testenvoy.PinnedListenerEnv, skipped, failed, testenvoy.PinnedListenerEnv)
 	}
 }

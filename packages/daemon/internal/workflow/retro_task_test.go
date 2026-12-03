@@ -26,11 +26,11 @@ func architectTopic(t *testing.T, issue string) string {
 	return notify.RoleTopicPrefix + treeRoleToken(t, issue, claim.RoleArchitect)
 }
 
-// retroClosedClause and the clauses after it are what R2 of dispatch://INFRA-5602 has the task of
-// a retro after a close say (retroAfterCloseTask): the issue is closed, the retro moves it nowhere,
-// the retro skill's steps that move work back do not apply, and where a finding goes
-// (retroFindingsClauses, findingsClause's). The retro task of an open issue whose pull request
-// merged says where a finding goes, and never that the issue is closed.
+// retroClosedClause and the clauses after it are what the task of a retro after a close must say
+// (retroAfterCloseTask): the issue is closed, the retro moves it nowhere, the retro skill's steps
+// that move work back do not apply, and where a finding goes (retroFindingsClauses,
+// findingsClause's). The retro task of an open issue whose pull request merged says where a
+// finding goes, and never that the issue is closed.
 const retroClosedClause = "This issue is closed"
 
 var (

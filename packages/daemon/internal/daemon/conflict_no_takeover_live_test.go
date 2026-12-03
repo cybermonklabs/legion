@@ -15,19 +15,17 @@
 // head and a handoff record of its own. The conflict stays on the record for a later step that
 // needs a head that merges.
 //
-// Steps 5 to 10 are the checks of what was the proof TestAConflictPastTheReviewIsTheMergersLive
-// (conflict_merger_live_test.go, cybermonklabs/legion#4979), run on a second issue of the same
-// booted daemon, in accepting on the same base, whose head the same push onto the base leaves
-// conflicting, so the daemon's minute between the two reads is waited once for both: step 5, the
-// conflict in accepting recorded, telling the architect one informational message and asking no
-// merge; step 6, the sign-off and retro asking nothing and the move into merging asking the merger,
-// once, only after its claim has a launch (the check that caught cybermonklabs/legion#5312's
-// defect, an ask sent before the launch and again at its ready); step 7, the merger's merge landing
-// with no review asked of the reviewer; step 8, a red check in merging told to the merger and not
-// the implementer; step 9, GitHub's merge closing the issue, which never entered implementing; and
-// step 10, the merger's prompt as its launch carries it. The one completion of those steps, retro's
-// in step 6, names its head and no record, since retro ends with none (api/handoff.go,
-// recordBacked). Their issue's GitHub, seed and claims are its own.
+// Steps 5 to 10 (conflict_merger_live_test.go) run on a second issue of the same booted daemon, in
+// accepting on the same base, whose head the same push onto the base leaves conflicting, so the
+// daemon's minute between the two reads is waited once for both: step 5, the conflict in accepting
+// recorded, telling the architect one informational message and asking no merge; step 6, the
+// sign-off and retro asking nothing and the move into merging asking the merger, once, only after
+// its claim has a launch (never before the launch and again at its ready); step 7, the merger's
+// merge landing with no review asked of the reviewer; step 8, a red check in merging told to the
+// merger and not the implementer; step 9, GitHub's merge closing the issue, which never entered
+// implementing; and step 10, the merger's prompt as its launch carries it. The one completion of
+// those steps, retro's in step 6, names its head and no record, since retro ends with none
+// (api/handoff.go, recordBacked). Their issue's GitHub, seed and claims are its own.
 //
 // It is an ordinary test of the package, which CI's daemon-live job runs by name, on the job's
 // PostgreSQL and the package's test NATS server (newLiveProof), with the job's git and jj 0.38 or
@@ -107,8 +105,7 @@ type conflictNoTakeoverLive struct {
 	// sets the role topics' baseline (heard) too, so the steps after it read what the conflict's
 	// reads sent apart from anything before them.
 	suspends int
-	// merger is the second issue, in accepting, whose steps (conflict_merger_live_test.go) were the
-	// proof TestAConflictPastTheReviewIsTheMergersLive.
+	// merger is the second issue, in accepting, driven by conflict_merger_live_test.go.
 	merger *conflictMergerLive
 }
 

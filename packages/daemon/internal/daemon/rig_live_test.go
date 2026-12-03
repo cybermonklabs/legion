@@ -46,6 +46,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testprereq"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -161,17 +163,16 @@ type rig struct {
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
-// its boot (seed) and then boots it (boot). It skips the test, naming the variable and the script
-// that sets it, only where the run gives no Oh My Pi, no pinned listener or no grants: a driver run
-// outside its script, as every live proof of this package skips. Every other input the script
-// always gives fails the test, with the reason, when it cannot be used.
+// its boot (seed) and then boots it (boot). Where the run gives no Oh My Pi, no pinned listener or
+// no grants, a driver run outside its script, it skips the test off GitHub Actions and on GitHub
+// Actions fails it, naming the variable, the script that sets it and agentHarnessJob
+// (testprereq.Require). Every other input the script always gives fails the test, with the reason,
+// when it cannot be used.
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
 	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
-		if os.Getenv(name) == "" {
-			t.Skipf("%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
-		}
+		testprereq.Require(t, os.Getenv(name) != "", agentHarnessJob, "%s is unset: %s, through scripts/e2e/lib/live-rig.sh, sets it, and this driver runs under that script alone", name, opts.script)
 	}
 	omp := os.Getenv(liveOmpPathEnv)
 	natsBinary := os.Getenv(rigNATSBinEnv)

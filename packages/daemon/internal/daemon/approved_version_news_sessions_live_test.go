@@ -1,14 +1,13 @@
 // legion: tool - real Oh My Pi sessions on a real model answering a new version of a design, which scripts/e2e/approved-version-news.sh runs as a benchmark for the person deciding on the role prompts; no job runs it.
 //
 // Part two of dispatch://INFRA-175's c-live: real Oh My Pi sessions, on the role prompts this
-// checkout composes and on the base commit's, answering a new version of a design. Part one, a
-// driver with no agent that proved what the daemon sends, is gone: each seam it crossed has a
-// faster test in CI. This part measures what the prompts make an agent do with a new version: an
-// architect that writes a new version of a child's checks, or of a root's spec under
-// `gates.design: off`, tells the workers holding the phases the version changes with its own Envoy
-// message and requests no approval, and a worker told of an approved version moves its issue back
-// when its work is stale and writes a comment when it is current. scripts/e2e/approved-version-news.sh
-// runs it as a benchmark, a tool (BenchmarkRealSessionsTellAndAnswerANewVersion), which no job runs.
+// checkout composes and on the base commit's, answering a new version of a design. This part
+// measures what the prompts make an agent do with a new version: an architect that writes a new
+// version of a child's checks, or of a root's spec under `gates.design: off`, tells the workers
+// holding the phases the version changes with its own Envoy message and requests no approval, and
+// a worker told of an approved version moves its issue back when its work is stale and writes a
+// comment when it is current. scripts/e2e/approved-version-news.sh runs it as a benchmark, a tool
+// (BenchmarkRealSessionsTellAndAnswerANewVersion), which no job runs.
 //
 // Every part a session touches is the real one, built from this checkout or the pod's own. Each
 // pane is a real `omp --mode rpc` (LEGION_TEST_OMP) under the real `legion worker-shim`, started by

@@ -1,18 +1,17 @@
 // The steps of TestAConflictKeepsThePhaseAndTakesNoTurnOverLive (conflict_no_takeover_live_test.go)
 // that prove who gets a conflict once the work is past its review (cybermonklabs/legion#4979): a
 // pull request that conflicts with its base after the review is the merger's to resolve, and
-// nobody hands the issue back to the implementer for it. They were the proof
-// TestAConflictPastTheReviewIsTheMergersLive, and now drive a second issue on the daemon that test
-// boots, so the minute the daemon waits between the two reads of a conflicting head is waited once
-// for both issues. The issue stands in accepting on a head GitHub answers CONFLICTING from the push
-// onto the base of the test's step 2: the daemon reads it twice a minute apart,
+// nobody hands the issue back to the implementer for it. They drive a second issue on the daemon
+// that test boots, so the minute the daemon waits between the two reads of a conflicting head is
+// waited once for both issues. The issue stands in accepting on a head GitHub answers CONFLICTING
+// from the push onto the base of the test's step 2: the daemon reads it twice a minute apart,
 // records the confirmed conflict and tells the architect one informational message, not a merge
 // request. The architect's sign-off moves the issue to retro, which asks nothing either. Retro's
 // completion moves it to merging: the merger is started, and asked on its own Envoy role topic to
 // merge the base forward and resolve the conflict itself (record.MergeForwardMessage, Role merger,
-// Step ask), once and only after its claim has a launch (the defect of cybermonklabs/legion#5312
-// asked it twice); the implementer's topic takes no such message, and the architect is told once,
-// in a checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
+// Step ask), once and only after its claim has a launch; the implementer's topic takes no such
+// message, and the architect is told once, in a checks-red notice naming merging and the merger.
+// The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
 // told the merge landed and to merge the new head once the checks the repository requires pass,
 // and the reviewer is asked for no new review. A required check that
@@ -521,11 +520,11 @@ func (r *conflictMergerLive) mergeClosesTheIssue() {
 }
 
 // Step 10. The merger's prompt as its launch carries it: the role prompt the daemon composed at
-// boot. The merger's launch names exactly the parts of the composer's snapshot that the composer
-// gives a merger, in its order (composedParts, in live_proof_test.go), each below the snapshot's
-// shared/ or go/; and each part holds bytes. So it does not name the driver's own prompt file,
-// prompts/<token>.md (rolePromptPath), which a launch names alone once the seed writes one for the
-// claim (specs.rolePromptPaths), and the failure names that file. For a reader to hold the prompt
+// boot. The merger's launch names exactly the parts of the composer's snapshot that
+// prompts.Composer.Compose gives a merger, in its order, each below the snapshot's shared/ or go/;
+// and each part holds bytes. So it does not name the driver's own prompt file, prompts/<token>.md
+// (rolePromptPath), which a launch names alone once the seed writes one for the claim
+// (specs.rolePromptPaths), and the failure names that file. For a reader to hold the prompt
 // against the messages steps 6, 7 and 8 printed, it prints the Markdown headings of each part:
 // each line outside a fenced block that starts with `#`, a rule that needs no word of the prompt.
 func (r *conflictMergerLive) mergerPromptAsLaunched() {
@@ -533,7 +532,7 @@ func (r *conflictMergerLive) mergerPromptAsLaunched() {
 	token := r.token(claim.RoleMerger)
 	launch := lastLaunch(t, r.rt, token)
 	override := rolePromptPath(r.cfg.StateDir, token)
-	parts := composedParts[composedRole{claim.RoleMerger, false}]
+	parts := []string{"shared/mechanics/headless.md", "shared/merger.md", "go/merger.md", "go/worker-common.md"}
 	snapshot := filepath.Join(r.cfg.StateDir, "prompts")
 	want := make([]string, 0, len(parts))
 	for _, part := range parts {

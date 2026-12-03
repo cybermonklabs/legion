@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"testing"
+
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // The listener release production runs, which the daemon's live-proof rig runs in place of this
@@ -86,14 +88,14 @@ func CheckPinned(path string) error {
 }
 
 // PinnedBinary is the pinned listener the script built, checked (CheckPinned). With none named
-// the test skips, naming the script that builds it: a proof that says it runs production's
-// listener must not run another one. A binary named and refused fails the test.
+// it skips the test off GitHub Actions, and on GitHub Actions fails it naming ci.yaml's
+// agent-harness job (testprereq.Require), each time naming the script that builds it: a proof that
+// says it runs production's listener must not run another one. A binary named and refused fails
+// the test.
 func PinnedBinary(t testing.TB) string {
 	t.Helper()
 	path := os.Getenv(PinnedListenerEnv)
-	if path == "" {
-		t.Skipf("%s is unset: scripts/e2e/lib/live-rig.sh builds the listener of %s (%s) and names it there", PinnedListenerEnv, PinnedRelease, PinnedRevision)
-	}
+	testprereq.Require(t, path != "", "agent-harness", "%s is unset: scripts/e2e/lib/live-rig.sh builds the listener of %s (%s) and names it there", PinnedListenerEnv, PinnedRelease, PinnedRevision)
 	if err := CheckPinned(path); err != nil {
 		t.Fatalf("%s: %v", PinnedListenerEnv, err)
 	}
