@@ -1,4 +1,6 @@
-# The root spec and the design gate
+# Gap review and the design gate
+
+Get a pass on the result, plan or spec version before approval, registration, use or report. Refuse unexplained `unknown` per `skill://legion-worker/references/results.md`. Report only faults that change a decision, plan or delivery. Review other-family work; else send it and the rule to fresh `task` with explicit other-family `model`. Only on outage or unavailability use another model of the author's family. Post verdict verbatim on the issue; name refusals or substitutes and why.
 
 Read this before you write a root spec, before any edit to an approved one, and on
 `design-approved` or `design-changes-requested`. A child's own architect runs no gate.
@@ -56,7 +58,6 @@ Each step records one document of the root issue:
 | `criteria` | the Verification document (`verification.md`) |
 | `spec` | the primary document |
 
-Before approval, registration, use or report, get a pass on that result, plan or spec version. Per `skill://legion-worker/references/results.md`, refuse specs or checks that permit `unknown` without saying why it stays open. Review another family's work yourself; else give it and the rule to fresh `task` with explicit other-family `model`. Only on outage or unavailability use another model of the author's family. Post verdict verbatim on the issue; name any refusal or substitute and why.
 Under `none`, `register_gate` the spec at its current version with no `step`, and request nothing.
 
 ## The armed gate
