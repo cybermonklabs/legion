@@ -263,6 +263,11 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 	// The thread asks are the asker of ask 0's (asksStatement), the roster's second session, so
 	// their ask.opened events add no event to the first session's.
 	threadAsker := sessionIDs[1%len(sessionIDs)]
+	// Every ask this seed writes, whose ask.opened events it writes after them. The statements
+	// that read asks and events back name these ids, and this seed's owners, so a database that
+	// already holds rows of its own (the load test's stack, seeded before this) keeps them as
+	// they were.
+	asks := append(append([]string(nil), corpus.Asks...), corpus.IssueAsk, corpus.DocumentAsk)
 	steps := []struct {
 		what      string
 		statement string
@@ -274,8 +279,8 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the documents' versions", documentVersionsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch}},
 		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
 		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
-		{"the asks' ask.opened events", askOpenedEventsStatement, nil},
-		{"the ask.opened events' own ids", askOpenedIdentityStatement, nil},
+		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
+		{"the ask.opened events' own ids", askOpenedIdentityStatement, []any{asks}},
 		{"the issue's comments", issueCommentsStatement, []any{sessionIDs, corpus.AnchorDocument, corpus.IssueAsk, Epoch, sizes.IssueComments}},
 		{"the document's comments", documentCommentsStatement, []any{sessionIDs, corpus.BigDocument, corpus.DocumentAsk, Epoch, sizes.DocumentComments}},
 		{"the issue's events", issueEventsStatement, []any{sessionIDs, Epoch, sizes.IssueEvents}},
@@ -496,19 +501,20 @@ const threadAsksStatement = `
 	       ($2::uuid, null, $5::uuid, jsonb_build_object('kind', 'session', 'id', $3::text),
 	        'Which way for the document?', $4::timestamptz)`
 
-// askOpenedEventsStatement appends every ask's ask.opened event, as the server's ask writer
-// appends it in the ask's own transaction (api/asks.go's openAsk, through events.Broker's
-// QueueAppendWithLogins): owned by the ask's owner, by the ask's author, at the ask's created_at
-// (the transaction's now(), which the row and the event share), its payload the ask as it opened
-// (model.NewAskEventPayload over the open ask, no reference moved: the questions name nothing)
-// with the thread_logins its insert reads from user_threads, which the ask's insert trigger left.
-// Every read of an ask resolves this event (events.OpenedEventIDs) and fails the request when
-// there is none, and a read at a cut finds an ask only by its events (asof's asks shadow). It runs
-// before any other event is written, so each owner's events are numbered from its first ask's, in
-// the order of the asks' times, and their ids follow that order, as the broker draws both under
-// the owner's lock; each is published, as every event the seed writes is. A settled ask's later
-// events (ask.answered, ask.resolved) are not written: at a cut after its settling, an ask reads
-// open, from this event.
+// askOpenedEventsStatement appends the ask.opened event of each of this seed's asks ($1), as the
+// server's ask writer appends it in the ask's own transaction (api/asks.go's openAsk, through
+// events.Broker's QueueAppendWithLogins): owned by the ask's owner, by the ask's author, at the
+// ask's created_at (the transaction's now(), which the row and the event share), its payload the
+// ask as it opened (model.NewAskEventPayload over the open ask, no reference moved: the questions
+// name nothing) with the thread_logins its insert reads from user_threads, which the ask's insert
+// trigger left. Every read of an ask resolves this event (events.OpenedEventIDs) and fails the
+// request when there is none, and a read at a cut finds an ask only by its events (asof's asks
+// shadow). It runs before any other event of this seed's owners is written, so each owner's events
+// are numbered from its first ask's, in the order of the asks' times, and their ids follow that
+// order, as the broker draws both under the owner's lock; each is published, as every event the
+// seed writes is. A settled ask's later events (ask.answered, ask.resolved) are not written: at a
+// cut after its settling, an ask reads open, from this event. The asks of other owners, which a
+// database seeded before this one holds with their events, are not read.
 const askOpenedEventsStatement = `
 	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
 	select a.issue_key, a.artifact_id,
@@ -526,14 +532,15 @@ const askOpenedEventsStatement = `
 	                             from user_threads t where t.thread_id = a.id)),
 	       false, a.created_at, a.created_at
 	from asks a
+	where a.id = any($1::uuid[])
 	order by a.created_at, a.id`
 
-// askOpenedIdentityStatement records each ask.opened event's own id in its payload
-// (opened_event_id), as the broker's statement after the event's insert does ("record ask.opened
-// event identity").
+// askOpenedIdentityStatement records the own id of each ask.opened event of this seed's asks ($1)
+// in its payload (opened_event_id), as the broker's statement after the event's insert does
+// ("record ask.opened event identity").
 const askOpenedIdentityStatement = `
 	update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
-	where type = 'ask.opened' and not payload ? 'opened_event_id'`
+	where type = 'ask.opened' and payload->>'id' = any($1::text[]) and not payload ? 'opened_event_id'`
 
 // The comment lists' shape, comment n of each: a session's on every third and Author's
 // otherwise; in the thread of the list's ask on every 25th; a reply to comment n-1 on every
@@ -598,22 +605,30 @@ const sessionEventsStatement = `
 // issue's newest-event pair with it, as cmd/dispatch-seed's settleEventCounters does, so a write
 // after the seed takes the next seq rather than failing the unique (owner, seq): the issues and the
 // documents that own asks carry their ask.opened events, and SecondProject the sessions' events.
+// It settles this seed's owners alone, the two projects and their issues and documents, so the
+// counters of a database seeded before this one stay as its own writers left them.
 const settleCountersStatement = `
 	with issue_top as (
 		update issues i set last_seq = e.seq, last_event_at = e.created_at, last_event_at_seq = e.seq
 		from (select distinct on (issue_key) issue_key, seq, created_at from events
-		      where issue_key is not null order by issue_key, seq desc) e
+		      where issue_key in (select key from issues where project_key in ` + seedProjects + `)
+		      order by issue_key, seq desc) e
 		where e.issue_key = i.key
 		returning 1
 	), artifact_top as (
 		update artifacts a set last_seq = e.top
-		from (select artifact_id, max(seq) as top from events where artifact_id is not null group by artifact_id) e
+		from (select artifact_id, max(seq) as top from events
+		      where artifact_id in (select id from artifacts where project_key in ` + seedProjects + `)
+		      group by artifact_id) e
 		where e.artifact_id = a.id
 		returning 1
 	)
 	update projects p set last_seq = e.top
-	from (select project_key, max(seq) as top from events where project_key is not null group by project_key) e
+	from (select project_key, max(seq) as top from events where project_key in ` + seedProjects + ` group by project_key) e
 	where e.project_key = p.key`
+
+// seedProjects is the seed's two projects as a list of SQL literals.
+const seedProjects = `('` + ListsProject + `', '` + SecondProject + `')`
 
 // The statements of one person's threads and marks. Each takes the person's id prefix as $1
 // where it names a message by id, the login, and the thread sessions as a text[]; thread i goes

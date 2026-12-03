@@ -83,8 +83,14 @@ type runConfig struct {
 	grace         time.Duration
 	mix           eventMix
 	routes        routeMix
-	human         float64
-	live          int
+	// tokens are the people's own agent tokens (tokens.json) a route of the token identity
+	// sends; nil when no route of the step has that identity.
+	tokens personTokens
+	// eventHead fills a route's {event_head}: the event log's newest id, read once before the
+	// warm-up (readEventHead), and "" for a step whose mixes use no such route.
+	eventHead string
+	human     float64
+	live      int
 	// liveResume makes each dashboard live socket reopen as the dashboard does, subscribing with
 	// since its last event id, and records each reconnect; liveStale sockets resume once, at the
 	// restart, from staleBacklog below the event log's max(id).
@@ -187,6 +193,7 @@ func runLoad(args []string) error {
 	out := fs.String("out", "", "output directory (required)")
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
+	tokensPath := fs.String("tokens", "", "the people's own agent tokens, which a route of the token identity sends (default $LOADTEST_ROOT/"+tokensFileName+", which loadgen seed-lists writes); read only when a route mix holds such a route")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
@@ -426,6 +433,17 @@ func runLoad(args []string) error {
 			sf = loop.seedFile()
 		}
 	}
+	// A route of the token identity sends a person's own token: the file that holds them is read,
+	// and refused when it lacks one of the people, before the first connection.
+	var tokens personTokens
+	if routesUse(identityToken, routes, baselineRoutes) {
+		if *tokensPath == "" {
+			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+		}
+		if tokens, err = readTokens(*tokensPath); err != nil {
+			return err
+		}
+	}
 	if *editors > 0 && *editorDocs > len(sf.Issues) {
 		return fmt.Errorf("-editor-docs %d is more than the seed's %d specs", *editorDocs, len(sf.Issues))
 	}
@@ -452,7 +470,7 @@ func runLoad(args []string) error {
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes,
+		warmup: *warmup, duration: *duration, grace: *grace, mix: mix, routes: routes, tokens: tokens,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
@@ -870,6 +888,12 @@ func execute(cfg runConfig, sf seedFile) error {
 		lg.Print(err)
 		return err
 	}
+	if routesUseHole(eventHeadHole, cfg.routes, cfg.baselineRoutes) {
+		if cfg.eventHead, err = readEventHead(ctx, cfg.ep.pg); err != nil {
+			return err
+		}
+		lg.Printf("event head: {%s} is event id %s, the newest when the run began", eventHeadHole, cfg.eventHead)
+	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
 	for _, p := range st.pops {
@@ -1223,7 +1247,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 			// A refetch reads the issues the first population works in: the seed the step was
 			// given, and that population's count of the issues in use (newPopulation).
 			p := st.pops[0]
-			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active]}.do
+			d.sockets.refetch = refetcher{a: a, routes: d.refetch, issues: p.sf.Issues[:p.active], eventHead: st.cfg.eventHead}.do
 		}
 	}
 	client := &http.Client{}
@@ -1342,10 +1366,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 		openLoop(ctx, st.cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, at time.Time, in bool) {
 			load.pace.record(at, time.Now())
 			rt, path := st.requestPath(p, r)
-			id := who{}
-			if rt.Person {
-				id.person = fmt.Sprintf("person-%d", r.IntN(7))
-			}
+			id := st.cfg.requestIdentity(rt, r)
 			if st.inflight.Load() >= maxRequestsInFlight {
 				if in {
 					load.dropped.Add(1)
@@ -1376,9 +1397,9 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	rt := p.routes.pick(r.Float64())
 	if p.loop != nil {
-		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r)
+		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r, st.cfg.eventHead)
 	}
-	return rt, rt.render(p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))])
+	return rt, rt.render(p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))], st.cfg.eventHead)
 }
 
 // probes are the 5 s sampler, the lock probe (1 s), the ungranted-lock sampler (1 s), the

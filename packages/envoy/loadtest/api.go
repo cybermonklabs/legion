@@ -38,10 +38,12 @@ func newAPI(base, token string, maxIdle int) *api {
 	return &api{base: strings.TrimRight(base, "/"), token: token, client: &http.Client{Transport: tr, Timeout: 30 * time.Second}}
 }
 
-// who is a request's identity: a person through the identity header when person is set, the
-// agent bearer otherwise.
+// who is a request's identity: a person through the identity header when person is set, else
+// the bearer token when token is set (a person's own agent token, a route's token identity),
+// else the stack's shared agent bearer.
 type who struct {
 	person string
+	token  string
 }
 
 // callResult is one request's outcome. Times are wall-clock Unix nanoseconds, so they compare
@@ -310,9 +312,12 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 	if payload != nil && contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if w.person != "" {
+	switch {
+	case w.person != "":
 		req.Header.Set("X-Dispatch-User", w.person)
-	} else {
+	case w.token != "":
+		req.Header.Set("Authorization", "Bearer "+w.token)
+	default:
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}
 	if key != "" {
