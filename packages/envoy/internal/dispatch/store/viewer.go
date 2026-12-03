@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -239,6 +241,36 @@ func settingValues(viewer model.Viewer) ([settingCount]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// ViewerDigest is a digest of the viewer settings a request pool sends for a request
+// (ViewerSettingsDigest): a fixed 32 bytes, so a comparable key can hold it whole.
+type ViewerDigest [sha256.Size]byte
+
+// ViewerSettingsDigest is the digest of the settings a request pool sends for viewer
+// (settingValues): the projects it sees, its person, whether it is open, its session, whether the
+// deployment holds a private project, and its credential, each value hashed after its length, so
+// no two lists of values hash one input. Those six values are everything a row-security policy
+// reads of a request: the D2 reader functions are the only readers of the settings
+// (viewerSettingsSelect), and the fast path every policy opens with (readsEveryRow) is two of
+// them. So two requests of one digest are passed the same rows by every policy, and a change of
+// any setting a policy reads changes the digest. A viewer whose settings cannot be sent reads no
+// row at all, since the pool refuses its first statement before any SQL (settingValues), and its
+// digest is the zero digest, which no sendable viewer's is.
+func ViewerSettingsDigest(viewer model.Viewer) ViewerDigest {
+	values, err := settingValues(viewer)
+	if err != nil {
+		return ViewerDigest{}
+	}
+	// A viewer's values fit this buffer unless it sees hundreds of projects, so the input is
+	// usually written where it allocates nothing.
+	var buffer [512]byte
+	input := buffer[:0]
+	for _, value := range values {
+		input = binary.AppendUvarint(input, uint64(len(value)))
+		input = append(input, value...)
+	}
+	return ViewerDigest(sha256.Sum256(input))
 }
 
 // queue queues the settings statement into batch, its values as its arguments: the form a

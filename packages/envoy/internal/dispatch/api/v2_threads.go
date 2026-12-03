@@ -642,16 +642,18 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
-	if answerNotModified(w, r, etag) {
+	content := s.issueCommentsV2ETag(key, artifact, basis, query.pageQuery, trees)
+	sight := listAnswerSight(r)
+	if answerNotModified(w, r, listAnswerETag(content, sight)) {
 		return
 	}
-	kept := listAnswerKeyFor(r, commentListV2Route, key, etag)
+	kept := listAnswerKeyFor(r, commentListV2Route, key, content, sight)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader, as /api/v1's comment list is (answerCommentList).
+	// The answer is kept and handed to every request that names this owner and content validator
+	// under the same sight (listAnswerKey), so it is read as everyReader, as /api/v1's comment list
+	// is (answerCommentList).
 	listed, err := s.commentPageV2(r.Context(), everyReader, owner, artifact, query.pageQuery)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

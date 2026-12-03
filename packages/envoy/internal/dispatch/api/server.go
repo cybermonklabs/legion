@@ -766,11 +766,11 @@ type server struct {
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.
 	rosters rosterCache
-	// listAnswers keeps what the comment list and the activity feed last answered, under the ETag
-	// each answers with, so a warm read of either writes bytes instead of making them again
+	// listAnswers keeps what the comment list and the activity feed last answered, under the
+	// content validator each answers with and the reader's sight (listAnswerKey), so a warm read of
+	// either by a reader of the same sight writes bytes instead of making them again
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
-	// (directServer) has none, and every method of the cache takes a nil one, which keeps
-	// nothing.
+	// (directServer) has none, and every method of the cache takes a nil one, which keeps nothing.
 	listAnswers *listAnswerCache
 	// deliveryHub keeps the open Delivery and Pipeline pages current (LEGION-690); every server
 	// register mounts has one, and only a server a test builds directly (directServer) has none.

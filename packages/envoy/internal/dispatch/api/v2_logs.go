@@ -386,11 +386,12 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
+	content := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
+	sight := listAnswerSight(r)
+	if answerNotModified(w, r, listAnswerETag(content, sight)) {
 		return
 	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
+	kept := listAnswerKeyFor(r, eventFeedV2Route, key, content, sight)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}

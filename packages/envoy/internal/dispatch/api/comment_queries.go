@@ -32,12 +32,12 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 
 // answerCommentList answers one comment list - an issue's (listComments) or an unlinked
 // document's (listArtifactComments) - in the order the activity feed answers a page of events
-// (listIssueEvents): the validator is read first, in one statement over metadata, and the
-// comments are loaded only for a reader that neither holds that validator nor can be written the
-// bytes this server kept under it (list_answers.go). A warm read therefore builds nothing - no
-// comment row, no mention, no delivery attempt, no display tree, no encode, no compression -
-// which is what a validator over the answer's own bytes could never do, since the answer had to
-// exist before its key was known.
+// (listIssueEvents): the content validator is read first, in one statement over metadata, and the
+// comments are loaded only for a reader that neither holds the ETag that validator and the
+// reader's sight make (listAnswerETag) nor can be written the bytes this server kept under both
+// (list_answers.go). A warm read therefore builds nothing - no comment row, no mention, no
+// delivery attempt, no display tree, no encode, no compression - which is what a validator over
+// the answer's own bytes could never do, since the answer had to exist before its key was known.
 //
 // The validator stands on the list's watermark: a counter per comment-list owner that three
 // deferred constraint triggers raise for every write of comments, comment_mentions and
@@ -66,11 +66,12 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // its owner is a uuid that never comes back.
 //
 // name is the owner as the request spells it: the key the kept answer is filed under beside its
-// ETag, and the subject the display tree read is logged against.
+// content validator and the reader's sight, and the subject the display tree read is logged
+// against.
 //
 // A list at a cut is read whole every time, as a page of the feed at a cut is (listIssueEvents):
 // it reads no basis (readCommentListBasis), whose counters keep no history, and nothing kept, and
-// it goes out under an ETag over the cut and its own bytes, kept under no key
+// it goes out under an ETag over the cut, its own bytes and the reader's sight, kept under no key
 // (writePastListAnswer). An issue's list at a cut answers no page of threads
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
@@ -97,19 +98,20 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.commentListETag(owner, artifactFilter, basis, trees, page)
-		if answerNotModified(w, r, etag) {
+		content := s.commentListETag(owner, artifactFilter, basis, trees, page)
+		sight := listAnswerSight(r)
+		if answerNotModified(w, r, listAnswerETag(content, sight)) {
 			return
 		}
-		key = listAnswerKeyFor(r, commentListRoute, name, etag)
+		key = listAnswerKeyFor(r, commentListRoute, name, content, sight)
 		if s.listAnswers.answer(w, key) {
 			return
 		}
 		ownerHeld = basis.ownerHeld
 	}
-	// The answer is kept and handed to every reader whose request names this owner and ETag
-	// (listAnswers), so it is read as everyReader: one reader's view of a block reserved for its
-	// author must never be the answer kept for the next.
+	// The answer is kept and handed to every request that names this owner and content validator
+	// under the same sight (listAnswerKey), so it is read as everyReader: one reader's view of a
+	// block reserved for its author must never be the answer kept for the next.
 	var reads any
 	var err error
 	if page == nil {
@@ -187,12 +189,13 @@ func (s *server) readCommentListBasis(ctx context.Context, owner owner) (comment
 	return basis, nil
 }
 
-// commentListETag is a comment list answer's validator: the list it is of and its basis
-// (commentListBasis), closed with the lines both lists' ETags carry (listETag): one line per
-// part, then the hash of them. Unlike the feed's, it names its owner, so two lists standing at
-// one count never share a validator. An issue's key alone does not name it, since a new issue
-// takes the key of one gone (answerCommentList), so its created_at is written beside the key as
-// eventFeedETag writes it.
+// commentListETag is a comment list answer's content validator: the list it is of and its basis
+// (commentListBasis), closed with the lines both lists' validators carry (listETag): one line per
+// part, then the hash of them. The list goes out under an ETag that adds the reader's sight to it
+// (listAnswerETag) and is kept under both (listAnswerKey). Unlike the feed's, it names its owner,
+// so two lists standing at one count never share a validator. An issue's key alone does not name
+// it, since a new issue takes the key of one gone (answerCommentList), so its created_at is
+// written beside the key as eventFeedETag writes it.
 func (s *server) commentListETag(owner owner, artifactFilter string, basis commentListBasis, trees bool, page *threadPage) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n",

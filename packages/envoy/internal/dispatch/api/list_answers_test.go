@@ -596,10 +596,10 @@ func TestAKeptListAnswerIsChargedTheKeyAndTheBufferItHolds(t *testing.T) {
 	cache := newListAnswerCache()
 	const ownerBytes = 1 << 20
 	body := make(listAnswerBytes, 3, 4096)
-	key := listAnswerKey{route: eventFeedRoute, owner: strings.Repeat("k", ownerBytes), etag: `"a validator"`}
+	key := listAnswerKey{route: eventFeedRoute, owner: strings.Repeat("k", ownerBytes), content: `"a validator"`}
 
 	cache.keep(key, body)
-	want := int64(cap(body)+ownerBytes+len(key.route)+len(key.etag)) + listAnswerEntryBytes
+	want := int64(cap(body)+ownerBytes+len(key.route)+len(key.content)) + listAnswerEntryBytes
 	if held := cache.Held(); held != want {
 		t.Fatalf("a %d-byte answer under a %d-byte key is charged %d bytes, want the %d the entry holds",
 			len(body), ownerBytes, held, want)

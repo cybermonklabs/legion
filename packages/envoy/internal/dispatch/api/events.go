@@ -41,13 +41,16 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
-// listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
-// to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
-// the issue row this is the feed of, that column, the paging query that chooses the page and the
-// variant lines both lists' ETags carry are the whole of what decides the page. The feed's
-// validator is therefore read before the page is: a reader holding the ETag is answered 304 for
-// one short statement, and one that is not is answered from the kept bytes when the cache holds
-// them, having built, encoded and compressed nothing (list_answers.go).
+// listIssueEvents answers an issue's activity feed under a validator of metadata alone and the
+// reader's sight: every append to this feed advances the issue's last_seq in the append's own
+// transaction (events.Broker), so the issue row this is the feed of, that column, the paging query
+// that chooses the page and the variant lines both lists' validators carry are the whole of what
+// decides the page's content (eventFeedETag), and the reader's sight (listAnswerSight) decides
+// which of its rows and counts that reader is given. The feed's validator is therefore read before
+// the page is: a reader holding the ETag, which adds the sight to the content validator
+// (listAnswerETag), is answered 304 for one short statement, and one that is not is answered from
+// the bytes kept under that content validator and that sight when the cache holds them, having
+// built, encoded and compressed nothing (list_answers.go).
 //
 // What the validator does not cover is the handful of fields an ask event's payload is given at
 // read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
@@ -61,11 +64,12 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     is also read as the acting person (refs.QueueBacklinkCounts, which drops an edge whose
-//     source that person may not see), while this key names no person, so the kept bytes carry
-//     the count the reader that filled them was given. Every node Dispatch writes today is
-//     visible to everyone who may read its project (refs/visibility.go), so the two readings
-//     are one; a node kind reserved for its author would have to be named in this key.
+//     is also read as the acting person under the reader's row security (refs.QueueBacklinkCounts,
+//     which drops an edge whose source that reader may not see), so a citation from a private
+//     project that one reader sees and another does not counts for the one alone. The kept
+//     bytes and the ETag both carry the reader's sight, so neither hands a reader the count
+//     another sight was given. Every node Dispatch writes today is visible to everyone who may
+//     read its project (refs/visibility.go), so the sight decides the count.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -93,8 +97,8 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // A page at a cut is read whole every time. It reads no validator of metadata, since the issue's
 // sequence at the cut does not move for a post deleted after the cut, which the page then reads
 // as deleted, and it reads nothing kept, which holds present answers under keys that name no cut.
-// It goes out under an ETag over the cut and its own bytes, and is kept under no key
-// (writePastListAnswer). It leaves out what the records at the cut do not give
+// It goes out under an ETag over the cut, its own bytes and the reader's sight, and is kept under
+// no key (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who := s.requestReader(r)
@@ -113,11 +117,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
-		if answerNotModified(w, r, etag) {
+		content := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		sight := listAnswerSight(r)
+		if answerNotModified(w, r, listAnswerETag(content, sight)) {
 			return
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
+		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), content, sight)
 		if s.listAnswers.answer(w, key) {
 			return
 		}
@@ -149,10 +154,12 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	s.writeListAnswer(w, key, encoded, issueHeld)
 }
 
-// eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
-// it is, that issue's newest event sequence and the query that pages it, closed with the lines
-// both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
-// key: a validator is compared against the one URL that gave it.
+// eventFeedETag is the content validator of one page of an issue's activity feed: a hash of what
+// the page is made of - the issue whose feed it is, that issue's newest event sequence and the
+// query that pages it - closed with the lines both lists' validators carry (listETag): one line
+// per part, then the hash of them. The page goes out under an ETag that adds the reader's sight to
+// it (listAnswerETag) and is kept under both (listAnswerKey). It names no issue key: a validator
+// is compared against the one URL that gave it.
 //
 // The issue is named by its created_at rather than its key, because the key is the one part of it
 // that comes back. last_seq is a counter of the row, so a key taken by a new issue stands at

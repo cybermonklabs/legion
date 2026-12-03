@@ -38,6 +38,15 @@ import (
 // is what goes on the wire, and one shared entry would mean compressing on every gzip read or
 // expanding on every read without it, which is the work the cache exists to remove. The cost is
 // one body held twice at most, under a bound that holds whole answers anyway.
+//
+// Each reader's sight takes an entry of its own too, and a validator of its own. Two readers of one
+// list can be answered different bytes: an ask's referenced_by_count is counted under the reader's
+// row security (attachAskEventFields), and a delivery to a session the reader does not see is
+// masked (maskCommentDeliveryReads, maskDeliveryEvents). The validator of metadata both lists
+// read first moves for none of that, nor for a change of what the reader may see. So the kept
+// answer's key and the ETag each carry the reader's sight (listAnswerSight) beside that content
+// validator: a reader is written only bytes read under its own sight, and a reader whose sight
+// changed is answered the list again rather than 304.
 
 // listAnswerCacheBytes bounds the answers kept here. 64 MiB holds the warm lists of a few
 // thousand issues at the size the trees make them, which is every list a deployment's readers
@@ -48,11 +57,12 @@ import (
 const listAnswerCacheBytes = 64 << 20
 
 // listAnswerEntryBytes is what one entry costs beyond the answer's buffer and the bytes of the
-// key's own strings: the map's slot, the list's element, the entry and the key inside it, and the
-// four string headers among them. It is a round number above what those come to on a 64-bit
-// build, because the figure it keeps honest is the memory a flood of tiny answers under keys a
-// caller chooses takes, and that flood is all entry and no answer.
-const listAnswerEntryBytes = 256
+// key's own strings: the map's slot, the list's element, the entry and the key inside it, which
+// the slot and the entry each hold - three string headers, the coding and the sight's 32 bytes.
+// It is a round number above what those come to on a 64-bit build, because the figure it keeps
+// honest is the memory a flood of tiny answers under keys a caller chooses takes, and that flood
+// is all entry and no answer.
+const listAnswerEntryBytes = 320
 
 // The lists kept here, each named by its route, so one issue's comment list and its activity
 // feed never share an entry, and the comment list of /api/v1, a bare array, and of /api/v2, one
@@ -63,29 +73,30 @@ const (
 	eventFeedRoute     = http.MethodGet + " /api/v1/issues/{key}/events"
 )
 
-// listAnswerKey is everything that decides one list answer's bytes. The ETag carries what the
-// answer is made of - for the feed the issue's event sequence and the paging query, for the
-// comment list the answer's own bytes - and, for both, the trees variant, the display parser
-// version and the build (listETag), so a deploy of any kind and a caller that changes its header
-// both land on keys of their own. Beside it the key names the route and its owner, which the
-// ETag of neither list carries, and the content coding the caller takes, which decides whether
-// the entry holds the compressed form or the plain one.
+// listAnswerKey is everything that decides one list answer's bytes. content is the list's content
+// validator, made from metadata alone: for the feed the issue's event sequence and the paging
+// query, for the comment list its watermark, its owner's event sequence and its page - and, for
+// both, the trees variant, the display parser version and the build (listETag), so a deploy of
+// any kind and a caller that changes its header both land on keys of their own. Beside it the key
+// names the route and its owner, which the feed's content validator does not carry, the content
+// coding the caller takes, which decides whether the entry holds the compressed form or the plain
+// one, and the reader's sight (listAnswerSight), which decides which rows and counts the answer
+// was read with. Two requests share a kept answer only where both the content validator and the
+// sight are equal.
 //
 // The owner is the owner exactly as the request spelled it, which a signed-in caller chooses and
 // which is as long as it likes to make it, so the bytes of the key are charged to the entry that
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
 // (writeListAnswer).
 //
-// viewer is the request's viewer, encoded, where it does not see every project: such a reader's
-// answer masks each delivery to a session it does not see (maskCommentDeliveryReads,
-// maskDeliveryEvents), which no ETag carries, so an answer kept for one such viewer is handed to no
-// other. It is "" for a viewer that sees every project, whose answers are every such reader's.
+// The sight is read from the request beside the ETag's (listAnswerETag), never out of it: the key
+// and the validator each carry it, so neither hands a reader what another reader's sight read.
 type listAnswerKey struct {
-	route  string
-	owner  string
-	etag   string
-	gzip   bool
-	viewer string
+	route   string
+	owner   string
+	content string
+	gzip    bool
+	sight   store.ViewerDigest
 }
 
 // listAnswerBytes is one answer exactly as it goes on the wire, under the coding its key names.
@@ -120,8 +131,8 @@ func (c *listAnswerCache) answer(w http.ResponseWriter, key listAnswerKey) bool 
 }
 
 // keep puts the bytes of one answer under its key, charged what the whole entry holds. The value
-// is never written to again: a key carries the answer's ETag, so an entry under it holds the one
-// answer that hashed to it.
+// is never written to again: a key carries the answer's content validator and its reader's sight,
+// so an entry under it holds the one answer that those decided.
 func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 	if c == nil {
 		return
@@ -136,7 +147,7 @@ func (c *listAnswerCache) keep(key listAnswerKey, body listAnswerBytes) {
 // answer alone would let a caller keep three-byte lists under keys of a megabyte until the
 // process died, with the cache counting kilobytes.
 func listAnswerEntrySize(key listAnswerKey, body listAnswerBytes) int64 {
-	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.etag)+len(key.viewer)) + listAnswerEntryBytes
+	return int64(cap(body)) + int64(len(key.route)+len(key.owner)+len(key.content)) + listAnswerEntryBytes
 }
 
 // answered is how many answers this cache has written since the process started.
@@ -193,8 +204,9 @@ func (s *server) writeListAnswer(w http.ResponseWriter, key listAnswerKey, encod
 }
 
 // writePastListAnswer writes encoded as a list answer at cut, the comment list's or the feed's.
-// Its ETag hashes the cut and the answer's own bytes, closed with the lines both lists' ETags
-// carry (listETag): an answer at a cut can move with no write its validator of metadata reads (a
+// Its ETag hashes the cut and the answer's own bytes, closed with the lines both lists' validators
+// carry (listETag), with the reader's sight added as every present answer's ETag adds it
+// (listAnswerETag): an answer at a cut can move with no write its validator of metadata reads (a
 // post deleted after the cut reads as deleted at it), and an ETag that names its cut is never a
 // present answer's or another cut's. It is kept under no key, since the kept answers name no cut,
 // and it goes out as plain JSON: the writer of a past-time answer takes out the members it leaves
@@ -203,7 +215,7 @@ func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
 	_, _ = hash.Write(encoded)
-	if answerNotModified(w, r, s.listETag(hash, trees)) {
+	if answerNotModified(w, r, listAnswerETag(s.listETag(hash, trees), listAnswerSight(r))) {
 		return
 	}
 	writeListAnswerBytes(w, false, encoded)
@@ -239,33 +251,48 @@ func gzipListAnswer(encoded listAnswerBytes) (listAnswerBytes, error) {
 }
 
 // listAnswerKeyFor is the entry key of one list answer: the route and the owner the request
-// names, the answer's own ETag, and whether this caller takes gzip, which decides which form of
-// the answer it is sent and which form the entry holds.
-func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey {
+// names, the answer's content validator, whether this caller takes gzip, which decides which form
+// of the answer it is sent and which form the entry holds, and the reader's sight.
+func listAnswerKeyFor(r *http.Request, route, owner, content string, sight store.ViewerDigest) listAnswerKey {
 	return listAnswerKey{
-		route:  route,
-		owner:  owner,
-		etag:   etag,
-		gzip:   AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
-		viewer: listAnswerViewer(r),
+		route:   route,
+		owner:   owner,
+		content: content,
+		gzip:    AcceptsEncoding(r.Header.Get("Accept-Encoding"), compressedEncoding),
+		sight:   sight,
 	}
 }
 
-// listAnswerViewer is the viewer part of a list answer's key (listAnswerKey): the request's viewer
-// encoded where it does not see every project, and "" otherwise.
-func listAnswerViewer(r *http.Request) string {
-	viewer, ok := store.ViewerFrom(r.Context())
-	if !ok || viewer.SeesEveryProject() {
-		return ""
-	}
-	// Strings, booleans, lists of strings and a credential of strings: json.Marshal has nothing
-	// here to fail on.
-	encoded, _ := json.Marshal(viewer)
-	return string(encoded)
+// listAnswerSight is the request's sight: the digest of the viewer settings the request pool
+// sends for it (store.ViewerSettingsDigest), which decide every row a list answer is read from.
+// They decide what the answer masks too: a mask of the sessions a reader does not see first asks
+// whether the viewer sees every project (model.Viewer.SeesEveryProject), which its open and
+// private settings answer for every viewer but the server's own, whose settings answer it the
+// same way (model.ServerViewer), and then reads the sessions it sees through the request pool.
+// withViewer puts a viewer on every request a route serves; a request that carries none, a
+// handler a test serves outside it, is digested as the viewer that sees no project, which is how
+// withViewer serves a caller that resolves to nobody.
+func listAnswerSight(r *http.Request) store.ViewerDigest {
+	viewer, _ := store.ViewerFrom(r.Context())
+	return store.ViewerSettingsDigest(viewer)
 }
 
-// listETag closes a hash with the three lines both lists' ETags and an issue's references read's
-// (referencesETag) carry, and answers the validator itself: the hash's hex in double quotes. The
+// listAnswerETag is the ETag a kept list answers under: its content validator (listAnswerKey)
+// with the reader's sight hashed in after it, the hash's hex in double quotes. The content
+// validator is read from metadata that moves for no change of what a reader may see, so an ETag
+// of it alone would answer 304 to a reader whose access was taken away since it was given the
+// body it holds, and to a reader holding a validator that another reader's sight read. Two
+// requests of one sight are still answered 304 for an unchanged list.
+func listAnswerETag(content string, sight store.ViewerDigest) string {
+	// A content validator is 66 bytes, so the input is written where it allocates nothing.
+	var buffer [128]byte
+	sum := sha256.Sum256(append(append(buffer[:0], content...), sight[:]...))
+	return `"` + hex.EncodeToString(sum[:]) + `"`
+}
+
+// listETag closes a hash with the three lines both lists' content validators and an issue's
+// references read's (referencesETag) carry, and answers the validator itself: the hash's hex in
+// double quotes; a list's ETag adds the reader's sight to it (listAnswerETag). The
 // trees variant is in the hash rather than left to `Vary: Dispatch-Trees` alone, so a caller that
 // gains or drops the header can never match an ETag given for the other reading however a cache
 // between it and Dispatch behaves - a list of nothing answers the same bytes either way, and
