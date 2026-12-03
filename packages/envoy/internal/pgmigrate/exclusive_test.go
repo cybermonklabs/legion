@@ -93,9 +93,9 @@ func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.
 
 // The census refuses ACCESS EXCLUSIVE on a held relation in each form a statement takes it, with
 // the way that fits it, and refuses nothing where the relation is not the one that exists in the
-// database the census reads, or where the migration is at or below the list's floor. Each row is
-// one census of its migrations over the same fixture, with asks and asks_open held, and its last
-// migration's refusals must hold each of says, or be none where says is nil.
+// database the census reads, or where the migration is named in Exempt. Each row is one census of
+// its migrations over the same fixture, with asks and asks_open held, and its last migration's
+// refusals must hold each of says, or be none where says is nil.
 func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,7 +104,7 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 	list := []HeldRelation{heldAsks, open, {Name: "fresh", Measurement: "a table no database holds"}}
 	for _, row := range []struct {
 		name       string
-		after      int
+		exempt     []string
 		migrations []string
 		says       []string
 	}{
@@ -118,8 +118,10 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 			says: []string{"the census cannot read which relations a do block takes ACCESS EXCLUSIVE on, and the migration locks asks above ACCESS SHARE", "write the change as statements the census reads"}},
 		{name: "a migration that does not parse cannot be read", migrations: []string{"alter table asks add column c int generated always as (1) virtual"},
 			says: []string{"the census cannot read which relations the migration, which does not parse in the census's Postgres 17 grammar, takes ACCESS EXCLUSIVE on"}},
-		{name: "a migration at or below the floor is admitted", after: 2, migrations: []string{"alter table asks add column c integer"}},
-		{name: "a migration above the floor is held", after: 2, migrations: []string{"select 1", "alter table asks add column c integer"},
+		{name: "a migration named in exempt is admitted", exempt: []string{"0002_held.up.sql"}, migrations: []string{"alter table asks add column c integer"}},
+		{name: "a migration not named in exempt is held", exempt: []string{"0002_held.up.sql"}, migrations: []string{"select 1", "alter table asks add column c integer"},
+			says: []string{"alter table … add column takes ACCESS EXCLUSIVE on asks"}},
+		{name: "a migration with a version below an exempt one and a name not in exempt is held", exempt: []string{"0003_exempt.up.sql"}, migrations: []string{"alter table asks add column c integer"},
 			says: []string{"alter table … add column takes ACCESS EXCLUSIVE on asks"}},
 		{name: "a view an earlier pending migration creates", migrations: []string{"drop view asks_open; create view asks_open as select id from asks", "create or replace view asks_open as select id, kind from asks"}},
 		{name: "a table the list holds that the database does not", migrations: []string{"create table fresh (id int)", "alter table fresh add column c integer"}},
@@ -133,7 +135,7 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		}, says: []string{"drop trigger takes ACCESS EXCLUSIVE on asks"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			report := heldCensus(t, ctx, conn, HeldRelations{Relations: list, After: row.after, Section: `README.md, "Relations read without a gap"`}, row.migrations...)
+			report := heldCensus(t, ctx, conn, HeldRelations{Relations: list, Exempt: row.exempt, Section: `README.md, "Relations read without a gap"`}, row.migrations...)
 			refusals := report.Pending[len(report.Pending)-1].Refusals
 			if row.says == nil {
 				if len(refusals) > 0 {

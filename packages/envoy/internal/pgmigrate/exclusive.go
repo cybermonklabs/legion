@@ -17,14 +17,15 @@ import (
 // relation waits behind every such read and holds off every read after it: under the runner's
 // lock_timeout each attempt times out, and LockTimeoutRetryBudget only helps where the reads leave
 // a gap, so the deploy fails or every read of the relation waits behind the migration. Census
-// refuses such a pending migration whose version is above After.
+// refuses every such pending migration whose name is not in Exempt.
 type HeldRelations struct {
 	Relations []HeldRelation
-	// After is the version of the newest migration the list does not hold to it, compared as the
-	// census compares a migration's version (Migration.Version): one the caller knows to have
-	// applied wherever the list matters, through which a database that is behind still catches
-	// up. 0 holds every pending migration to it.
-	After int
+	// Exempt is the names (Migration.Name) of the migrations the list does not hold to it:
+	// migrations the caller knows to have applied wherever the list matters, through which a
+	// database that is behind still catches up. Every other pending migration is held to the list
+	// whatever its version, so a file added later with an old version is not exempted. Empty
+	// holds every pending migration to the list.
+	Exempt []string
 	// Section names the documentation section that states the rule, the measurements of the list
 	// and how to measure a relation again, which a refusal appends in parentheses when non-empty.
 	// A list with no Section still refuses, without the reference.

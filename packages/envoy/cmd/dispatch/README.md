@@ -4708,8 +4708,8 @@ The census refuses a pending migration that takes ACCESS EXCLUSIVE on a relation
 The release that serves reads each of these relations in reads that hold it for 10 to 30 s, searches and backlink closures among them, and the reads overlap with no gap between them.
 A migration that takes ACCESS EXCLUSIVE on such a relation waits behind every read, and every read after it waits behind the migration.
 So each attempt of the runner times out at its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
-The rule covers every migration after `20261201131239_spec_check_run_reads` (`heldAfter`).
-Every migration up to that one has applied in production, and a database that is behind, a test's database at version 52 among them, still catches up through them.
+The rule covers every migration except the 424 files `main` held at `20f7ea15e3`, which the census exempts by name (`internal/dispatch/store/held_exempt.txt`).
+Every one of those 424 has applied in production, so a database that is behind, a test's database at version 52 among them, still catches up through them, while a migration added later with an old version is held to the list.
 The broker's census passes no list.
 
 The census reads the statements with Postgres's own parser (`exclusiveReader` in `internal/pgmigrate/exclusive.go`), and `TestTheCensusReadsAccessExclusiveAsPostgresTakesIt` holds that reading to the locks PostgreSQL 18.7 takes.

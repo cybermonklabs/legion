@@ -110,9 +110,9 @@ type CensusOptions struct {
 	// holds puts none of them under its shorter bound.
 	TableReadTimeout time.Duration
 	// Held are the relations that the release a deployment replaces reads without a gap, and the
-	// version up to which the list does not apply (HeldRelations): Census refuses a pending
-	// migration above that version that takes ACCESS EXCLUSIVE on one of them that the database
-	// holds (exclusiveReader).
+	// migrations exempt from the list by name (HeldRelations): Census refuses every other pending
+	// migration that takes ACCESS EXCLUSIVE on one of them that the database holds
+	// (exclusiveReader), whatever its version.
 	Held HeldRelations
 	// reviewedTriggers are the enabled triggers boundedWrites admits a table above the limit
 	// beside; nil takes the package's reviewedTriggers. A test that reviews its own fixture's
@@ -245,12 +245,12 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 //     names a table or column the database does not have included, even behind an earlier pending
 //     migration that may create it, since the census cannot tell that from a typo without applying
 //     that migration;
-//   - a statement of a migration above Held.After that takes ACCESS EXCLUSIVE on a relation of
-//     Held that the database holds, as exclusiveReader reads the statements, once a relation,
-//     naming the kinds of statement, the measurement that put the relation on the list, the form
-//     to write instead and when the relation comes off the list (heldRefusal); and, of such a
-//     migration that the census cannot read every such lock of (one that does not parse, a do
-//     block, a drop with cascade), each such relation it locks above ACCESS SHARE
+//   - a statement of a migration not named in Held.Exempt that takes ACCESS EXCLUSIVE on a
+//     relation of Held that the database holds, as exclusiveReader reads the statements, once a
+//     relation, naming the kinds of statement, the measurement that put the relation on the list,
+//     the form to write instead and when the relation comes off the list (heldRefusal); and, of
+//     such a migration that the census cannot read every such lock of (one that does not parse, a
+//     do block, a drop with cascade), each such relation it locks above ACCESS SHARE
 //     (CensusTables). A relation an earlier pending migration creates is not in the database the
 //     census reads, so it refuses none;
 //   - a database that records no version but holds tables, which the runner would apply every
@@ -426,13 +426,20 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// reference, its rules, its row-level security, its child tables and its enabled triggers.
 	changedBy := map[string]string{}
 	// held are the relations of Held that the database holds, by oid, resolved once when the first
-	// pending migration above Held.After comes up, and exclusive reads from each such migration in
-	// turn the relations it takes ACCESS EXCLUSIVE on, remembering what each one creates for the
-	// ones after it. With no such relation or no such migration it reads nothing. A migration at or
-	// below Held.After is one the caller knows to have applied wherever the list matters, so what
-	// it creates is in the catalog there.
+	// pending migration not named in Held.Exempt comes up, and exclusive reads from each such
+	// migration in turn the relations it takes ACCESS EXCLUSIVE on, remembering what each one
+	// creates for the ones after it. With no such relation or no such migration it reads nothing.
+	// A migration named in Held.Exempt is one the caller knows to have applied wherever the list
+	// matters, so what it creates is in the catalog there.
 	var held map[uint32]HeldRelation
 	heldResolved := len(options.Held.Relations) == 0
+	var heldExempt map[string]struct{}
+	if !heldResolved && len(options.Held.Exempt) > 0 {
+		heldExempt = make(map[string]struct{}, len(options.Held.Exempt))
+		for _, name := range options.Held.Exempt {
+			heldExempt[name] = struct{}{}
+		}
+	}
 	var exclusive *exclusiveReader
 	for _, p := range pending {
 		migration := p.migration
@@ -504,7 +511,7 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		if err != nil {
 			return nil, fmt.Errorf("census: %s: %w", migration.Name, err)
 		}
-		if migration.Version > options.Held.After {
+		if _, exempt := heldExempt[migration.Name]; !exempt {
 			if !heldResolved {
 				if held, err = heldRelations(ctx, tx, options.Held.Relations); err != nil {
 					return nil, err

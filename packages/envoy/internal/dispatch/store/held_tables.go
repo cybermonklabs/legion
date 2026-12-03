@@ -1,26 +1,41 @@
 package store
 
 import (
+	_ "embed"
 	"fmt"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// heldAfter is the version of the newest migration of migrations/ when heldTables was written,
-// 20261201131239_spec_check_run_reads. Every migration up to it has applied in production, where
-// the list matters, so the census holds none of them to it: a database that is behind, a test's
-// database at version 52 among them, must still catch up through them, as each did on its way to
-// production. Every later migration is held to the list.
-const heldAfter = 20261201131239
+// heldExemptFile lists, one per line, the 424 migration files main held at commit 20f7ea15e3,
+// which heldTables exempts from the list by name. Every one of them has applied in production,
+// where the list matters, so a database that is behind, a test's database at version 52 among
+// them, still catches up through them, as each did on its way to production. Every migration
+// added later is held to the list whatever its version, so a branch that waits in review and
+// merges with an older timestamp is not exempted.
+//
+//go:embed held_exempt.txt
+var heldExemptFile string
+
+// heldExemptNames reads the migration file names from heldExemptFile, one per non-empty line.
+func heldExemptNames(text string) []string {
+	var names []string
+	for line := range strings.Lines(text) {
+		if name := strings.TrimSpace(line); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
 
 // heldTables are the tables that the release a deploy replaces reads without a gap, so that the
-// pre-deploy census refuses a pending migration after heldAfter that takes ACCESS EXCLUSIVE on one
-// of them (pgmigrate.CensusOptions.Held). That release's searches and backlink closures each hold
-// a table for 10 to 30 s and overlap with no gap between them, and it keeps serving while the new
-// release migrates at boot, so such a migration either times out at every attempt of the runner's
-// retry budget (pgmigrate.LockTimeoutRetryBudget helps only where the reads leave a gap) or holds
-// off every read of the table until it ends.
+// pre-deploy census refuses every pending migration not named in heldExemptFile that takes ACCESS
+// EXCLUSIVE on one of them (pgmigrate.CensusOptions.Held). That release's searches and backlink
+// closures each hold a table for 10 to 30 s and overlap with no gap between them, and it keeps
+// serving while the new release migrates at boot, so such a migration either times out at every
+// attempt of the runner's retry budget (pgmigrate.LockTimeoutRetryBudget helps only where the
+// reads leave a gap) or holds off every read of the table until it ends.
 //
 // Each entry carries what put it here, measured by one or both of the two reads that
 // cmd/dispatch/README.md ("Relations read without a gap") gives to run again: a sample of pg_locks
@@ -30,7 +45,7 @@ const heldAfter = 20261201131239
 // gets in through. A table comes off only in the pull request that makes its reads short, with its
 // measurement run again.
 var heldTables = pgmigrate.HeldRelations{
-	After:   heldAfter,
+	Exempt:  heldExemptNames(heldExemptFile),
 	Section: `cmd/dispatch/README.md, "Relations read without a gap"`,
 	Relations: []pgmigrate.HeldRelation{
 		{Name: "graph_nodes", Measurement: measured(sampled("06:45Z to 06:58Z", "a holder in every one", "12.5", "17.8", "29.8"), logged("1,000"))},

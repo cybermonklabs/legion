@@ -1,10 +1,12 @@
 kind: Added
 body: |-
-  Dispatch's pre-deploy census (`envoy-dispatch census`) refuses a pending migration after
-  `20261201131239_spec_check_run_reads` that takes ACCESS EXCLUSIVE on a table the release before
-  it reads without a gap: 24 tables, among them `asks`, `issues`, `graph_nodes`, `graph_tuples`,
-  `artifacts`, `comments` and `messages`, each with the measurement of 2026-12-03 that put it on
-  the list (`internal/dispatch/store/held_tables.go`). The census reads each statement with
+  Dispatch's pre-deploy census (`envoy-dispatch census`) refuses every pending migration except
+  the 424 files `main` held at `20f7ea15e3` — which it exempts by name
+  (`internal/dispatch/store/held_exempt.txt`), so a migration added later with an old version is
+  held to the list — that takes ACCESS EXCLUSIVE on a table the release before it reads without a
+  gap: 24 tables, among them `asks`, `issues`, `graph_nodes`, `graph_tuples`, `artifacts`,
+  `comments` and `messages`, each with the measurement of 2026-12-03 that put it on the list
+  (`internal/dispatch/store/held_tables.go`). The census reads each statement with
   Postgres's own parser as PostgreSQL 18 locks it, an index's lock as its table's, and a test holds
   that reading to the locks PostgreSQL 18.7 takes. The refusal names the statement's kind, the
   table, the measurement and the form to write instead: a table of its own for an added column, a

@@ -16,9 +16,9 @@ const censusApplicationName = "envoy-dispatch census"
 
 // Census takes the pre-deploy census (pgmigrate.Census) of the database databaseURL names against
 // the migrations this binary embeds, on one connection of its own (ConnConfig): a deployment runs
-// it before it rolls the service, so it uses no pool and migrates nothing. It holds the migrations
-// after heldTables.After to heldTables, the tables the release it replaces reads without a gap. It
-// refuses and names a DSN as Open does (pgdsn).
+// it before it rolls the service, so it uses no pool and migrates nothing. It holds every pending
+// migration that heldTables does not exempt by name to heldTables, the tables the release it
+// replaces reads without a gap. It refuses and names a DSN as Open does (pgdsn).
 func Census(ctx context.Context, databaseURL string) (*pgmigrate.Report, error) {
 	return census(ctx, databaseURL, migrationFiles, pgmigrate.CensusOptions{Held: heldTables})
 }
