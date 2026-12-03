@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -27,7 +29,8 @@ var _ = declareRoute(routeDecl{
 		"and after parsing. The pre-parse check counts each backslash, asterisk, underscore, tilde, backtick, " +
 		"square bracket and less-than sign once. It counts each line feed twice. Text above the weighted " +
 		"element limit returns 413 CAP_EXCEEDED. A block edit returns 413 CAP_EXCEEDED if it makes the stored " +
-		"Markdown larger than before and larger than 1 MiB, or heavier than before and heavier than 65,536 " +
+		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than 65,536 ",
+			pmdoc.MaxDocumentBytes>>20) +
 		"weighted elements. The ask text stays unchanged.",
 	Handler:    (*server).editAsk,
 	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),

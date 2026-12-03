@@ -23,7 +23,7 @@ var _ = declareRoute(routeDecl{
 		"default-ignorable code points. Noncharacters include U+FDD0–U+FDEF and code points ending in FFFE or "+
 		"FFFF. Reserved default-ignorable code points include U+2065, U+FFF0–U+FFF8, and U+E0000–U+E0FFF. "+
 		"Combining marks, format characters, private-use characters, and whitespace do not count as visible. "+
-		"A name over 80 UTF-16 code units after trimming returns 400 CAP_EXCEEDED. A duplicate key returns "+
+		"A name over %[1]d UTF-16 code units after trimming returns 400 CAP_EXCEEDED. A duplicate key returns "+
 		"409 PROJECT_EXISTS.",
 		contracts.ProjectNameMax,
 	),

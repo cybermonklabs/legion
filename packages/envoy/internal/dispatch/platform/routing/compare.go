@@ -1,6 +1,9 @@
 package routing
 
-import "fmt"
+import (
+	"fmt"
+	"net/http"
+)
 
 // RecordedMount pairs the registered ServeMux pattern with the row and package that used it.
 // Leave Row and MounterPackage zero for a pattern registered without a Path.
@@ -8,6 +11,26 @@ type RecordedMount struct {
 	Pattern        string
 	Row            Row
 	MounterPackage string
+}
+
+// RecordingMux serves requests and records mounts in registration order.
+type RecordingMux struct {
+	http.ServeMux
+	Mounts []RecordedMount
+}
+
+func (m *RecordingMux) Handle(pattern string, handler http.Handler) {
+	m.ServeMux.Handle(pattern, handler)
+	m.Mounts = append(m.Mounts, RecordedMount{Pattern: pattern})
+}
+
+func (m *RecordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	m.Handle(pattern, http.HandlerFunc(handler))
+}
+
+func (m *RecordingMux) RecordMount(row Row, mounterPackage string) {
+	last := &m.Mounts[len(m.Mounts)-1]
+	last.Row, last.MounterPackage = row, mounterPackage
 }
 
 // CompareMounts reports faults for one mux. Each declaration for that mux must be mounted

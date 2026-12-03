@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -102,6 +103,18 @@ var subcommands = []subcommand{
 	{"openapi", func(_ context.Context, args []string, _ settingValues, stdout, stderr io.Writer) int {
 		return writeOpenAPIDocument(args, stdout, stderr)
 	}},
+}
+
+func writeRegistry[T any](name, key string, args []string, rows func() []T, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", name, args[0])
+		return 2
+	}
+	if err := json.NewEncoder(stdout).Encode(map[string][]T{key: rows()}); err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return 1
+	}
+	return 0
 }
 
 // runSubcommand runs the subcommand args name and returns its exit code. A name it does not know

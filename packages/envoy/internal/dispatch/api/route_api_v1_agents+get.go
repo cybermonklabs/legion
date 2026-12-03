@@ -1,7 +1,9 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 )
 
 var _ = declareRoute(routeDecl{
@@ -11,10 +13,11 @@ var _ = declareRoute(routeDecl{
 	Description: "Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's copy of the Envoy listener's session list, at most 5 s old." +
 		" The response includes live and unresponsive Envoy sessions. Each row has session_id, title, dir, " +
 		"machine_id, roles, capabilities, and last_seen. Rows sort by latest heartbeat first, then by " +
-		"session_id. Dispatch uses its shared copy of the listener's list, which is at most 5 seconds old. If " +
-		"the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. Retry-After " +
-		"is the listener's value, or 5 seconds if it did not send one. If the listener is unreachable, the " +
-		"route returns 503 ENVOY_UNAVAILABLE. Dispatch can reuse the refusal for up to 5 seconds without " +
+		fmt.Sprintf("session_id. Dispatch uses its shared copy of the listener's list, which is at most %d seconds old. If "+
+			"the listener's session list is still refilling, the route returns 503 ENVOY_REFILLING. Retry-After "+
+			"is the listener's value, or %s seconds if it did not send one. If the listener is unreachable, the "+
+			"route returns 503 ENVOY_UNAVAILABLE. Dispatch can reuse the refusal for up to %d seconds without ",
+			routeRosterTTL/time.Second, envoyRefillingRetryAfter, routeRosterSilenceTTL/time.Second) +
 		"calling the listener again. Neither refusal is an empty list.",
 	Handler:   (*server).listAgents,
 	Successor: successorIs(http.MethodGet, "/agents"),

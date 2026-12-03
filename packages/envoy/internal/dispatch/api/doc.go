@@ -115,7 +115,7 @@
 // # API v1 deprecation and successors
 //
 // A v1 response, including an unknown path, carries Deprecation: @<Unix seconds> (RFC 9745).
-// apiV1DeprecatedAt dates it to the day the v2 work finished. This date can precede the release.
+// routes.apiV1DeprecatedAt gives the day the v2 work finished. This date can precede the release.
 //
 // Dispatch fills the v2 successor path and query from the request. For example, GET
 // /api/v1/issues/{key}/artifacts/{slug} links /api/v2/issues/{key}/artifacts?slug={slug}.
@@ -266,12 +266,7 @@
 // The live disconnect, live rotate, agent-stream publish and document quiesce hooks act on all
 // processes serving the database, regardless of which process receives the request.
 //
-// POST /api/v1/artifacts/_test/quiesce runs across the deployment.
-//
-// This hook closes all live document rooms and waits for their active settlements on every
-// process.
-//
-// The document quiesce hook closes live documents on all processes and waits for pending
+// POST /api/v1/artifacts/_test/quiesce closes all live document rooms and waits for their active
 // settlements.
 //
 // GET /api/v1/artifacts/_test/rooms reads the current process.
@@ -281,13 +276,8 @@
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.
 //
-// The outside-schema test hook writes the deliberately malformed document that the end-to-end tests
-// use.
-//
 // POST /api/v1/artifacts/{id}/_test/newer-content appends an element the build cannot read for the
 // cross-build browser test.
-//
-// The newer-content test hook appends a document element the build cannot interpret.
 //
 // GET /api/v1/artifacts/{id}/_test/room-counters reads this process’s document room.
 //
@@ -316,7 +306,7 @@
 // order from oldest to newest.
 //
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
-// resident room and is bounded by maxAwarenessClientsPerRoom.
+// resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
 // POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process.
 //
@@ -348,37 +338,22 @@
 // This DELETE releases any waiting write and returns {"parked": bool} to say whether a write had
 // reached the pause.
 //
-// The live-socket disconnect hook closes each live socket with 1012 (restart). The rotate hook
-// closes each live socket with 4001 (max age). Both act on all processes.
+// POST /api/v1/live/_test/disconnect closes each open live socket with code 1012 (restart).
 //
-// POST /api/v1/live/_test/disconnect closes open live sockets across the deployment.
-//
-// The disconnection uses close code 1012, as a process restart does.
-//
-// POST /api/v1/live/_test/rotate rotates open live sockets across the deployment.
-//
-// The rotation uses close code 4001 with reason max age.
-//
-// The agent-stream publish hook needs the `person` scope. It publishes to the session's viewers on
-// all processes. With `as=drop`, it ends the viewer streams as `dropped`.
+// POST /api/v1/live/_test/rotate closes each open live socket with code 4001 (max age).
 //
 // POST /api/v1/agents/{session_id}/stream/_test/publish requires the person scope.
-//
-// It feeds the in-memory agent relay on each process.
-//
-// With as=drop, the agent view ends as dropped. The dashboard subscribes again and rebuilds from
-// replay.
+// It feeds the in-memory agent relay. With as=drop, it ends the viewer streams as dropped.
+// The dashboard subscribes again and rebuilds from replay.
 //
 // POST /api/v1/writes/_test/slow controls a keyed write delay on the current process.
 //
 // The body {method, path, delay_ms} sets or replaces a delay for the exact method and path. A zero
 // delay removes it.
 //
-// A keyed run waits after claiming its key. If its context ends first, the hook returns 503
-// SLOW_WRITE_CUT_OFF and the handler does not run. An invalid body returns 400.
-//
-// The slow-write hook takes `method`, `path` and `delay_ms`. After Dispatch claims an idempotency
-// key, it delays each keyed run with that exact method and path.
+// A keyed run for the exact method and path waits after claiming its key. If its context ends
+// first, the hook returns 503 SLOW_WRITE_CUT_OFF and the handler does not run.
+// An invalid body returns 400.
 //
 // POST /api/v1/settings/new-issue/_test overrides the new issue settings on this process.
 //

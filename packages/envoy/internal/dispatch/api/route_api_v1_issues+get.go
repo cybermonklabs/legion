@@ -3,9 +3,11 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var _ = declareRoute(routeDecl{
@@ -21,8 +23,7 @@ var _ = declareRoute(routeDecl{
 		"issue events. Repeat priority to match any listed value. Each value must be 0, 1, 2, 3, or none. Any "+
 		"other value returns 400 INVALID_PRIORITY. route_status accepts live, holder_unresponsive, no_holder, "+
 		"or unknown. Other nonempty values return 400 INVALID_ROUTE_STATUS. This filter keeps open issues in "+
-		"the given route state, regardless of priority. This filter keeps open issues in the given route "+
-		"state, regardless of priority. If matching issues have routes, a live, holder_unresponsive, or "+
+		"the given route state, regardless of priority. If matching issues have routes, a live, holder_unresponsive, or "+
 		"no_holder filter requires a listener list. A refilling list returns 503 ENVOY_REFILLING with "+
 		"Retry-After. No listener answer returns 503 ENVOY_UNAVAILABLE. Repeat advances for a union of "+
 		"matches. A live priority ID matches issues that advance it on their own or through any ancestor, "+
@@ -37,8 +38,8 @@ var _ = declareRoute(routeDecl{
 		"route_status_reason, updated_at, closed_at, last_seq, and open_asks. closed_at is null while the "+
 		"issue is open. The issue list, pinned list, and issue read resolve route_status from the shared copy "+
 		"of the listener's GET /v1/sessions. The database stores it in route_roster. A successful answer "+
-		"serves for up to 5 seconds. Concurrent reads on one process share a fetch. The listener has 2 "+
-		"seconds to answer. A failed fetch serves unknown for 5 seconds before another fetch, unless the "+
+		"serves for up to %d seconds. Concurrent reads on one process share a fetch. The listener has %d "+
+		"seconds to answer. A failed fetch serves unknown for %d seconds before another fetch, unless the "+
 		"caller requests a filter that needs a listener answer. The status is live when a live session "+
 		"receives the route. route_holder names the session for live or holder_unresponsive. route_status is "+
 		"holder_unresponsive when the session that receives the route missed its heartbeats. It is no_holder "+
@@ -49,7 +50,7 @@ var _ = declareRoute(routeDecl{
 		"pinned list, the single-issue read, create and PATCH responses, and issue.created, issue.updated, "+
 		"and issue.closed events all carry priority, resolved_priority, and priority_from. priority is the "+
 		"issue's own priority, from 0 to 3, or null. resolved_priority is its own priority or the nearest "+
-		"ancestor's priority, across projects, within 32 parent links. priority_from identifies that ancestor "+
+		"ancestor's priority, across projects, within %d parent links. priority_from identifies that ancestor "+
 		"or is null for an own or unset priority. Both resolved fields are always present. If no priority "+
 		"exists within the parent-link limit, resolved_priority is null and the read succeeds. The issue list "+
 		"uses refs.IssuePriorityTerms on the shared walk created by refs.IssueChainTerm. An absent "+
@@ -58,6 +59,7 @@ var _ = declareRoute(routeDecl{
 		"rows and Mark all read, open ask sorting, the Legion board, the architecture tree, and delivery "+
 		"views.",
 		contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit,
+		routeRosterTTL/time.Second, routeRosterTimeout/time.Second, routeRosterSilenceTTL/time.Second, refs.IssueDepthCap,
 	),
 	Handler:   (*server).listIssues,
 	Successor: successorIs(http.MethodGet, "/issues"),

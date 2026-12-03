@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var _ = declareRoute(routeDecl{
@@ -45,7 +46,7 @@ var _ = declareRoute(routeDecl{
 		"parent. Repeating its current status does not change a pair. This route ignores the cascade and "+
 		"dry-run options of POST /api/v1/issues/{key}/status-change. The Legion daemon sends this flag on "+
 		"sign_off and close_root. If Legion does not run the moved issue, the source-side check covers "+
-		"descendants with the legion label reached through the same project, up to 32 levels down. The "+
+		"descendants with the legion label reached through the same project, up to %d levels down. The "+
 		"separate parent write that takes the issue out of Legion without choosing a new parent is parent: "+
 		"null. A move that names a new parent uses the source-side and destination-side move checks. The "+
 		"closer is the resolution actor. The reason is Withdrawn by the close of <KEY>. Dispatch emits one "+
@@ -72,7 +73,7 @@ var _ = declareRoute(routeDecl{
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
 		"settlement saves them, moves the request and carries the approval instead.",
-		contracts.IssueTitleMax, contracts.MaxIssueAdvances,
+		contracts.IssueTitleMax, contracts.MaxIssueAdvances, refs.IssueDepthCap,
 	),
 	Handler:    (*server).patchIssue,
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),

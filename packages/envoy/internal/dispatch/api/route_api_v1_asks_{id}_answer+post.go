@@ -1,10 +1,12 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -22,7 +24,8 @@ var _ = declareRoute(routeDecl{
 		"Request changes becomes changes_reason on the review and goes to the author. Dispatch keeps the full " +
 		"answer on the ask. While an older build still needs answer words on the block, a replacement without " +
 		"text clears the old answer attribute. Dispatch omits words and selected labels if they would grow " +
-		"the stored Markdown past 1 MiB or 65,536 weighted elements. The state, answerer and time remain and " +
+		fmt.Sprintf("the stored Markdown past %d MiB or 65,536 weighted elements. The state, answerer and time remain and ",
+			pmdoc.MaxDocumentBytes>>20) +
 		"do not count toward that check. A single-build fleet stores no answer words on the block. If a block " +
 		"returns, settlement can restore its answer. During the mixed-version rollout, settlement tests the " +
 		"returned answers in document order. It keeps words and labels only on the ask when adding them to " +

@@ -1,11 +1,11 @@
 package main
 
-//ci:reads-set refgen_api Tests that call readAPI(repo root), including through --refusals, parse the broker sources.
+//ci:reads-set refgen_api Tests that call readAPI parse the broker sources.
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,21 +13,20 @@ import (
 )
 
 func TestRefusalsPrintsEachRouteOfTheAPIPage(t *testing.T) {
-	root := repoRoot()
-	a, err := readAPI(root)
+	a, err := readAPI(repoRoot())
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := exec.Command("go", "run", ".", "--refusals", root).CombinedOutput()
-	if err != nil {
-		t.Fatalf("cipher-refgen --refusals: %v\n%s", err, out)
+	var out bytes.Buffer
+	if err := writeRefusals(&out, a); err != nil {
+		t.Fatalf("write refusals: %v", err)
 	}
 	var printed struct {
 		Routes map[string][]string `json:"routes"`
 		Bodies map[string][]string `json:"bodies"`
 	}
-	if err := json.Unmarshal(out, &printed); err != nil {
-		t.Fatalf("decode refusals: %v\n%s", err, out)
+	if err := json.Unmarshal(out.Bytes(), &printed); err != nil {
+		t.Fatalf("decode refusals: %v\n%s", err, out.Bytes())
 	}
 	if len(printed.Routes) != len(a.routes) {
 		t.Errorf("printed %d routes, want %d", len(printed.Routes), len(a.routes))

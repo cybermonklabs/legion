@@ -7,15 +7,7 @@ const fields = ["package", "name", "value", "bounds"] as const;
 type Limit = Record<(typeof fields)[number], string>;
 
 const limits = readTable("envoy-dispatch", ["operating-limits"], "limits", fields) as Limit[];
-const byPackage = new Map<string, Limit[]>();
-for (const row of limits) {
-  const rows = byPackage.get(row.package);
-  if (rows === undefined) {
-    byPackage.set(row.package, [row]);
-  } else {
-    rows.push(row);
-  }
-}
+const byPackage = Map.groupBy(limits, (row) => row.package);
 
 writePage({
   path: "dispatch/reference/limits.md",

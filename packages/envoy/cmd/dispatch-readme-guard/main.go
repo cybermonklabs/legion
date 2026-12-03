@@ -18,6 +18,12 @@ import (
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
 
+const (
+	kindSetting     = "setting"
+	kindRoute       = "route"
+	kindMountedPath = "mounted path"
+)
+
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
 type binaryBuilder func(root, base, tmp string, command commandRunner) error
 
@@ -99,7 +105,7 @@ func check(base string, stdout io.Writer, command commandRunner, build binaryBui
 	}
 	var added []string
 	for id := range after {
-		if id.kind == "mounted path" && !compareMounted {
+		if id.kind == kindMountedPath && !compareMounted {
 			continue
 		}
 		if _, exists := before[id]; !exists {
@@ -142,8 +148,6 @@ func (id identity) String() string {
 		return id.kind + " " + id.path
 	case id.method == "":
 		return id.kind + " " + id.scope + " " + id.path
-	case id.kind == "route":
-		return id.kind + " " + id.scope + " " + strings.ToUpper(id.method) + " " + id.path
 	default:
 		return id.kind + " " + id.scope + " " + id.method + " " + id.path
 	}
@@ -170,7 +174,7 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 		if row.Name == "" {
 			return nil, false, fmt.Errorf("%s settings printed a row without a name", side)
 		}
-		ids[identity{kind: "setting", path: row.Name}] = struct{}{}
+		ids[identity{kind: kindSetting, path: row.Name}] = struct{}{}
 	}
 
 	for _, version := range []string{"1", "2"} {
@@ -189,7 +193,7 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 				method := strings.ToLower(key)
 				switch method {
 				case "get", "put", "post", "delete", "options", "head", "patch", "trace":
-					ids[identity{kind: "route", scope: scope, method: method, path: path}] = struct{}{}
+					ids[identity{kind: kindRoute, scope: scope, method: strings.ToUpper(method), path: path}] = struct{}{}
 				}
 			}
 		}
@@ -215,7 +219,7 @@ func readIdentities(side, bin string, command commandRunner) (map[identity]struc
 		if row.Mux == "" || row.Pattern == "" {
 			return nil, false, fmt.Errorf("%s mounted-paths printed a row without a mux or pattern", side)
 		}
-		ids[identity{kind: "mounted path", scope: row.Mux, method: row.Method, path: row.Pattern}] = struct{}{}
+		ids[identity{kind: kindMountedPath, scope: row.Mux, method: row.Method, path: row.Pattern}] = struct{}{}
 	}
 	return ids, true, nil
 }

@@ -2045,11 +2045,12 @@ So the boot log alone, with no read of the database, shows whether a process sta
 No route reads the table yet (Search, below), so search answers alike with the fill off, and a later boot with it `on` or unset starts the fill from the cursor where it stands.
 `on` and unset start the fill; any other value refuses the boot, naming the variable.
 
-- The hold has the values of the delivery intakes' holds.
-  It lasts for the [intake hold lifetime](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) on the database's clock after each renewal, the holder renews it at the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and the holder stops writing 2 s before it lapses.
+- `textversions.holdOptions` sets the fill's hold lifetime, renewal interval and stop margin.
+  Each renewal extends the hold on the database's clock.
+  The holder stops writing before the hold expires.
   Each other process stands by.
-  A standby tries for the hold at once, each time a hold is released (`dispatch_duty_holds`), and every 10 s.
-  So it takes a released hold at once, and the hold of a holder that died within 25 s.
+  A standby tries for the hold at once, on release (`dispatch_duty_holds`), and at each `textversions.standbyRetry` interval.
+  If the holder dies, a standby can take the hold within one retry interval after it expires.
   When the process stops, the batch in flight commits or rolls back, and the holder releases its hold before the pool closes.
 
 - The holder runs a pass when it takes the hold, and then each time a commit writes an event (`dispatch_events`).

@@ -4,6 +4,7 @@ package oplimit
 import (
 	"cmp"
 	"net/url"
+	"path"
 	"runtime"
 	"slices"
 	"strconv"
@@ -59,24 +60,11 @@ func All() []Row {
 
 // skip is the number of frames between declare and the declaring package.
 func (t *table) declare(skip int, limits ...Limit) {
-	pc, _, _, ok := runtime.Caller(1 + skip)
+	pc, file, _, ok := runtime.Caller(1 + skip)
 	if !ok {
 		panic("oplimit: cannot identify the declaring package")
 	}
-	fullName := runtime.FuncForPC(pc).Name()
-	// The package separator is the first dot after the last slash, not the dot
-	// in the hostname or the last dot in an initializer such as pkg.init.0.
-	start := strings.LastIndexByte(fullName, '/') + 1
-	dot := strings.IndexByte(fullName[start:], '.')
-	if dot < 0 {
-		panic("oplimit: cannot identify the declaring package in " + fullName)
-	}
-	// The linker escapes dots in the last component of an import path.
-	path, err := url.PathUnescape(fullName[:start+dot])
-	if err != nil {
-		panic("oplimit: invalid declaring package in " + fullName)
-	}
-	pkg := strings.TrimPrefix(path, modulePrefix)
+	pkg := callerPackage(runtime.FuncForPC(pc).Name(), file)
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -96,6 +84,31 @@ func (t *table) declare(skip int, limits ...Limit) {
 		}
 		t.pending[key] = limit
 	}
+}
+
+func callerPackage(name, file string) string {
+	// The first dot after the last slash separates the package from the function.
+	start := strings.LastIndexByte(name, '/') + 1
+	dot := strings.IndexByte(name[start:], '.')
+	if dot < 0 {
+		panic("oplimit: cannot identify the declaring package in " + name)
+	}
+	pkg, err := url.PathUnescape(name[:start+dot])
+	if err != nil {
+		panic("oplimit: invalid declaring package in " + name)
+	}
+	if pkg == "main" {
+		// Go uses main in command symbols. The caller's file retains cmd/<name>.
+		dir := path.Dir(file)
+		if command, ok := strings.CutPrefix(dir, modulePrefix); ok {
+			return command
+		}
+		if i := strings.LastIndex(dir, "/cmd/"); i >= 0 {
+			return dir[i+1:]
+		}
+		panic("oplimit: cannot identify the command in " + file)
+	}
+	return strings.TrimPrefix(pkg, modulePrefix)
 }
 
 func (t *table) all() []Row {

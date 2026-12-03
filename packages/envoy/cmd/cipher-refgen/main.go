@@ -27,18 +27,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "usage: broker-refgen <repository root> <out dir> | broker-refgen --refusals <repository root>")
 		os.Exit(2)
 	}
-	if err := run(os.Args[1], os.Args[2]); err != nil {
+	var err error
+	if os.Args[1] == "--refusals" {
+		err = printRefusals(os.Args[2])
+	} else {
+		err = writePages(os.Args[1], os.Args[2])
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "broker-refgen:", err)
 		os.Exit(1)
 	}
 }
 
-func run(first, second string) error {
-	rootArg := first
-	refusalsOnly := first == "--refusals"
-	if refusalsOnly {
-		rootArg = second
-	}
+func printRefusals(rootArg string) error {
 	root, err := filepath.Abs(rootArg)
 	if err != nil {
 		return err
@@ -47,10 +48,18 @@ func run(first, second string) error {
 	if err != nil {
 		return err
 	}
-	if refusalsOnly {
-		return writeRefusals(os.Stdout, a)
+	return writeRefusals(os.Stdout, a)
+}
+
+func writePages(rootArg, out string) error {
+	root, err := filepath.Abs(rootArg)
+	if err != nil {
+		return err
 	}
-	out := second
+	a, err := readAPI(root)
+	if err != nil {
+		return err
+	}
 	api, err := apiPage(a)
 	if err != nil {
 		return err

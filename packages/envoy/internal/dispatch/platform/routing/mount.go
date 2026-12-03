@@ -38,14 +38,14 @@ func (r Row) muxPattern() string {
 
 // Path mounts a declared row. Use Mount to construct it.
 type Path struct {
-	row        Row
-	muxPattern string
+	row Row
 }
 
 // Pattern returns the literal path without the HTTP method.
 func (p Path) Pattern() string { return p.row.Pattern }
 
-type routeMux interface {
+// Mux registers HTTP handlers by their ServeMux patterns.
+type Mux interface {
 	Handle(string, http.Handler)
 	HandleFunc(string, func(http.ResponseWriter, *http.Request))
 }
@@ -57,16 +57,16 @@ type MountRecorder interface {
 }
 
 // Handle mounts handler at the declared path.
-func (p Path) Handle(mux routeMux, handler http.Handler) {
-	mux.Handle(p.muxPattern, handler)
+func (p Path) Handle(mux Mux, handler http.Handler) {
+	mux.Handle(p.row.muxPattern(), handler)
 	if recorder, ok := mux.(MountRecorder); ok {
 		recorder.RecordMount(p.row, callerPackage(2))
 	}
 }
 
 // HandleFunc mounts handler at the declared path.
-func (p Path) HandleFunc(mux routeMux, handler func(http.ResponseWriter, *http.Request)) {
-	mux.HandleFunc(p.muxPattern, handler)
+func (p Path) HandleFunc(mux Mux, handler func(http.ResponseWriter, *http.Request)) {
+	mux.HandleFunc(p.row.muxPattern(), handler)
 	if recorder, ok := mux.(MountRecorder); ok {
 		recorder.RecordMount(p.row, callerPackage(2))
 	}
@@ -88,21 +88,20 @@ func Mount(mux, method, pattern, serves string) Path {
 
 func (t *table) mount(skip int, mux, method, pattern, serves string) Path {
 	row := Row{Package: callerPackage(skip + 2), Mux: mux, Method: method, Pattern: pattern, Serves: serves}
-	fullPattern := row.muxPattern()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.sorted != nil {
-		panic("routing: declaration after the first read: " + row.Package + " on " + mux + ": " + fullPattern)
+		panic("routing: declaration after the first read: " + row.Package + " on " + mux + ": " + row.muxPattern())
 	}
 	key := [3]string{mux, method, pattern}
 	if _, exists := t.pending[key]; exists {
-		panic("routing: duplicate declaration: " + row.Package + " on " + mux + ": " + fullPattern)
+		panic("routing: duplicate declaration: " + row.Package + " on " + mux + ": " + row.muxPattern())
 	}
 	if t.pending == nil {
 		t.pending = make(map[[3]string]Row)
 	}
 	t.pending[key] = row
-	return Path{row: row, muxPattern: fullPattern}
+	return Path{row: row}
 }
 
 // All seals the table and returns a copy of its rows in mux, pattern and method order.

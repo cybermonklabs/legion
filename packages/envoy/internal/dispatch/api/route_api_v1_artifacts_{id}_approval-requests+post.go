@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
@@ -266,10 +267,11 @@ var _ = declareRoute(routeDecl{
 		"error, refusal, next_step, findings and findings_total. Each finding has document, artifact_id, " +
 		"version, node, kind, where, rule, detail and excerpt. The error combines refusal and next_step on " +
 		"separate lines. The refusal uses the finding's detail for each listed finding. Clients with their " +
-		"own next step can show refusal alone. The response holds at most 500 findings and findings_total " +
+		"own next step can show refusal alone. The response holds at most " + strconv.Itoa(specFormFindingsHeld) +
+		" findings and findings_total " +
 		"counts them all. The error starts with the number of affected texts, then lists the first 20 " +
 		"findings, one line per finding. It names a dispatch spec-form command that lists at most the first " +
-		"500 findings when more are available. A person's Approve action runs the same form check. Its " +
+		strconv.Itoa(specFormFindingsHeld) + " findings when more are available. A person's Approve action runs the same form check. Its " +
 		"refusal also carries changes_reason for a request for changes. The form gate does not refuse a " +
 		"request for changes. When the named document is in scope and the call judges it, spec_form contains " +
 		"root, texts, terms and unread. The texts object counts the checked texts by kind. The terms field " +

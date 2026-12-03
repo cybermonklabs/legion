@@ -14,9 +14,7 @@ var _ = declareRoute(routeDecl{
 		"no person. This can be a fleet, a read entry's service, an exchange entry's Kubernetes account, or a " +
 		"job identity. The job identity is system:serviceaccount:<namespace>:<name> for a pod, " +
 		"<repository>/<workflow path>@<ref> for a workflow, or the Google account's address. Other " +
-		"credentials get null. Builds before sign_in_required omit that field. A read-only token with a cut " +
-		"can call this route. A read that supports as_of uses the token's cut. Reads without history return " +
-		"403 AS_OF_TOKEN_NOT_SERVED except for the caller identity routes that return the cut. If the CLI " +
+		"credentials get null. Builds before sign_in_required omit that field. If the CLI " +
 		"cannot read origins or the response omits it, the CLI recognizes links only at its configured " +
 		"address. A browser session returns [\"person\", \"approve\", \"p0\"]. A personal token returns its stored " +
 		"scopes. A confirmed box sign-in returns [\"approve\", \"person\"], in that order. An ordinary broker " +

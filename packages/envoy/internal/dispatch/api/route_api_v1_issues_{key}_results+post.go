@@ -17,7 +17,7 @@ var _ = declareRoute(routeDecl{
 		"The write reads the stored role in the transaction that records the result. A session that records a " +
 		"parent's check uses its role on the child, not the parent's role. A project that records proven " +
 		"sessions accepts the role only from a credential that proves the session. An unproved session, a " +
-		"session with no held role, and a person record with an empty role.\n\n" +
+		"session with no held role, and a person each record the result with an empty role.\n\n" +
 		"A valid role in the request never selects or changes the stored role. Dispatch counts each write " +
 		"with a named role in envoy_dispatch_result_roles_named_total. held is yes when the named role " +
 		"matches the stored role and no otherwise. The log message dispatch: a result write named its role " +

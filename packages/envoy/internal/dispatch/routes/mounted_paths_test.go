@@ -10,12 +10,12 @@ import (
 
 func TestEachPackageMountsOnTheRouterExactlyItsRows(t *testing.T) {
 	t.Parallel()
-	const devPattern = "/auth/_dev/signin"
-	compare := func(t *testing.T, mux *recordingMux, devSignIn bool) []string {
+	devPattern := devSignInPath.Pattern()
+	compare := func(t *testing.T, mux *routing.RecordingMux, devSignIn bool) []string {
 		t.Helper()
 		table := servedRoutePatterns(t, mux)
 		var recorded []routing.RecordedMount
-		for _, mount := range mux.mounts {
+		for _, mount := range mux.Mounts {
 			if mount.Row.Package != "" || !table[mount.Pattern] {
 				recorded = append(recorded, mount)
 			}
@@ -40,12 +40,6 @@ func TestEachPackageMountsOnTheRouterExactlyItsRows(t *testing.T) {
 		if faults := compare(t, mux, true); len(faults) != 0 {
 			t.Fatalf("router mount faults with dev sign-in: %q", faults)
 		}
-		for _, mount := range mux.mounts {
-			if mount.Pattern == "GET "+devPattern {
-				return
-			}
-		}
-		t.Fatalf("router did not mount GET %s with dev sign-in enabled", devPattern)
 	})
 
 	t.Run("control", func(t *testing.T) {

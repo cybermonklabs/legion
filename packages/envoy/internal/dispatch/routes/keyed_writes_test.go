@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -23,33 +22,10 @@ var browserWrites = map[string]string{
 	"/":                 "the dashboard's files are read and never written",
 }
 
-// recordingMux keeps each pattern and the row and package, if any, that mounted it.
-type recordingMux struct {
-	http.ServeMux
-	mounts []routing.RecordedMount
-}
-
-var _ api.RouteMux = (*recordingMux)(nil)
-var _ routing.MountRecorder = (*recordingMux)(nil)
-
-func (m *recordingMux) Handle(pattern string, handler http.Handler) {
-	m.ServeMux.Handle(pattern, handler)
-	m.mounts = append(m.mounts, routing.RecordedMount{Pattern: pattern})
-}
-
-func (m *recordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	m.Handle(pattern, http.HandlerFunc(handler))
-}
-
-func (m *recordingMux) RecordMount(row routing.Row, mounterPackage string) {
-	last := &m.mounts[len(m.mounts)-1]
-	last.Row, last.MounterPackage = row, mounterPackage
-}
-
-// mounted is a recordingMux the server's own mounting code (mount) filled.
-func mounted(t *testing.T, devSignIn bool) *recordingMux {
+// mounted records the routes that the server mounts.
+func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	t.Helper()
-	mux := &recordingMux{}
+	mux := &routing.RecordingMux{}
 	_, background := mount(newKeyedCensusContext(t, devSignIn), mux)
 	cleanupRouterBackground(t, background)
 	return mux
@@ -114,7 +90,7 @@ func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 }
 
 // servedRoutePatterns reads the route table's patterns from the two served indexes.
-func servedRoutePatterns(t *testing.T, mux *recordingMux) map[string]bool {
+func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]bool {
 	t.Helper()
 	type indexEntry struct {
 		Method string `json:"method"`
@@ -154,11 +130,11 @@ func servedRoutePatterns(t *testing.T, mux *recordingMux) map[string]bool {
 }
 
 // writesBesideTheTable returns the sorted patterns that can serve a write and have no API row.
-func writesBesideTheTable(t *testing.T, mux *recordingMux) []string {
+func writesBesideTheTable(t *testing.T, mux *routing.RecordingMux) []string {
 	t.Helper()
 	table := servedRoutePatterns(t, mux)
 	var outside []string
-	for _, mount := range mux.mounts {
+	for _, mount := range mux.Mounts {
 		pattern := mount.Pattern
 		method, path, named := strings.Cut(pattern, " ")
 		write := method == http.MethodPost || method == http.MethodPatch ||

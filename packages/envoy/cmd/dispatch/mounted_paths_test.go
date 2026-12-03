@@ -8,16 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 	t.Parallel()
-	mux := &processRecordingMux{}
+	mux := &routing.RecordingMux{}
 	mountDispatchHandlers(mux, http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, issuers{}, nil)
-	if faults := routing.CompareMounts(mux.mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
+	if faults := routing.CompareMounts(mux.Mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
 		t.Fatalf("process mount faults: %q", faults)
 	}
 }
@@ -80,24 +79,4 @@ func TestMountedPathsRefusesAnArgument(t *testing.T) {
 	if code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), `"extra"`) {
 		t.Fatalf("envoy-dispatch mounted-paths extra: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
-}
-
-type processRecordingMux struct {
-	mounts []routing.RecordedMount
-}
-
-var _ api.RouteMux = (*processRecordingMux)(nil)
-var _ routing.MountRecorder = (*processRecordingMux)(nil)
-
-func (m *processRecordingMux) Handle(pattern string, _ http.Handler) {
-	m.mounts = append(m.mounts, routing.RecordedMount{Pattern: pattern})
-}
-
-func (m *processRecordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	m.Handle(pattern, http.HandlerFunc(handler))
-}
-
-func (m *processRecordingMux) RecordMount(row routing.Row, mounterPackage string) {
-	last := &m.mounts[len(m.mounts)-1]
-	last.Row, last.MounterPackage = row, mounterPackage
 }

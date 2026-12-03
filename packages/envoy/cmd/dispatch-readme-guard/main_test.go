@@ -20,8 +20,6 @@ import (
 //	"$base" openapi --version 2 --out - | jq '{openapi, paths: (.paths | with_entries(select(.key | test("^/api/v2/limit-set$|^/api/v2/issues/\\{key\\}$|^/api/v2/_test/live/disconnect$"))))}' > cmd/dispatch-readme-guard/testdata/openapi-v2.json
 //	"$head" mounted-paths > cmd/dispatch-readme-guard/testdata/mounted-paths.json
 
-const guardedREADME = "packages/envoy/cmd/dispatch/README.md"
-
 type guardFixture struct {
 	t          *testing.T
 	base, head map[string][]byte
@@ -55,7 +53,7 @@ func (f *guardFixture) runCommand(dir, name string, args ...string) ([]byte, str
 			return []byte("/repo\n"), "", 0
 		case slices.Equal(args, []string{"-C", "/repo", "rev-parse", "--verify", "--quiet", "--end-of-options", "base-ref^{commit}"}):
 			return []byte("base-sha\n"), "", 0
-		case slices.Equal(args, []string{"-C", "/repo", "diff", "--quiet", "base-sha", "--", guardedREADME}):
+		case slices.Equal(args, []string{"-C", "/repo", "diff", "--quiet", "base-sha", "--", readme}):
 			return nil, "", f.diffCode
 		}
 	} else {
@@ -149,25 +147,25 @@ func assertRun(t *testing.T, args []string, command commandRunner, build binaryB
 func TestNewRouteWithREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
-	f.check(1, guardedREADME, "v2 GET /api/v2/new-route")
+	f.check(1, readme, "v2 GET /api/v2/new-route")
 }
 
 func TestNewSettingWithREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addSetting("DISPATCH_NEW_SETTING")
-	f.check(1, guardedREADME, "DISPATCH_NEW_SETTING")
+	f.check(1, readme, "DISPATCH_NEW_SETTING")
 }
 
 func TestNewMountedPathWithREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addMountedPath("process", "GET", "/new-mounted-path")
-	f.check(1, guardedREADME, "process GET /new-mounted-path")
+	f.check(1, readme, "process GET /new-mounted-path")
 }
 
 func TestNewTestHookWithREADMEEdit(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "post", "/api/v1/live/_test/new-hook", map[string]any{"x-test-hook": true})
-	f.check(1, guardedREADME, "v1 POST /api/v1/live/_test/new-hook")
+	f.check(1, readme, "v1 POST /api/v1/live/_test/new-hook")
 }
 
 func TestRemovedRouteDoesNotHideNewRoute(t *testing.T) {
@@ -176,7 +174,7 @@ func TestRemovedRouteDoesNotHideNewRoute(t *testing.T) {
 		delete(doc["paths"].(map[string]any), "/api/v1/limits")
 	})
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
-	f.check(1, guardedREADME, "v1 GET /api/v1/new-route")
+	f.check(1, readme, "v1 GET /api/v1/new-route")
 }
 
 func TestNewRouteWithoutREADMEEdit(t *testing.T) {
@@ -280,8 +278,8 @@ func scratchRepository(t *testing.T) (root, base string) {
 		t.Fatal(err)
 	}
 	gitForTest(t, root, "read-tree", base)
-	gitForTest(t, root, "checkout-index", "--", guardedREADME)
-	if err := os.WriteFile(filepath.Join(root, guardedREADME), []byte("Edited README.\n"), 0o644); err != nil {
+	gitForTest(t, root, "checkout-index", "--", readme)
+	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(filepath.Join(root, "packages/envoy"))
@@ -301,7 +299,7 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	f := newGuardFixture(t)
 	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
 	_, base := scratchRepository(t)
-	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, guardedREADME, "v1 GET /api/v1/new-route")
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 }
 
 func TestBasePredatesMountedPaths(t *testing.T) {
@@ -310,7 +308,7 @@ func TestBasePredatesMountedPaths(t *testing.T) {
 	f.addMountedPath("process", "GET", "/new-mounted-path")
 	f.check(0, "mounted paths were not compared", "ok")
 	f.addRoute("v2", "get", "/api/v2/new-route", map[string]any{})
-	f.check(1, "mounted paths were not compared", guardedREADME, "v2 GET /api/v2/new-route")
+	f.check(1, "mounted paths were not compared", readme, "v2 GET /api/v2/new-route")
 }
 
 func TestUnreadableBase(t *testing.T) {

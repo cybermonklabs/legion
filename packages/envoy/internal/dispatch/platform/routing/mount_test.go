@@ -47,7 +47,7 @@ func TestAMountRecordsItsCallersPackage(t *testing.T) {
 		t.Fatalf("declared rows = %+v, want %+v", rows, wantRows)
 	}
 
-	mux := &recordingMux{}
+	mux := &RecordingMux{}
 	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	withMethod.Handle(mux, handler)
 	withoutMethod.HandleFunc(mux, handler)
@@ -55,8 +55,8 @@ func TestAMountRecordsItsCallersPackage(t *testing.T) {
 		{Pattern: "GET /example", Row: wantRows[0], MounterPackage: pkg},
 		{Pattern: "/other", Row: wantRows[1], MounterPackage: pkg},
 	}
-	if !slices.Equal(mux.mounts, wantMounts) {
-		t.Fatalf("recorded mounts = %+v, want %+v", mux.mounts, wantMounts)
+	if !slices.Equal(mux.Mounts, wantMounts) {
+		t.Fatalf("recorded mounts = %+v, want %+v", mux.Mounts, wantMounts)
 	}
 }
 
@@ -125,21 +125,4 @@ func assertMountFault(t *testing.T, faults []string, want ...string) {
 			t.Errorf("mount fault = %q, want it to contain %q", faults[0], part)
 		}
 	}
-}
-
-type recordingMux struct {
-	mounts []RecordedMount
-}
-
-func (m *recordingMux) Handle(pattern string, _ http.Handler) {
-	m.mounts = append(m.mounts, RecordedMount{Pattern: pattern})
-}
-
-func (m *recordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	m.Handle(pattern, http.HandlerFunc(handler))
-}
-
-func (m *recordingMux) RecordMount(row Row, mounterPackage string) {
-	last := &m.mounts[len(m.mounts)-1]
-	last.Row, last.MounterPackage = row, mounterPackage
 }

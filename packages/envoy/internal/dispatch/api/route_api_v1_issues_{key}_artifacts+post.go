@@ -3,6 +3,8 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -23,17 +25,18 @@ var _ = declareRoute(routeDecl{
 		"An older document with a reserved slug but no stored role is readable by its slug. The next upload "+
 		"for that artifact sets its role without creating a new artifact.\n\n"+
 		"Plan reviews take only the plan document. Approval requests refuse the plan document. Use "+
-		"--include-verification to request approval of the Verification document with the spec. GET "+
-		"/api/v1/issues/{key}/results reads the Verification document's check blocks.\n\n"+
+		"include_verification in POST /api/v1/artifacts/{id}/approval-requests to request approval of the "+
+		"Verification document with the spec. GET /api/v1/issues/{key}/results reads the Verification "+
+		"document's check blocks.\n\n"+
 		"An upload that changes the artifact's kind normally gives 400 ARTIFACT_KIND_MISMATCH. The refusal "+
 		"names the artifact's slug, name and existing kind. The reserved role document conversion described "+
 		"above is an exception.\n\n"+
-		"For a new issue artifact, the 2692-byte bound protects the B-tree entry for the reference key. 400 "+
+		"For a new issue artifact, the %[1]d-byte bound protects the B-tree entry for the reference key. 400 "+
 		"INVALID_ARTIFACT names the bound whether the name or the resulting <owner>/<slug> is too long.\n\n"+
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new "+
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A "+
 		"check block that breaks a ci_check rule gives 400 INVALID_CI_CHECK.\n\n"+
-		"An upload gives 413 CAP_EXCEEDED above 1 MiB for Markdown or 25 MiB for a file. It also refuses more "+
+		"An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or 25 MiB for a file. It also refuses more "+
 		"than 65,536 weighted Markdown elements and reports the line that exceeds the bound. A replacement "+
 		"above the stored Markdown byte or element limit is refused if it also grows that measure. Formatting "+
 		"above 1,048,576 items in one update gives 413 CAP_EXCEEDED and names the item count.\n\n"+
@@ -54,7 +57,7 @@ var _ = declareRoute(routeDecl{
 		"or committed without returning its answer, the key decides the response regardless of issue status. "+
 		"A successful upload replay still answers 201 after the issue closes. A malformed Idempotency-Key "+
 		"gives 400 KEY_INVALID first.",
-		maxNewArtifactKeyBytes,
+		maxNewArtifactKeyBytes, pmdoc.MaxDocumentBytes>>20,
 	),
 	Handler:    (*server).uploadArtifact,
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),

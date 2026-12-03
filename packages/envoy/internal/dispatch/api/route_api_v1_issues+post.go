@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -42,12 +43,12 @@ var _ = declareRoute(routeDecl{
 		"forced.past on issue.created. An ask block must contain one or more paragraphs, optionally followed "+
 		"by one bullet list. An invalid ask block returns 400 INVALID_ASK_BLOCK. Markdown above 65,536 "+
 		"weighted elements returns 413 CAP_EXCEEDED with the line where it exceeds the limit. The stored "+
-		"Markdown must fit within 1 MiB and 65,536 weighted elements. If it does not, the route returns 413 "+
+		"Markdown must fit within %d MiB and 65,536 weighted elements. If it does not, the route returns 413 "+
 		"CAP_EXCEEDED. A check block that does not satisfy its ci_check rules returns 400 INVALID_CI_CHECK. "+
 		"With the parent status rule on, creation under a parent and closing that parent both lock the parent "+
 		"row. The operation that reaches the row second is refused. No server setting selects the project for "+
 		"an import.",
-		contracts.IssueTitleMax, contracts.MaxIssueAdvances,
+		contracts.IssueTitleMax, contracts.MaxIssueAdvances, pmdoc.MaxDocumentBytes>>20,
 	),
 	Handler:   (*server).createIssue,
 	Successor: successorIs(http.MethodPost, "/issues"),

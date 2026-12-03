@@ -32,6 +32,23 @@ func TestADeclarationRecordsItsCallersPackage(t *testing.T) {
 	}
 }
 
+func TestCallerPackageUsesTheFunctionNameAndFile(t *testing.T) {
+	for _, test := range []struct {
+		name, function, file, want string
+	}{
+		{"command", "main.init", "/checkout/packages/envoy/cmd/dispatch/x.go", "cmd/dispatch"},
+		{"trimmed command", "main.init", "github.com/sjawhar/envoy/cmd/dispatch/x.go", "cmd/dispatch"},
+		{"module package", "github.com/sjawhar/envoy/internal/dispatch/store.init.0", "", "internal/dispatch/store"},
+		{"escaped path", "github.com/sjawhar/envoy/internal/example%2ev2.init", "", "internal/example.v2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := callerPackage(test.function, test.file); got != test.want {
+				t.Errorf("callerPackage(%q, %q) = %q, want %q", test.function, test.file, got, test.want)
+			}
+		})
+	}
+}
+
 func TestCountAndDurationWriteTheConstantsValue(t *testing.T) {
 	var limits table
 	limits.declare(0, Duration("y", 15*time.Second, "The duration."), Count("x", 64, "The count."))

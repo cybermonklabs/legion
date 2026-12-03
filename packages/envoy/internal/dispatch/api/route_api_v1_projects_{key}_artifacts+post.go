@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -11,12 +14,14 @@ var _ = declareRoute(routeDecl{
 	Description: "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are." +
 		"\n\n" +
 		"An upload creates or versions an artifact owned by the project, with no issue. Dispatch determines " +
-		"the kind as for an issue upload. A new artifact's name and reference key each have a 2692-byte " +
+		fmt.Sprintf("the kind as for an issue upload. A new artifact's name and reference key each have a %d-byte ",
+			maxNewArtifactKeyBytes) +
 		"bound.\n\n" +
 		"An ask block must have one or more paragraphs followed by at most one final bullet list. A new " +
 		"version checks the asks it creates or changes. An invalid ask block gives 400 INVALID_ASK_BLOCK. A " +
 		"check block that breaks a ci_check rule gives 400 INVALID_CI_CHECK.\n\n" +
-		"An upload gives 413 CAP_EXCEEDED above 1 MiB for Markdown or 25 MiB for a file. It also refuses more " +
+		fmt.Sprintf("An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or 25 MiB for a file. It also refuses more ",
+			pmdoc.MaxDocumentBytes>>20) +
 		"than 65,536 weighted Markdown elements and reports the line that exceeds the bound. A replacement " +
 		"above the stored Markdown byte or element limit is refused if it also grows that measure. Formatting " +
 		"above 1,048,576 items in one update gives 413 CAP_EXCEEDED and names the item count.\n\n" +

@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -42,8 +43,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
 			"does not read at a past cut. A read-only token that carries a cut receives 403 " +
-			"AS_OF_TOKEN_NOT_SERVED. All v2 routes reject undeclared query keys with 400 QUERY_KEY_UNKNOWN before " +
-			"any issue lookup. A server that predates exclude names that key in the refusal.",
+			contracts.DispatchAsOfTokenNotServed + ". This route rejects undeclared query keys with 400 QUERY_KEY_UNKNOWN " +
+			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  s.getIssueV2,
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Query:    issueReadV2Query{},

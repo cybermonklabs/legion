@@ -14,7 +14,7 @@ var _ = declareRoute(routeDecl{
 		"With DISPATCH_LEGION_STATUS_SCOPE on, only a Legion daemon's own broker token can publish. With it "+
 		"off, the actor must still be an accepted daemon session.\n\n"+
 		"The request is {holders: [{role, session}], actor}. Every holder must name its role and session.\n\n"+
-		"A session ID is at most 256 bytes. It cannot contain whitespace, a control character, a backtick or "+
+		"A session ID is at most %[1]d bytes. It cannot contain whitespace, a control character, a backtick or "+
 		"any of /?#<>\"'[]|.\n\n"+
 		"The response does not include the daemon_proven mark.\n\n"+
 		"An accepted publication marks the project in project_role_holder_marks in the same transaction as "+

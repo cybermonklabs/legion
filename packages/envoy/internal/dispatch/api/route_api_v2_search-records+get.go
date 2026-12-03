@@ -10,6 +10,7 @@ import (
 )
 
 var _ = declareRow(func(s *server) routeRow {
+	least, fallback, most := searchRecordsList.limits()
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Auth: authAny,
 		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
@@ -59,9 +60,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"is when the search began, and its record is stored once it has answered, up to " +
 			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
 			"should end that window at least the search's own time plus that long before now." +
-			" The response is {items, total, limit, offset}. limit is 1 to 500 and defaults to 100. total counts " +
+			" The response is {items, total, limit, offset}. limit is " + strconv.Itoa(least) + " to " +
+			strconv.Itoa(most) + " and defaults to " + strconv.Itoa(fallback) + ". total counts " +
 			"every visible record that matches the window and filters, regardless of paging position. A read-only " +
-			"token with a cut gets 403 AS_OF_TOKEN_NOT_SERVED.",
+			"token with a cut gets 403 " + contracts.DispatchAsOfTokenNotServed + ".",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},

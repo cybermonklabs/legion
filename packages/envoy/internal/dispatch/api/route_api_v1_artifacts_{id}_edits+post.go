@@ -1,9 +1,11 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -19,7 +21,8 @@ var _ = declareRoute(routeDecl{
 		"returns 409 EDIT_LOST_TO_CONCURRENT_CHANGE and writes nothing. If Dispatch detects the loss after " +
 		"commit when it publishes the edit, the batch returns 200 with the lost operation indexes in " +
 		"lost_ops. Dispatch refuses a batch if its combined insert and replacement Markdown exceeds 65,536 " +
-		"weighted elements. It refuses an edit if the Markdown that GET .../text returns would exceed 1 MiB " +
+		fmt.Sprintf("weighted elements. It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ",
+			pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
 		"exceeds 65,536 weighted elements. A live state that ygo cannot decode as one update is refused. Each " +
 		"refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
