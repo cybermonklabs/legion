@@ -146,11 +146,6 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	c := m.stored()
 	c.Start = start.kept()
 	held := m.claim.SessionAgent
-	// The forget a start for another agent or a new session leaves behind is written on the claim
-	// the admission writes (forgetStored): another agent's reason for the drop wins over a new
-	// session's. The start's agent is recorded on that write too, whether or not a session is left,
-	// so a never-launched claim's row names its first agent and a session held without a recorded
-	// agent names the start's. Nothing of this reaches memory until the write lands.
 	var abandoned AbandonedSession
 	if leave {
 		why := newSession
@@ -160,7 +155,13 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		}
 		abandoned = m.abandonedSession(why)
 	}
-	forgetStored(&c, leave, abandoned, start.Agent)
+	// Both go on the claim the admission writes: start's agent, and the forget where one was decided.
+	if start.Agent != "" {
+		c.SessionAgent = start.Agent
+	}
+	if leave {
+		forgetStored(&c, abandoned)
+	}
 	// A refusal this decision met stands for the admission too, which reaches no store.
 	bound, err := Claim{}, m.withheld()
 	if err == nil {
@@ -180,24 +181,21 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 	}
 	m.recorded(ctx, nil)
 	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
-	if leave && another {
+	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)
-	}
-	if leave {
-		// Now the admission has written the forget on the row, forgetMemory applies its memory-only
-		// state, so memory and the row hold the same. The session it dropped is recorded as the
-		// earlier agent's (AbandonedSession.Agent), so the new agent's first task tells it as another
-		// agent's (abandonedTask), as it tells one that agent lost before this start, where the claim
-		// held no session to drop.
-		m.forgetMemory(abandoned)
-	}
-	forgetStored(&m.claim, leave, abandoned, start.Agent)
-	if another {
 		// The cause of a forget the machine keeps is the earlier agent's too, where its fresh session
 		// never registered (Machine.lostCause): the new agent's launch is built with none, even where
 		// no session was dropped.
 		m.lostCause = ""
+	}
+	if leave {
+		// The forget the admission wrote on the row now reaches memory: forget applies the memory-only
+		// state and makes memory's stored fields match the row (forgetMemory, forgetStored).
+		m.forget(abandoned)
+	}
+	if start.Agent != "" {
+		m.claim.SessionAgent = start.Agent
 	}
 	if admitted != nil {
 		admitted()

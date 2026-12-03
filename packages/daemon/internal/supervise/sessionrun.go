@@ -54,7 +54,7 @@ const (
 //
 // A finished turn starts the run again (turnEnded), and ready alone does not: a session killed
 // seconds after its agent came up would never reach two ends if its ready reset them. A forgotten
-// session takes its run with it (forgetSession), so the session after it starts with no end and no
+// session takes its run with it (forgetStored), so the session after it starts with no end and no
 // finished turn. The run is persisted with the claim, so a daemon restart between two ends reads
 // the count the daemon before it kept.
 //
