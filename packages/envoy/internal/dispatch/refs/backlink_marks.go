@@ -123,6 +123,10 @@ func sortedColumns(columns ...string) []string {
 // insert, old_rows for a delete and both for an update, and inserts at most one backlink_marks
 // row: the issues and the node pairs the rows name, each sorted in byte order and given once,
 // none when the rows name nothing. It notifies dispatch_backlink_marks only when it inserted one.
+// The migration's definition of each such function also carries
+// `set plan_cache_mode = force_generic_plan`, which pg_proc.proconfig holds and prosrc does not,
+// so that Postgres plans each statement, which reads tg_table_name, a parameter, once on a
+// connection rather than anew on each of its first five runs there.
 //
 // An update's marked rows are the old and the new rows of each value of the counted columns whose
 // number of rows the update changed: the multiset difference, both ways, over those columns. A

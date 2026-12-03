@@ -220,9 +220,14 @@ create table public.backlink_count_reports (
 -- counted columns whose number of rows the update changed, found as `except all` both ways over
 -- those columns, or, for an item's blocks, whose names also read the block's node, by one sort of
 -- the two sides partitioned by them: null-safe either way, and with no join of the two sides,
--- whose `is not distinct from` could not be hashed.
+-- whose `is not distinct from` could not be hashed. Every statement reads tg_table_name, which
+-- plpgsql hands it as a parameter, so Postgres would plan each statement anew, as a custom plan,
+-- on each of its first five runs on each connection before it settles on the generic plan, and a
+-- write on a pooled connection would often pay that planning. Each function sets plan_cache_mode
+-- to force_generic_plan, so each statement's plan is the generic one from its first run on a
+-- connection, cached for every later run (refs.TestEachMarkStatementIsPlannedOnceOnAConnection).
 create function public.backlink_mark_artifacts() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -269,7 +274,7 @@ begin
 end $$;
 
 create function public.backlink_mark_ask_block_refs() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -316,7 +321,7 @@ begin
 end $$;
 
 create function public.backlink_mark_ask_blocks() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -358,7 +363,7 @@ begin
 end $$;
 
 create function public.backlink_mark_block_refs() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -405,7 +410,7 @@ begin
 end $$;
 
 create function public.backlink_mark_comment_block_refs() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -452,7 +457,7 @@ begin
 end $$;
 
 create function public.backlink_mark_comment_blocks() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -494,7 +499,7 @@ begin
 end $$;
 
 create function public.backlink_mark_document_blocks() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -535,7 +540,7 @@ begin
 end $$;
 
 create function public.backlink_mark_graph_nodes() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -582,7 +587,7 @@ begin
 end $$;
 
 create function public.backlink_mark_graph_tuples() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -629,7 +634,7 @@ begin
 end $$;
 
 create function public.backlink_mark_issue_links() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -676,7 +681,7 @@ begin
 end $$;
 
 create function public.backlink_mark_issues() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -723,7 +728,7 @@ begin
 end $$;
 
 create function public.backlink_mark_message_block_refs() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -770,7 +775,7 @@ begin
 end $$;
 
 create function public.backlink_mark_message_blocks() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
@@ -812,7 +817,7 @@ begin
 end $$;
 
 create function public.backlink_mark_refs() returns trigger
-language plpgsql as $$
+language plpgsql set plan_cache_mode = force_generic_plan as $$
 begin
   if tg_op = 'INSERT' then
     insert into public.backlink_marks (relation, op, issues, nodes)
