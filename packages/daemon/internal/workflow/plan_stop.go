@@ -24,7 +24,8 @@ import (
 // the fact's settle writes, since the stopped task stands in no step (standingStep reads its plan's
 // hold), the task becomes stopped with why (record.Store.StopTask), and the issue is held for the
 // stopped task (record.HoldTaskStopped) from the phase it stands at (record.StandsAt), as a failed
-// claim's hold is written (claimFailed). The task keeps its place where that phase is its place's
+// claim's hold is written (claimFailed), with the moment its hold began where the issue was not
+// held already (holdBegan). The task keeps its place where that phase is its place's
 // (record.PlacedAt). Where it is not, as for a parent held from merging for its children, the task
 // moves first to the place of that phase (moveTask), its retro's, where a parent so held stands on
 // a run whose run_retros row holds retro_beside_merge false, so the hold and the place agree
@@ -61,6 +62,7 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	if err := e.store.StopTask(ctx, tx, issue.Key, issue.Generation, w.Task, why); err != nil {
 		return nil, err
 	}
+	left := issue.Phase
 	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: from, Reason: record.HoldTaskStopped}
 	if err := e.WriteIssue(ctx, tx, issue); err != nil {
 		return nil, err
@@ -68,6 +70,12 @@ func (e *Engine) stopTask(ctx context.Context, tx pgx.Tx, issue record.Issue, w 
 	// The stop takes the issue into held, which is a phase change and so a movement (the rule in
 	// dispatchIssue), as a failed claim's hold is.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
+		return nil, err
+	}
+	// The stop is one of the three moves into held, so its hold begins now (holdBegan), unless the
+	// issue stood held already, as one a failed claim holds does: its hold keeps the moment it
+	// began.
+	if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 		return nil, err
 	}
 	e.logOnCommit(ctx, "workflow: a task is stopped", "issue", issue.Key, "tree", issue.Tree, "task", w.Task, "from", from, "reason", why)

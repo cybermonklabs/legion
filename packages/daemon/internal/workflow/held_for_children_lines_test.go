@@ -1006,9 +1006,9 @@ func heldParentReaders() []heldParentReader {
 				return heldStepRole(ctx, h.r.engine.store, tx, issue)
 			})
 		}},
-		{"workflow readyStep of each role, and OpenStepsOf, OpenRoleSteps, FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {
+		{"workflow readyStep of each role, and OpenStepsOf, OpenRoleSteps, record.Issue.FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
-			first, opens := FirstOpenStep(issue)
+			first, opens := issue.FirstOpenStep()
 			answers := []string{fmt.Sprintf("open steps %+v, one for each role %+v, first %+v %t, workers %v, promoted owners %v",
 				OpenStepsOf(issue), OpenRoleSteps(issue), first, opens, OpenWorkers(issue), PromotedOwners(issue))}
 			for _, role := range roles {

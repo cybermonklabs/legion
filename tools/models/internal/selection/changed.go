@@ -274,7 +274,7 @@ func shardTemplateChanged(template string, shards int, changed []string) bool {
 	return slices.ContainsFunc(changed, func(path string) bool {
 		path = filepath.Clean(path)
 		if path == "." || strings.HasPrefix(prefix, path+sep) {
-			return true // An ancestor of the component containing {shard}.
+			return true
 		}
 		rest, ok := strings.CutPrefix(path, prefix)
 		if !ok {
