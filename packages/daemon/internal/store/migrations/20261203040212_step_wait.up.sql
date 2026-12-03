@@ -7,7 +7,7 @@
 -- task of the issue (record.StepWaitAgent). A wait has its moment and no wait has none
 -- (plan_tasks_step_wait_since_check). A step that waits is no running step (pods.RunningColumn),
 -- and the step that waited longest for an agent is the one that agent takes next
--- (record's AgentWaiter, by step_wait_since, then by task id). A move and a stop of the task end
+-- (record's AgentWaiters, by step_wait_since, then by task id). A move and a stop of the task end
 -- its wait (record's MoveTask and StopTask), and a carried plan keeps it (record's CarryPlan).
 --
 -- plan_tasks.start_reason is the reason of a start that waits for its agent: the reason the move
