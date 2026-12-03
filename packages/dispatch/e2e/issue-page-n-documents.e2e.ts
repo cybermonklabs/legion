@@ -2041,11 +2041,29 @@ async function expectReasonsAtThePress(
   }
 }
 
+/** The whole issue (`seedWholeIssue`) and a second comment whose id shares its first eight
+ *  characters with the first thread's (`twinComment`), so the spec's address with that short id
+ *  under `?mark=` lists both over the document (`document-matches` of `WORD_STATES`), and the
+ *  issue's address of a comment with that short id lists both in the outline's place
+ *  (`item-matches`). The twin is a thread of its own, so it stands among the seed's threads, and
+ *  the walk over every row reads its row too (`rowsOfTheWholeIssue`). */
+async function seedWordStates(): Promise<WholeIssueSeed> {
+  const seeded = await seedWholeIssue();
+  const [thread = ""] = seeded.comments.threads;
+  const twin = await twinComment(thread, "The second comment the prefix names.");
+  return {
+    ...seeded,
+    comments: { ...seeded.comments, threads: [...seeded.comments.threads, twin] },
+  };
+}
+
 // c-plain-words, and part N's R9 over INV-2's word states (`WORD_STATES`): each control of the
-// view row on, Documents' list among them, and a document open, at 1440 px and at 390 px.
+// view row on, Documents' list among them, a document open, that document under the list of the
+// two comments a short `?mark=` names, and the issue's address of a comment written short that
+// two comments share, with the same list in the outline's place, at 1440 px and at 390 px.
 test("the page draws no internal word and no helper text @phone", async ({ browser }) => {
-  // The check reads the page's chrome in INV-2's sixteen word states and in the body of every
-  // row the seeded issue draws with every branch open - 58 of them - each reading read against
+  // The check reads the page's chrome in INV-2's twenty-two word states and in the body of every
+  // row the seeded issue draws with every branch open - 59 of them - each reading read against
   // seven patterns and the declared list. One `expect` per reading was 70,000 calls at about
   // 4 ms each - 281 s of assertion beside 20 s of page work - so each state gathers every
   // offender it finds and names them in one assertion, which reads the same strength and says
@@ -2054,9 +2072,13 @@ test("the page draws no internal word and no helper text @phone", async ({ brows
   // chromium and 26.2 s on iphone; the bound is about six times that, for a slow leg. The press
   // readings at the row's end - Dashboard, Threads' record, and the opened document's thread
   // card and Comments tab, each at two widths - are eight loads more, not measured; at about 3 s
-  // each, a load with its presses, they add some 24 s, so the bound is about six times 53 s.
-  test.setTimeout(320_000);
-  await phase(browser, seedWholeIssue, async (page, seeded) => {
+  // each, a load with its presses, they add some 24 s. The spec under the list of the comments a
+  // short `?mark=` names is two loads more, not measured either; at about 3 s each they add some
+  // 6 s. The issue's address of a comment written short, with the same list in the outline's
+  // place, is two loads more again, not measured either; at about 3 s each they add some 6 s, so
+  // the bound is about six times 65 s.
+  test.setTimeout(390_000);
+  await phase(browser, seedWordStates, async (page, seeded) => {
     // The page's one declared list of what it draws unasked holds names, states, labels and
     // one-line lines that say what a place, a node or the issue holds or lacks; an entry that
     // is a sentence about the page or about Dispatch is helper text, and fails here (R22).
@@ -3064,7 +3086,7 @@ test("the page never scrolls in two dimensions @phone", async ({ browser }) => {
         await scrollersOutsideAuthorText(page),
         `a code block, a table or a picture is drawn outside a node's own text with ${at}`
       ).toEqual([]);
-      if (state.preset !== "conversation") continue;
+      if (state.kind !== "view" || state.preset !== "conversation") continue;
 
       // With no view on, the frame (R14): the icon rail from 768 px up, 56 px of the width, and
       // none below it.

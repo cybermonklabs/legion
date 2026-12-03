@@ -24,7 +24,7 @@ import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import type { IssueRoute } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
-import { createComment, getIssue, patchIssue, putStep } from "./api";
+import { createComment, getIssue, listComments, patchIssue, putStep } from "./api";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import {
@@ -1294,11 +1294,15 @@ export function drawsPart(part: AddressPart): boolean {
 
 /** One state of the page R9 reads: a control of the view row on - Dashboard, drawn in place of
  *  the outline, Conversation, which is no view on, each of the four views, or Documents, whose
- *  list is drawn in place of the outline; a document open in place of the outline; or the Outline
- *  sheet open. */
+ *  list is drawn in place of the outline; a document open in place of the outline; that document
+ *  open at a `?mark=` that is a short id two comments share, with the page's list of the two over
+ *  it (`document-matches`); the issue's address of a comment written short that two comments
+ *  share, with the same list in the outline's place (`item-matches`); or the Outline sheet open. */
 export type PageState =
   | { readonly kind: "view"; readonly preset: Preset }
   | { readonly kind: "document" }
+  | { readonly kind: "document-matches" }
+  | { readonly kind: "item-matches" }
   | { readonly kind: "outline-sheet" };
 
 /** One state of the page at one width of the viewport. */
@@ -1320,9 +1324,11 @@ function atEachWidth(states: readonly PageState[], widths: readonly number[]): S
 
 /** INV-2's states in which no text the page draws as its own holds an internal word (R9's first
  *  sentence, `c-documents` (4)): each control of the view row on, Documents' list among them,
- *  and a document open, at 1440 px and at 390 px. */
+ *  a document open, that document under the list of the two comments a short `?mark=` names,
+ *  and the issue's address of a comment written short that two comments share, with the same
+ *  list in the outline's place, at 1440 px and at 390 px. */
 export const WORD_STATES: readonly StateAtWidth[] = atEachWidth(
-  [...VIEWS, { kind: "document" }],
+  [...VIEWS, { kind: "document" }, { kind: "document-matches" }, { kind: "item-matches" }],
   [1440, 390]
 );
 
@@ -1345,6 +1351,10 @@ export function stateName(state: PageState, width?: number): string {
       return `the ${PRESET_NAMES[state.preset]} view`;
     case "document":
       return "the spec open as a document";
+    case "document-matches":
+      return "the spec open at a ?mark= two comments share";
+    case "item-matches":
+      return "the issue's address of a comment written short that two comments share";
     case "outline-sheet":
       return width !== undefined && width >= 1024
         ? "no view, with the Contents pane in place of the Outline sheet"
@@ -1357,11 +1367,14 @@ export function stateName(state: PageState, width?: number): string {
  * view at its address, with the rows it draws, Dashboard at its address with its list read,
  * Threads at its address with its own view, and Documents' list at its address with its rows;
  * the issue's spec at its own address, `/issues/<key>/artifacts/<slug>`, which is where the
- * spec's row of Documents' list goes, with its editor's words; and below 1024 px the Outline
- * sheet opened by its control with the Spec view on, where the sheet holds the view row's small
- * controls besides the outline's list (R4). From 1024 px the page draws no Outline control, and
- * with no view on the same list stands in the Contents pane beside the outline, which is drawn
- * open; under a view it draws no Contents pane.
+ * spec's row of Documents' list goes, with its editor's words; that address with the short id
+ * two of the issue's comments share under `?mark=` (`twinComment`), with the page's list of the
+ * two over the editor (`ItemMatches.tsx`); the issue's address of a comment with that short id,
+ * `/issues/<key>/comments/<prefix>`, with the same list in the outline's place; and below 1024 px
+ * the Outline sheet opened by its control with the Spec view on, where the sheet holds the view
+ * row's small controls besides the outline's list (R4). From 1024 px the page draws no Outline
+ * control, and with no view on the same list stands in the Contents pane beside the outline,
+ * which is drawn open; under a view it draws no Contents pane.
  */
 export async function openPageState(page: Page, key: string, state: PageState): Promise<void> {
   switch (state.kind) {
@@ -1401,6 +1414,48 @@ export async function openPageState(page: Page, key: string, state: PageState): 
       await expect(openedEditor(page), "the spec's address opens no editor").toBeVisible();
       await expect(openedEditor(page)).toContainText(/\S/u);
       return;
+    case "document-matches": {
+      // The first eight characters two of the issue's comments share: a seed's twin
+      // (`twinComment`) and the comment it copies.
+      const ids = (await listComments(key)).map(({ id }) => id);
+      const prefixes = ids.map((id) => id.slice(0, SHORT_ID));
+      const shared = prefixes.find((prefix, at) => prefixes.indexOf(prefix) !== at);
+      if (shared === undefined) {
+        throw new Error(`${key} holds no two comments whose ids share ${SHORT_ID} characters`);
+      }
+      await gotoIssue(page, `${await specAddress(key)}?mark=${shared}`);
+      await expect(openedEditor(page), `${stateName(state)}: no editor`).toBeVisible();
+      // Each candidate's link, whatever list draws it, so the readings read the list: a list
+      // drawn in another look or with other words fails there, and not here.
+      for (const id of ids.filter((one) => one.startsWith(shared))) {
+        await expect(
+          page.locator(`a[href="/issues/${key}/comments/${id}"]`),
+          `${stateName(state)} does not link ${id}, a comment the short id names`
+        ).toBeVisible();
+      }
+      return;
+    }
+    case "item-matches": {
+      // The same eight characters `document-matches` finds, written short in the issue's own
+      // address of a comment, where the outline's place lists the two (`ItemFallback`).
+      const ids = (await listComments(key)).map(({ id }) => id);
+      const prefixes = ids.map((id) => id.slice(0, SHORT_ID));
+      const shared = prefixes.find((prefix, at) => prefixes.indexOf(prefix) !== at);
+      if (shared === undefined) {
+        throw new Error(`${key} holds no two comments whose ids share ${SHORT_ID} characters`);
+      }
+      await gotoIssue(page, `/issues/${key}/comments/${shared}`);
+      // Each candidate's link, whatever list draws it, so the readings read the list: a list
+      // drawn in another look or with other words fails there, and not here. No document opens,
+      // so no editor is waited for.
+      for (const id of ids.filter((one) => one.startsWith(shared))) {
+        await expect(
+          page.locator(`a[href="/issues/${key}/comments/${id}"]`),
+          `${stateName(state)} does not link ${id}, a comment the short id names`
+        ).toBeVisible();
+      }
+      return;
+    }
     case "outline-sheet": {
       // With no view on, the page says which of the two it draws the outline's list in. That is
       // Conversation's own address: the issue's own draws Dashboard.

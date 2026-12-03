@@ -4,6 +4,11 @@ body: |-
   version's summary, as the new issue page's version control and an opened document's list of
   versions draw it (`DocumentVersions.tsx`, `VersionControl.tsx`). It is a one-line field its
   writer fills in, shown as written: no record of Dispatch and not drawn through the renderer.
+
+  `DispatchReadingSurface` and `DISPATCH_READING_SURFACES` gain
+  `issue-page-item-match-first-line`: a match's first line, as the new issue page's list of the
+  items a short id or a short `?mark=` names draws it (`ItemMatches.tsx`), read as its plain
+  words, as `item-match-first-line` is.
 time: 2026-11-25T16:09:33Z
 custom:
     Issue: pr5198

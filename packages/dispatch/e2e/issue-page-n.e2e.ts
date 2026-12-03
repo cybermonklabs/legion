@@ -2715,7 +2715,7 @@ test("a document address whose ?mark= two comments share lists both, and a press
     await expect(openedEditor(page), "the address opens no document").toBeVisible();
     const heading = page.getByRole("heading", { name: "Several items match that link" });
     await expect(heading, "the document lists no matches").toBeVisible();
-    // The list's own box, the heading's parent (`ItemMatchList`'s `section`).
+    // The list's own box, the heading's parent (`ItemMatches`' `section`).
     const matches = heading.locator("..");
     await expect(matches.getByRole("listitem"), "the list is not one entry per match").toHaveCount(
       2
@@ -2998,8 +2998,11 @@ async function holdVerificationReads(
  * children, and its history; Dashboard, at the issue's bare address; Documents' list; the
  * Verification view, whose reads the caller holds (`holdVerificationReads`), with its loading line;
  * the document a spec block cites, opened from Documents' list, with its heading and its editor's
- * words; and each of the four views and Threads at its address (`openPageState`), a view with no
- * loading line left.
+ * words; the spec at the address whose `?mark=` is the short id of the first thread and of its
+ * twin (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); the
+ * issue's address of a comment with that short id, with the same list in the outline's place; and
+ * each of the four views and Threads at its address (`openPageState`), a view with no loading
+ * line left.
  */
 async function openColourState(
   page: Page,
@@ -3034,6 +3037,14 @@ async function openColourState(
       openedEditor(page),
       `${where}: the opened document's editor draws none of its words`
     ).toContainText("The measurements behind the first requirement.");
+    return;
+  }
+  if (state === "document-matches") {
+    await openPageState(page, seeded.key, { kind: "document-matches" });
+    return;
+  }
+  if (state === "item-matches") {
+    await openPageState(page, seeded.key, { kind: "item-matches" });
     return;
   }
   if (state === "loading") {
@@ -3095,23 +3106,35 @@ async function openColourState(
   ).toBeVisible();
 }
 
+/** R7's seed (`seedWholeIssueAdvancing`) and a second comment whose id shares its first eight
+ *  characters with the first thread's (`twinComment`), so the spec's address with that short id
+ *  under `?mark=` lists both over the document (`document-matches` of `COLOUR_STATES`), and the
+ *  issue's address of a comment with that short id lists both in the outline's place
+ *  (`item-matches`). */
+async function seedColourStates(): Promise<AdvancingIssueSeed> {
+  const seeded = await seedWholeIssueAdvancing();
+  const [thread = ""] = seeded.comments.threads;
+  await twinComment(thread, "The second comment the prefix names.");
+  return seeded;
+}
+
 // R13 (c-page-colours, INV-3): every colour an element of the new page or of Details computes -
 // its text, its ground and each border it draws - is one of B's `PAGE_COLORS` in the scheme
 // drawn, a transparent one, or one a person or an agent chose (`CHOSEN_COLOURS`, none), on R7's
-// seed with the header's pull request link, in each of `COLOUR_STATES` at 1440 px and at 390 px,
-// in light and in dark (`pageOffThePalette`). Each reading is soft, so one run names every
-// element and colour off the palette in every state. `styles.css` eases a control's colours over
-// 150 ms, so each load turns transitions off before its scheme changes, as
-// `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's top left corner, so no
-// element is read in its hover colours.
-// SLOW(>=2s): R7's seed, twenty loads, four of Details' lists opened at each width, and forty
-// readings of every element of the page and of Details.
+// seed with the header's pull request link and a twin of a comment (`seedColourStates`), in each
+// of `COLOUR_STATES` at 1440 px and at 390 px, in light and in dark (`pageOffThePalette`). Each
+// reading is soft, so one run names every element and colour off the palette in every state.
+// `styles.css` eases a control's colours over 150 ms, so each load turns transitions off before
+// its scheme changes, as `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's
+// top left corner, so no element is read in its hover colours.
+// SLOW(>=2s): R7's seed, twenty-four loads, four of Details' lists opened at each width, and
+// forty-eight readings of every element of the page and of Details.
 test("every colour of the page and of Details is a page colour", async ({ browser }) => {
-  // Not measured in a browser yet: twenty loads, at the 1.7 s a load that "the filter row is one
-  // line at every width" measured (27 loads in 47.0 s), and Details' four lists opened at each
-  // width; the bound is several times that, for a slow leg.
+  // Not measured in a browser yet: twenty-four loads, at the 1.7 s a load that "the filter row is
+  // one line at every width" measured (27 loads in 47.0 s), and Details' four lists opened at
+  // each width; the bound is several times that, for a slow leg.
   test.setTimeout(180_000);
-  await phase(browser, seedWholeIssueAdvancing, async (page, seeded) => {
+  await phase(browser, seedColourStates, async (page, seeded) => {
     await writePullRequestHead({
       event: "2026-11-10T10:00:00Z",
       issue: seeded.key,

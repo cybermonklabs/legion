@@ -142,6 +142,29 @@ export const TYPED_BLOCK_WORDS = freeze({
   },
 } as const);
 
+/**
+ * The words of the new issue page's list of the items an address's id written short names (part
+ * N's R6, R9, `ItemMatches.tsx`), which today's list draws (`issue/ItemMatchList.tsx`): its
+ * heading (`matched`, a key no stored text of Dispatch's API has, so `refs/surface-lists.test.ts`
+ * reads it as the page's word); the words of the line under it before the count and before the
+ * issue's key, which stand after the id (`<id> names 2 items on CORE-1`); and the noun of each
+ * kind of item the list names, which is today's list's `candidateNoun`. They say what the address
+ * names, so `unasked` lists them. The list draws none of today's list's other words: neither the
+ * sentence that tells the reader to open one or to write more of the id, which is helper text
+ * (R22), nor the link back to the issue, which leads nowhere the page's header and view row do not.
+ */
+export const ITEM_MATCH_WORDS = freeze({
+  matched: "Several items match that link",
+  line: { before_count: " names ", before_key: " items on " },
+  kinds: {
+    artifact: "Document",
+    ask: "Ask",
+    block: "Block",
+    comment: "Comment",
+    message: "Message",
+  },
+} as const);
+
 export default {
   add: {
     EMPTY_STATE_LINES: {
@@ -225,6 +248,7 @@ export default {
     PULL_REQUEST_STATE_WORDS,
     REFERENCE_CLOSURE_WORDS,
     TYPED_BLOCK_WORDS,
+    ITEM_MATCH_WORDS,
   ],
   answers: [],
 } as const satisfies PartWords;

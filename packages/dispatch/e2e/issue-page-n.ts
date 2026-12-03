@@ -127,13 +127,18 @@ export function zoomCrumbs(page: Page): Locator {
  *  with Details open at its history, its people's two lists, the facts of a focused row with what
  *  references it, and its Referenced by list; Dashboard, which the issue's bare address draws;
  *  Documents' list; a view's loading line, Verification's while its reads are held; a document
- *  opened from Documents' list; and each of the four views and Threads, drawn whole. */
+ *  opened from Documents' list; the spec opened at an address whose `?mark=` is a short id two
+ *  comments share, which lists both over it (`document-matches`); the issue's address of a
+ *  comment written short that two comments share, which lists both in the outline's place
+ *  (`item-matches`); and each of the four views and Threads, drawn whole. */
 export const COLOUR_STATES = [
   "conversation",
   "dashboard",
   "documents",
   "loading",
   "document",
+  "document-matches",
+  "item-matches",
   "spec",
   "verification",
   "plan",

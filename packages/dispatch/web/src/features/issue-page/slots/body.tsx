@@ -17,7 +17,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../../theme/shell-classes";
-import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
 import {
   type AddressFallback,
@@ -30,6 +29,7 @@ import { contentColumn } from "../content-column";
 import { useCurrentPoint } from "../current-point";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { IssueTree } from "../IssueTree";
+import { ItemMatches } from "../ItemMatches";
 import { issueAddress, presetPath } from "../issue-address";
 import { artifactsBySlug } from "../issue-artifacts";
 import { NoTooltips } from "../NoTooltips";
@@ -334,7 +334,7 @@ function MatchList({
   const list = useFocusOnDraw<HTMLDivElement>(takesFocus);
   return (
     <div ref={list} tabIndex={-1}>
-      <ItemMatchList candidates={candidates} route={route} />
+      <ItemMatches candidates={candidates} route={route} />
     </div>
   );
 }

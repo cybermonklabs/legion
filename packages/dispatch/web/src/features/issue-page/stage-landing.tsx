@@ -16,7 +16,6 @@ import type { CommentWithTrees } from "../../api/types";
 import { pageColumn } from "../../theme/classes";
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
-import { ItemMatchList } from "../issue/ItemMatchList";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { EVENT_FRESH, useWholeRouteRead } from "../refs/reference-target";
 import { firstHighlightTerm } from "../search/search-model";
@@ -30,6 +29,7 @@ import {
 } from "./document-address";
 import { OUTLINE_TREE, useEscapeOrder } from "./escape-order";
 import { useFocusedNode } from "./focused-node";
+import { ItemMatches } from "./ItemMatches";
 import { type AddressTarget, issueAddress } from "./issue-address";
 import { OpenedDocument } from "./OpenedDocument";
 import { screenBand, wholeIn } from "./on-screen";
@@ -51,8 +51,8 @@ import { type ItemLanding, isItemRoute, useItemLanding } from "./useItemLanding"
  * address (`?ask=`, `?comment=`) or under `?mark=`, with the whole id under the same parameter, and
  * nothing while that id or an ask the address names is still read; `document`, the document or file
  * the address opens in place of the outline and of every view (`OpenedDocument.tsx`), under the
- * list of the items a `?mark=` id written short names where it names several (`ItemMatchList`), as
- * today's page lists them for an ambiguous `?comment=`; and
+ * page's list of the items a `?mark=` id written short names where it names several
+ * (`ItemMatches`), as today's page lists them for an ambiguous `?comment=`; and
  * `outline`, the route the outline is drawn at in place of the address's, which is the issue's own
  * for an approval request's address, whose entry the header draws, so the outline lands on no item
  * of it. None, and the stage draws the outline or the view. Every other item an address names - on
@@ -218,7 +218,7 @@ function markedItemOf(
  * (`useDocumentToolbars`) draws it alone, and not the stage with the outline and each of its
  * rows, whose editors report through the sink alone for that reason (`useToolbarSink`). Over it,
  * in the document's column, it lists `matches`: the items a `?mark=` id written short names,
- * where it names several, each linked to its own address, with today's list (`ItemMatchList`).
+ * where it names several, each linked to its own address, with the page's list (`ItemMatches`).
  */
 function OpenedDocumentSlot({
   artifact,
@@ -231,7 +231,7 @@ function OpenedDocumentSlot({
 }: Pick<
   ComponentProps<typeof OpenedDocument>,
   "artifact" | "artifactRoute" | "highlightTerm" | "isClosed" | "issueKey" | "item"
-> & { readonly matches: ComponentProps<typeof ItemMatchList> | undefined }): ReactNode {
+> & { readonly matches: ComponentProps<typeof ItemMatches> | undefined }): ReactNode {
   const openDocument = useOpenDocument(issueKey);
   const { diffs, showDiff, toolbarSink } = useDocumentToolbars();
   const openedId = artifact?.id ?? "";
@@ -239,7 +239,7 @@ function OpenedDocumentSlot({
     <>
       {matches === undefined ? null : (
         <div className={pageColumn}>
-          <ItemMatchList {...matches} />
+          <ItemMatches {...matches} />
         </div>
       )}
       <OpenedDocument

@@ -76,6 +76,7 @@ export type DispatchReadingSurface =
   | "spec-version-summary"
   | "artifact-version-summary"
   | "issue-page-version-summary"
+  | "issue-page-item-match-first-line"
   | "change-view-diff"
   | "credential-request-reason"
   | "issue-components-reason"
@@ -974,6 +975,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "issue-page-version-summary",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/issue-page/ItemMatches.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/issue-page/ItemMatches.test.tsx",
+      test: "a match's first line reads its plain-text projection, as its author's words",
+    },
+    reach:
+      "/issues/<ISSUE>/comments/<SHORT ID>, and an opened document's address whose ?mark= short id names several items, with the new issue page on, a match's link",
+    reason: `A match is a link to its item, worded with the first line of the item's text, which the server cuts and reads into a tree. ${PLAIN_WORDS_REASON} ${LOAD_STATE_REASON} A document's first line is its file's name, which has no tree: a name, drawn as the characters it is.`,
+    record: true,
+    rendered: false,
+    surface: "issue-page-item-match-first-line",
   },
   // The diff between two versions of a document, at the three places that compare them.
   {
