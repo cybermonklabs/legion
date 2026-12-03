@@ -48,10 +48,13 @@
 # Inputs, each with its default:
 #   LEGION_TEST_PG_DSN                 required: a loopback PostgreSQL with pgvector. The run
 #                                      creates a database of its own there and drops it on exit
-#   DELIVERY_INTENTS_E2E_DISPATCH_PORT 19061, the server's port, refused when something answers on it
-#   DELIVERY_INTENTS_E2E_ENVOY_PORT    19063, the listener's port, refused the same way
 #   DELIVERY_INTENTS_E2E_BASE_REPO     this checkout, the repository --build-from takes its
 #                                      worktree from
+#
+# The listener and the server each serve on a port the kernel chose, held from that choice until
+# the service serves on it (lib/rig.sh's start_held and keep_port): the server's is a keeper's for
+# the whole run, so each of the driver's restarts serves that same port and nothing else can take
+# it between two servers.
 #
 # No inherited DISPATCH_*, ENVOY_* or NATS_* variable (nor PGHOSTADDR, PGSERVICE or PGSERVICEFILE)
 # reaches anything the run starts, so a Legion pane's real listener, Dispatch and NATS credentials
@@ -104,10 +107,8 @@ done
 [ -z "$build_from" ] || [ -n "$timing" ] ||
   refuse "--build-from builds the server of another commit for its timing numbers; give it with --timing"
 
-# The ports and the base repository are this script's inputs, read before the sweep below drops
-# every DISPATCH_* and ENVOY_* variable.
-dispatch_port=${DELIVERY_INTENTS_E2E_DISPATCH_PORT:-19061}
-envoy_port=${DELIVERY_INTENTS_E2E_ENVOY_PORT:-19063}
+# The base repository is this script's one other input, read before the sweep below drops every
+# DISPATCH_* and ENVOY_* variable. The ports are the kernel's, held once the work directory stands.
 base_repo=${DELIVERY_INTENTS_E2E_BASE_REPO:-$root}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
@@ -128,21 +129,23 @@ database_created=''
 base_tree=''
 nats_pid=''
 listener_pid=''
+dispatch_keeper_pid=''
+envoy_port=''
+dispatch_port=''
 
-# cleanup stops what the run started - the server the driver owns among it, by the pid the driver
-# wrote - drops the run's database, and prints the run's last line through lib/run-verdict.sh.
+# cleanup stops what the run started - the server the driver owns among it, by the pid and the
+# start time the driver wrote of it (record_pid_file, lib/process-tree.sh), so a pid the kernel
+# has given to another process since gets no signal however late this runs - drops the run's
+# database, and prints the run's last line through lib/run-verdict.sh.
 cleanup() {
   local rc=$1 dispatch_pid=''
   trap - EXIT INT TERM
   set +e
-  if [ -n "$work" ] && [ -s "$work/dispatch.pid" ]; then
-    read -r dispatch_pid <"$work/dispatch.pid"
-    case $dispatch_pid in
-      '' | *[!0-9]*) ;;
-      *) record_start "$dispatch_pid" && stop_pid "$dispatch_pid" ;;
-    esac
+  if [ -n "$work" ] && record_pid_file "$work/dispatch.pid" dispatch_pid; then
+    stop_pid "$dispatch_pid"
   fi
   stop_pid "$listener_pid"
+  stop_pid "$dispatch_keeper_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$nats_pid"
   if [ -n "$base_tree" ]; then
@@ -177,13 +180,6 @@ for tool in go bun curl psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 [ -z "$build_from" ] || command -v git >/dev/null || fail "git is not on PATH, and --build-from takes a worktree with it"
-for port in "$dispatch_port" "$envoy_port"; do
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-done
-[ "$dispatch_port" != "$envoy_port" ] || fail "the Dispatch and listener ports are both $dispatch_port"
 # The run's own database on that server, named here rather than at the create: run_database_url_env
 # refuses a DSN that is not loopback, and this is the run's one read of it.
 database="dintents_$(date -u +%H%M%S)_$$"
@@ -198,23 +194,27 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-delivery-intents.XXXXXXXX")
 evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
-go -C "$root/packages/envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch ||
-  fail "./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-dispatch_bin=$work/bin/envoy-dispatch
+# The server is built from this checkout, or from the commit --build-from names and from nothing
+# else: a run that measures another build's numbers never compiles this checkout's server.
 if [ -n "$build_from" ]; then
   base_tree=$work/base-tree
   git -C "$base_repo" worktree add --detach "$base_tree" "$build_from" >"$work/logs/base-worktree.log" 2>&1 ||
     fail "no worktree of $build_from could be made from $base_repo; see $work/logs/base-worktree.log (set DELIVERY_INTENTS_E2E_BASE_REPO to a repository that holds the commit)"
-  go -C "$base_tree/packages/envoy" build -o "$work/bin/envoy-dispatch-base" ./cmd/dispatch ||
-    fail "./cmd/dispatch of $build_from did not build"
   dispatch_bin=$work/bin/envoy-dispatch-base
-  note "envoy-dispatch is built from $build_from, in the worktree $base_tree"
+  dispatch_source="$base_tree/packages/envoy, the worktree of $build_from"
+  go -C "$base_tree/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    fail "./cmd/dispatch of $build_from did not build"
+else
+  dispatch_bin=$work/bin/envoy-dispatch
+  dispatch_source="$root/packages/envoy"
+  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch ||
+    fail "./cmd/dispatch did not build"
 fi
-note "built from $root/packages/envoy: $(basename "$dispatch_bin"), envoy-listener, natsd"
+note "envoy-listener and natsd built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
 pass
 
 begin database
@@ -240,31 +240,40 @@ dispatch_identity_start
 pass
 
 begin listener
-listener_url=http://127.0.0.1:$envoy_port
 # A listener that verifies Dispatch's identity asks every caller for a credential, so the two
 # sessions present this run's own shared token (lib/dispatch-identity.sh says the two stand
-# together).
+# together). It serves on a port the kernel chose, held from that choice until it serves on it
+# (lib/rig.sh's start_held); `env -i` clears the descriptor's variable the helper sets, so the
+# command names it itself: the helper hands the socket over as descriptor 3.
 listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-start_process listener env -i \
+start_held listener envoy_port ENVOY_LISTEN_FD -- env -i \
   PATH="$PATH" \
   HOME=/nonexistent \
   TMPDIR="$work" \
   XDG_CACHE_HOME=/nonexistent \
   XDG_CONFIG_HOME=/nonexistent \
   XDG_DATA_HOME=/nonexistent \
-  PORT="$envoy_port" \
+  PORT='{port}' \
+  ENVOY_LISTEN_FD=3 \
   ENVOY_LISTEN_HOST=127.0.0.1 \
   ENVOY_MACHINE_ID=dispatch-delivery-intents \
   ENVOY_API_TOKEN="$listener_token" \
   NATS_URLS="$nats_url" \
   "${dispatch_identity_listener_env[@]}" \
   "$work/bin/envoy-listener"
+listener_url=http://127.0.0.1:$envoy_port
 await_start listener "$listener_pid" 60 "the Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "$listener_url/healthz"
 note "the Envoy listener on $listener_url, its stream on $nats_url"
 pass
 
 if [ -n "$timing" ]; then begin timing; else begin cases; fi
+# The server's port is one keeper's for the whole run (lib/rig.sh's keep_port): the driver kills
+# the server and starts it again about nine times, and each start serves on a copy of that one
+# listening socket (held-port.py exec --from, DISPATCH_LISTEN_FD), so nothing else can take the
+# port between two servers. Between them the port still listens and nothing answers, so every poll
+# of it carries a timeout.
+keep_port dispatch_keeper dispatch_port
 # The server's whole environment, which the driver starts it with and nothing else: no envoy.json,
 # data directory or AWS profile of the caller's is read, and the person every write names is the
 # trusted header's (DISPATCH_IDENTITY=header:X-Dispatch-User).
@@ -286,10 +295,10 @@ dispatch_url=http://127.0.0.1:$dispatch_port
       DINTENTS_WEB_DIST="$work/web-dist" \
       DINTENTS_ENVOY_URL="$listener_url" \
       DINTENTS_NATS_URLS="$nats_url" \
-      DINTENTS_ACCOUNT_TOKEN_FILE="${dispatch_identity_dispatch_env[0]#ENVOY_ACCOUNT_TOKEN_FILE=}" \
+      DINTENTS_IDENTITY_ENV="$(printf '%s\n' "${dispatch_identity_dispatch_env[@]}")" \
       python3 -c '
 import json, os
-print(json.dumps({
+environment = {
     "PATH": os.environ["DINTENTS_PATH"],
     "TMPDIR": os.environ["DINTENTS_TMPDIR"],
     "HOME": "/nonexistent",
@@ -306,9 +315,16 @@ print(json.dumps({
     "DISPATCH_SIGNING_KEY": os.environ["DINTENTS_SIGNING_KEY"],
     "DISPATCH_WEB_DIST": os.environ["DINTENTS_WEB_DIST"],
     "ENVOY_URL": os.environ["DINTENTS_ENVOY_URL"],
-    "ENVOY_ACCOUNT_TOKEN_FILE": os.environ["DINTENTS_ACCOUNT_TOKEN_FILE"],
     "NATS_URLS": os.environ["DINTENTS_NATS_URLS"],
-}))
+}
+# The identity variables lib/dispatch-identity.sh gives Dispatch, whole: one NAME=VALUE a line, so
+# a second variable that file adds reaches the server too. No apostrophe may stand in this
+# program: the shell holds it in single quotes.
+for entry in os.environ["DINTENTS_IDENTITY_ENV"].splitlines():
+    name, separator, value = entry.partition("=")
+    if separator:
+        environment[name] = value
+print(json.dumps(environment))
 '
   ) || exit 1
   printf '%s\n' "$DISPATCH_ENV_JSON" >"$work/dispatch-env.json"
@@ -323,8 +339,11 @@ status=0
     DELIVERY_INTENTS_E2E_DISPATCH_ENV=$work/dispatch-env.json \
     DELIVERY_INTENTS_E2E_DISPATCH_LOG=$work/logs/dispatch.log \
     DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=$work/dispatch.pid \
+    DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=$work/dispatch_keeper.sock \
+    DELIVERY_INTENTS_E2E_HELD_PORT=$root/scripts/e2e/lib/held-port.py \
     DELIVERY_INTENTS_E2E_LISTENER_TOKEN=$listener_token \
     DELIVERY_INTENTS_E2E_MODE=$([ -n "$timing" ] && echo timing || echo cases) \
+    DELIVERY_INTENTS_E2E_PYTHON=$(command -v python3) \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun "$root/scripts/e2e/dispatch-delivery-intents.ts" "$dispatch_url" "$nats_url" "$listener_url"
 ) || status=$?

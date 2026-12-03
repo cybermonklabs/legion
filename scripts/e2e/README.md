@@ -4798,21 +4798,17 @@ Each item below names an input and its default, then what it means.
   a scratch PostgreSQL server with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
   The run creates a database of its own there, which every process it starts is given, and drops it on exit
 
-- `DELIVERY_INTENTS_E2E_DISPATCH_PORT` — `19061`
-
-  the server's port, which each of its restarts serves on again; refused when something already answers on it
-
-- `DELIVERY_INTENTS_E2E_ENVOY_PORT` — `19063`
-
-  the Envoy listener's port; refused the same way
-
 - `DELIVERY_INTENTS_E2E_BASE_REPO` — this checkout
 
   the git repository `--build-from` takes its worktree of that commit from, for a tree extracted without its history (a build Job's)
 
+Neither port is an input.
+The listener serves on a port the kernel chose, held from that choice until it serves on it ([`lib/rig.sh`](#librigsh)'s `start_held`), and the server's port is one keeper's for the whole run (`keep_port`):
+each of the nine or so starts the driver makes serves on a copy of that one listening socket (`held-port.py exec --from`, `DISPATCH_LISTEN_FD`), so no other process can take the port between two servers.
+
 The script drops every inherited `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on, on a port the kernel picks), `cmd/dev-oidc-issuer` (`lib/dispatch-identity.sh`), which gives Dispatch the identity a listener takes a role-marked send from, and the real listener with that issuer's audience and principal.
-The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the same port.
+The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 
 The two sessions, `dintents-a` and `dintents-b`, register through `POST /v1/interests/subscribe` asking for their own consumers, and the driver stands in for both:
 it answers each relay frame on `notifications.envoy.deliver.<session>` `received` and then `done`, as a plugin does, answers the send route's connection probe, and counts the copies each consumer was handed.
@@ -4834,10 +4830,13 @@ Each item below names a case and how it is driven, then what each session's cons
 
   one copy for `dintents-a`, none for `dintents-b`
 
-- `mention-role-moved` — the same, with the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
+- `mention-role-moved` — the same, with the run holding the outbox's publisher hold `dispatch-outbox` from before the write until after the move, the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
 
   one copy for `dintents-b`, none for `dintents-a`:
-  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing (R2)
+  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing (R2).
+  The hold is what makes that certain rather than likely:
+  the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
+  The case takes the hold through `psql` and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
 - `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
 
@@ -4858,7 +4857,8 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
 
-  no copy for either session, the write answered no 201, and `delivery_intents` holds the rows it held before it (R1)
+  no copy for either session, the write answered no 201, `delivery_intents` holds the rows it held before it, and the rolled-back write left no comment of its own and no delivery attempt (R1).
+  The rows are read for the same reason `killed-before-the-commit` reads them, below
 
 - `killed-before-the-commit` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=hold`, which holds every delivery write inside its transaction and logs `test hold: delivery write held before commit`; the comment is written, the server is `SIGKILL`ed the moment it logs that line, and it is started again with no hook
 
@@ -4891,7 +4891,7 @@ LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing
 # → timing: 200 direct messages to dintents-a in <n>s; the server's own time of each create:
 #   p50 <n>ms p95 <n>ms p99 <n>ms (min <n>ms, max <n>ms)
 LEGION_TEST_PG_DSN=… bash scripts/e2e/dispatch-delivery-intents.sh --timing \
-  --build-from 5da5c22c384523dc03c95239debba563dee69f17   # the pull request's base
+  --build-from "$(git merge-base HEAD main)"   # the commit this change forks from
 ```
 
 ## dispatch-served-addresses.sh
@@ -7879,7 +7879,7 @@ it serves on the port the port file names in the helper's own PID, a competing b
 It builds the listener with `go`, so CI runs it after `setup-go`.
 
 Every stage proof and rig takes its servers' ports this way, apart from the ports Stage 4a and Stage 4b pin inside the range the devbox security group admits.
-[`lib/rig.sh`](#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, Stage 3, the 4b.13b acceptance, `claude-backend-tmux.sh`, `controller-start-tmux.sh`, `dispatch-user-turns.sh`, the docs rigs and the skill-scenarios rig);
+[`lib/rig.sh`](#librigsh)'s `start_held`, `keep_port` and `start_kept` wrap it for the scripts that source the rig (Stage 1, Stage 3, the 4b.13b acceptance, `claude-backend-tmux.sh`, `controller-start-tmux.sh`, `dispatch-user-turns.sh`, [`dispatch-delivery-intents.sh`](#dispatch-delivery-intentssh), the docs rigs and the skill-scenarios rig);
 Stage 2 and `verifiers-staging-token.sh` call it directly.
 A daemon always serves on a keeper's socket, since its `legion.yaml` must name the port before it starts.
 A process that binds port 0 itself and reports what it got

@@ -7,6 +7,8 @@
 //   DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_URL=<dsn> \
 //     DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json file> \
 //     DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> \
+//     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<keeper socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> \
+//     DELIVERY_INTENTS_E2E_PYTHON=<python3> \
 //     [DELIVERY_INTENTS_E2E_MODE=cases|timing] [DELIVERY_INTENTS_E2E_TIMING_BOUNDS=1] \
 //     bun scripts/e2e/dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>
 //
@@ -14,13 +16,17 @@
 // driver the environment Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV,
 // which is the whole of that process's environment. Dispatch is the driver's because every case
 // kills it at a moment only the driver knows: right after a write's answer, or once the server has
-// logged that it holds a write before its commit. The pid file names the process the driver has
-// running, so the script's cleanup ends one a failed run left behind.
+// logged that it holds a write before its commit. Each start serves on a copy of the one listening
+// socket the script's keeper holds for the run (lib/held-port.py `exec --from`), so every server
+// of the run serves the port the script named before the first one started. The pid file names the
+// process the driver has running, with the start time the kernel gave it (record_pid_file,
+// lib/process-tree.sh), so the script's cleanup ends one a failed run left behind and signals no
+// stranger that took the pid since.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
 // runs, a summary line follows, and the exit status is 1 when any case failed. A step outside the
 // cases that fails (a registration, the project, a process that will not start) exits 2 naming it.
-import { openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 import { connect, StringCodec } from "nats";
 
@@ -31,6 +37,9 @@ const dispatchBin = process.env.DELIVERY_INTENTS_E2E_DISPATCH_BIN ?? "";
 const dispatchEnvFile = process.env.DELIVERY_INTENTS_E2E_DISPATCH_ENV ?? "";
 const dispatchLogFile = process.env.DELIVERY_INTENTS_E2E_DISPATCH_LOG ?? "";
 const dispatchPidFile = process.env.DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE ?? "";
+const dispatchSocket = process.env.DELIVERY_INTENTS_E2E_DISPATCH_SOCKET ?? "";
+const heldPort = process.env.DELIVERY_INTENTS_E2E_HELD_PORT ?? "";
+const python = process.env.DELIVERY_INTENTS_E2E_PYTHON ?? "";
 const listenerToken = process.env.DELIVERY_INTENTS_E2E_LISTENER_TOKEN ?? "";
 const mode = process.env.DELIVERY_INTENTS_E2E_MODE ?? "cases";
 const judgeTiming = process.env.DELIVERY_INTENTS_E2E_TIMING_BOUNDS === "1";
@@ -44,10 +53,13 @@ if (
   !dispatchEnvFile ||
   !dispatchLogFile ||
   !dispatchPidFile ||
+  !dispatchSocket ||
+  !heldPort ||
+  !python ||
   !listenerToken
 ) {
   process.stderr.write(
-    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_URL=<dsn> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
+    "usage: DELIVERY_INTENTS_E2E_AGENT_TOKEN=<token> DELIVERY_INTENTS_E2E_DATABASE_URL=<dsn> DELIVERY_INTENTS_E2E_DISPATCH_BIN=<binary> DELIVERY_INTENTS_E2E_DISPATCH_ENV=<json> DELIVERY_INTENTS_E2E_DISPATCH_LOG=<file> DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=<file> DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=<socket> DELIVERY_INTENTS_E2E_HELD_PORT=<held-port.py> DELIVERY_INTENTS_E2E_PYTHON=<python3> bun dispatch-delivery-intents.ts <dispatch-url> <nats-url> <listener-url>\n"
   );
   process.exit(2);
 }
@@ -65,6 +77,10 @@ const repeatWaitMs = 4_000;
 const noCopyWaitMs = 25_000;
 /** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
+/** How long the run gives the server to report that it no longer publishes the outbox once the
+ *  run has taken the publisher hold from it (`/healthz`'s `outbox_publisher`): its renewal, which
+ *  runs every second, is what finds the hold another holder's. */
+const publisherHoldWaitMs = 30_000;
 /** How long a process has to answer /healthz once it is started: it migrates the database on its
  *  first boot. */
 const healthyWaitMs = 120_000;
@@ -181,18 +197,59 @@ function copiesDiffer(marker: string, want: Record<string, number>): string | un
 const dispatchEnv = JSON.parse(readFileSync(dispatchEnvFile, "utf8")) as Record<string, string>;
 let dispatch: Bun.Subprocess | undefined;
 
+/** The start time the kernel recorded for `pid`: field 22 of /proc/<pid>/stat, the clock ticks
+ *  since boot it was forked at, which an exec keeps. The script's cleanup holds its signal to the
+ *  pid and this start (record_pid_file, lib/process-tree.sh), so a pid the kernel has given to
+ *  another process since gets none. It is empty for a process that has already gone, which leaves
+ *  the file one the cleanup refuses rather than a pid it signals blind. */
+function startTimeOf(pid: number): string {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return "";
+  }
+  // A process names itself between parentheses, and that name may hold both spaces and `) `, so
+  // the fields are read past the last `) `: field 22 is then the twentieth of them, as
+  // lib/process-tree.sh reads it.
+  const fields = stat
+    .slice(stat.lastIndexOf(") ") + 2)
+    .trim()
+    .split(/\s+/);
+  return fields[19] ?? "";
+}
+
 /** Starts envoy-dispatch with the script's environment and `extra` over it, and returns once it
- *  answers /healthz with its NATS up. Every process of the run appends to one log. */
+ *  answers /healthz with its NATS up. Every process of the run appends to one log.
+ *
+ *  It is started through lib/held-port.py, which hands it a copy of the one listening socket the
+ *  script's keeper holds for the run as descriptor 3 (DISPATCH_LISTEN_FD) and then execs it in
+ *  its own process, so the pid below is the server's own and the port survives every restart.
+ *  `--pass` names each variable of the environment the script wrote, so the server's environment
+ *  is that and the descriptor's variable and nothing a python3 wrapper may have added. */
 async function startDispatch(extra: Record<string, string> = {}): Promise<void> {
   const log = openSync(dispatchLogFile, "a");
-  const started = Bun.spawn([dispatchBin], {
-    env: { ...dispatchEnv, ...extra },
-    stderr: log,
-    stdin: "ignore",
-    stdout: log,
-  });
+  const env = { ...dispatchEnv, ...extra };
+  const started = Bun.spawn(
+    [
+      python,
+      heldPort,
+      "exec",
+      "--from",
+      dispatchSocket,
+      "--fd-env",
+      "DISPATCH_LISTEN_FD",
+      ...Object.keys(env).flatMap((name) => ["--pass", name]),
+      "--",
+      dispatchBin,
+    ],
+    { env, stderr: log, stdin: "ignore", stdout: log }
+  );
   dispatch = started;
-  writeFileSync(dispatchPidFile, `${started.pid}\n`);
+  // Written whole through a rename, as record_pid_sh writes one, so the cleanup never reads half
+  // a line.
+  writeFileSync(`${dispatchPidFile}.tmp`, `${started.pid} ${startTimeOf(started.pid)}\n`);
+  renameSync(`${dispatchPidFile}.tmp`, dispatchPidFile);
   const deadline = Date.now() + healthyWaitMs;
   for (;;) {
     if (started.exitCode !== null || started.signalCode !== null) {
@@ -307,28 +364,41 @@ async function roleHolder(): Promise<string> {
 
 // --- the database ------------------------------------------------------------------------------
 
-/** How many delivery intents the database holds, read with psql: a write that rolled back, and one
- *  a kill ended before its commit, leave this number where it was. */
-function intentsHeld(): number {
+/** The name the outbox's single publisher holds in `duty_holds` while it publishes and relays
+ *  (`outbox.publisherHold`, migration 20261101143201_duty_holds). */
+const publisherHold = "dispatch-outbox";
+/** The holder this run records when it takes that hold for itself: a uuid no process draws. */
+const runHolder = "dddddddd-0000-4000-8000-000000000001";
+
+/** What `statement` answers, read with psql: no startup file (`-X`, as every other psql call of
+ *  the run passes), unaligned and untitled (`-At`), and the first failure refuses the run
+ *  (`ON_ERROR_STOP=1`). `doing` names the read in the error a failure throws. */
+function psql(statement: string, doing: string): string {
   const read = Bun.spawnSync([
     "psql",
     databaseUrl,
+    "-X",
     "-At",
+    "-v",
+    "ON_ERROR_STOP=1",
     "-c",
-    "select count(*) from delivery_intents",
+    statement,
   ]);
-  if (!read.success) {
-    throw new Error(`psql could not count the delivery intents: ${read.stderr.toString().trim()}`);
-  }
-  return Number(read.stdout.toString().trim());
+  if (!read.success) throw new Error(`psql could not ${doing}: ${read.stderr.toString().trim()}`);
+  return read.stdout.toString().trim();
 }
 
-/** The rows a write marked `marker` left behind, read with psql as intentsHeld reads the
- *  intents: the comments whose body carries it and the delivery attempts of those comments. A
- *  write a kill ended before its commit leaves neither. The copy counts alone would not see one
- *  that did commit: an attempt with no intent is sent by no path of this build until the relay's
- *  adoption takes it, a claim lease after the write, which is longer than a case that expects no
- *  copy listens. */
+/** How many delivery intents the database holds: a write that rolled back, and one a kill ended
+ *  before its commit, leave this number where it was. */
+function intentsHeld(): number {
+  return Number(psql("select count(*) from delivery_intents", "count the delivery intents"));
+}
+
+/** The rows a write marked `marker` left behind: the comments whose body carries it and the
+ *  delivery attempts of those comments. A write that rolled back, and one a kill ended before its
+ *  commit, leave neither. The copy counts alone would not see one that did commit: an attempt
+ *  with no intent is sent by no path of this build until the relay's adoption takes it, a claim
+ *  lease after the write, which is longer than a case that expects no copy listens. */
 function writeRowsOf(marker: string): { comments: number; attempts: number } {
   // psql runs no variable interpolation in a -c command, so the marker goes in as a literal; it
   // is this run's own name (markerFor), which holds nothing to quote.
@@ -336,20 +406,64 @@ function writeRowsOf(marker: string): { comments: number; attempts: number } {
     throw new Error(`the marker ${JSON.stringify(marker)} is no plain name`);
   }
   const like = `'${marker}%'`;
-  const read = Bun.spawnSync([
-    "psql",
-    databaseUrl,
-    "-At",
-    "-c",
+  const read = psql(
     `select (select count(*) from comments where body like ${like}), ` +
       `(select count(*) from comment_deliveries d join comments c on c.id = d.comment_id ` +
       `where c.body like ${like})`,
-  ]);
-  if (!read.success) {
-    throw new Error(`psql could not count the write's rows: ${read.stderr.toString().trim()}`);
-  }
-  const [comments, attempts] = read.stdout.toString().trim().split("|").map(Number);
+    "count the write's rows"
+  );
+  const [comments, attempts] = read.split("|").map(Number);
   return { comments, attempts };
+}
+
+/** Takes the outbox's publisher hold for this run, from whichever process holds it: the running
+ *  server's next renewal finds the row another holder's and gives the hold up, so its outbox
+ *  publishes and relays nothing until releaseOutboxHold puts the name back. The statement is
+ *  duty.TryHold's without its "absent, lapsed or already mine" guard, which is what lets it take
+ *  a live hold. */
+function takeOutboxHold(): void {
+  psql(
+    `insert into duty_holds (name, holder, token, expires_at) values ` +
+      `('${publisherHold}', '${runHolder}', 'dispatch-delivery-intents e2e', now() + interval '10 minutes') ` +
+      `on conflict (name) do update set holder = excluded.holder, token = excluded.token, ` +
+      `expires_at = excluded.expires_at`,
+    "take the outbox's publisher hold"
+  );
+}
+
+/** Puts the publisher hold back, deleting only a row this run still holds, so the next server
+ *  takes the name at once (duty.Release deletes its own row the same way). Sending it again
+ *  deletes nothing. */
+function releaseOutboxHold(): void {
+  psql(
+    `delete from duty_holds where name = '${publisherHold}' and holder = '${runHolder}'`,
+    "release the outbox's publisher hold"
+  );
+}
+
+/** Waits until the running server reports it does not publish the outbox (`/healthz`'s
+ *  `outbox_publisher`, which is true only while it holds the publisher hold and that hold's
+ *  deadline has not passed). It is the server's own word that the hold this run took is in force,
+ *  so a case that must not be relayed waits for a state rather than for a length of time. */
+async function awaitStoodDown(): Promise<void> {
+  const deadline = Date.now() + publisherHoldWaitMs;
+  for (;;) {
+    const publishing = await fetch(new URL("/healthz", dispatchUrl), {
+      signal: AbortSignal.timeout(2_000),
+    })
+      .then(async (response) => {
+        const body = (await response.json()) as Json;
+        return body.outbox_publisher !== false;
+      })
+      .catch(() => true);
+    if (!publishing) return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the server still reports outbox_publisher after ${publisherHoldWaitMs / 1000}s, though the run holds ${publisherHold}`
+      );
+    }
+    await Bun.sleep(200);
+  }
 }
 
 // --- the writes ---------------------------------------------------------------------------------
@@ -526,15 +640,26 @@ await runCase("mention-role", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
-// The role's claim moves between the write and its relay, which the kill makes a window of: the
-// holder at delivery is handed the copy, and the holder at the write is handed none (R2).
+// The role's claim moves between the write and its relay: the holder at delivery is handed the
+// copy, and the holder at the write is handed none (R2). The window is not the kill's: the first
+// process's outbox wakes on the comment's own commit and would resolve the role and send while
+// the write's answer is still in flight, so the case takes the publisher hold from that process
+// first and waits for it to say it stood down. Nothing here rests on which of two things happens
+// sooner.
 await runCase("mention-role-moved", async () => {
   const marker = markerFor("mention-role-moved");
-  const written = (await comment(issueKey, `role:${role}`, marker)) as Json;
-  await killDispatch();
-  note(`the person commented ${String(written.id)} mentioning role:${role}, held by ${sessionA}`);
-  await claimRole(sessionB);
-  note(`${role} is held by ${await roleHolder()} now, with envoy-dispatch down`);
+  takeOutboxHold();
+  try {
+    await awaitStoodDown();
+    note(`the run holds ${publisherHold}, so this server relays nothing it writes`);
+    const written = (await comment(issueKey, `role:${role}`, marker)) as Json;
+    await killDispatch();
+    note(`the person commented ${String(written.id)} mentioning role:${role}, held by ${sessionA}`);
+    await claimRole(sessionB);
+    note(`${role} is held by ${await roleHolder()} now, with envoy-dispatch down`);
+  } finally {
+    releaseOutboxHold();
+  }
   await startDispatch();
   await settledCopies(marker, { [sessionA]: 0, [sessionB]: 1 });
   note(countsLine(marker));
@@ -592,7 +717,10 @@ await runCase("broadcast-killed", async () => {
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 1 });
 });
 
-// A write that rolls back commits no intent, and nothing is ever sent for it (R1).
+// A write that rolls back commits no intent, leaves no comment and no attempt of its own, and
+// nothing is ever sent for it (R1). The rows are read as well as the copies and the intents,
+// because a comment and its attempt that committed without their intent would leave the counts
+// where they were and show in no copy count within this case's wait.
 await runCase("rolled-back", async () => {
   const marker = markerFor("rolled-back");
   const before = intentsHeld();
@@ -612,9 +740,16 @@ await runCase("rolled-back", async () => {
   note("envoy-dispatch is up again with no hook");
   await settledCopies(marker, { [sessionA]: 0, [sessionB]: 0 }, noCopyWaitMs);
   const after = intentsHeld();
-  note(`${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write`);
+  const left = writeRowsOf(marker);
+  note(
+    `${countsLine(marker)}; delivery_intents holds ${after} rows, ${before} before the write; ` +
+      `the rolled-back write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s)`
+  );
   if (answered.startsWith("201 ")) return "the rolled-back write was answered 201";
   if (after !== before) return `the rolled-back write left ${after - before} delivery intent(s)`;
+  if (left.comments !== 0 || left.attempts !== 0) {
+    return `the rolled-back write left ${left.comments} comment(s) and ${left.attempts} delivery attempt(s), want none`;
+  }
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 0 });
 });
 
@@ -626,11 +761,11 @@ await runCase("rolled-back", async () => {
 await runCase("killed-before-the-commit", async () => {
   const marker = markerFor("killed-before-the-commit");
   const before = intentsHeld();
-  const logBefore = dispatchLog().length;
+  const logBefore = Bun.file(dispatchLogFile).size;
   await restartDispatch({ DISPATCH_TEST_DELIVERY_COMMIT: "hold", DISPATCH_TEST_HOOKS: "1" });
   const held = comment(issueKey, `session:${sessionA}`, marker).catch(() => undefined);
   const deadline = Date.now() + holdLineWaitMs;
-  while (!dispatchLog().slice(logBefore).includes(holdLine)) {
+  while (!(await Bun.file(dispatchLogFile).slice(logBefore).text()).includes(holdLine)) {
     if (Date.now() > deadline) {
       await restartDispatch();
       return `the server logged no ${JSON.stringify(holdLine)} within ${holdLineWaitMs / 1000}s`;
