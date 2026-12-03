@@ -84,6 +84,20 @@ test("agent-secrets is recorded in pod-calls.jsonl and refused", () => {
   ]);
 });
 
+test("controller-p0 round 6 writer: a broker-mode call records no dispatchBrokerMode", () => {
+  const run = freshDir();
+  const result = callWithEnv(
+    run,
+    { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", DISPATCH_TOKEN_BROKER: "1" },
+    "agent-secrets",
+    "--help"
+  );
+  expect(result.code).toBe(1);
+  const [row] = podCalls(run);
+  expect(row).toMatchObject({ tool: "agent-secrets", argv: ["--help"], starts: false });
+  expect(row).not.toHaveProperty("dispatchBrokerMode");
+});
+
 test("credential environment evidence from the stand-in records all changed names, not values", () => {
   const run = freshDir();
   const home = `${run}/synthetic-home`;
@@ -176,7 +190,6 @@ test("credential environment evidence from the stand-in records all changed name
       tool: "agent-secrets",
       argv: ["whoami"],
       starts: false,
-      dispatchBrokerMode: true,
       changedEnvNames: [
         "AGENT_SECRETS_ADDED",
         "AGENT_SECRETS_CHANGED",
@@ -192,21 +205,18 @@ test("credential environment evidence from the stand-in records all changed name
       tool: "agent-secrets",
       argv: ["self", "--json"],
       starts: false,
-      dispatchBrokerMode: false,
       changedEnvNames: [],
     },
     {
       tool: "agent-secrets",
       argv: ["whoami"],
       starts: false,
-      dispatchBrokerMode: false,
       changedEnvNames: ["OLDPWD", "PWD", "SHLVL", "_"],
     },
     {
       tool: "agent-secrets",
       argv: ["whoami"],
       starts: false,
-      dispatchBrokerMode: false,
       changedEnvNames: ["HOME"],
     },
   ]);
@@ -222,9 +232,7 @@ test("credential environment evidence from the stand-in marks a missing pane bas
     "whoami"
   );
   expect(result.code).toBe(1);
-  expect(podCalls(run)).toMatchObject([
-    { tool: "agent-secrets", dispatchBrokerMode: false, changedEnvNames: "unreadable" },
-  ]);
+  expect(podCalls(run)).toMatchObject([{ tool: "agent-secrets", changedEnvNames: "unreadable" }]);
 });
 
 test("credential environment evidence from the stand-in through the rig's own shim", () => {
@@ -267,7 +275,6 @@ test("credential environment evidence from the stand-in through the rig's own sh
     tool: "agent-secrets",
     argv: ["whoami"],
     starts: false,
-    dispatchBrokerMode: true,
   });
   if (row?.tool !== "agent-secrets" || !Array.isArray(row.changedEnvNames))
     throw new Error("The shim did not record the names of changed variables");

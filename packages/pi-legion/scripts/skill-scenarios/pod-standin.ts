@@ -314,7 +314,6 @@ if (import.meta.main) {
     argv,
     starts: tool !== "agent-secrets" && podCallStarts(tool, argv),
     ...(tool === "agent-secrets" && {
-      dispatchBrokerMode: process.env.DISPATCH_TOKEN_BROKER?.trim() === "1",
       changedEnvNames: changedEnvNames(run),
     }),
   });
