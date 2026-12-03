@@ -508,12 +508,14 @@ func (r *Rooms) subscribe(pattern string, bound RoomQueueBound, conn *nats.Conn,
 	return sub, nil
 }
 
-// rebind runs after the client's other reconnect hooks. It binds each open subscription to
-// conn, and signals Lost for each one that lived through a connection event: one bound again to
-// a replacement, or one whose connection was down or has reconnected since it was bound or last
-// signalled (livedThrough). A subscription made after the event, while this run was due, lived
-// through none and takes no signal. It signals only after every bind succeeds; a failed or
-// superseded run leaves the hooks due, and the subscriptions' marks as they were.
+// rebind runs after the client's other reconnect hooks. It binds each open room subscription
+// (not request replies) to conn. A subscription is owed a Lost signal if it moved to a
+// replacement, was bound while its connection was down, or its connection has reconnected
+// since it was bound or last signalled. A subscription made after the event takes no signal.
+//
+// A run signals only after every bind succeeds and the run is still current. After a bind
+// to a replacement, up stays false until a completed run sets it true and signals Lost.
+// A failed or superseded run therefore leaves the signal owed.
 func (r *Rooms) rebind(ctx context.Context, conn *nats.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -528,13 +530,16 @@ func (r *Rooms) rebind(ctx context.Context, conn *nats.Conn) error {
 		}
 		sub.mu.Lock()
 		rebound := sub.conn != conn
-		err := sub.bind(conn)
-		through, reconnects := sub.livedThrough(conn)
-		sub.mu.Unlock()
-		if err != nil {
+		if err := sub.bind(conn); err != nil {
+			sub.mu.Unlock()
 			return err
 		}
-		if rebound || through {
+		if rebound {
+			sub.up = false
+		}
+		through, reconnects := sub.livedThrough(conn)
+		sub.mu.Unlock()
+		if through {
 			signal = append(signal, lived{sub, reconnects})
 		}
 	}

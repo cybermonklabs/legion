@@ -104,6 +104,24 @@ func TestRoomReplyShapes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no-responders-v2.11", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("testdata", "room-replies", "no-responders-v2.11.json"))
+		require.NoError(t, err)
+		var fixture struct {
+			Subject     string `json:"subject"`
+			HeaderBlock string `json:"header_block"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &fixture))
+		require.Len(t, fixture.HeaderBlock, 16)
+		header, err := nats.DecodeHeadersMsg([]byte(fixture.HeaderBlock))
+		require.NoError(t, err)
+		require.Equal(t, nats.Header{"Status": {"503"}}, header)
+
+		msg := nats.Msg{Subject: fixture.Subject, Header: header}
+		delivery, ok := replySub.verify(&msg, time.Now())
+		require.True(t, ok, "the NATS 2.11 no-responders frame must be accepted")
+		require.True(t, delivery.noResponders)
+	})
 }
 
 func TestRoomSubjectGrammar(t *testing.T) {
@@ -268,6 +286,62 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
 
+func TestASupersededRebindLeavesTheLostSignalOwed(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	old, err := nats.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(old.Close)
+	replacement, err := nats.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(replacement.Close)
+	seal, err := newRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
+	require.NoError(t, err)
+
+	for _, row := range []struct {
+		name      string
+		conn      *nats.Conn
+		supersede bool
+		wantLoss  bool
+	}{
+		{"superseded-then-completed", old, true, true},
+		{"completed-alone", old, false, true},
+		{"bound-to-replacement", replacement, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rooms := &Rooms{seal: seal, subs: map[*RoomSubscription]struct{}{}}
+			rooms.mu.Lock()
+			sub, err := rooms.subscribe("dispatch.rooms.doc-1.relay", RoomQueueBound{Messages: 1, Bytes: 1024}, row.conn, "", nil)
+			rooms.mu.Unlock()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, sub.Close()) })
+
+			if row.supersede {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				require.ErrorIs(t, rooms.rebind(ctx, replacement), errRunSuperseded)
+				require.Empty(t, sub.Lost(), "a superseded rebind must not signal Lost")
+			}
+
+			require.NoError(t, rooms.rebind(t.Context(), replacement))
+			if row.wantLoss {
+				select {
+				case <-sub.Lost():
+				default:
+					t.Fatal("no Lost signal after a completed rebind to the replacement")
+				}
+			} else {
+				require.Empty(t, sub.Lost(), "a subscription made on the replacement must not signal Lost")
+			}
+
+			if row.supersede {
+				require.NoError(t, rooms.rebind(t.Context(), replacement))
+				require.Empty(t, sub.Lost(), "another run on the same connection must not signal Lost again")
+			}
+		})
+	}
+}
+
 func TestRoomSeal(t *testing.T) {
 	t.Parallel()
 	const subject = "dispatch.rooms.doc-1.relay"
@@ -353,30 +427,50 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	require.NoError(t, err)
 	rooms := &Rooms{seal: seal}
 	requestSub := RoomSubscription{rooms: rooms, pattern: reply, requestSubject: request}
+	statusOnly := func() nats.Header {
+		return nats.Header{"Status": {"503"}}
+	}
 	noResponders := func() nats.Header {
 		return nats.Header{"Status": {"503"}, "Nats-Subject": {request}}
 	}
-	for _, row := range []struct {
+	t.Run("status-only", func(t *testing.T) {
+		msg := nats.Msg{Subject: reply, Header: statusOnly()}
+		delivery, ok := requestSub.verify(&msg, now)
+		require.True(t, ok)
+		require.True(t, delivery.noResponders)
+	})
+
+	type refusal struct {
 		name   string
 		mutate func(*nats.Msg)
-	}{
+	}
+	reject := func(t *testing.T, header nats.Header, mutate func(*nats.Msg)) {
+		t.Helper()
+		msg := nats.Msg{Subject: reply, Header: header}
+		mutate(&msg)
+		_, ok := requestSub.verify(&msg, now)
+		require.False(t, ok)
+	}
+	for _, row := range []refusal{
 		{"wrong-delivery-subject", func(m *nats.Msg) { m.Subject = reply + "x" }},
 		{"data", func(m *nats.Msg) { m.Data = []byte("body") }},
 		{"reply-address", func(m *nats.Msg) { m.Reply = reply }},
 		{"extra-header", func(m *nats.Msg) { m.Header.Set("Extra", "value") }},
-		{"status-only", func(m *nats.Msg) { delete(m.Header, "Nats-Subject") }},
 		{"extra-status", func(m *nats.Msg) { m.Header.Add("Status", "503") }},
-		{"extra-original-subject", func(m *nats.Msg) { m.Header.Add("Nats-Subject", request) }},
 		{"wrong-status", func(m *nats.Msg) { m.Header.Set("Status", "502") }},
-		{"wrong-original-subject", func(m *nats.Msg) { m.Header.Set("Nats-Subject", request+"x") }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			msg := nats.Msg{Subject: reply, Header: noResponders()}
-			row.mutate(&msg)
-			_, ok := requestSub.verify(&msg, now)
-			require.False(t, ok)
+			t.Run("v2.11", func(t *testing.T) { reject(t, statusOnly(), row.mutate) })
+			t.Run("v2.12", func(t *testing.T) { reject(t, noResponders(), row.mutate) })
 		})
 	}
+	for _, row := range []refusal{
+		{"extra-original-subject", func(m *nats.Msg) { m.Header.Add("Nats-Subject", request) }},
+		{"wrong-original-subject", func(m *nats.Msg) { m.Header.Set("Nats-Subject", request+"x") }},
+	} {
+		t.Run(row.name, func(t *testing.T) { reject(t, noResponders(), row.mutate) })
+	}
+
 	sealed := nats.Msg{Subject: reply, Header: noResponders(), Data: seal.seal(reply, nil, now)}
 	delivery, ok := requestSub.verify(&sealed, now)
 	require.True(t, ok, "an authenticated empty reply is still a reply")

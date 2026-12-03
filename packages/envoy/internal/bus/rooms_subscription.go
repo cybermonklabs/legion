@@ -29,7 +29,9 @@ type RoomSubscription struct {
 	lastDropped int
 	// reconnects and up are conn's reconnect count and whether it was connected when the
 	// subscription was bound to it, or when the reconnect hook last signalled it: a connection
-	// event after them is one the subscription lived through (livedThrough).
+	// event after them is one the subscription lived through (livedThrough). A bind of the hook
+	// to a replacement connection sets up false, so the signal it owes stays owed until a run of
+	// the hook completes and signals it (Rooms.rebind).
 	reconnects uint64
 	up         bool
 	drops      RoomDrops
@@ -135,10 +137,10 @@ func (s *RoomSubscription) bind(conn *nats.Conn) error {
 	return nil
 }
 
-// livedThrough reports whether a connection event reached conn, the connection the subscription
-// is bound to, since the subscription was bound to it or last signalled: conn was not connected
-// then, or has reconnected since. It also returns conn's reconnect count now. The caller holds
-// s.mu.
+// livedThrough reports whether the subscription is owed a Lost signal on conn, the connection it
+// is bound to: up is false (conn was not connected when it was bound or last signalled, or the
+// reconnect hook moved it to conn and has not signalled it yet), or conn has reconnected since.
+// It also returns conn's reconnect count now. The caller holds s.mu.
 func (s *RoomSubscription) livedThrough(conn *nats.Conn) (bool, uint64) {
 	now := conn.Stats().Reconnects
 	return !s.up || now != s.reconnects, now
@@ -206,14 +208,22 @@ func roomPatternMatches(pattern, subject string) bool {
 }
 
 // The server's no-responders frame is the only unsealed reply we accept.
-// See testdata/room-replies/no-responders.json for the exact wire shape.
+// NATS server v2.11.12 sends only Status (testdata/room-replies/no-responders-v2.11.json).
+// Starting with v2.12.0 it also sends Nats-Subject (testdata/room-replies/no-responders.json).
 func roomNoResponders(msg *nats.Msg, requestSubject string) bool {
-	if len(msg.Data) != 0 || msg.Reply != "" || len(msg.Header) != 2 {
+	headers := len(msg.Header)
+	if len(msg.Data) != 0 || msg.Reply != "" || (headers != 1 && headers != 2) {
 		return false
 	}
-	status, original := msg.Header["Status"], msg.Header["Nats-Subject"]
-	return len(status) == 1 && status[0] == "503" &&
-		len(original) == 1 && original[0] == requestSubject
+	status := msg.Header["Status"]
+	if len(status) != 1 || status[0] != "503" {
+		return false
+	}
+	if headers == 1 {
+		return true
+	}
+	original := msg.Header["Nats-Subject"]
+	return len(original) == 1 && original[0] == requestSubject
 }
 
 // enqueue reports whether the queue dropped a verified delivery before the close cutoff.
