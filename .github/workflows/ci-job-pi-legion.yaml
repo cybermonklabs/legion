@@ -141,14 +141,8 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-legion
-      # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          # The suite's `go run` is the host go outside the sandbox: it reads the caches restored above.
+          export-go-env: 'true'
       # The contracts build and the plugin's test suite, on Bazel's own Bun and install: the two
       # commands of the package's `test` script are a lane each, and each holds the script to the
       # two first: `test:main` (its four workers, the target's cpu:4) and `test:score`

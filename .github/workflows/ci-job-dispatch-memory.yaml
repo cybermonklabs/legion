@@ -91,13 +91,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-memory
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Only what the memory tag adds: envoy-go runs untagged tests of cmd/dispatch and
       # internal/cistore, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the memory-tagged tests to run

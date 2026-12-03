@@ -238,14 +238,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
 
       # Runs this leg's share of the daemon's plain Go packages, the launcher's !race test,
       # ompsessions' left-settings test, the daemon's forced-order tests on the two hooked
@@ -425,14 +418,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
 
       # Runs this leg's share of internal/daemon's three race-test groups under --config=race.
       - name: Test internal/daemon under the race detector
@@ -587,13 +573,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: daemon-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       - name: Test intake, launcher, sessionproxy and shimwire under the race detector
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test

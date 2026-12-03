@@ -73,3 +73,18 @@ func Find() (string, error) {
 	}
 	return filepath.Join(filepath.Dir(pins), strings.TrimPrefix(pkg, "//")), nil
 }
+
+// Runfile is path as a file in a test's runfiles tree: path unchanged when it is absolute (under
+// go test, where runtime.Caller names the source on disk) or when Bazel's runfiles environment is
+// absent, else path under $TEST_SRCDIR/$TEST_WORKSPACE (under Bazel, where runtime.Caller names
+// the file from the workspace root).
+func Runfile(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	srcdir, workspace := os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE")
+	if srcdir == "" || workspace == "" {
+		return path
+	}
+	return filepath.Join(srcdir, workspace, path)
+}

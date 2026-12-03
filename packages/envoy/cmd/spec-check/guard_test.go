@@ -350,12 +350,5 @@ func named(root, workflow string, lines ...int) result {
 // link, which guard reads as no CI file.
 func ciFiles(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := testcheckout.Path(filepath.Join("testdata", "ci-files", name))
-	if err == nil {
-		dir, err = filepath.Abs(dir)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("testdata", "ci-files", name))
 }

@@ -249,7 +249,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
         run: |
-          bazel run //:gazelle -- -mode=diff ||
+          bazel run --config=ci //:gazelle -- -mode=diff ||
             { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle and commit what it changes" >&2; exit 1; }
       - name: Check every test file is in a Bazel test target
         id: inventory

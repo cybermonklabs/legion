@@ -80,13 +80,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-e2e-local
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # scripts/e2e-local.test.sh drives the driver's refusals, which the acceptance run below
       # never reaches: an unknown option, --help, and an E2E_NATS_PORT, E2E_PORT or E2E_SESSION_PORT
       # another process already holds, which the driver uses as given and fails on rather than
@@ -158,13 +152,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-refill
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Every scenario of the proof (INFRA-261): reread, interrupt (stop and restart),
       # recreate-live (both shapes) and refuse (//packages/envoy/scripts:e2e_refill). The script
       # needs curl, flock, go, jq and setsid, which the runner image carries and setup-go adds. Each

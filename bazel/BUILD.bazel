@@ -1,12 +1,14 @@
 load("//bazel/sh:defs.bzl", "harness_test")
 
-# The two scripts of ci.yaml's first job (dispatch://INFRA-6699's plan, D3 and D4):
-# affected.sh asks bazel-diff which test targets a change reaches, and bazel-select.sh
-# writes the job's answer; .github/actions/bazel-test runs bazel-select.sh's leg verb.
+# The scripts of ci.yaml's first job (dispatch://INFRA-6699's plan, D3 and D4) and the shared
+# target-pattern / `bazel query` module: affected.sh asks bazel-diff which test targets a change
+# reaches, bazel-select.sh writes the job's answer, and .github/actions/bazel-test runs
+# bazel-select.sh's leg verb; bazel_patterns.py is imported by bazel-select.sh and the CI checks.
 exports_files(
     [
         "affected.sh",
         "bazel-select.sh",
+        "bazel_patterns.py",
     ],
     visibility = ["//visibility:public"],
 )
@@ -20,6 +22,7 @@ harness_test(
     src = "bazel-select.test.sh",
     data = [
         "bazel-select.sh",
+        "bazel_patterns.py",
         "//.github/scripts:test-lib.sh",
     ] + glob(["testdata/select/**"]),
 )

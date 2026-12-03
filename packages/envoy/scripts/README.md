@@ -644,12 +644,10 @@ for a new test's.
 `backend-count.test.sh` holds it to that behind a stub `go` on `PATH`, which `envoy-go-checks`
 runs as "Count test for backend-count.sh": a named test with no memory pass fails naming memory,
 and a registry directory with no store file (`BACKEND_COUNT_REGISTRY`) is `UNKNOWN`.
-`GO_TEST_TIMEOUT` replaces the 5-minute `-timeout`, which `ci.yaml`'s `envoy-go` job counts
-in its time budget; the job runs it as "Count the store-form rows on each backend", over
-`./cmd/cipher/` and `./internal/cipher/api/`, as those tests' one run: the job's unit
-step skips them by name (the package's targets' `-test.skip`).
-On CI the counter also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`,
-one file per run for the job's artifact. Locally it deletes the temporary report on exit.
+`GO_TEST_TIMEOUT` replaces the 5-minute `-timeout` for a run of its own.
+In `ci.yaml`, `envoy-go-skips` runs the reached store-form test targets (`cipher_backend_count_test` and `api_backend_count_test`) through `.github/actions/bazel-test`, converts their `test.log` files with `go tool test2json`, and passes the stream to `backend-count.sh --report` in "Count the store-form rows on each backend", while `envoy-go`'s unit targets skip those five tests by name (`-test.skip`).
+On CI a standalone test run also keeps its report in `$RUNNER_TEMP/go-test-events/backend-count-*.jsonl`, one file per run for the job's artifact.
+Locally it deletes the temporary report on exit; `--report` writes no events file.
 
 ## database-skips.sh
 
@@ -667,10 +665,9 @@ packages/envoy/scripts/database-skips.sh --report REPORT.json [PACKAGE...]
 ```
 
 A `PACKAGE` is a pattern under `packages/envoy`, `./dir/` or `./dir/...`. With none it runs
-its default table, `./internal/cipher/...` and `./cmd/cipherd/`, less the packages its
-`DEFAULT_EXCEPT` takes out of them: the race lane's packages under the broker's tree, of which the
-auth service's `natscallout`, which opens no database, is the one today (`DATABASE_SKIPS_PATTERN`
-in the step that runs it). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
+its default table, `./internal/cipher/...`, `./cmd/cipherd/` and `./internal/holdrecord/`, less
+the packages its `DEFAULT_EXCEPT` takes out of them (empty today: a race-lane package under the
+broker's tree that opens no database would be excluded there). That is one `go test -json -count=1 -timeout 15m` from `packages/envoy`, then it
 reads that report. `--var NAME` names a variable the packages need, and repeats; with none it is
 `BROKER_TEST_DATABASE_URL`. A named variable that is unset or empty prints
 `database_skips=UNKNOWN` naming it, and nothing runs.
@@ -715,18 +712,18 @@ under a test after that test's own `--- PASS` or `--- SKIP` (a timed-out binary'
 dump and a data race report among them), the build output and, for a run of its own, go test's
 stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>s` on stderr.
 
-`ci.yaml`'s `envoy-go` job runs its unit legs through it as "Unit test envoy Go package", each
-over its share of the unit's reached targets, with `--timeout 20m`, `--skip` of
-the web display fixture's two tests, which `envoy-go-build` runs, of the five that
-`envoy-go-skips`' "Count the store-form rows on each backend" runs (`backend-count.sh`, above),
-and of the 38 rows whose bound is on time, which `envoy-go-alone` runs on a runner nothing else
-loads (the envoy-go alone part), `--count-table`, and a step
-limit of its own (`timeout-minutes: 30`) that its time budget counts; one go test a leg lets the
-broker's packages share its `-p` slots with the rest of the leg.
-`envoy-go-race-api` runs the Dispatch API through it in three legs, each piping its group's
-`-run=^(…)$` and `./internal/dispatch/api/` into the second line above's options.
-`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as "Test the
-database skip counter": a skip planted through a Go overlay in `./internal/cipher/api/`,
+`ci.yaml`'s `envoy-go` job runs its unit legs through `.github/actions/bazel-test` (each over its
+share of the unit's reached targets, with the web display fixture's two tests in `envoy-go-build`,
+the five store-form rows in `envoy-go-skips`, and the 38 time-bound rows in `envoy-go-alone`), and
+then its downstream `envoy-go-database-skips` job downloads the legs' `bazel-bep-envoy-go-legs-*`
+artifacts, converts each reached table package's `test.log` with `go tool test2json`, and runs
+`database-skips.sh --report` over the reached table packages.
+`envoy-go-race-api` runs the Dispatch API's three legs through `.github/actions/bazel-test`, and
+its downstream `envoy-go-race-api-database-skips` job converts every leg's `internal/dispatch/api`
+`test.log` with `go tool test2json` and runs `database-skips.sh --report` over
+`./internal/dispatch/api/`.
+`database-skips.test.sh` holds it to eight controls, which `envoy-go-skips` runs as
+`//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
 UNKNOWN; a report that shows no run (no test ran, only expected skips ran, or one package ran
 none) is UNKNOWN, a failed test fails, a race report filed under a passed subtest is printed, and

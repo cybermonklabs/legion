@@ -86,13 +86,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: private-names-port
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # The harness runs in the checkout outside the sandbox: its go build of the daemon's legion
       # embeds files, and go refuses to embed a link.
       - name: Test the private-name rules' port against the frozen script

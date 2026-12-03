@@ -571,6 +571,24 @@ check "every output is false" "$(is "$(grep -c '=true' <<<"$outputs")" 0)"
 check "bazel_units is empty" "$(is "$(units)" '{}')"
 check "and the reached directory holds no file" "$(is "$(find "$root.run/reached2" -type f | wc -l)" 0)"
 
+echo "case: a change that reaches a binary and no test: the build unit runs on it"
+root=$(repo binary-only)
+change "$root" README.md
+run_select "$root" merge_group "$MERGE_GROUP" install-helm
+: > "$root.run/affected/reached.txt"
+printf '//packages/daemon/cmd/legion:legion\n' > "$root.run/affected/bazel-diff.txt"
+(
+  cd "$root" && env OUTCOMES="plan=success setup=success affected=success gazelle=success inventory=success" \
+    BAZEL="$work/bazel" STUB_LOG="$root.run/queries.log" STUB_TESTS="$testdata/tests.txt" \
+    BAZEL_SELECT_DIR="$root.run/select" BAZEL_REACHED_DIR="$root.run/reached2" BAZEL_AFFECTED_DIR="$root.run/affected" \
+    GITHUB_OUTPUT="$root.run/answer2.out" "$select_script" answer > /dev/null
+)
+outputs=$(cat "$root.run/answer2.out")
+check "envoy_go_build is true: its services unit names the binary" "$(is "$(value envoy_go_build)" true)"
+check "bazel_units lists the services unit alone" "$(is "$(units)" '{"envoy-go-build":{"services":[1]}}')"
+check "the build unit's file is the binary the tool reached" \
+  "$(file_is "$root.run/reached2/envoy-go-build/services.1.txt" //packages/daemon/cmd/legion:legion)"
+
 echo "case: D11, the bazel-diff step failed: every job, whole, selector_failed"
 root=$(repo failed-affected)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
@@ -699,6 +717,12 @@ check "a second unit of the sub-job gets its own step, a build" \
   "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
 check "an inline job of ci.yaml that sets no Bazel up says so, and runs its unit with no step" \
   "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,[]]]')"
+printf '      - uses: ./.github/actions/bazel-test\n        with:\n          job: daemon-go\n          unit: typo\n' >> "$root/.github/workflows/ci-job-daemon-go.yaml"
+units_status=0
+units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_status=$?
+check "a bazel-test step whose unit no BAZEL_UNIT of its job names: exit 1" "$(is "$units_status" 1)"
+check "  naming the workflow, job and unit" \
+  "$(contains "$units_err" ".github/workflows/ci-job-daemon-go.yaml job daemon-go-legs runs .github/actions/bazel-test for unit 'typo', which no BAZEL_UNIT of the job names")"
 called "$root" ci-job-daemon-go.yaml no-such-job/legs //packages/daemon/...
 units_status=0
 units_err=$(cd "$root" && "$select_script" units 2>&1 >/dev/null) || units_status=$?

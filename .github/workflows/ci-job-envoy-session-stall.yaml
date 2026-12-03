@@ -128,13 +128,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-session-stall
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
       # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
       # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the

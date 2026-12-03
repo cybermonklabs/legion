@@ -7,4 +7,5 @@ go_library(
     data = ["//packages/envoy/internal/dispatch/mergewindow:all_files"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/testcheckout"],
 )

@@ -11,6 +11,8 @@ data. rules_go puts no source of the package in a test's runfiles, and a test ru
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test (dispatch://INFRA-6699's plan, D14).
+
+go_vet_darwin is the darwin vet each Go module's job runs as a step of its own.
 """
 
 load(
@@ -19,6 +21,7 @@ load(
     _go_library = "go_library",
     _go_test = "go_test",
 )
+load("//bazel/sh:defs.bzl", "step_test")
 
 def all_files():
     """The package's `all_files`, unless an earlier rule of the package declared it."""
@@ -86,3 +89,43 @@ def go_test_part(name, of, args, data = None, **kwargs):
         _go_test(data = base["data"], **common)
     else:
         go_test(data = data, **common)
+
+def go_vet_darwin(name, data = [], tags = []):
+    """The darwin vet of the Go module whose root is this package, as its job's step runs it.
+
+    One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
+    off the module's own build constraints, run in the checkout by the host go (step_test), so its
+    data are what that go reads: the module's tree, go_build_tags.py, //:go_work (the root go.work
+    and the module files it binds, which choose the toolchain and each module's version) and the
+    trees of the other modules this one imports through go.work.
+
+    Args:
+      name: the target's name.
+      data: the trees of the other modules the module imports.
+      tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
+    """
+    directory = native.package_name()
+    root = "../" * (directory.count("/") + 1)
+    step_test(
+        name = name,
+        timeout = "long",
+        command = [
+            "bash",
+            "-eo",
+            "pipefail",
+            "-c",
+            "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
+            "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
+            "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
+        ],
+        data = [
+            ":tree",
+            "//.github/scripts:go_build_tags.py",
+            "//:go_work",
+        ] + data,
+        directory = directory,
+        tags = tags + [
+            "no-sandbox",
+            "requires-network",
+        ],
+    )

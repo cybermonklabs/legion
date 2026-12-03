@@ -95,10 +95,14 @@ from pathlib import Path
 
 import yaml
 
+sys.path[:0] = [".github/scripts", "bazel"]
+import bazel_patterns  # noqa: E402
+from bazel_patterns import Graph, expression, path_of  # noqa: E402
+from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
+
 BAZEL = os.environ["BAZEL"]
 mode = sys.argv[1]
 problems: list[str] = []
-
 TRACKED = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 F1 = Path("bazel/testdata/f1")
 BUN_RUNNER = "//bazel/bun:runner.sh"
@@ -112,58 +116,17 @@ def load(path):
     return yaml.safe_load(Path(path).read_text())
 
 
-def query(expression):
+def query(text):
     """The labels bazel query prints for an expression, or None and the error's last line."""
-    run = subprocess.run([BAZEL, "query", "--output=label", expression], capture_output=True, text=True)
-    if run.returncode != 0:
-        lines = [line for line in run.stderr.splitlines() if line.strip()]
-        errors = [line for line in lines if line.startswith("ERROR:")]
-        return None, ((errors or lines)[-1] if lines else f"exit {run.returncode}")
-    return [line for line in run.stdout.splitlines() if line.strip()], None
+    try:
+        return bazel_patterns.query(text), None
+    except bazel_patterns.QueryFailed as error:
+        return None, error.reason
 
 
-class Graph:
-    """Labels of the main repository, indexed by package, so a target pattern is read against them
-    here rather than asked of Bazel once a pattern: each `bazel query` costs a second or two of
-    its own on a runner, and the cases below would ask hundreds."""
-
-    def __init__(self, labels):
-        self.labels = set(labels)
-        self.packages = {}
-        for label in self.labels:
-            if label.startswith("//"):
-                self.packages.setdefault(label[2:].partition(":")[0], set()).add(label)
-
-    def names(self, pattern):
-        """The labels a target pattern names, read as a command line reads it: //p/... and //...
-        (with :all, :* or :all-targets or without), //p:all, //p:*, //p:all-targets, //p:name and
-        //p, which is //p:<its last part>. None for a pattern of another shape."""
-        if not pattern.startswith("//"):
-            return None
-        path, colon, target = pattern[2:].partition(":")
-        if path == "..." or path.endswith("/..."):
-            if target not in ("", "all", "*", "all-targets"):
-                return None
-            root = path[: -len("...")].rstrip("/")
-            return {
-                label
-                for package, labels in self.packages.items()
-                if not root or package == root or package.startswith(root + "/")
-                for label in labels
-            }
-        if "..." in path:
-            return None
-        if not colon:
-            target = path.rsplit("/", 1)[-1]
-        if target in ("all", "*", "all-targets"):
-            return set(self.packages.get(path, ()))
-        label = f"//{path}:{target}"
-        return {label} & self.labels
-
-
-def graph(expression):
+def graph(text):
     """A Graph of the labels bazel query prints for an expression, or None when it fails."""
-    found, _ = query(expression)
+    found, _ = query(text)
     return None if found is None else Graph(found)
 
 
@@ -175,23 +138,11 @@ def unit_targets(units, rules):
         return None
     held = set()
     for _, entry in sorted(units.items()):
-        unit = set()
-        for pattern in entry["patterns"]:
-            named = rules.names(pattern[1:] if pattern.startswith("-") else pattern)
-            if named is None:
-                return None
-            unit = unit - named if pattern.startswith("-") else unit | named
+        unit = rules.evaluate(entry["patterns"])
+        if unit is None:
+            return None
         held |= unit
     return held
-
-
-def path_of(label):
-    """package/name for //package:name; None for a label of another repository."""
-    if not label.startswith("//"):
-        return None
-    package, _, name = label[2:].partition(":")
-    return f"{package}/{name}" if package else name
-
 
 def label_of(path):
     """The label of a tracked file: its name under the nearest directory with a BUILD file."""
@@ -205,8 +156,6 @@ def label_of(path):
 
 ci = load(".github/workflows/ci.yaml")
 jobs = ci["jobs"]
-sys.path.insert(0, ".github/scripts")
-from ci_ok_classes import classes  # noqa: E402  (the reading of the classes ci-ok makes)
 
 CLASSES = classes(ci)
 # The jobs the tool models: each job an output of changes selects.
@@ -224,16 +173,6 @@ def ci_units():
 
 
 UNITS = ci_units()
-
-
-def expression(patterns):
-    """A unit's patterns as one query, read left to right as a command line reads them (a leading
-    - subtracts), as bazel/bazel-select.sh reads them."""
-    text = ""
-    for pattern in patterns:
-        word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
-        text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})" if text else word
-    return text
 
 
 def where_units(name):

@@ -88,13 +88,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-multiprocess
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so the
       # filter comes from go-tagged-tests.sh at run time (CUTOVER.md's cost rule).
       - name: List the multiprocess-tagged tests to run

@@ -164,15 +164,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: docs
-      # The generator's builds of six Go commands are the host go's, outside the sandbox: they
-      # read the go-docs entry restored above.
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          # The generator's builds of six Go commands are the host go's, outside the sandbox: they
+          # read the go-docs entry restored above.
+          export-go-env: 'true'
       - name: Typecheck the docs site with Bazel
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['docs'] != null
         uses: ./.github/actions/bazel-test

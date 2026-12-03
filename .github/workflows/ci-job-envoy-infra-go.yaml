@@ -103,13 +103,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
       # under -race, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the natslive-tagged tests to run
@@ -177,17 +171,11 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-infra-build
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
+      # setup-go's gofmt, on PATH: go.mod's version, which is go.work's, the one rules_go's SDK is.
       - name: Check Go formatting
         run: |
-          gofmt="$(bazel run @rules_go//go -- env GOROOT)/bin/gofmt"
-          unformatted=$("$gofmt" -l packages/envoy/infra)
+          unformatted=$(gofmt -l packages/envoy/infra)
           if [ -n "$unformatted" ]; then
             echo "::error::gofmt -l lists files that are not gofmt-formatted; run gofmt -w on them:"
             echo "$unformatted"

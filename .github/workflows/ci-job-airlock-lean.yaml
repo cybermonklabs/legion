@@ -52,15 +52,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
-      # No Go test cache family: the proxyrules package imports only the standard library and
-      # internal/fold, which imports only the standard library. The job downloads no Go module.
-      #
       # elan and the Lean toolchain it installs, under the ELAN_HOME
       # .github/actions/install-elan sets ($RUNNER_TEMP/elan, under the runner's work directory),
       # keyed on the runner's architecture, since elan and the toolchain are binaries of it, and on

@@ -80,10 +80,9 @@ cd "$(dirname "$0")/.."
 # package of each opens the broker's Postgres, named by BROKER_TEST_DATABASE_URL, or skips.
 # DEFAULT_EXCEPT is a `grep -Ev` pattern over the import paths `go list` prints for
 # DEFAULT_PACKAGES, and a run with no PACKAGE runs the packages it keeps; empty, it takes none out.
-# It is for a race lane package under the broker's tree that opens no database (each a package of
-# the race unit that DATABASE_SKIPS_RACE_ONLY names): envoy-go-race runs such a package under the
-# detector, so a run here would be
-# its second in the same CI run, and would count nothing. Today it names none. The auth service's
+# It is for a race lane package under the broker's tree that opens no database: envoy-go-race runs
+# such a package under the detector, so a run here would be its second in the same CI run, and
+# would count nothing. Today it names none. The auth service's
 # natscallout is in the race lane, and its hold rows open the broker's Postgres and skip without
 # it, so this counter runs it too: that run is its second in CI, the price of counting its skips.
 DEFAULT_PACKAGES=(./internal/cipher/... ./cmd/cipherd/ ./internal/holdrecord/)

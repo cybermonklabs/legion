@@ -162,18 +162,14 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, **env
             for package in decode_stream(out) for field in LISTED for name in package.get(field) or []}
 
 
-def tag_sets(module: Path, goos: str, goarch: str) -> list:
-    if not (module / "go.mod").is_file():
-        raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
+def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
+    """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch."""
     known = platforms(module)
-    files = list(go_files(module))
-    if not files:
-        raise SystemExit(f"go_build_tags.py: {module} holds no .go file")
     own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
     every = sorted(set().union(*own.values()))
     dirs = sorted({path.parent for path in files})
     sets = [every]
-    covered = compiled(module, goos, goarch, every, dirs)
+    covered = compiled(module, goos, goarch, every, dirs, **env)
     for path, tags in own.items():
         if not tags or str(path.resolve()) in covered:
             continue
@@ -184,11 +180,32 @@ def tag_sets(module: Path, goos: str, goarch: str) -> list:
             chosen = sorted((set(every) - set(tags)) | {tag for tag, on in zip(tags, bits) if on})
             if chosen in sets:
                 continue
-            if str(path.resolve()) in compiled(module, goos, goarch, chosen, [path.parent]):
+            if str(path.resolve()) in compiled(module, goos, goarch, chosen, [path.parent], **env):
                 sets.append(chosen)
-                covered |= compiled(module, goos, goarch, chosen, dirs)
+                covered |= compiled(module, goos, goarch, chosen, dirs, **env)
                 break
+    return sets, covered
+
+
+def tag_sets(module: Path, goos: str, goarch: str) -> list:
+    if not (module / "go.mod").is_file():
+        raise SystemExit(f"go_build_tags.py: {module} holds no go.mod, so it is no Go module")
+    files = list(go_files(module))
+    if not files:
+        raise SystemExit(f"go_build_tags.py: {module} holds no .go file")
+    sets, _ = _cover(module, goos, goarch, files)
     return sets
+
+
+def compiled_files(module: Path, goos: str, goarch: str, dirs: list, **env) -> set:
+    """Every *_test.go file of `dirs` (package directories of `module`) that goos/goarch builds
+    under some tag set of those files, in one go-list pass per tag set."""
+    files = [path for directory in dirs for path in sorted(directory.glob("*_test.go"))
+             if not path.name.startswith(("_", "."))]
+    if not files:
+        return set()
+    _, covered = _cover(module, goos, goarch, files, **env)
+    return covered
 
 
 if __name__ == "__main__":

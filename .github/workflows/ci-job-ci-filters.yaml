@@ -56,13 +56,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: ci-filters
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # The job's four checks, each a target: every workflow file GitHub can read and its size
       # (check-workflow-files.sh); actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
       # row names, passed to its target below, with .github/actionlint.yaml, whose shellcheck reads

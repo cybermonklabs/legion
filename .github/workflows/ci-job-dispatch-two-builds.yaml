@@ -235,13 +235,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-two-builds
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # The first-rollout build: the newest release before the first that registers its schema
       # numbers (FIRST_ROLLOUT_COMMIT above, and firstRolloutRelease in
       # packages/envoy/cmd/dispatch/twobuild_harness_test.go, which holds the same commit). The
@@ -502,13 +496,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-two-builds
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # No cache: the head is a new commit in every run.
       - name: Build this tree as the previous build
         env:

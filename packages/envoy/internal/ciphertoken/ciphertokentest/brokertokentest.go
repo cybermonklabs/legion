@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // StubBroker is the secrets broker's introspection route: it answers what the test has said each
@@ -181,12 +182,7 @@ var narrowedAnswersFile = sync.OnceValues(func() ([]byte, error) {
 	if !ok {
 		return nil, errors.New("this test binary carries no path for brokertokentest.go")
 	}
-	if !filepath.IsAbs(file) {
-		// A Bazel build names the file from the workspace root, which is $TEST_WORKSPACE of the
-		// test's runfiles.
-		file = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), file)
-	}
-	return os.ReadFile(filepath.Join(filepath.Dir(file), "..", "testdata", "narrowed-answers.json"))
+	return os.ReadFile(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", "testdata", "narrowed-answers.json"))
 })
 
 // NarrowedAnswers is the broker's answer for a token narrowed to reading, by the kind of trade

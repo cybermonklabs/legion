@@ -245,9 +245,9 @@ jobs:
           LANE: ${{ inputs.lane }}
         run: |
           if [ "$LANE" = references ]; then
-            bazel build //packages/dispatch:e2e_references_data
+            bazel build --config=ci //packages/dispatch:e2e_references_data
           else
-            bazel build //packages/dispatch:e2e_data
+            bazel build --config=ci //packages/dispatch:e2e_data
           fi
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
@@ -437,7 +437,7 @@ jobs:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        run: bazel build //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
       - name: Read the lanes' PostgreSQL and time its provider
         run: .github/scripts/dispatch-browser-postgres.sh 1
@@ -588,7 +588,7 @@ jobs:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        run: bazel build //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # The target runs both rows, "Browser-test dispatch dashboard against two server processes"
       # (`bun run e2e:multiprocess:run`, 202 s x 1.15 = 232 s -> 4 min) and then "Browser-test a
       # sign-in across two server processes" (13 s x 1.15 = 15 s -> the two-minute floor): their
@@ -734,7 +734,7 @@ jobs:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        run: bazel build //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # What the job's 19 minutes leave once the two Bazel steps above are counted: 3 minutes. The
       # step took 89 s in run 47006401693: 89 x 1.15 = 102 s -> 2 min. The Chromium the step above
       # installed is under the runner's HOME.
@@ -855,7 +855,7 @@ jobs:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        run: bazel build //packages/dispatch:e2e_data
+        run: bazel build --config=ci //packages/dispatch:e2e_data
       # The suite runs Playwright in the pinned copy pulled above, through the runner's Docker,
       # whose configuration is under the runner's HOME.
       - name: Browser-test dispatch dashboard against its baselines

@@ -94,6 +94,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testdoc",
+        "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],

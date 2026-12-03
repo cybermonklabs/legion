@@ -22,9 +22,8 @@ name: CI job text-checks
 # start cheap runners here rather than the multi-leg daemon-go and envoy-go-race-api jobs; the
 # product lanes leave those out of their own runs, so each test runs once per run of the router.
 #
-# packages/envoy/infra is a module of its own, with a go.work of its own binding it and
-# packages/envoy, so its text checks run from inside that directory rather than through the
-# root workspace.
+# packages/envoy/infra is bound in the root go.work beside packages/daemon, packages/envoy and
+# tools, so all three modules' text checks run from the root workspace.
 #
 # -count=1 on every call: these tests read files outside their own modules - a guide under
 # docs/, a skill under skills/, the committed extract beside the code it pins - and Go's test
@@ -117,13 +116,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: text-checks
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
       # so jj is installed first; the ci config passes the runner's PATH to the tests.
@@ -212,13 +205,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: text-checks
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       - name: Race-test the Dispatch API repository walks with Bazel
         uses: ./.github/actions/bazel-test
         with:

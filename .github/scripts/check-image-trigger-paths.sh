@@ -216,18 +216,19 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The path model this check reads workflows with: workflow_paths.py, beside this script in the
-# repository it checks. PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the
-# tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# The path model (workflow_paths.py) and Bazel query helper (bazel/bazel_patterns.py), in the
+# repository this check inspects. PYTHONDONTWRITEBYTECODE keeps the imports from leaving a
+# __pycache__ in the tree.
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts:bazel python3 <<'PY'
 import json
 import posixpath
 import re
-import os
 import sys
 from pathlib import Path
 
+import bazel_patterns
 import yaml
+from bazel_patterns import path_of
 from workflow_paths import (
     DockerfileUnreadable,
     Filter,
@@ -249,7 +250,6 @@ WORKFLOWS = Path(".github/workflows")
 # The script the changes job selects its jobs with (the plan's D4): a step that runs it is the
 # job's answer for the jobs it gates (selector_step).
 SELECTOR_SCRIPT = "bazel/bazel-select.sh"
-BAZEL = os.environ.get("BAZEL", "bazel")
 # What a test target's data hold that is no input of an image build: every test target holds the
 # Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
 PINS = "//:bazel_pins"
@@ -257,27 +257,15 @@ PINS = "//:bazel_pins"
 
 def bazel_query(expression: str) -> tuple[list[str] | None, str]:
     """The labels `bazel query` prints for expression, or None and the last line of its error."""
-    import subprocess
-
     try:
-        run = subprocess.run([BAZEL, "query", "--output=label", expression], capture_output=True, text=True)
-    except OSError as error:
-        return None, f"{BAZEL} does not run: {error}"
-    if run.returncode != 0:
-        lines = [line for line in run.stderr.splitlines() if line.strip()]
-        errors = [line for line in lines if line.startswith("ERROR:")]
-        return None, (errors or lines or [f"exit {run.returncode}"])[-1]
-    return [line.strip() for line in run.stdout.splitlines() if line.strip()], ""
+        return bazel_patterns.query(expression), ""
+    except bazel_patterns.QueryFailed as error:
+        return None, error.reason
 
 
 def source_paths(labels: list[str]) -> set[str]:
     """The repository paths of the source file labels of this repository."""
-    paths = set()
-    for label in labels:
-        if label.startswith("//"):
-            package, _, name = label[2:].partition(":")
-            paths.add(f"{package}/{name}" if package else name)
-    return paths
+    return {path for label in labels if (path := path_of(label)) is not None}
 
 
 # The image targets of each Dockerfile, with the source files their data hold, or the refusal of
@@ -326,17 +314,25 @@ def step_files(job_name: str) -> set[str]:
 
 class Selected:
     """ci.yaml's changes job's answer for the job `job`: a file is covered when the build being
-    checked holds it in its image target's data (`allowed`, which the build loop sets for each
-    input it holds against this gate; image_targets says what the data are)."""
-
-    allowed: set[str] = set()
+    checked holds it in its image target's data (checked against `allowed` via covers_all;
+    image_targets says what the data are)."""
 
     def __init__(self, job: str):
         self.job = job
 
-    def covers(self, path: str) -> bool:
-        return path in Selected.allowed
 
+def covers(gate, path: str, allowed: set[str]) -> bool:
+    """Whether one trigger gate (a path filter, a Selected gate, or an AnyOf of them) covers path."""
+    if isinstance(gate, Selected):
+        return path in allowed
+    if isinstance(gate, AnyOf):
+        return any(covers(inner, path, allowed) for inner in gate.filters)
+    return gate.covers(path)
+
+
+def covers_all(filters: list, path: str, allowed: set[str]) -> bool:
+    """Whether every gate of a trigger covers path."""
+    return all(covers(gate, path, allowed) for gate in filters)
 
 def selected_jobs(filters: list) -> list[str]:
     """The jobs whose Bazel answer is among a trigger's filters."""
@@ -489,10 +485,6 @@ class AnyOf:
 
     def __init__(self, filters: list[PathsFilter]):
         self.filters = filters
-
-    def covers(self, path: str) -> bool:
-        return any(f.covers(path) for f in self.filters)
-
 
 class Unreadable(ValueError):
     """An instruction whose context sources this check cannot name."""
@@ -1940,6 +1932,7 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
         if selected and (image[2] or not image[0]):
             continue  # refused above, once for the build
         for name, files in inputs:
+            allowed: set[str] = set()
             if selected:
                 # The workflow is left to the plan's D14 rule; a BUILD file is Bazel's own; a file
                 # computed into the build may be held by the job's own step target instead.
@@ -1949,8 +1942,7 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
                 if name.endswith("(computed into this build's inputs)"):
                     for job in selected:
                         allowed |= step_files(job)
-                Selected.allowed = allowed
-            uncovered = [path for path in files if not all(f.covers(path) for f in filters)]
+            uncovered = [path for path in files if not covers_all(filters, path, allowed)]
             if not uncovered:
                 continue
             more = f" and {len(uncovered) - 1} more are" if len(uncovered) > 1 else " is"
@@ -2209,11 +2201,10 @@ for label, (filters, origin, selectors, read, declared, copy_dirs) in started.it
     # targets' data, which may declare a directory a COPY reads by its tree, files the
     # .dockerignore drops among them, and which hold their packages' BUILD files.
     selected = bool(selected_jobs(filters))
-    Selected.allowed = declared
     extra = [
         path
         for path in FILES
-        if all(f.covers(path) for f in filters)
+        if covers_all(filters, path, declared)
         and path not in read
         and path != str(origin)
         and not (

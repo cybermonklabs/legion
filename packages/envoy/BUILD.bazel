@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
@@ -654,33 +655,10 @@ step_test(
 )
 
 # Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
-# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it: one GOOS=darwin
-# GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads off the module's own
-# build constraints. The unit passes the step's own GOCACHE (--test_env=GOCACHE).
+# (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
+# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-step_test(
-    name = "go_vet_darwin",
-    timeout = "long",
-    command = [
-        "bash",
-        "-eo",
-        "pipefail",
-        "-c",
-        "flags=$$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64); " +
-        "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-        "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
-    ],
-    data = [
-        ":tree",
-        "//.github/scripts:go_build_tags.py",
-        "//:go_work",
-    ],
-    directory = "packages/envoy",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
+go_vet_darwin(name = "go_vet_darwin")
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the

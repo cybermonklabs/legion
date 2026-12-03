@@ -24,9 +24,9 @@ lists, read from Bazel, to the same rules:
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
    file, and every test whose own body reads raceEnabled) of a package a race unit runs is run by
    a plain unit: that unit runs the package's `<dir>_test` with no --test_filter, or a part of the
-   package whose names match it. The units are read as CUTOVER.md writes them: each sub-job's
-   BAZEL_UNIT[_<n>] and BAZEL_TARGETS[_<n>], and the `.github/actions/bazel-test` step that runs
-   the unit (its `unit` and `flags`); a race unit is one whose flags hold --config=race.
+   package whose names match it. The units are read through `bazel/bazel-select.sh units`
+   (CUTOVER.md: each sub-job's BAZEL_UNIT[_<n>] and BAZEL_TARGETS[_<n>], and the
+   `.github/actions/bazel-test` step that runs the unit); a race unit has --config=race in its flags.
 4. Each name of a target's `-test.skip` is a test its package declares, and each test it takes is
    run by another go_test target of the package by its `-test.run`: where a BUILD file writes a
    skip and its part's run as two lists, a name renamed or dropped in one would run nowhere.
@@ -37,24 +37,22 @@ only its own list now, not the module's), and a by-name file (TEXT_CHECK_TESTS, 
 PG_STAT_STATEMENTS_TESTS) that lost its `//go:build !race` (its tests would then run twice, in the
 race unit and in their part, not nowhere).
 
-Usage: go_name_lists.py [--workflows <directory>]   (run from the repository's root)
+Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
-import functools
 import json
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
+import bazel_patterns  # noqa: E402
+from bazel_patterns import Graph, expression  # noqa: E402
+from go_build_tags import compiled_files  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from go_build_tags import compiled, tag_sets  # noqa: E402
-
-BAZEL = os.environ.get("BAZEL", "bazel")
 # The build every Go job's runner compiles: ubuntu-24.04's.
 GOOS, GOARCH = "linux", "amd64"
 PLUGIN_PACK_FILE = Path("packages/daemon/internal/daemon/agentmodels_omp_test.go")
@@ -164,20 +162,29 @@ def module_of(directory: Path) -> Path:
     raise ValueError(f"{directory} is in no Go module")
 
 
-_built: dict = {}
+def declared_by_package(packages: set) -> dict:
+    """{package: frozenset of declared test names} for each package of `packages` (rules 1 and 4).
 
-
-def built_files(module: Path) -> set:
-    """Every file a linux/amd64 build of `module` compiles under some tag set of the module."""
-    if module not in _built:
-        dirs = sorted({path.parent for path in module.rglob("*_test.go")
-                       if "testdata" not in path.relative_to(module).parts
-                       and module_of(path.parent) == module})
-        files = set()
-        for tags in tag_sets(module, GOOS, GOARCH):
-            files |= compiled(module, GOOS, GOARCH, tags, dirs, CGO_ENABLED="1")
-        _built[module] = files
-    return _built[module]
+    Only the packages that hold a name list (a target's -test.run or -test.skip, or a
+    test_groups.bzl) are listed with `go list`, once per tag set of those files with
+    CGO_ENABLED=1, rather than every package of each module twice.
+    """
+    by_module: dict = {}
+    for package in sorted(packages):
+        directory = Path(package)
+        if directory.is_dir():
+            by_module.setdefault(module_of(directory), []).append(directory)
+    built: set = set()
+    for module, dirs in by_module.items():
+        built |= compiled_files(module, GOOS, GOARCH, dirs, CGO_ENABLED="1")
+    declared = {}
+    for package in sorted(packages):
+        names = set()
+        for path in sorted(Path(package).glob("*_test.go")):
+            if str(path.resolve()) in built:
+                names |= {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
+        declared[package] = frozenset(names)
+    return declared
 
 
 # The files that split a package's tests into groups by name (bazel/go/defs.bzl's go_test_part), and a
@@ -186,33 +193,17 @@ TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
 
-@functools.cache
-def declared(package: str) -> frozenset:
-    """The tests the package's _test.go files declare in some linux/amd64 build (rules 1 and 4)."""
-    directory = Path(package)
-    built = built_files(module_of(directory))
-    names = set()
-    for path in sorted(directory.glob("*_test.go")):
-        if str(path.resolve()) in built:
-            names |= {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
-    return frozenset(names)
-
-
-def bazel_query(expression: str, output: str = "label") -> str:
-    run = subprocess.run([BAZEL, "query", f"--output={output}", expression], capture_output=True, text=True)
-    if run.returncode != 0:
-        lines = [line for line in run.stderr.splitlines() if line.strip()]
-        raise SystemExit(f"go_name_lists.py: bazel query {expression!r} failed: {(lines or ['?'])[-1]}")
-    return run.stdout
+def bazel_query(text: str, output: str = "label") -> list:
+    try:
+        return bazel_patterns.query(text, output=output)
+    except bazel_patterns.QueryFailed as error:
+        raise SystemExit(f"go_name_lists.py: {error}") from None
 
 
 def go_tests() -> dict:
     """Each go_test rule of the tree: label -> (package, name, args)."""
     rules = {}
-    out = bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto")
-    for line in out.splitlines():
-        if not line.strip():
-            continue
+    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
         args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
@@ -252,109 +243,67 @@ def named(pattern: str, have: set) -> list:
     return [(alternative, matched(f"^(?:{alternative})$", have)) for alternative in listed]
 
 
-def units(workflows: Path) -> list:
-    """(where, patterns, flags) of each unit a step of the workflows runs (CUTOVER.md)."""
-    found = []
-    for path in sorted(workflows.glob("*.y*ml")):
-        document = yaml.safe_load(path.read_text()) or {}
-        for job_id, job in (document.get("jobs") or {}).items():
-            env = job.get("env") or {}
-            named = {}
-            for key, value in env.items():
-                own = re.fullmatch(r"BAZEL_UNIT(_[2-9])?", key)
-                if own:
-                    unit = str(value).split("/", 1)[-1].split("[", 1)[0]
-                    named[unit] = str(env.get("BAZEL_TARGETS" + (own.group(1) or ""), "")).split()
-            for step in job.get("steps") or []:
-                if str(step.get("uses", "")).rstrip("/") != BAZEL_TEST_ACTION:
-                    continue
-                given = step.get("with") or {}
-                unit = str(given.get("unit", ""))
-                if unit not in named:
-                    problems.append(f"{path}: job {job_id} runs {BAZEL_TEST_ACTION} for unit {unit!r}, "
-                                    "which no BAZEL_UNIT of the job names")
-                    continue
-                found.append((f"{path.name} {job_id} {unit}", named[unit], str(given.get("flags", "")).split()))
-    return found
-
-
-def pattern_labels(pattern: str, labels: set):
-    """The labels of `labels` a target pattern names, as a command line reads it: //p/... and //...
-    (with :all, :* or :all-targets or without), //p:all, //p:*, //p:all-targets, //p:name, and //p
-    for //p:<its last part>. None for a pattern of another shape."""
-    if not pattern.startswith("//"):
+def units():
+    """[(patterns, flags), ...] of each bazel-test step of each unit `bazel/bazel-select.sh units`
+    reads (CUTOVER.md), or None when that reader fails."""
+    run = subprocess.run([str(REPO_ROOT / "bazel/bazel-select.sh"), "units"], capture_output=True, text=True)
+    if run.returncode != 0:
+        lines = [line for line in run.stderr.splitlines() if line.strip()]
+        problems.append(f"bazel/bazel-select.sh units fails: {lines[-1] if lines else f'exit {run.returncode}'}")
         return None
-    path, colon, target = pattern[2:].partition(":")
-    if path == "..." or path.endswith("/..."):
-        if target not in ("", "all", "*", "all-targets"):
-            return None
-        root = path[: -len("...")].rstrip("/")
-        return {label for label in labels
-                if not root or label[2:].partition(":")[0] == root or label[2:].startswith(root + "/")}
-    if "..." in path:
-        return None
-    if not colon:
-        target = path.rsplit("/", 1)[-1]
-    if target in ("all", "*", "all-targets"):
-        return {label for label in labels if label[2:].partition(":")[0] == path}
-    return {f"//{path}:{target}"} & labels
+    data = json.loads(run.stdout)
+    return [
+        (entry["patterns"], step["flags"])
+        for job_units in data.values()
+        for entry in job_units.values()
+        for run_entry in entry["runs"]
+        for step in run_entry["steps"]
+    ]
 
 
-def reached(patterns: list, rules: dict) -> set:
-    """The go_test labels of `rules` the patterns reach (a leading - subtracts). The patterns are
-    read against the go_test rules themselves, which is what `kind("go_test rule", tests(...))`
-    answers here: no test_suite widens a pattern (this tree declares none), and only a label of
-    `rules` is read below. A pattern of another shape is asked of Bazel, one query a unit, as
-    before; one query a unit cost minutes over the workflows' units."""
-    plus = [p for p in patterns if not p.startswith("-")]
-    if not plus:
+def reached(patterns: list, graph: Graph) -> set:
+    """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
+    The patterns are read against the go_test rules themselves, which is what
+    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
+    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
+    of Bazel, one query a unit."""
+    if not any(not p.startswith("-") for p in patterns):
         return set()
-    labels = set(rules)
-    found = set()
-    for pattern in plus:
-        named = pattern_labels(pattern, labels)
-        if named is None:
-            break
-        found |= named
-    else:
-        for pattern in patterns:
-            if not pattern.startswith("-"):
-                continue
-            named = pattern_labels(pattern[1:], labels)
-            if named is None:
-                break
-            found -= named
-        else:
-            return found
-    expression = " + ".join(plus) + "".join(f" - {p[1:]}" for p in patterns if p.startswith("-"))
-    return set(bazel_query(f'kind("go_test rule", tests({expression}))').split())
+    found = graph.evaluate(patterns)
+    if found is not None:
+        return found
+    return set(bazel_query(f'kind("go_test rule", tests({expression(patterns)}))'))
 
 
 def main():
-    workflows = Path(".github/workflows")
-    if sys.argv[1:2] == ["--workflows"] and len(sys.argv) == 3:
-        workflows = Path(sys.argv[2])
-    elif len(sys.argv) != 1:
-        raise SystemExit("usage: go_name_lists.py [--workflows <directory>]")
+    if len(sys.argv) != 1:
+        raise SystemExit("usage: go_name_lists.py")
     rules = go_tests()
+    group_files = sorted(Path("packages").glob(TEST_GROUPS))
+    needed = {
+        package
+        for package, _, args in rules.values()
+        if flag_value(args, "-test.run") is not None or flag_value(args, "-test.skip") is not None
+    } | {groups.parent.as_posix() for groups in group_files}
+    declared = declared_by_package(needed)
     names_of = {}
     # Rule 1.
     for label, (package, name, args) in sorted(rules.items()):
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
-        for alternative, hit in named(pattern, declared(package)):
+        for alternative, hit in named(pattern, declared[package]):
             if not hit:
                 problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                 "the name out of the list")
             names_of.setdefault(label, set()).update(hit)
     # Rule 1, over each test_groups.bzl: every name of its lists, the last group's among them.
-    for groups in sorted(Path("packages").glob(TEST_GROUPS)):
+    for groups in group_files:
         package = groups.parent.as_posix()
         for number, line in enumerate(groups.read_text().splitlines(), 1):
             for name in GROUP_NAME.findall(line):
-                if name not in declared(package):
+                if name not in declared[package]:
                     problems.append(f"{groups}:{number}: its group names {name}, which no _test.go file of {package} "
                                     "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
                                     "the name out of the group")
@@ -373,7 +322,7 @@ def main():
             continue
         elsewhere = set().union(*(names for other, names in names_of.items()
                                   if other != label and rules[other][0] == package))
-        for alternative, hit in named(pattern, declared(package)):
+        for alternative, hit in named(pattern, declared[package]):
             if not hit:
                 problems.append(f"{label}: its -test.skip names {alternative}, which no _test.go file of {package} "
                                 "that a linux/amd64 build compiles declares as a test: follow the rename, or take "
@@ -383,14 +332,17 @@ def main():
                                 "runs by its -test.run, so no target runs it: name it in the part that runs it, or "
                                 "take it out of the skip")
     # Rule 3.
-    every = units(workflows)
-    race = [u for u in every if "--config=race" in u[2]]
+    every = units()
+    if every is None:
+        return
+    race = [u for u in every if "--config=race" in u[1]]
     if not race:
-        problems.append(f"no step of {workflows} runs {BAZEL_TEST_ACTION} with --config=race, so the rule of the "
-                        "tests only a plain run covers reads no race unit")
-    plain = [u for u in every if "--config=race" not in u[2] and not any(f.startswith("--test_filter") for f in u[2])]
-    race_reached = set().union(*(reached(u[1], rules) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[1], rules) for u in plain)) if plain else set()
+        problems.append(f"no step of bazel/bazel-select.sh units runs {BAZEL_TEST_ACTION} with --config=race, so the "
+                        "rule of the tests only a plain run covers reads no race unit")
+    plain = [u for u in every if "--config=race" not in u[1] and not any(f.startswith("--test_filter") for f in u[1])]
+    graph = Graph(rules)
+    race_reached = set().union(*(reached(u[0], graph) for u in race)) if race else set()
+    plain_reached = set().union(*(reached(u[0], graph) for u in plain)) if plain else set()
     for package in sorted({rules[label][0] for label in race_reached if label in rules}):
         try:
             only_plain = set()

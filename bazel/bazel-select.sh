@@ -118,18 +118,20 @@ case "$verb" in
     ;;
 esac
 
-PYTHONDONTWRITEBYTECODE=1 exec python3 - "$@" <<'PY'
+# The patterns' reader and `bazel query` are bazel_patterns.py's, beside this script.
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" exec python3 - "$@" <<'PY'
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import yaml
 
-BAZEL = os.environ["BAZEL"]
+import bazel_patterns
+from bazel_patterns import Graph, expression
+
 SELECT_DIR = Path(os.environ["BAZEL_SELECT_DIR"])
 REACHED_DIR = Path(os.environ["BAZEL_REACHED_DIR"])
 AFFECTED_DIR = Path(os.environ["BAZEL_AFFECTED_DIR"])
@@ -204,7 +206,8 @@ def read_units(runs=None):
     """{job: {unit: {"legs": n, "patterns": [...]}}} from every BAZEL_UNIT the workflows of
     ci.yaml's jobs write (CUTOVER.md), each checked: the job it names is a job of ci.yaml that
     runs that workflow, its targets are not empty, and one unit is written one way. Where runs is
-    a dict, it gets {job: {unit: [run, ...]}}, each sub-job that writes the unit (run_of)."""
+    a dict, it gets {job: {unit: [run, ...]}}, each sub-job that writes the unit (run_of), and each
+    bazel-test step is checked to run a unit its sub-job's BAZEL_UNIT names."""
     workflows = job_workflows()
     units, problems = {}, []
     for path in sorted(set().union(*workflows.values())):
@@ -235,6 +238,18 @@ def read_units(runs=None):
                 units[job][unit] = entry
                 if runs is not None:
                     runs.setdefault(job, {}).setdefault(unit, []).append(run_of(path, sub_id, sub, unit))
+            if runs is not None:
+                # A bazel-test step whose unit no BAZEL_UNIT of its sub-job names never runs: the
+                # step's if: reads that unit in bazel_units, which only a BAZEL_UNIT puts there.
+                declared = {match.group(2) for key, value in env.items()
+                            if UNIT_KEY.fullmatch(str(key)) and (match := UNIT.fullmatch(str(value).strip()))}
+                for step in (sub or {}).get("steps") or []:
+                    if not isinstance(step, dict) or not str(step.get("uses", "")).endswith("/actions/bazel-test"):
+                        continue
+                    unit = str((step.get("with") or {}).get("unit", ""))
+                    if unit not in declared:
+                        problems.append(f"{path} job {sub_id} runs .github/actions/bazel-test for unit {unit!r}, "
+                                        "which no BAZEL_UNIT of the job names")
     if problems:
         raise Failed("the units cannot be read: " + "; ".join(problems))
     return units
@@ -272,83 +287,12 @@ def outputs_of_ci():
     return answered, selects
 
 
-def expression(patterns):
-    """The patterns as one query, read left to right as a command line reads them."""
-    text = ""
-    for pattern in patterns:
-        word = json.dumps(pattern[1:] if pattern.startswith("-") else pattern)
-        if not text:
-            text = word
-        else:
-            text = f"({text} {'-' if pattern.startswith('-') else '+'} {word})"
-    return text
-
-
 def query(text):
-    with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
-        handle.write(text + "\n")
+    """The labels bazel query prints for text, sorted and each once; Failed where it fails."""
     try:
-        done = subprocess.run([BAZEL, "query", "--output=label", f"--query_file={handle.name}"],
-                              capture_output=True, text=True)
-    finally:
-        os.unlink(handle.name)
-    if done.returncode != 0:
-        lines = [line for line in done.stderr.splitlines() if line.strip()]
-        errors = [line for line in lines if line.startswith("ERROR:")]
-        raise Failed(f"bazel query {text[:200]} failed: {(errors or lines or ['exit %d' % done.returncode])[-1]}")
-    return sorted({line.strip() for line in done.stdout.splitlines() if line.strip()})
-
-
-class Graph:
-    """Labels of the main repository, indexed by package, so every unit's patterns are answered
-    from one whole-graph query rather than one `bazel query` per unit."""
-
-    def __init__(self, labels):
-        self.labels = set(labels)
-        self.packages = {}
-        for label in self.labels:
-            if label.startswith("//"):
-                self.packages.setdefault(label[2:].partition(":")[0], set()).add(label)
-
-    def names(self, pattern):
-        """The labels a target pattern names, read as a command line reads it: //p/... and //...
-        (with :all, :* or :all-targets or without), //p:all, //p:*, //p:all-targets, //p:name and
-        //p, which is //p:<its last part>. None for a pattern of another shape."""
-        if not pattern.startswith("//"):
-            return None
-        path, colon, target = pattern[2:].partition(":")
-        if path == "..." or path.endswith("/..."):
-            if target not in ("", "all", "*", "all-targets"):
-                return None
-            root = path[:-len("...")].rstrip("/")
-            return {
-                label
-                for package, labels in self.packages.items()
-                if not root or package == root or package.startswith(root + "/")
-                for label in labels
-            }
-        if "..." in path:
-            return None
-        if not colon:
-            target = path.rsplit("/", 1)[-1]
-        if target in ("all", "*", "all-targets"):
-            return set(self.packages.get(path, ()))
-        label = f"//{path}:{target}"
-        return {label} & self.labels
-
-
-def unit_labels(patterns, graph):
-    """The labels of graph that patterns name, read left to right (- subtracts). None where a
-    pattern is outside Graph.names or a positive pattern names nothing in graph, so the caller
-    falls back to bazel query (for test_suites, files, external targets or bad patterns)."""
-    held = set()
-    for pattern in patterns:
-        neg = pattern.startswith("-")
-        named = graph.names(pattern[1:] if neg else pattern)
-        if named is None or (not neg and not named):
-            return None
-        held = held - named if neg else held | named
-    return held
+        return sorted(set(bazel_patterns.query(text)))
+    except bazel_patterns.QueryFailed as error:
+        raise Failed(str(error)) from error
 
 
 def share(labels, legs, leg):
@@ -479,7 +423,7 @@ def answer():
                     whole[job] = record["whole_jobs"][job]
                 elif steps_target in reached:
                     whole[job] = f"{steps_target}, this job's own step files, is reached"
-                if job in whole or not reached:
+                if job in whole or not (reached or raw):
                     continue
                 todo.append((job, job_units))
             if todo:
@@ -490,13 +434,13 @@ def answer():
                 every_rule = None
                 for job, job_units in todo:
                     for unit, entry in job_units.items():
-                        tests = unit_labels(entry["patterns"], every_test)
+                        tests = every_test.evaluate(entry["patterns"], every_positive_names=True)
                         if tests:
                             hit = sorted(tests & reached)
                         else:
                             if every_rule is None:
                                 every_rule = Graph(query('"//..."'))
-                            rules = unit_labels(entry["patterns"], every_rule)
+                            rules = every_rule.evaluate(entry["patterns"], every_positive_names=True)
                             if rules is not None and not (rules & every_test.labels):
                                 hit = sorted(rules & raw)
                             else:

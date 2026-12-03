@@ -301,14 +301,7 @@ func expectNoCommand(t *testing.T, stream, out string) {
 // runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := testcheckout.Path(filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
-	if err == nil {
-		dir, err = filepath.Abs(dir)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "architecture", "notes", "testdata", name))
 }
 
 // writeFile writes content to path.

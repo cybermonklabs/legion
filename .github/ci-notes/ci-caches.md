@@ -183,9 +183,8 @@ entry every job that restores go-daemon downloads, and the step builds them in a
 
 What daemon-go builds is the test binary of every package, and the race build of the five packages
 daemon-go runs under the detector, whose objects are cache entries of their own. Those five are the
-list .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES holds, which check-ci-filters.sh holds
-daemon-go's race legs (.github/go-legs.yaml) to, so a package that joins or leaves the detector
-there is the side the fill's command follows. The test binaries are compiled and never run (`go test
+packages of `ci-job-daemon-go.yaml`'s `daemon-go/race` unit, so a package that joins or leaves the
+detector there is the side the fill's command follows. The test binaries are compiled and never run (`go test
 -c -o /dev/null` links each one and writes nothing): running them would want tmux, jj, Oh My Pi, uv,
 container images and a Postgres service, and the build cache this entry holds is what a compile
 leaves. The x86_64 leg alone: daemon-go, plugin-pack, step-models-chain and pi-legion, which read
@@ -251,8 +250,8 @@ module cache made writable first.
 
 ## The envoy race lane's family
 
-go-envoy-race holds what the envoy race lane builds: the race build of every package of
-ci_job_reads.py's ENVOY_RACE_LANE (envoy-go-race's, envoy-go-race-api's and envoy-go-race-docs'),
+go-envoy-race holds what the envoy race lane builds: the race build of every package of the envoy
+race jobs (`envoy-go-race`, `envoy-go-race-api` and `envoy-go-race-docs`),
 the modules they need, and the plain build of the connection sizing program each of those jobs'
 pg-connection-ceiling.sh step runs (`go run ./internal/dispatch/store/cmd/connections`). The
 envoy-race job fills it on ubuntu-24.04-arm, the runner of all three jobs, on every push to main,
@@ -315,9 +314,9 @@ nats-server, and they compile the hooked copy and what imports it as before.
 ## The envoy-smoke family
 
 go-envoy-smoke holds what ci.yaml's envoy-smoke compiles, and no more: the smoke test
-(`go test -tags smoke ./internal/smoke/`) in the root workspace, and envoy-infra's host live tests
-(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`) in
-the infra module's go.work. Before it the job restored no build cache and compiled all three from
+(`go test -tags smoke ./internal/smoke/`) and envoy-infra's host live tests
+(`go test -tags pulumilive ./host/`) and plugin (`go build ./cmd/pulumi-resource-envoy-infra`),
+built in the root `go.work` workspace. Before it the job restored no build cache and compiled all three from
 nothing on every run. Over the 99 green merge-group
 jobs of 2026-11-26T12:00Z to 2026-11-27T07:30Z the job took 689 s at the median; in 20 of their
 logs the live step spent 182 s from its last `go: downloading` line to its first `=== RUN`, and
@@ -648,11 +647,12 @@ ubuntu-24.04-arm: gh and jq need nothing of an x64 machine.
 
 ## The go-envoy-infra fill, and the hash in its key
 
-The infra module is not in the root go.work - its own go.work binds it and packages/envoy - so
-go-envoy-infra keys on packages/envoy/infra/go.mod's Go and builds in a job of its own, as ci.yaml's
-envoy-infra-build and envoy-infra-go do. Unlike the other families, its key also carries the hash of
-the files that choose the module versions it builds: that go.work and its go.work.sum, and the
-go.mod and go.sum of both modules it binds. An entry keyed on the Go version alone was refreshed
+The infra module is bound in the root `go.work` beside `packages/daemon`, `packages/envoy` and
+`tools`, and go-envoy-infra keys on `packages/envoy/infra/go.mod`'s Go and builds in a job of its
+own, as ci.yaml's envoy-infra-build and envoy-infra-go do. Unlike the other families, its key also
+carries the hash of the workspace and module files that choose the module versions it builds
+(`go.work`, `go.work.sum`, and the `go.mod` and `go.sum` of all four modules). An entry keyed on
+the Go version alone was refreshed
 only by a Go bump and went stale as those files moved: restoring the entry of 2026-11-06, eleven
 days old, the linux vet (envoy-infra-build's now) took 175, 229 and 177 s in runs 43990864191,
 43996496498 and 44008055050, 83 to 85% of what its darwin vet took in the same run with nothing
@@ -673,9 +673,8 @@ module-file hash), and runs only after a fill.
 What the envoy-infra job builds is what envoy-infra-build, envoy-infra-go and the release build
 build: the vet with both live-test tags, for linux and for darwin, the natslive binaries of the
 three packages envoy-infra-go's live step runs, and the test binaries of each leg's reader. On
-ubuntu-24.04-arm, envoy-infra-build's unit step's race build, through the script that step runs
-(scripts/race-unit.sh, which the fill runs in its compile mode), so the entry holds what that step
-links; check-ci-filters.sh holds this leg to that call and to no race build of its own. On
+ubuntu-24.04-arm, the race build of envoy-infra-build's unit tests (through `scripts/race-unit.sh`
+in its compile mode), so the entry holds what that step links. On
 ubuntu-24.04, release-envoy-infra.yaml's plain `go test ./...`. Compiled, not run: the live tests
 need nats-server, Postgres and container images, and the unit tests nothing a build cache keeps. The
 darwin vet is in the fill because, built cold, it is the step that brought the one envoy-infra-go

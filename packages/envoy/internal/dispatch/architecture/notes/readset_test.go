@@ -317,14 +317,7 @@ func parseProblems(err error) []error {
 // checkout's copy: under Bazel each file of the runfiles tree is a link, which ReadSet refuses.
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := testcheckout.Path(filepath.Join("testdata", name))
-	if err == nil {
-		dir, err = filepath.Abs(dir)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("testdata", name))
 }
 
 // names is the names of files, sorted.

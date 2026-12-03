@@ -910,7 +910,7 @@ def if_spelt(step: dict) -> str:
 # go-version, its version; go-download-base-url, the distribution setup-go downloads it from -
 # another distribution's toolchain has another build ID, so every object misses; and architecture,
 # the architecture whose Go setup-go installs - that Go's default GOARCH changes the key of every
-# object, and the readers' restore-keys carry only runner.arch. Rule 25 holds them alike on both
+# object, and the readers' restore-keys carry only runner.arch. Rule 17 holds them alike on both
 # sides of an entry before each paired step, since the readers' restore-keys carry no Go version.
 # A setup-go step with an `if:` of its own may install no Go at all, so the rule refuses it; one
 # that gives neither go-version-file nor go-version installs none, so it counts as no setup-go
@@ -1559,7 +1559,7 @@ def check_private_inputs(file: str, document: dict, refuse) -> None:
 
 
 def check_results_caller(caller: dict, refuse) -> None:
-    """Rule 27 over ci-results-push.yaml, parsed as caller: (a) it runs on a push alone; (k) its
+    """Rule 19 over ci-results-push.yaml, parsed as caller: (a) it runs on a push alone; (k) its
     push holds branches-ignore RESULTS_BRANCHES_IGNORE and no other key; (p) it holds exactly one
     job, whose keys are exactly those of RESULTS_CALL, each with its one value there; and (d) and
     (q) as check_private_inputs reads them."""
@@ -1600,7 +1600,7 @@ def check_results_caller(caller: dict, refuse) -> None:
 
 
 def check_results_workflow(document: dict, refuse) -> None:
-    """Rule 27 over ci-results.yaml, parsed as document, and over the program checks of the spec
+    """Rule 19 over ci-results.yaml, parsed as document, and over the program checks of the spec
     files (m): each letter check_ci_results_workflow gives but p, each as that docstring says."""
     jobs = {job_id: job if isinstance(job, dict) else {} for job_id, job in (document.get("jobs") or {}).items()}
     reporting = [job_id for job_id, job in jobs.items() if uploads_report(results_steps(job))]
@@ -1696,7 +1696,7 @@ def check_results_workflow(document: dict, refuse) -> None:
             elif not same(upload["with"], wanted):
                 refuse("j", f"{where} step upload", f"has `with: {results_shown(upload['with'])}`, where it has "
                                                     f"exactly `with: {results_shown(wanted)}`")
-        # Rule 26's reading of a job's go test lines, held to the same list.
+        # Rule 18's reading of a job's go test lines, held to the same list.
         listed, others = report_lines(steps)
         for step, text in others:
             refuse("j", f"{where} step {results_label(step)}", f"runs `{text}`, which is not a line of "

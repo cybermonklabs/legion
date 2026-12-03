@@ -207,13 +207,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Runs this leg's share of envoy's plain Go test targets. GO_TEST_WRAP_TESTV=1 records
       # every test's events in test.log; the job envoy-go-database-skips below runs
       # database-skips.sh --report over the reached broker/cipher/holdrecord targets. go-cpu-exec
@@ -372,13 +366,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Runs the 17 timing-sensitive and xid-window alone targets sequentially (each tagged
       # exclusive or run on this dedicated runner).
       - name: Test the timing-sensitive and xid-window rows, alone
@@ -489,13 +477,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
       # two counts of the work of the walks of the list of terms, and internal/dispatch/docs memory
       # bounds and render-reuse storms).
@@ -636,13 +618,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Runs the reached skips-unit targets: store-form backend-count rows, database-skips' own
       # harness, dispatch-route-adopt, the modellive/moto vets and the vets of each build that
       # leaves an identity provider out (-tags cipher_no_<kind>).
@@ -800,13 +776,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Only what the natslive tag adds across the five packages (CUTOVER.md's cost rule).
       - name: List the natslive-tagged tests to run
         id: tagged-tests

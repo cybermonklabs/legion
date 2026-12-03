@@ -16,20 +16,14 @@ import (
 	"testing"
 )
 
-// storetestImport and mergewindowtestImport are the packages under internal/dispatch that read the
-// process environment for themselves, each test support that only test files may import: the
-// Postgres fixture of Dispatch's tests (DISPATCH_TEST_DATABASE_URL), and the merge window's
-// real-git fixture, which finds its script in a Bazel test's runfiles (TEST_SRCDIR and
-// TEST_WORKSPACE, as packages/envoy/testcheckout reads them).
-const (
-	storetestImport       = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	mergewindowtestImport = "github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-)
+// storetestImport is the package under internal/dispatch that reads the process environment for
+// itself, test support that only test files may import: the Postgres fixture of Dispatch's tests
+// (DISPATCH_TEST_DATABASE_URL).
+const storetestImport = "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 // testSupport is the tree of each such package, by its import path.
 var testSupport = map[string]string{
-	storetestImport:       "store/storetest/",
-	mergewindowtestImport: "mergewindow/mergewindowtest/",
+	storetestImport: "store/storetest/",
 }
 
 // environmentReaders are the functions that read the process environment, by package.

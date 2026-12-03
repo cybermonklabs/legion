@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Origin is the script's commit graph, served with partial-clone support, and the environment
@@ -24,12 +26,7 @@ func NewOrigin(t testing.TB) *Origin {
 	t.Helper()
 	root := t.TempDir()
 	_, source, _, _ := runtime.Caller(0)
-	if !filepath.IsAbs(source) {
-		// A Bazel build names the file from the workspace root, which is $TEST_WORKSPACE of the
-		// test's runfiles.
-		source = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), source)
-	}
-	cmd := exec.Command("bash", filepath.Join(filepath.Dir(source), "..", "testdata", "origin.sh"), root)
+	cmd := exec.Command("bash", filepath.Join(filepath.Dir(testcheckout.Runfile(source)), "..", "testdata", "origin.sh"), root)
 	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {

@@ -216,6 +216,7 @@ harness_test(
         "check-image-trigger-paths.sh",
         "test-lib.sh",
         "workflow_paths.py",
+        "//bazel:bazel_patterns.py",
     ],
 )
 

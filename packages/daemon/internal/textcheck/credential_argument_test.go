@@ -1,8 +1,7 @@
 package textcheck
 
 // The credential-argument check reads every text file of the repository
-// but docs/plans and docs/superpowers, which the text_checks filter leaves out with two `!`
-// patterns (credential_check_reads says how the read is written).
+// but docs/plans and docs/superpowers, which its Bazel target declares via //:tree in its data.
 
 import (
 	"bytes"

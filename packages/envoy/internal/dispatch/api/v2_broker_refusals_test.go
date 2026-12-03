@@ -210,10 +210,7 @@ type brokerReference struct {
 // go/ast and runs none of it, so no broker has to run to say what it answers.
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
-	module, err := filepath.Abs(testcheckout.In(t, filepath.Join("..", "..", "..")))
-	if err != nil {
-		t.Fatal(err)
-	}
+	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	out := t.TempDir()
 	command := exec.Command("go", "run", "./cmd/cipher-refgen", filepath.Join(module, "..", ".."), out)
 	command.Dir = module

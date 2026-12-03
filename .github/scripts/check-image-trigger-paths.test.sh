@@ -33,10 +33,11 @@ fixture() {
     echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
     return 1
   fi
-  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/docker" \
+  mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/bazel" "$root/docker" \
     "$root/packages/app/src/deep" "$root/packages/app/dist" "$root/packages/other"
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
+  ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
   echo '{}' > "$root/package.json"
   echo 'export {};' > "$root/packages/app/src/index.ts"
   echo 'export {};' > "$root/packages/app/src/deep/nested.ts"
@@ -3051,9 +3052,14 @@ PY
   mkdir -p "$STANDIN"
   cat > "$root/bazel-standin" <<'SH'
 #!/usr/bin/env bash
-# A stand-in bazel: `bazel query --output=label <expression>`, answered from $STANDIN.
+# A stand-in bazel: `bazel query --output=label --query_file=<file>`, answered from $STANDIN.
 set -euo pipefail
-expression=$3
+expression=""
+for arg in "$@"; do
+  case "$arg" in
+    --query_file=*) expression=$(cat "${arg#--query_file=}") ;;
+  esac
+done
 printf '%s\n' "$expression" >> "$STANDIN/queries"
 case $expression in
   attr\(args,*)

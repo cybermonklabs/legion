@@ -67,14 +67,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: typecheck
-
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
 
       # Runs //packages/daemon:go_vet_e2e and :go_vet_darwin through Bazel (each runs today's
       # `go vet` with its analyzers, GOOS and build tags in the checkout).

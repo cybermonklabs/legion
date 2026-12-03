@@ -2878,7 +2878,7 @@ function block(source: string, opening: RegExp, close: string): string {
  */
 function referenceData(): {
   readonly files: ReadonlySet<string>;
-  readonly globs: readonly RegExp[];
+  readonly globs: readonly Bun.Glob[];
 } {
   let source = "";
   try {
@@ -2892,10 +2892,11 @@ function referenceData(): {
     return { files: new Set(), globs: [] };
   }
   const files = new Set<string>();
-  const globs: RegExp[] = [];
+  const globs: Bun.Glob[] = [];
   const globStart = data.indexOf("glob([");
+  const globEnd = globStart === -1 ? -1 : data.indexOf("])", globStart);
   const literalPart = globStart === -1 ? data : data.slice(0, globStart);
-  const globPart = globStart === -1 ? "" : data.slice(globStart);
+  const globPart = globStart === -1 || globEnd === -1 ? "" : data.slice(globStart, globEnd);
   for (const match of literalPart.matchAll(/"([^"]+)"/gu)) {
     const entry = match[1];
     if (entry === "e2e_references_data" || entry.startsWith("//") || entry.startsWith(":")) {
@@ -2904,10 +2905,7 @@ function referenceData(): {
     files.add(`packages/dispatch/${entry}`);
   }
   for (const match of globPart.matchAll(/"([^"]+)"/gu)) {
-    const pattern = `packages/dispatch/${match[1]}`
-      .replaceAll(/[.+^${}()|[\]\\]/gu, "\\$&")
-      .replaceAll(/\*\*|\*/gu, (star) => (star === "**" ? ".*" : "[^/]*"));
-    globs.push(new RegExp(`^${pattern}$`, "u"));
+    globs.push(new Bun.Glob(`packages/dispatch/${match[1]}`));
   }
   return { files, globs };
 }
@@ -2917,7 +2915,7 @@ const REFERENCE_DATA = referenceData();
 /** Whether a pull request that changes `file` starts the reference rows. */
 function inReferenceData(file: string): boolean {
   return (
-    REFERENCE_DATA.files.has(file) || REFERENCE_DATA.globs.some((pattern) => pattern.test(file))
+    REFERENCE_DATA.files.has(file) || REFERENCE_DATA.globs.some((pattern) => pattern.match(file))
   );
 }
 

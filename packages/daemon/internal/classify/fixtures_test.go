@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -149,12 +150,7 @@ func sourceDirectory(t *testing.T) string {
 	if !ok {
 		t.Fatal("locate classifier test source")
 	}
-	if !filepath.IsAbs(path) {
-		// A Bazel build names the file from the workspace root, which is $TEST_WORKSPACE of the
-		// test's runfiles.
-		path = filepath.Join(os.Getenv("TEST_SRCDIR"), os.Getenv("TEST_WORKSPACE"), path)
-	}
-	return filepath.Dir(path)
+	return filepath.Dir(testcheckout.Runfile(path))
 }
 
 func replayFixture(function string, input json.RawMessage) ([]byte, error) {

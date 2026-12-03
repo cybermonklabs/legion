@@ -84,7 +84,12 @@ runs:
           exit 1
         fi
         # Every leg of the unit has a file, so the files say how many legs the unit spreads over.
-        legs=$(find "$reached" -maxdepth 1 -name "$UNIT.*.txt" | wc -l)
+        # The leg is a number, so the files of a unit named this one's name, a dot and more (foo.bar
+        # beside foo) are not counted.
+        shopt -s extglob nullglob
+        leg_files=("$reached/$UNIT".+([0-9]).txt)
+        shopt -u extglob nullglob
+        legs=${#leg_files[@]}
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"
         "$select" leg "$file" "$legs" "$LEG" "$COMMAND" > "$out/targets.txt"

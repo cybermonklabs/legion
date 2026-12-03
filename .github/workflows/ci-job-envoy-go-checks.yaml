@@ -124,13 +124,7 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: envoy-go-checks
-      - name: Export Go toolchain paths for Bazel no-sandbox tests
-        run: |
-          {
-            echo "GOCACHE=$(go env GOCACHE)"
-            echo "GOMODCACHE=$(go env GOMODCACHE)"
-            echo "GOROOT=$(go env GOROOT)"
-          } >> "$GITHUB_ENV"
+          export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
       # infra/scripts, scripts) and the approve-check scan Bun suite.
       - name: Run the reached envoy script harnesses with Bazel

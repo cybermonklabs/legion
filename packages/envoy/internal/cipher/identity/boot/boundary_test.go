@@ -45,13 +45,7 @@ func TestEachProviderStaysInItsPackage(t *testing.T) {
 		providers[module+"/internal/cipher/identity/"+string(kind)] = true
 	}
 	// The module's root in the checkout: under Bazel the runfiles directory holds no module.
-	root, err := testcheckout.Path(filepath.Join("..", "..", "..", ".."))
-	if err == nil {
-		root, err = filepath.Abs(root)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
 	list := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
 	list.Dir = root
 	out, err := list.Output()

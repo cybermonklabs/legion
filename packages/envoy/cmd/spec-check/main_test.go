@@ -486,14 +486,7 @@ func expect(t *testing.T, got, want result) {
 // tree is a link, which the importer passes over as no spec file.
 func fixture(t *testing.T, parts ...string) string {
 	t.Helper()
-	dir, err := testcheckout.Path(filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
-	if err == nil {
-		dir, err = filepath.Abs(dir)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join(append([]string{"..", "..", "internal", "dispatch", "specgraph", "testdata"}, parts...)...))
 }
 
 // readDir reads each file directly in dir, by name, as specgraph.Parse takes them.

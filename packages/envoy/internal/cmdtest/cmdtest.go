@@ -188,14 +188,14 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 		return c, "", nil, fmt.Errorf("the package's TestMain does not run its tests through cmdtest.Main or cmdtest.Run, " +
 			"which make the directory the binary is written into")
 	}
-	// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
-	// the working directory is the package's directory of the runfiles tree, which holds no module
-	// (testcheckout), so filepath.Abs would name that one.
-	source, err := testcheckout.Find()
-	if err != nil {
-		return c, "", nil, err
-	}
 	if !filepath.IsAbs(c.Dir) {
+		// The checkout's directory of the test's own package, and a relative Dir from it: under Bazel
+		// the working directory is the package's directory of the runfiles tree, which holds no module
+		// (testcheckout), so filepath.Abs would name that one.
+		source, err := testcheckout.Find()
+		if err != nil {
+			return c, "", nil, err
+		}
 		c.Dir = filepath.Join(source, c.Dir)
 	}
 	if c.Env == nil {

@@ -25,6 +25,12 @@ inputs:
       'true' to install bazel-diff on PATH as well, for bazel/affected.sh.
     required: false
     default: "false"
+  export-go-env:
+    description: >-
+      'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
+      for Bazel no-sandbox tests that invoke the host go command.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -32,6 +38,7 @@ runs:
       shell: bash
       env:
         WITH_BAZEL_DIFF: ${{ inputs.bazel-diff }}
+        EXPORT_GO_ENV: ${{ inputs.export-go-env }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -87,6 +94,13 @@ runs:
           echo "BAZELISK_HOME=$home"
           echo "BAZELISK_VERIFY_SHA256=$digest"
         } >> "$GITHUB_ENV"
+        if [ "$EXPORT_GO_ENV" = true ]; then
+          {
+            echo "GOCACHE=$(go env GOCACHE)"
+            echo "GOMODCACHE=$(go env GOMODCACHE)"
+            echo "GOROOT=$(go env GOROOT)"
+          } >> "$GITHUB_ENV"
+        fi
         if [ "$WITH_BAZEL_DIFF" = true ]; then
           ci_tools_fetch "$bazel_diff_row" "$bin/bazel-diff"
           chmod +x "$bin/bazel-diff"

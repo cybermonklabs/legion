@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "go_vet_darwin")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
@@ -68,8 +69,8 @@ exports_files(
 # Job envoy-infra-build: its step "Vet envoy-infra, its live-test tags included"
 # (.github/workflows/ci-job-envoy-infra-go.yaml), today's go vet with its analyzers in the
 # checkout: no compile-only build stands in for it, and no nogo, which would run in every Go
-# compile of every job. The host go reads this module and, through its go.work (use . ..), the
-# envoy module, with the module cache. Exclusive, as is go_vet_darwin below: each vet compiles
+# compile of every job. The host go reads this module and, through the root go.work (//:go_work),
+# the envoy module, with the module cache. Exclusive, as is go_vet_darwin below: each vet compiles
 # the module's whole dependency graph with the host go, one compile per CPU (pulumi-gcp's compute
 # package alone is 20.8 MiB of Go), which Bazel counts as one CPU of its own; beside the unit's
 # race build of the same SDKs the runner (4 CPUs, 16 GB) stopped finishing actions and was shut
@@ -88,6 +89,7 @@ step_test(
     ],
     data = [
         ":tree",
+        "//:go_work",
         "//packages/envoy:tree",
     ],
     directory = "packages/envoy/infra",
@@ -99,30 +101,10 @@ step_test(
 )
 
 # Job envoy-infra-build: its step "Vet envoy-infra for darwin, its live-test tags included", as the
-# step runs it: one GOOS=darwin GOARCH=arm64 go vet for each tag set
-# .github/scripts/go_build_tags.py reads off the module's own build constraints.
+# step runs it (bazel/go/defs.bzl, go_vet_darwin).
 # keep
-step_test(
+go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "long",
-    command = [
-        "bash",
-        "-eo",
-        "pipefail",
-        "-c",
-        "flags=$$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64); " +
-        "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-        "GOOS=darwin GOARCH=arm64 go vet \"$$flag\" ./...; done <<< \"$$flags\"",
-    ],
-    data = [
-        ":tree",
-        "//.github/scripts:go_build_tags.py",
-        "//packages/envoy:tree",
-    ],
-    directory = "packages/envoy/infra",
-    tags = [
-        "exclusive",
-        "no-sandbox",
-        "requires-network",
-    ],
+    data = ["//packages/envoy:tree"],
+    tags = ["exclusive"],
 )

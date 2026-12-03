@@ -304,8 +304,8 @@ on one of them is otherwise silent: each carries `continue-on-error` and the con
 accepts a step whose `outcome` is `failure`, which is exactly what the runner leaves
 behind when it ends a step at its bound. The clock is the one signal that tells the two
 apart, since GitHub gives a later step nothing that says an earlier one was cut.
-$GITHUB_OUTPUT rather than $GITHUB_ENV: a step of a job that writes $GITHUB_ENV or
-$GITHUB_PATH makes ci_filter_coverage.py's job_reason non-empty for the whole job.
+$GITHUB_OUTPUT rather than $GITHUB_ENV: each mark step passes its timestamp straight to the control
+step without mutating the job's environment.
 
 ## Why elan is taken away before the control installs
 

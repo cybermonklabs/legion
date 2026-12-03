@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -578,24 +579,11 @@ func relativePath(dir, file string) string {
 	return file
 }
 
-// moduleDir is the module this test belongs to, two directories above it. Under Bazel the test
-// runs in its runfiles, whose files are links, and go embeds no link ("cannot embed irregular
-// file"): there it is the checkout's module directory, the one the runfiles' go.mod links to,
-// which is why the Bazel target of these tests (textcheck_go_list_test) runs outside the sandbox.
+// moduleDir is the module this test belongs to, two directories above it (the checkout's copy
+// under Bazel, where runfiles are links and go refuses to embed an irregular file).
 func moduleDir(t *testing.T) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if underBazel() {
-		real, err := filepath.EvalSymlinks(filepath.Join(dir, "go.mod"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		dir = filepath.Dir(real)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
 // plantedTransaction is a file of package daemon that no build sees, which the guard loads in an
