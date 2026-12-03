@@ -5,10 +5,14 @@ import { type ReactNode, useState } from "react";
 
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import type { IssueDetails, UserIssueState } from "../../api/types";
+import { LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
+import { BlockedByControl } from "../issue/BlockedByControl";
 import { IssueParentForm, IssueRouteForm } from "../issue/IssueHeaderForms";
+import { useIssueBlockedBy } from "../issue/useIssueBlockedBy";
 import { issue as marginIssue } from "../margin/margin-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useDialog } from "../shell/useDialog";
+import { blockedByControlName } from "./details-names";
 import { PROPERTY_LABELS } from "./page-structure";
 import { draw, undraw } from "./shared-controls-fixture";
 import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -25,6 +29,26 @@ const issue: IssueDetails = {
 };
 
 const state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 };
+
+/** The blocked-by row's control as the sidebar draws it (`issue/IssueSidebarGroups.tsx`): the
+ *  list typed into it and whether its editor is open are the page's, and its write is the
+ *  page's own. */
+function BlockedByRow(): ReactNode {
+  const [draft, setDraft] = useState("");
+  const [editing, setEditing] = useState(false);
+  const write = useIssueBlockedBy(issue.key, () => setEditing(false));
+  return (
+    <BlockedByControl
+      draft={draft}
+      editing={editing}
+      issue={issue}
+      listMax={LAYOUT_GROUP_MAX}
+      onDraft={setDraft}
+      onEditing={setEditing}
+      write={write}
+    />
+  );
+}
 
 /** A property of the issue the sidebar opens an editor for, one at a time: the two the reader
  *  types rather than picks (`issue/IssueHeaderForms.tsx`). */
@@ -83,18 +107,29 @@ const FIELD_FORMS: readonly TypedForm[] = (
   })
 );
 
-/** Every form a reader types a draft in: the sidebar's two. The blocked-by editor was the
- *  third, and is drawn nowhere now (the design's 11.2: the sidebar draws the issues this one
- *  waits on as keys alone, with no editor). */
-const TYPED_FORMS: readonly TypedForm[] = FIELD_FORMS;
+/** Every form a reader types a draft in: the blocked-by editor and the sidebar's two. */
+const TYPED_FORMS: readonly TypedForm[] = [
+  {
+    box: `Issues ${issue.key} waits on`,
+    draft: "CORE-2",
+    name: "the blocked-by editor",
+    node: <BlockedByRow />,
+    open: async (view, user) => {
+      await user.click(
+        within(view.container).getByRole("button", { name: blockedByControlName(issue.key, 0) })
+      );
+    },
+  },
+  ...FIELD_FORMS,
+];
 
 // An Escape that ends an IME composition gives up what the reader was composing, not the form they
 // compose in. Chromium and Firefox mark that press `isComposing`; Safari sends it after the
 // composition's end, unmarked, with keyCode 229 (`inputMethodKey`). Each of the sidebar's
 // editors stays open on Safari's press, with the draft and the focus in its box, and marks the
 // press taken, so the page's own Escape passes over it too; a plain Escape then closes the editor,
-// marked taken. The blocked-by editor took the same keys while the panel drew it. The title is
-// the one the verification's `c-units` names.
+// marked taken. The blocked-by editor takes the same keys, marked either way, in the sidebar's
+// Blocked by row. The title is the one the verification's `c-units` names.
 test("the Escape that ends an input method's composition closes neither form", async () => {
   const user = userEvent.setup();
   for (const form of FIELD_FORMS) {

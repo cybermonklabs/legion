@@ -4943,9 +4943,17 @@ test("Tab from a row's editor passes over the controls of an ask another block d
       `Tab from the row's editor left the focus in an editor's box, on ${afterTab.name}`
     ).toBe(false);
     expect(afterTab.inAsk, `Tab stopped on the ask's ${afterTab.name}`).toBe(false);
+    // What references the issue stands at the foot of the page now, under the body and over the
+    // box the reader writes in (the design's 11.3: "'Referenced by (N)' at the foot of the
+    // page"), so it is the first tab stop after the row's box, and the box is the next.
+    await expect(
+      page.locator("[data-issue-references]").getByRole("button"),
+      `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
     await expect(
       composerField(page),
-      `Tab from the row's editor went to ${afterTab.name}, not the first tab stop after its box`
+      "a second Tab from the row's editor did not reach the box at the foot"
     ).toBeFocused();
     await expect(editable, "Tab from the row's editor did not end the editing").toHaveCount(0);
     expect(await caretInNode(page), "a caret stayed in a row after Tab").toBe(false);
@@ -5043,9 +5051,16 @@ test("Tab from a row's editor stops at the references button of the node's own b
         1
       );
       await page.keyboard.press("Tab");
+      // What references the issue is the stop between the body and the box at the foot (the
+      // design's 11.3), so the box is one Tab further on.
+      await expect(
+        page.locator("[data-issue-references]").getByRole("button"),
+        "Tab from the statement's references button did not go past every other block's to what references the issue"
+      ).toBeFocused();
+      await page.keyboard.press("Tab");
       await expect(
         composerField(page),
-        "Tab from the statement's references button did not go past every other block's to the first tab stop after the editor's box"
+        "Tab from what references the issue did not reach the box at the foot"
       ).toBeFocused();
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
     }

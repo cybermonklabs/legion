@@ -71,20 +71,33 @@ export function IssueIdentityRow({
             >
               {ancestor.key}
               {/* The parent shows its title; the ancestors above it are their keys. The title
-                  is cut with an ellipsis, and the whole of it is its tooltip: a 200-character
-                  parent title laid out whole made row one's crumb the widest thing on the row,
-                  and the row wrapped, which put "⋯" on a line of its own above the title
+                  is cut with an ellipsis: a 200-character parent title laid out whole made row
+                  one's crumb the widest thing on the row, and the row wrapped, which put "⋯" on
+                  a line of its own above the title
                   (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4).
                   The cut holds the crumb to a width the row has room for at 1024 px, so Pin,
                   Close issue and "⋯" keep the breadcrumb's line; nothing else on the row is
-                  ever drawn short, the key and the project included. */}
+                  ever drawn short, the key and the project included.
+
+                  The cut is the CSS one, so the whole title stays in the link's text and in its
+                  accessible name, and the link opens the parent's page: no element of this page
+                  carries a tooltip (root R6, "no element of the page, outside the application's
+                  shell, carries a tooltip"), so the whole title is said there and not in a
+                  `title` (the INFRA-6758 architect, 2026-12-03,
+                  dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). */}
+              {/* At 760 px and below the title is said in the link's name and drawn nowhere
+                  (`sr-only`): the picture of the design's 18.1 draws the tree there as the
+                  parent's key, the issue's key and the copy control, with Pin, "Close issue"
+                  and the "⋯" at its right on the same line (11.1 row 9). Drawn, even cut to
+                  288 px, it took the row's width and pushed those three onto a line of their
+                  own, which made the header 238 px around the title against the 220 px the
+                  picture draws. */}
               {ancestor.title === undefined || index !== drawn.length - 1 ? null : (
                 <>
                   {" "}
                   <span
-                    className={`inline-block max-w-72 truncate align-bottom ${pageInkText}`}
+                    className={`inline-block max-w-72 truncate align-bottom max-md:sr-only ${pageInkText}`}
                     data-breadcrumb-title=""
-                    title={ancestor.title}
                   >
                     {ancestor.title}
                   </span>

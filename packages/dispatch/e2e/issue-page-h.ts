@@ -59,9 +59,10 @@ export function marginSection(page: Page, group: string): Locator {
   return marginSlot(page).locator(`[data-sidebar-group="${group}"]`);
 }
 
-/** One row of the sidebar, by the label it stands under (`SidebarRow`). */
+/** One property of the sidebar, by the name it stands under: a row of a group (`SidebarRow`),
+ *  or a group of its own where the design gives the property one - the labels (11.2). */
 export function detailsRow(page: Page, label: string): Locator {
-  return marginSlot(page).locator(`[data-sidebar-row="${label}"]`);
+  return marginSlot(page).locator(`[data-sidebar-row="${label}"], [data-sidebar-group="${label}"]`);
 }
 
 /** The one control that adds a property with no value yet, under Development's rows. */

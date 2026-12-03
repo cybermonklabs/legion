@@ -106,18 +106,20 @@ export function IssuePropertiesRow({
     >
       {drawsState ? (
         <>
-          {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758 R2): the
-          status is the select's value, which a screen reader reads with its name, and its menu
-          lists each status by its word. */}
+          {/* The status as one compact icon with no word beside it (dispatch://INFRA-6758 R2):
+          the status is the select's value, which a screen reader reads with its name, and its
+          menu lists each status by its word. The control carries no tooltip - no element of this
+          page does (root R6) - so its name holds the status's word itself (the INFRA-6758
+          architect, 2026-12-03, dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03),
+          which is what the tooltip said. */}
           <span
             className={`${dsGhostSelectBox} border ${pageLineBorder}`}
             data-header-status={status}
-            title={statusLabel(status as IssueStatus)}
           >
             <StatusIcon status={status} />
             <ChevronDownIcon />
             <select
-              aria-label={PROPERTY_LABELS.status}
+              aria-label={`${PROPERTY_LABELS.status} ${statusLabel(status as IssueStatus)}`}
               className={dsOverlaySelect}
               disabled={isClosed}
               onChange={(event) => writes.pickStatus(event.target.value)}

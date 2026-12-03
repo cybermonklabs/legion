@@ -81,6 +81,7 @@ import {
 } from "./RouteReach";
 import { StatusIcon } from "./StatusIcon";
 import { SubscribedAgents } from "./SubscribedAgents";
+import { useIssueBlockedBy } from "./useIssueBlockedBy";
 import { type IssueUpdateInput, useIssueDrafts } from "./useIssueDrafts";
 import type { IssuePriorityWrite } from "./useIssuePriority";
 
@@ -153,6 +154,12 @@ export function IssueHeader({
   // needs no such hold.
   const [routeEditing, setRouteEditing] = useState(false);
   const [parentEditing, setParentEditing] = useState(false);
+  // The issues this one waits on, which the sidebar's Blocked by row edits (root R13, "nothing
+  // becomes read-only"): its draft and its write are held here with the other editors', so the
+  // row keeps what the reader typed and the refusal that landed while the sidebar was folded.
+  const [blockedByEditing, setBlockedByEditing] = useState(false);
+  const [blockedByDraft, setBlockedByDraft] = useState("");
+  const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
   /** What each row of the sidebar holds that Dispatch refused, by that row's label: said under
    *  the state line below while the sidebar is folded out of sight, since a write refused there
    *  would otherwise roll back with no word anywhere. */
@@ -421,6 +428,13 @@ export function IssueHeader({
   const sidebarContent = (
     <SidebarRefusals.Provider value={reportRefusal}>
       <IssueSidebarGroups
+        blockedBy={{
+          draft: blockedByDraft,
+          editing: blockedByEditing,
+          onDraft: setBlockedByDraft,
+          onEditing: setBlockedByEditing,
+          write: blockedByWrite,
+        }}
         claim={{ release: () => releaseClaim.mutate(), releasing: releaseClaim.isPending }}
         documentArtifact={documentArtifact}
         drafts={drafts}

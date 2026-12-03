@@ -52,7 +52,8 @@ import type {
   UserState,
 } from "../../api/types";
 import { answeredWithErrorGuidance, queuedWait } from "../conversation/delivery";
-import { CollaboratorsValue, ISSUE_SIDEBAR_ATTRIBUTE, SidebarRow } from "../issue/IssueSidebar";
+import { ISSUE_SIDEBAR_ATTRIBUTE, SidebarRow } from "../issue/IssueSidebar";
+import { CollaboratorsValue } from "../issue/IssueSidebarGroups";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

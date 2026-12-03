@@ -4,7 +4,6 @@ import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { useKeymap } from "../shell/keymap";
 import { ACTION_WORDS, CHIP_ACTIONS, chipBox } from "./approval-chip-box";
 import { EDIT_TITLE_BUTTON } from "./IssueTitleRow";
-import { PROPERTY_LABELS } from "./page-structure";
 import { focusedRowOptions } from "./row-options";
 import { usableControl } from "./usable-control";
 
@@ -21,7 +20,10 @@ const SIDEBAR = "[data-issue-sidebar]";
 const ASSIGNEE_SELECT = 'select[aria-label^="Assignee of "]';
 const PIN_TOGGLE = 'button[data-issue-action="pin"]';
 const PRIORITY_SELECT = 'select[aria-label^="Priority of "]';
-const STATUS_SELECT = `select[aria-label="${PROPERTY_LABELS.status}"]`;
+/** The status's select, found by the box it stands in rather than by its name: the name carries
+ *  the status's own word now, which the tooltip said before (`IssuePropertiesRow.tsx`, row 33 of
+ *  Verification v60), so a name on its own no longer names the control. */
+const STATUS_SELECT = "[data-header-status] select";
 
 /** The group around `node` that a control of the header opens and shuts (`aria-expanded`) and
  *  names by `aria-controls`: the actions menu's, hidden while the menu is shut

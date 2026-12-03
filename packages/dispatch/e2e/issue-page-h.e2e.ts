@@ -2,15 +2,13 @@ import AxeBuilder from "@axe-core/playwright";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
+import { SIDEBAR_GROUPS } from "../web/src/features/issue/IssueSidebar";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
   blockedByControlName,
   referencedByControlName,
 } from "../web/src/features/issue-page/details-names";
-import {
-  MARGIN_SECTION_ORDER,
-  PROPERTY_LABELS,
-} from "../web/src/features/issue-page/page-structure";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -21,7 +19,6 @@ import {
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
-import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { setLiveSessions } from "./agents";
 import {
   createPriority,
@@ -41,6 +38,7 @@ import {
   openDetails,
   openMenu,
   phase,
+  showWholeHistory,
   viewportAt,
 } from "./issue-page";
 import {
@@ -84,26 +82,30 @@ import { assertWhole } from "./unclipped";
  * Dispatch.
  */
 
-/** Development's rows, in the order the section is to draw them, as ONE holds them: ONE's spec
- *  holds a task list, so its last row is `PROPERTY_LABELS.tasks`. Due date is drawn whether the
- *  issue has a day or none, directly before Blocked by. */
-const ONE_DEVELOPMENT_ROWS = [
-  PROPERTY_LABELS.status,
-  PROPERTY_LABELS.priority,
-  PROPERTY_LABELS.assignee,
-  PROPERTY_LABELS.labels,
-  PROPERTY_LABELS.advances,
-  PROPERTY_LABELS.parent,
-  PROPERTY_LABELS.due_date,
-  PROPERTY_LABELS.blocked_by,
-  PROPERTY_LABELS.blocks,
-  PROPERTY_LABELS.repository,
-  PROPERTY_LABELS.pull_request,
-  PROPERTY_LABELS.external_links,
-  PROPERTY_LABELS.claim,
-  PROPERTY_LABELS.route,
-  PROPERTY_LABELS.components,
-  PROPERTY_LABELS.tasks,
+/** The sidebar's rows, in the order its groups draw them (the design's Part 2, 11.2: People,
+ *  Labels, Where it sits, Review, Code, About). The status and the priority are no rows of it:
+ *  11.1 keeps them in the header, and 11.7 moves the assignee, the labels and the children's
+ *  progress out of the header's properties line into these groups. */
+const ONE_SIDEBAR_ROWS = [
+  "Assignee",
+  "Claimed by",
+  "Messages go to",
+  "Collaborators",
+  "Advances",
+  "Parent",
+  "Children",
+  "All under it",
+  "Due date",
+  "Checklist",
+  "Blocked by",
+  "Blocks",
+  "Pull requests",
+  "Links",
+  "Repository",
+  "Components",
+  "Files and documents",
+  "Opened by",
+  "Updated",
 ];
 
 /** The due date the row of every property gives ONE. */
@@ -155,145 +157,11 @@ async function expectInsideSideways(page: Page, locator: Locator, what: string):
   ).toBeLessThanOrEqual(width + 1);
 }
 
-/** Each row's glyph in Details, the column before the row's name (`details-leaves.tsx`'s
- *  `Row`). */
-const ROW_GLYPHS = '[data-margin-section] > div > div > div:first-child > span[aria-hidden="true"]';
-/** Each document's and file's mark of its kind, in Details' list of them. */
-const FILE_MARKS = '[data-testid="issue-files"] a > span[aria-hidden="true"]';
-/** The status's own mark, in the pill of the Status row, Development's first row. */
-const STATUS_MARK =
-  '[data-margin-section="development"] > div > div:first-child > div:last-child > span > svg[data-status-glyph]';
-
-/** A font Chromium says it drew a text in (`CSS.getPlatformFontsForNode`). */
-interface DrawnFont {
-  readonly familyName: string;
-  readonly glyphCount: number;
-  readonly isCustomFont: boolean;
-  readonly postScriptName: string;
-}
-
-/** A glyph of Details: the row it is drawn in, what it holds, and the fonts its text is drawn
- *  in. An icon holds no text, and so no font. */
-interface GlyphFonts {
-  readonly fonts: readonly DrawnFont[];
-  readonly icon: boolean;
-  readonly row: string;
-  readonly text: string;
-}
-
-/** What `drawnFonts` reads of a glyph in the page: the name of the row it is drawn in, followed
- *  for a file's mark by the file's name, and what it holds. */
-function describeGlyph(this: Element): Omit<GlyphFonts, "fonts"> {
-  const label =
-    this.closest("[data-margin-section] > div > div")?.querySelector(
-      ":scope > div:first-child > span[data-page-chrome]"
-    )?.textContent ?? "";
-  const file = this.closest("a")?.querySelector("[data-author-text]")?.textContent;
-  return {
-    icon: this.querySelector("svg") !== null,
-    row: file === undefined || file === null ? label : `${label}, ${file}`,
-    text: this.textContent ?? "",
-  };
-}
-
-/** The glyphs of Details that `selectors` find, each with the fonts Chromium drew its text in, as
- *  Chromium reports them (`CSS.getPlatformFontsForNode`), once the page's typeface has loaded. */
-async function drawnFonts(
-  page: Page,
-  selectors: readonly string[],
-  describe: (this: Element) => Omit<GlyphFonts, "fonts"> | null = describeGlyph
-): Promise<GlyphFonts[]> {
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    await cdp.send("DOM.enable");
-    await cdp.send("CSS.enable");
-    const { root } = await cdp.send("DOM.getDocument", { depth: 0 });
-    const glyphs: GlyphFonts[] = [];
-    for (const selector of selectors) {
-      // Inside Details' panel (`marginSlot`).
-      const { nodeIds } = await cdp.send("DOM.querySelectorAll", {
-        nodeId: root.nodeId,
-        selector: `[data-testid="issue-margin"] ${selector}`,
-      });
-      for (const nodeId of nodeIds) {
-        const { object } = await cdp.send("DOM.resolveNode", { nodeId });
-        const { result } = await cdp.send("Runtime.callFunctionOn", {
-          functionDeclaration: describe.toString(),
-          objectId: object.objectId,
-          returnByValue: true,
-        });
-        const described = result.value as Omit<GlyphFonts, "fonts"> | null;
-        if (described === null) continue;
-        const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
-        glyphs.push({ ...described, fonts });
-      }
-    }
-    return glyphs;
-  } finally {
-    await cdp.detach();
-  }
-}
-
-/** What `drawnFonts` reads of a text of Details' own chrome (`data-page-chrome`) that holds a
- *  symbol outside ASCII, a control's mark such as a section's toggle (the priorities' picker
- *  trigger draws a plain ASCII "+", which is no such symbol), or `null` for any other:
- *  one without such a symbol in its own text, or one inside a reader's own text
- *  (`data-author-text`), which is the author's and drawn in whatever face holds it. It names the
- *  row it stands in and the control's name, where it has one. */
-function describeChromeSymbol(this: Element): Omit<GlyphFonts, "fonts"> | null {
-  if (this.closest("[data-author-text]") !== null) return null;
-  const own = [...this.childNodes]
-    .filter((node) => node.nodeType === Node.TEXT_NODE)
-    .map((node) => node.textContent ?? "")
-    .join("");
-  const symbol = [...own].some(
-    (character) => (character.codePointAt(0) ?? 0) > 0x7f && /[\p{So}\p{Sm}]/u.test(character)
-  );
-  if (!symbol) return null;
-  const label =
-    this.closest("[data-margin-section] > div > div")?.querySelector(
-      ":scope > div:first-child > span[data-page-chrome]"
-    )?.textContent ?? "";
-  // This runs in the page on an element already drawn, so one read of its name is all it needs.
-  const name = this.getAttribute("aria-label");
-  return { icon: false, row: name === null ? label : `${label} (${name})`, text: own };
-}
-
-/** Whether a glyph's text is drawn in a font other than the page's own typeface, or in none: a
- *  face of the reader's machine draws it at that face's width, which no column holds on every
- *  machine. Chromium names a font by the names in its file, so the page's cut of Inter
- *  (`Dispatch Inter`, `styles.css`) is reported as a web font whose PostScript name is Inter's,
- *  `InterVariable`. */
-function drawnOutsideThePagesTypeface({ fonts }: GlyphFonts): boolean {
-  return (
-    fonts.length === 0 ||
-    fonts.some((font) => !font.isCustomFont || !font.postScriptName.startsWith("Inter"))
-  );
-}
-
-/** A glyph's reading as a message says it: its row, its text with its code points, and each
- *  font Chromium drew it in. */
-function glyphReading({ fonts, row, text }: GlyphFonts): string {
-  const points = [...text]
-    .map(
-      (character) =>
-        `U+${(character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`
-    )
-    .join(" ");
-  const drawn =
-    fonts.length === 0
-      ? "no font"
-      : fonts
-          .map(
-            (font) =>
-              `${font.familyName} (${font.postScriptName}, ${
-                font.isCustomFont ? "the page's" : "the machine's"
-              }, ${font.glyphCount} glyphs)`
-          )
-          .join(", ");
-  return `${row}: ${text} (${points}) in ${drawn}`;
-}
+// The glyph column each row of the Details panel drew, the fonts it was read in and the
+// status's mark in its pill were read here. They go with the panel: the design's 11.2 draws a
+// field as "its 12 px label, then its value as plain 14 px text beside it", and the design
+// language's 15.2 gives every field that one form, so no row of the sidebar draws a glyph of
+// its own for a column to hold.
 
 /**
  * `assertWhole` on each of `locators` in Details, with the window made tall enough at its width
@@ -325,40 +193,18 @@ async function assertWholeInDetails(page: Page, locators: readonly Locator[]): P
   }
 }
 
-/** The first element with a box that Details draws under its head, the element that holds
- *  Details' Close: it is the section Development, or inside it, while no document is open. */
-function firstUnderTheHead(page: Page): Promise<string> {
-  return marginShell(page).evaluate((drawer) => {
-    const close = drawer.querySelector('[data-testid="details-close"]');
-    const head = [...drawer.children].find((child) => close !== null && child.contains(close));
-    const development = drawer.querySelector('[data-margin-section="development"]');
-    if (head === undefined || development === null) return "no head or no Development";
-    const walker = document.createTreeWalker(drawer, NodeFilter.SHOW_ELEMENT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      if (!(node instanceof HTMLElement) || head.contains(node) || node === head) continue;
-      if (
-        !(head.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING) ||
-        node.contains(development)
-      ) {
-        continue;
-      }
-      if (node.getBoundingClientRect().height === 0) continue;
-      return development === node || development.contains(node)
-        ? "development"
-        : node.outerHTML.slice(0, 120);
-    }
-    return "nothing";
-  });
-}
-
-test("Details opens on the properties and holds no conversation @phone", async ({ browser }) => {
+test("the sidebar draws the properties and holds no conversation @phone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three } = seeded.keys;
     const desktopProject = test.info().project.name !== "iphone";
     if (desktopProject) {
-      // (1) Closed, Details reads neither the blockers' titles, nor what the issue blocks, nor
-      // its links on GitHub.
+      // (1) The sidebar holds every property and is always drawn (the design's 11.2), so what
+      // the panel read when it opened is drawn as the groups are. What the issue blocks comes
+      // with the issue's own read (`issue.blocks`), so the group sends no read for it; each
+      // issue a row names is drawn by its own read - "each issue by its status, key, status
+      // word and title" - in place of the panel's one read of their titles; and the links on
+      // GitHub are read as they were.
       await page.setViewportSize(viewportAt(1440));
       const traffic = watchRequests(page);
       await gotoIssue(page, `/issues/${one}/conversation`);
@@ -367,59 +213,57 @@ test("Details opens on the properties and holds no conversation @phone", async (
         .poll(() => traffic.settled(), { message: "the load's reads never ended" })
         .toBe(true);
       const urls = traffic.urls;
-      const threeRef = `ref=${buildDispatchReference({ key: three, kind: "issue" })}`;
-      const blocksRead = (url: string) =>
-        url.includes("/api/v1/references?") && url.includes("kind=blocked_by");
-      const titlesRead = (url: string) =>
-        url.includes("/api/v1/reference-targets?") && url.includes(threeRef);
+      const issueRead = (url: string) => new URL(url).pathname === `/api/v1/issues/${three}`;
       // A link on GitHub is read through Dispatch's proxy (`web/src/api/client.ts`'s
       // `githubRest`), which reaches the fake GitHub the seed fills.
       const githubRead = (url: string) => new URL(url).pathname.startsWith("/api/github/rest/");
-      expect(urls.filter(blocksRead), "closed Details read what ONE blocks").toEqual([]);
-      expect(urls.filter(titlesRead), "closed Details read its blockers' titles").toEqual([]);
-      expect(urls.filter(githubRead), "closed Details read ONE's links on GitHub").toEqual([]);
       await openDetails(page);
+      await expect(
+        detailsRow(page, PROPERTY_LABELS.blocked_by).locator(`[data-sidebar-issue="${three}"]`),
+        "the sidebar draws nothing of what the issue waits on"
+      ).toBeVisible();
       await expect
-        .poll(() => urls.some(blocksRead), { message: "Details read no Blocks" })
-        .toBe(true);
-      await expect
-        .poll(() => urls.some(titlesRead), { message: "Details read no blocker's title" })
+        .poll(() => urls.some(issueRead), {
+          message: "the sidebar read no issue a row of it names",
+        })
         .toBe(true);
       await expect
         .poll(() => urls.some(githubRead), {
-          message: "Details read none of ONE's links on GitHub",
+          message: "the sidebar read none of ONE's links on GitHub",
         })
         .toBe(true);
 
-      // (2) Development first under the head, each section drawn once, through a close and an
-      // open, and nothing of the conversation.
-      expect(await firstUnderTheHead(page), "Details does not open on Development").toBe(
-        "development"
-      );
+      // (2) Every group of the design's 11.2 drawn once, through a fold and an opening, and
+      // nothing of the conversation. People is the first group ("People, Labels, Where it sits,
+      // Review, Code, About, History").
+      await expect(
+        marginSlot(page).locator("[data-sidebar-group]").first(),
+        "the sidebar does not open on People"
+      ).toHaveAttribute("data-sidebar-group", "People");
       for (let round = 0; round < 2; round += 1) {
-        for (const section of MARGIN_SECTION_ORDER) {
+        for (const group of SIDEBAR_GROUPS) {
           await expect(
-            page.locator(`[data-margin-section="${section}"]`),
-            `the page draws ${section} other than once`
+            page.locator(`[data-sidebar-group="${group}"]`),
+            `the page draws ${group} other than once`
           ).toHaveCount(1);
         }
         await closeDetails(page);
         await openDetails(page);
       }
+      await expect(marginSlot(page).getByRole("tab", { name: /^(Comments|Pinned)\b/ })).toHaveCount(
+        0
+      );
       await expect(
-        marginShell(page).getByRole("tab", { name: /^(Comments|Pinned)\b/ })
+        marginSlot(page).getByText(UNPINNED_COMMENT, { exact: false }),
+        "the sidebar draws a comment of the issue"
       ).toHaveCount(0);
       await expect(
-        marginShell(page).getByText(UNPINNED_COMMENT, { exact: false }),
-        "Details draws a comment of the issue"
+        marginSlot(page).getByText(QUESTION, { exact: false }),
+        "the sidebar draws a question of the issue"
       ).toHaveCount(0);
       await expect(
-        marginShell(page).getByText(QUESTION, { exact: false }),
-        "Details draws a question of the issue"
-      ).toHaveCount(0);
-      await expect(
-        marginShell(page).locator("[title]"),
-        "an element of Details carries a title"
+        marginSlot(page).locator("[title]"),
+        "an element of the sidebar carries a title"
       ).toHaveCount(0);
       const editLabels = detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
         name: labelsControlName(one, {
@@ -477,14 +321,17 @@ test("Details opens on the properties and holds no conversation @phone", async (
     await expect(blockersBox).toBeFocused();
     await blockersBox.press("Escape");
     await nextFrames(page);
-    await expect(marginShell(page), "Escape in the blocked-by box closed Details").toBeVisible();
+    await expect(
+      marginSlot(page),
+      "Escape in the blocked-by box took the sidebar away"
+    ).toBeVisible();
     await expect(blockersBox, "Escape in the blocked-by box left its editor open").toHaveCount(0);
-    for (const section of MARGIN_SECTION_ORDER) {
-      await expect(marginSection(page, section)).toBeVisible();
+    for (const group of SIDEBAR_GROUPS) {
+      await expect(marginSection(page, group)).toBeVisible();
     }
     expect(
-      await marginShell(page).evaluate((drawer) => drawer.scrollWidth <= drawer.clientWidth),
-      "Details scrolls sideways at 390 px"
+      await marginSlot(page).evaluate((groups) => groups.scrollWidth <= groups.clientWidth),
+      "the sidebar scrolls sideways at 390 px"
     ).toBe(true);
     const phonePin = pinsList(page).getByRole("link", { exact: true, name: PINNED_FIRST_LINE });
     await assertWholeInDetails(page, [phonePin]);
@@ -542,109 +389,48 @@ test("every property with a value is visible in Details at every width @phone", 
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${one}/conversation`);
       await openDetails(page);
-      // The labels of Development's rows, in the order they stand (`details-leaves.tsx`'s `Row`).
-      await expect(
-        marginSection(page, "development").locator(
-          ":scope > div > div > div:first-child > span[data-page-chrome]"
-        ),
-        `Development's rows are out of order at ${width} px`
-      ).toHaveText(ONE_DEVELOPMENT_ROWS);
-      // Each row's glyph is drawn inside its own column, before the row's name (`Row`'s
-      // `w-3.5`): the page's typeface drew Blocked by's ⊘ 19 px wide in that 14 px column, to
-      // 2 px from the name, and a face of the machine drew Opened by's ☺ 15.3 px wide in it. An
-      // icon is measured by its own box and a text glyph by its text, since the span around
-      // either is the column itself, once the page's typeface has loaded, since that is what
-      // draws ⊘. Soft, so that a width it fails at does not stop the widths after it.
+      // The labels of the sidebar's rows, in the order its groups draw them (`SidebarRow`).
+      // The glyph column each row of the Details panel drew before it is gone with the panel:
+      // the design's 11.2 draws a field as "its 12 px label, then its value", and the design
+      // language's 15.2 gives every field that one form, so there is no glyph of a row to
+      // measure against a column of its own, and no mark of a row to read a font for. The marks
+      // the page still draws - the status's icon, a file's kind - are read by the rows that draw
+      // them.
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      const glyphs = await marginSlot(page)
-        .locator(ROW_GLYPHS)
-        .evaluateAll((spans) =>
-          spans.map((span) => {
-            const icon = span.querySelector("svg");
-            const text = document.createRange();
-            text.selectNodeContents(span);
-            return {
-              column: span.getBoundingClientRect().width,
-              drawn: (icon ?? text).getBoundingClientRect().width,
-              glyph: icon === null ? (span.textContent ?? "") : "icon",
-              row: span.nextElementSibling?.textContent ?? "",
-            };
-          })
-        );
       expect(
-        glyphs.map(({ row }) => row),
-        `Details measures no Blocked by glyph at ${width} px`
-      ).toContain(PROPERTY_LABELS.blocked_by);
-      expect
-        .soft(
-          glyphs
-            .filter(({ column, drawn }) => drawn > column)
-            .map(
-              ({ column, drawn, glyph, row }) =>
-                `${row}'s ${glyph}: ${drawn} px in a column of ${column} px`
-            ),
-          `a row's glyph is drawn wider than its column at ${width} px`
-        )
-        .toEqual([]);
-      // Each glyph of Details that is text is drawn in the page's own typeface, as Chromium
-      // reports the fonts it drew it in, whatever fonts the machine holds: a character that face
-      // does not hold is drawn in one of the machine's faces, at that face's width, or in an
-      // emoji face, and a `unicode-range` that takes it in does not say the face holds it (Inter
-      // has no ⇄, which DejaVu Sans drew here). Each row's glyph that is text and each file's
-      // mark that is. Soft, as above.
-      const textGlyphs = (await drawnFonts(page, [ROW_GLYPHS, FILE_MARKS])).filter(
-        ({ icon }) => !icon
-      );
-      expect(
-        textGlyphs.map(({ row }) => row),
-        `Details reads the fonts of no Blocked by glyph at ${width} px`
-      ).toContain(PROPERTY_LABELS.blocked_by);
-      expect
-        .soft(
-          textGlyphs.filter(drawnOutsideThePagesTypeface).map(glyphReading),
-          `a glyph of Details is drawn in a font the page does not ship at ${width} px`
-        )
-        .toEqual([]);
-      // So is every symbol in the text of Details' own chrome, whichever control draws it: a
-      // section's toggle, a control's mark. The priorities' picker trigger draws a plain ASCII
-      // "+", which is no such symbol. A reader's own text is left out.
-      const chromeSymbols = await drawnFonts(page, ["[data-page-chrome]"], describeChromeSymbol);
-      expect(
-        chromeSymbols.filter(drawnOutsideThePagesTypeface).map(glyphReading),
-        `a mark of Details' controls is drawn in a font the page does not ship at ${width} px`
-      ).toEqual([]);
-      // The status's own mark in the Status row's pill is a shape, as the page's other status
-      // marks are (`StatusGlyph`), so no font of the machine draws it.
-      await expect(
-        marginSlot(page).locator(STATUS_MARK),
-        `the Status row's pill draws its status mark other than as one shape at ${width} px`
-      ).toHaveCount(1);
-      // The readings, printed so that what each machine drew is on the record when the row
-      // passes too.
-      console.log(
-        `Details' glyphs at ${width} px: ${glyphs
-          .map(({ column, drawn, glyph, row }) => `${row} ${glyph} ${drawn} px in ${column} px`)
-          .join("; ")}\nDetails' glyph fonts at ${width} px: ${[...textGlyphs, ...chromeSymbols]
-          .map(glyphReading)
-          .join("; ")}`
-      );
+        await marginSlot(page)
+          .locator("[data-sidebar-row]")
+          .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-sidebar-row") ?? "")),
+        `the sidebar's rows are out of order at ${width} px`
+      ).toEqual(ONE_SIDEBAR_ROWS);
+      // The labels stand in a group of their own, 10 of the twenty and then "+N", and 3 and
+      // "+N" on a phone (the design's 11.2: "Up to 10, then '+N'"; "On a phone each list in it
+      // shows 3 entries, then '+N'"), so what the group draws is the first of them, whole, and
+      // the count names the rest.
+      const shown = TWENTY_LABELS.slice(0, width < 768 ? 3 : 10);
       const labels = detailsRow(page, PROPERTY_LABELS.labels).locator("[data-author-text]");
       await expect
         .poll(async () =>
           (await labels.allTextContents()).filter((label) => TWENTY_LABELS.includes(label))
         )
-        .toEqual(TWENTY_LABELS);
+        .toEqual(shown);
+      await expect(
+        detailsRow(page, PROPERTY_LABELS.labels).locator("[data-layout-more]"),
+        `the labels end on no "+N" at ${width} px`
+      ).toHaveCount(1);
       await assertWholeInDetails(
         page,
-        TWENTY_LABELS.map((label) =>
+        shown.map((label) =>
           detailsRow(page, PROPERTY_LABELS.labels).getByText(label, { exact: true })
         )
       );
-      // The checklist of ONE's spec: one of its two items checked.
+      // The checklist of ONE's spec: one of its two items checked. The sidebar's row says it in
+      // words ("1 of 2 tasks"), where Details drew the progress chip (the design's 11.2: a field
+      // is "its 12 px label, then its value").
       await expect(
-        detailsRow(page, PROPERTY_LABELS.tasks).getByTestId("issue-progress-tasks"),
+        detailsRow(page, PROPERTY_LABELS.tasks).locator("[data-sidebar-tasks]"),
         `the ${PROPERTY_LABELS.tasks} row does not count the spec's items at ${width} px`
-      ).toHaveText(`1/2 ${PROGRESS_NOUNS.tasks}`);
+      ).toHaveText(`1 of 2 ${PROGRESS_NOUNS.tasks}`);
       // The status, the priority and the assignee are the header's to change: their rows only
       // say them.
       for (const label of [
@@ -657,13 +443,10 @@ test("every property with a value is visible in Details at every width @phone", 
           `the ${label} row holds a control at ${width} px`
         ).toHaveCount(0);
       }
-      // The rows a control elsewhere on the page opens Details at (`details-rows.ts`).
-      for (const [label, row] of [
-        [PROPERTY_LABELS.labels, "labels"],
-        [PROPERTY_LABELS.parent, "parent"],
-        [PROPERTY_LABELS.route, "route"],
-      ] as const) {
-        await expect(detailsRow(page, label)).toHaveAttribute("data-details-row", row);
+      // The rows a control elsewhere on the page opens the sidebar at (`sidebar-reach.ts`),
+      // each by the label it stands under (`SidebarRow`).
+      for (const label of [PROPERTY_LABELS.labels, PROPERTY_LABELS.parent, PROPERTY_LABELS.route]) {
+        await expect(detailsRow(page, label)).toHaveAttribute("data-sidebar-row", label);
       }
       const pullRequest = detailsRow(page, PROPERTY_LABELS.pull_request).getByRole("link", {
         name: new RegExp(`#${PULL_NUMBER}\\b`),
@@ -726,14 +509,14 @@ test("every property with a value is visible in Details at every width @phone", 
         ],
         [
           "Referenced by's control",
-          marginSection(page, "references").getByRole("button", {
+          page.locator("[data-issue-references]").getByRole("button", {
             exact: true,
             name: referencedByControlName(undefined),
           }),
         ],
         [
           "a document's link",
-          marginSection(page, "references").getByRole("link", { name: /notes-01\.md/ }),
+          marginSection(page, "Code").getByRole("link", { name: /notes-01\.md/ }),
         ],
       ];
       for (const [what, at] of values) {
@@ -814,11 +597,7 @@ test("every property with a value is visible in Details at every width @phone", 
       ).toBeFocused();
       await expect(detailsRow(page, PROPERTY_LABELS.blocked_by)).toContainText(three);
       await expect(detailsRow(page, PROPERTY_LABELS.blocked_by)).toContainText(seeded.titles.three);
-      for (const label of [
-        ...ONE_DEVELOPMENT_ROWS,
-        PROPERTY_LABELS.opened_by,
-        PROPERTY_LABELS.approval,
-      ]) {
+      for (const label of ONE_SIDEBAR_ROWS) {
         await expect(
           detailsRow(page, label).getByText(label, { exact: true }),
           `the ${label} row draws its name other than once at ${width} px`
@@ -868,7 +647,7 @@ test("every property with a value is visible in Details at every width @phone", 
     }
     // Show more is read as it is drawn, with the space before its count: below 1280 px every
     // button is a flex box (`styles.css`), which drops a space between two of its children.
-    const showMoreFiles = marginSection(page, "references").getByRole("button", {
+    const showMoreFiles = marginSection(page, "Code").getByRole("button", {
       name: oneLeft,
     });
     await expect
@@ -887,7 +666,7 @@ test("every property with a value is visible in Details at every width @phone", 
       buildIssuePath({ key: one, kind: "artifact", slug: firstDocument?.slug ?? "" })
     );
     // Referenced by's control opens the list of what references ONE.
-    const referencedBy = marginSection(page, "references").getByRole("button", {
+    const referencedBy = page.locator("[data-issue-references]").getByRole("button", {
       name: /Referenced by/,
     });
     await expect(referencedBy).toHaveAttribute("aria-expanded", "false");
@@ -1453,11 +1232,12 @@ test("each control in Details saves and reads back", async ({ browser }) => {
   });
 });
 
-/** The priority's line in Details: the Advances row while the issue advances a priority, and
- *  the control that adds one, beside Add, while it advances none. Both places carry the one test
- *  id, and Details draws one of them at a time. */
+/** The priority's line in the sidebar: the Advances row, which holds the issue's priorities and
+ *  the control that adds one (the design's Part 2, 11.2, About). The line carried a test id of
+ *  its own while Details drew it; in a row of the sidebar the row's own name finds it
+ *  (`IssuePriorityLine.tsx`'s `inRow`). */
 function priorityLine(page: Page): Locator {
-  return marginSlot(page).getByTestId("issue-advances");
+  return detailsRow(page, PROPERTY_LABELS.advances);
 }
 
 /** The list of the line's priorities' picker while it is open: portalled to the page's body, out
@@ -1935,7 +1715,10 @@ test("the Details panel holds the Legion block with the phase, every role and th
     await page.setViewportSize(viewportAt(test.info().project.name === "iphone" ? 390 : 1440));
     const live = await routeLiveLegion(page);
     await gotoIssue(page, `/issues/${one}`);
-    await openDetails(page);
+    // The Legion block stands with the whole history, which "Show the history" opens in the
+    // sidebar's History group (the design's 11.2); the group draws its three newest events
+    // until then.
+    await showWholeHistory(page);
     const block = legionBlock(page);
     await expect(block, `Details holds no block named ${LEGION.heading}`).toBeVisible();
     const read = await getIssueLegion(one);
@@ -2063,7 +1846,7 @@ test("the Legion block names the place, the wait and a failed read in each state
     const { askId, document } = seeded;
     const live = await routeLiveLegion(page);
     await gotoIssue(page, `/issues/${one}/conversation`);
-    await openDetails(page);
+    await showWholeHistory(page);
     const block = legionBlock(page);
     const place = legionLine(page, "place");
     await expect(place).toHaveText(LEGION.at_work);
@@ -2285,11 +2068,14 @@ test("the Legion block names the place, the wait and a failed read in each state
   });
 });
 
-// b-c-shut. With Details shut, on a tab of the issue that is no Dashboard, the page subscribes no
-// live view of ONE's Legion state and reads no `/legion`; opening Details subscribes it once
-// through `legionIssueQuery`, whose snapshot comes over `/ws/live`, reads no `/legion` either, and
-// shutting Details lets the subscription go.
-test("the Legion block reads nothing while Details is shut", async ({ browser }) => {
+// b-c-shut. With the whole history unopened, on a tab of the issue that is no Dashboard, the
+// page subscribes no live view of ONE's Legion state and reads no `/legion`; "Show the history",
+// which draws the whole list in the sidebar's History group (the design's 11.2) with the Legion
+// block in it, subscribes it once through `legionIssueQuery`, whose snapshot comes over
+// `/ws/live`, and reads no `/legion` either. The Details panel that was shut and opened here is
+// gone (11.4), and the sidebar's groups are drawn without a press at every width but the folded
+// one, so nothing closes the view again.
+test("the Legion block reads nothing until the whole history is opened", async ({ browser }) => {
   test.setTimeout(120_000);
   await phase(browser, seedLegionBlock, async (page, seeded) => {
     const { one } = seeded.keys;
@@ -2308,13 +2094,17 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       .toBe(true);
     // An absence window: the claim is that nothing subscribes in it, so it is spent, not polled.
     await page.waitForTimeout(2_000);
-    expect(subscriptions(), "Details shut subscribed the issue's Legion state").toBe(0);
-    expect(legionReads, "Details shut read the issue's Legion state").toEqual([]);
+    expect(subscriptions(), "the unopened history subscribed the issue's Legion state").toBe(0);
+    expect(legionReads, "the unopened history read the issue's Legion state").toEqual([]);
 
-    await openDetails(page);
+    // The block stands with the whole history, which "Show the history" opens in place (the
+    // design's 11.2). The press is what opens the live view now; the Details panel that held it
+    // is gone (11.4), and with it the close that let the view go, so the row reads the opening
+    // alone.
+    await showWholeHistory(page);
     await expect
       .poll(subscriptions, {
-        message: "opening Details opened no live view of the issue's Legion state",
+        message: "the whole history opened no live view of the issue's Legion state",
       })
       .toBe(1);
     await expect
@@ -2323,18 +2113,7 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
       })
       .toBe(true);
     await expect(legionBlock(page)).toBeVisible();
-    expect(subscriptions(), "open Details subscribed the issue's Legion state twice").toBe(1);
-    expect(legionReads, "open Details read the issue's Legion state by its route").toEqual([]);
-
-    await closeDetails(page);
-    await expect
-      .poll(() => live.unsubscribed.filter((issue) => issue === one).length, {
-        message: "shutting Details kept the live view of the issue's Legion state",
-      })
-      .toBe(1);
-    // An absence window after the close: nothing may subscribe again while Details stays shut.
-    await page.waitForTimeout(2_000);
-    expect(subscriptions(), "Details shut subscribed the issue's Legion state again").toBe(1);
-    expect(legionReads).toEqual([]);
+    expect(subscriptions(), "the whole history subscribed the issue's Legion state twice").toBe(1);
+    expect(legionReads, "the whole history read the issue's Legion state by its route").toEqual([]);
   });
 });

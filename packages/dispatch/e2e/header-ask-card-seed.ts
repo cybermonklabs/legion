@@ -19,6 +19,7 @@ import {
   createProjectDocument,
   declineAsk,
   editArtifact,
+  getArtifact,
   getAsk,
   getDocumentQuestions,
   getInbox,
@@ -28,6 +29,7 @@ import {
   patchIssue,
   requestApproval,
   resolveAsk,
+  reviewArtifact,
   snoozeAsk,
   uploadIssueFile,
   withOpenedAsk,
@@ -2591,4 +2593,233 @@ export async function seedHoverRefs(): Promise<HoverRefsSeed> {
     asker
   );
   return { askId: opened.id, issueKey: host.key, references };
+}
+
+/** Row 32's issues: one that waits on two and blocks a third, each blocker in a status of its
+ *  own with a title of its own, so the sidebar's Blocked by and Blocks rows draw a status, a
+ *  key, a status word and a title for each (Verification v59 row 32; root R13, "what blocks it
+ *  and what it blocks with each blocker's title"; the design's Part 2, 11.2). */
+export async function seedBlockedBy(): Promise<{
+  blockers: readonly { key: string; status: string; title: string }[];
+  blocked: { key: string; status: string; title: string };
+  issueKey: string;
+  spare: string;
+}> {
+  const first = await newIssue("The ledger's nightly export holds its window");
+  await patchIssue(first.key, { status: "in_progress" });
+  const second = await newIssue("The cutover's rollback path is written down");
+  await patchIssue(second.key, { status: "testing" });
+  const issue = await newIssue("The ledger's cutover night");
+  const blocked = await newIssue("The ledger's first month under the new rates");
+  await patchIssue(blocked.key, { status: "backlog" });
+  const spare = await newIssue("The ledger's second month under the new rates");
+  await patchIssue(issue.key, { blocked_by: [first.key, second.key] });
+  await patchIssue(blocked.key, { blocked_by: [issue.key] });
+  expect(
+    (await getIssue(issue.key)).blocked_by,
+    `${issue.key} waits on ${first.key} and ${second.key}`
+  ).toEqual([first.key, second.key]);
+  return {
+    blocked: { key: blocked.key, status: "backlog", title: blocked.title },
+    blockers: [
+      { key: first.key, status: "in_progress", title: first.title },
+      { key: second.key, status: "testing", title: second.title },
+    ],
+    issueKey: issue.key,
+    spare: spare.key,
+  };
+}
+
+/** Row 33's issue: one claimed by a live agent, so the sidebar's People group draws the claim's
+ *  Release, in a status of its own, opened by the reader whose login the About group draws. */
+export async function seedClaimedIssue(): Promise<{
+  issueKey: string;
+  openedBy: string;
+  status: "in_progress";
+}> {
+  const holder = liveSession("hac-tooltips-holder", "Implementer (header card)");
+  await setLiveSessions([holder]);
+  const issue = await newIssue("The ledger's cutover night, claimed");
+  await patchIssue(issue.key, { status: "in_progress" });
+  await claimIssue(issue.key, {
+    actor: { id: holder.session_id, kind: "session" },
+    as: "agent",
+  });
+  expect((await getIssue(issue.key)).claim, `${issue.key} is claimed`).not.toBeNull();
+  const opened = (await getIssue(issue.key)).created_by?.id;
+  expect(opened, `${issue.key} names who opened it`).toBeDefined();
+  return { issueKey: issue.key, openedBy: opened ?? "", status: "in_progress" };
+}
+
+/** One of row 34's issues: the state its primary document's approval is in, what the sidebar's
+ *  Review group says of it, and which of the two controls the group draws for it. */
+export interface ReviewStateSeed {
+  /** What the row calls this case in a failure's message. */
+  readonly named: string;
+  readonly issueKey: string;
+  /** The words of the group's state chip, or `null` where the group draws no chip and says
+   *  "Not requested" in its place, as it does for a document still in draft. */
+  readonly chip: string | null;
+  /** Whether the group draws Approve. An approved document draws none: the chip itself leaves
+   *  Approve out once its version is approved (`doc/ApprovalChip.tsx`), as today's page does. */
+  readonly approve: boolean;
+  /** Whether the group draws Request changes. */
+  readonly requestChanges: boolean;
+}
+
+/** The reason a reviewer gives with row 34's change request. */
+const REVIEW_CHANGES_REASON = "Name the hour the replica is read from.";
+
+/**
+ * Row 34's seven issues, one for each state the sidebar's Review group draws a primary
+ * document in (Verification v62 row 34): a request that waits on the reader, a request handed
+ * to another person, an approval of an older version, an approved document, one with changes
+ * requested, a draft on an issue that holds an open approval request for another of its
+ * documents, and a draft with no request anywhere on its issue.
+ *
+ * The last two are the two sides of today's rule (`IssueHeader.tsx` on `main`): the controls
+ * stand for every approval that is not a draft, and for a draft while a request of the issue is
+ * open. Both drafts draw neither all the same, because the chip that carries the controls draws
+ * nothing at all for a draft (`doc/ApprovalChip.tsx`), which is what today's page does too.
+ */
+export async function seedReviewStates(): Promise<readonly ReviewStateSeed[]> {
+  /** An issue whose spec stands for one case, with that spec's id. */
+  const issueWithSpec = async (title: string) => {
+    const issue = await newIssue(title, {
+      spec: `# ${title}\n\nThe replica is read an hour after the drain.\n`,
+    });
+    return { key: issue.key, spec: issue.primary_artifact_id };
+  };
+  /** The state Dispatch holds the document in, waited for so a case is seeded or says so. */
+  const expectState = async (spec: string, state: string, named: string) => {
+    await expect
+      .poll(async () => (await getArtifact(spec)).approval?.state, {
+        message: `${named}: its document's approval is ${state}`,
+      })
+      .toBe(state);
+  };
+
+  const asksTheReader = await issueWithSpec("The replica's hour, for the reader to approve");
+  const readersRequest = withOpenedAsk(
+    await requestApproval(asksTheReader.spec, { summary: "The replica's hour." }, asker)
+  );
+  await expectWaitsOnReader(readersRequest.ask.id);
+
+  const asksAnother = await issueWithSpec("The replica's hour, for another person to approve");
+  const othersRequest = withOpenedAsk(
+    await requestApproval(asksAnother.spec, { summary: "The replica's hour." }, asker)
+  );
+  await handAskOn(othersRequest.ask.id, "bob");
+  await expect
+    .poll(async () => (await getAsk(othersRequest.ask.id)).ask.asked_of, {
+      message: "the second request waits on bob, not on the reader",
+    })
+    .toBe("bob");
+
+  const stale = await issueWithSpec("The replica's hour, approved and then written again");
+  await reviewArtifact(stale.spec, { state: "approved" }, { login: "alice" });
+  await editArtifact(
+    stale.spec,
+    {
+      ops: [{ after: "end", markdown: "The mirror waits for the replica.", op: "insert" }],
+      summary: "v2",
+    },
+    asker
+  );
+
+  const approved = await issueWithSpec("The replica's hour, approved");
+  await reviewArtifact(approved.spec, { state: "approved" }, { login: "alice" });
+
+  const changesRequested = await issueWithSpec("The replica's hour, with changes asked for");
+  await reviewArtifact(
+    changesRequested.spec,
+    { reason: REVIEW_CHANGES_REASON, state: "changes_requested" },
+    { login: "alice" }
+  );
+
+  // A draft spec on an issue that holds an open approval request for another of its documents:
+  // the issue's open asks hold an approval, which is the second half of today's rule, and its
+  // own spec has never been reviewed or requested.
+  const draftWithRequest = await issueWithSpec("The replica's hour, still a draft");
+  const other = await createIssueArtifact(draftWithRequest.key, {
+    content: "# The mirror's window\n\nThe mirror copies the ledger while it is quiet.\n",
+    name: "mirror.md",
+  });
+  const otherRequest = withOpenedAsk(
+    await requestApproval(other.artifact.id, { summary: "The mirror's window." }, asker)
+  );
+  expect(otherRequest.ask.kind, "the request on the other document opened an approval ask").toBe(
+    "approval"
+  );
+
+  const draftAlone = await issueWithSpec("The replica's hour, a draft nobody has asked about");
+
+  await expectState(asksTheReader.spec, "awaiting", "the request that waits on the reader");
+  await expectState(asksAnother.spec, "awaiting", "the request that waits on another person");
+  await expectState(stale.spec, "stale", "the approval of an older version");
+  await expectState(approved.spec, "approved", "the approved document");
+  await expectState(changesRequested.spec, "changes_requested", "the document with changes asked");
+  for (const [spec, named] of [
+    [draftWithRequest.spec, "the draft on an issue with an open request"],
+    [draftAlone.spec, "the draft with no request"],
+  ] as const) {
+    await expectState(spec, "draft", named);
+  }
+  const approvedVersion = (await getArtifact(approved.spec)).approval?.version;
+  const staleApproval = (await getArtifact(stale.spec)).approval;
+  expect(approvedVersion, "the approved document names the version it was approved at").toBe(1);
+  expect(staleApproval?.version, "the stale approval is of version 1").toBe(1);
+  expect(staleApproval?.latest_version, "the stale document is at version 2").toBe(2);
+
+  return [
+    {
+      approve: true,
+      chip: "Awaiting approval",
+      issueKey: asksTheReader.key,
+      named: "the request that waits on the reader",
+      requestChanges: true,
+    },
+    {
+      approve: true,
+      chip: "Awaiting approval",
+      issueKey: asksAnother.key,
+      named: "the request that waits on another person",
+      requestChanges: true,
+    },
+    {
+      approve: true,
+      chip: "Approved v1 · changed since",
+      issueKey: stale.key,
+      named: "the approval of an older version",
+      requestChanges: true,
+    },
+    {
+      approve: false,
+      chip: "Approved v1",
+      issueKey: approved.key,
+      named: "the approved document",
+      requestChanges: true,
+    },
+    {
+      approve: true,
+      chip: "Changes requested",
+      issueKey: changesRequested.key,
+      named: "the document with changes asked for",
+      requestChanges: true,
+    },
+    {
+      approve: false,
+      chip: null,
+      issueKey: draftWithRequest.key,
+      named: "the draft on an issue with an open request",
+      requestChanges: false,
+    },
+    {
+      approve: false,
+      chip: null,
+      issueKey: draftAlone.key,
+      named: "the draft with no request",
+      requestChanges: false,
+    },
+  ];
 }

@@ -1,26 +1,33 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 
 import { apiErrorMessage } from "../../api/client";
-import { projectsQuery } from "../../api/queries";
+import { issueCollaboratorsQuery, projectsQuery } from "../../api/queries";
 import type { Artifact, ExternalLink, IssueDetails } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import {
+  dsGhostHoverOnHead,
   pageFailedText,
   surfaceMutedStrongBg,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
 import {
+  dangerText,
   focusVisibleRing,
   linkHoverText,
   linkText,
   textMutedOnSurface,
+  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "../issue-page/details-error";
+import { IssueCollaboratorList } from "../issue-page/IssueCollaboratorList";
 import { PARENT_ERROR_ID } from "../issue-page/IssueMargin";
 import { HEADER_SCROLLS_QUERY } from "../issue-page/identity-block";
+import { PROPERTY_LABELS } from "../issue-page/page-structure";
+import { PROGRESS_NOUNS } from "../issue-page/page-words";
 import { firstUsableControlIn, firstUsableIn } from "../issue-page/usable-control";
 import type { IssueHeaderWrites } from "../issue-page/useIssueHeaderWrites";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
@@ -33,6 +40,7 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
+import { BlockedByControl, IssueKeyList } from "./BlockedByControl";
 import { ClaimChip } from "./ClaimChip";
 import { DueDateControl, type DueDateControlFailure } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
@@ -40,22 +48,115 @@ import { gatedStepEntries, isProjectRoot } from "./gated-steps";
 import { IssueComponentsLine } from "./IssueComponentsLine";
 import { IssueParentDetails, IssueRouteDetails } from "./IssueHeaderForms";
 import { IssueLabels } from "./IssueLabels";
-import {
-  CollaboratorsValue,
-  EmptyValue,
-  ISSUE_SIDEBAR_ATTRIBUTE,
-  SidebarGroup,
-  SidebarRow,
-} from "./IssueSidebar";
+import { EmptyValue, ISSUE_SIDEBAR_ATTRIBUTE, SidebarGroup, SidebarRow } from "./IssueSidebar";
 import { ProgressChips } from "./ProgressChips";
 import { RepoControl, type RepoControlFailure } from "./RepoControl";
+import type { BlockedByWrite } from "./useIssueBlockedBy";
 import type { IssueDrafts } from "./useIssueDrafts";
+
+/** The People group's Collaborators lives here, and not in `IssueSidebar.tsx` beside the
+ *  group and the row, because it draws `IssueCollaboratorList` of the new page's own
+ *  modules: a browser row that reads the sidebar's group names imports `IssueSidebar.tsx`,
+ *  and that module must pull in no page module of its own. */
+/**
+ * The People group's Collaborators (the design's Part 2, 11.2): one control that reads who
+ * worked the issue only when it is pressed, through today's Collaborators route, so the page
+ * reads nothing more on load; while that read is out it says so beside the control; then the
+ * control is the count, and a press of it opens the list in the row ("Collaborators: a count,
+ * and the list one press away"; 11.3 lists the collaborators under "their count"); and, where
+ * the read failed, what failed with its Retry (dispatch://INFRA-6758).
+ *
+ * It is one control through all of those states, never a control replaced by another: the focus
+ * a key or an address put on it stays there as the read lands and the list opens (`t o` and
+ * `/collaborators`, `details-more.tsx`), where a second element in its place would drop that
+ * focus to the page's body.
+ *
+ * The issue's `/collaborators` address reads the count and opens the list itself, as it opened
+ * the panel's list before: a reader who followed a link to it finds the people, not a control
+ * they have to press (the design's 11.3).
+ */
+export function CollaboratorsValue({ issueKey }: { issueKey: string }): ReactNode {
+  const [asked, setAsked] = useState(false);
+  const [open, setOpen] = useState(false);
+  const listId = useId();
+  const countControl = useRef<HTMLButtonElement>(null);
+  const { pathname } = useLocation();
+  const atTheAddress = pathname === `/issues/${issueKey}/collaborators`;
+  useEffect(() => {
+    if (!atTheAddress) return;
+    setAsked(true);
+    setOpen(true);
+  }, [atTheAddress]);
+  const query = useQuery({ ...issueCollaboratorsQuery(issueKey), enabled: asked });
+  const counted = asked && query.isSuccess;
+  const people = counted ? (query.data.people ?? []) : [];
+  const count = counted ? people.length + (query.data.agents ?? []).length : undefined;
+  return (
+    <>
+      {/* Counted, the control's words are the number, and its name says what the number counts,
+          so a voice reader who says what it reads presses it (WCAG 2.5.3). */}
+      <button
+        aria-controls={listId}
+        aria-expanded={counted ? open : false}
+        aria-label={count === undefined ? undefined : `${PROPERTY_LABELS.collaborators} ${count}`}
+        className={`ds-control -ml-2 inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${counted ? `${linkText} ${linkHoverText}` : `${textSecondaryOnSurface} ${dsGhostHoverOnHead}`} ${focusVisibleRing}`}
+        data-sidebar-collaborators=""
+        onClick={() => {
+          if (!asked) {
+            setAsked(true);
+            setOpen(true);
+            return;
+          }
+          setOpen((shown) => !shown);
+        }}
+        ref={countControl}
+        type="button"
+      >
+        {count ?? "Count them"}
+      </button>
+      {asked && query.isPending ? <EmptyValue>Loading…</EmptyValue> : null}
+      {asked && query.isError ? (
+        <>
+          <span className={dangerText}>Could not load the collaborators.</span>
+          <button
+            className={`ds-control inline-flex h-7 items-center rounded-md px-2 text-sm outline-none focus-visible:ring-2 max-md:h-9 ${textSecondaryOnSurface} ${dsGhostHoverOnHead} ${focusVisibleRing}`}
+            onClick={() => void query.refetch()}
+            type="button"
+          >
+            Retry
+          </button>
+        </>
+      ) : null}
+      {people.map((person) => (
+        <span className={textSecondaryOnSurface} key={person.login}>
+          {person.login}
+        </span>
+      ))}
+      {counted && open ? (
+        <div className="basis-full" id={listId}>
+          <IssueCollaboratorList issueKey={issueKey} owner={countControl} />
+        </div>
+      ) : null}
+    </>
+  );
+}
 
 /** The claim on the issue, as the sidebar acts on it: whether its release is out, and the
  *  release itself, which each page makes as its own write. */
 export interface SidebarClaim {
   readonly releasing: boolean;
   readonly release: () => void;
+}
+
+/** The Blocked by row's editor, held by the page that draws the sidebar: the list typed into
+ *  it, whether it is open, and the write that saves it (`useIssueBlockedBy`). The row's own
+ *  control opens it (root R13, "nothing becomes read-only"; the design's 11.3). */
+export interface SidebarBlockedBy {
+  readonly draft: string;
+  readonly editing: boolean;
+  readonly onDraft: (draft: string) => void;
+  readonly onEditing: (editing: boolean) => void;
+  readonly write: BlockedByWrite;
 }
 
 /** The issue's labels, saved as one set when the popover closes, as each page writes them. */
@@ -305,6 +406,8 @@ function useTypeLanded(box: RefObject<HTMLElement | null>, afterTheBody: boolean
  */
 export function IssueSidebarGroups({
   after,
+  approvalActionsOn,
+  blockedBy,
   claim,
   documentArtifact,
   drafts,
@@ -319,9 +422,19 @@ export function IssueSidebarGroups({
   routeMarkers,
   saving,
 }: {
+  /** The documents whose approval request waits on the reader, so each gated step the Review
+   *  group draws for one of them carries its own Approve and Request changes (`ApprovalSteps`).
+   *  A page that passes none - today's, which never drew them there - leaves each entry to the
+   *  primary document's rule. */
+  approvalActionsOn?: readonly string[];
   /** What the page draws after About: its own groups (the new page's History, the row the
    *  reader is on and their pins) and any panel one of the rows opened. */
   after?: ReactNode;
+  /** The Blocked by row's editor, which the page holds as it holds the parent's and the
+   *  route's: the list typed into it, whether it is open, and the write that saves it
+   *  (`useIssueBlockedBy`). A page that passes none draws the issues it waits on and no
+   *  control. */
+  blockedBy?: SidebarBlockedBy;
   claim: SidebarClaim;
   /** The issue's primary document, whose approval the Review group draws. */
   documentArtifact: Artifact | undefined;
@@ -348,6 +461,11 @@ export function IssueSidebarGroups({
   saving: boolean;
 }): ReactNode {
   const agentText = useAgentText();
+  // Whether this surface draws tooltips: today's page does, and the new issue page does not -
+  // no element of it, outside the application's shell, carries one (root R6). Inside
+  // `NoTooltips` the page's own words and marks are there too (`usePageWords`).
+  const tooltips = useTooltips();
+  const page = usePageWords();
   // Each list of the sidebar shows 10 entries, and 3 on a phone, then "+N" (the design's 11.2).
   const listMax = useMediaQuery(PHONE_VIEWPORT_QUERY) ? 3 : LAYOUT_GROUP_MAX;
   // The refusal of the last write of the issue's fields, said at the row it was saved from: a
@@ -455,13 +573,18 @@ export function IssueSidebarGroups({
   const stepHoldsPrimaryDocument = entries.some(
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
-  // Approve and Request changes stand here while a request waits on the reader (the design's
-  // 11.2), which the document's own approval says: `awaiting` is a request waiting, and
-  // `stale` has no open request but keeps them, since the chip's "Approve vM" is the one way
-  // to approve the version written since (9.5). An approval another reviewer answered takes
-  // both away at once, and a draft never had them. The document's record is the issue's own
-  // read, so the group sends no read of its own for this.
-  const approvalState = documentArtifact?.approval?.state;
+  // Approve and Request changes stand here under the rule of today's page's header
+  // (`IssueHeader.tsx` on `main`): every approval that is not a draft keeps them, and a draft
+  // keeps them while a request for it is open. A draft with no open request has neither. Root
+  // R13 ("Every control the page offers today it keeps ... and nothing becomes read-only") and
+  // R31 hold the new page to that rule, so an approval another reviewer answered, and one
+  // already approved, still offer what today's page offers for them: the chip itself draws no
+  // Approve for an approved document (`doc/ApprovalChip.tsx`), as today's header does not. The
+  // document's record and the issue's open asks are the issue's own reads, so the group sends
+  // no read of its own for this.
+  const approvalRequestOpen = (issue.open_asks ?? []).some(
+    (ask) => ask.state === "open" && ask.kind === "approval"
+  );
   // Whether the Review group's three controls may be drawn: each stands in the place and at the
   // width it keeps, so they wait for what stands above them to land and for the page's own type
   // to land wherever they are drawn (row 26). Both waits end at the bound of the place the
@@ -471,7 +594,9 @@ export function IssueSidebarGroups({
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
   const settledAboveIt = useSettledAboveIt(afterTheBody, reviewBox);
   const typeLanded = useTypeLanded(reviewBox, afterTheBody);
-  const showApprovalActions = approvalState === "awaiting" || approvalState === "stale";
+  const approval = documentArtifact?.approval;
+  const showApprovalActions =
+    approval !== undefined && (approval.state !== "draft" || approvalRequestOpen);
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];
   for (const link of issue.external_links ?? []) {
@@ -507,27 +632,12 @@ export function IssueSidebarGroups({
     }),
     { done: 0, total: 0 }
   );
-  const keyList = (keys: readonly string[], name: string, label: string) =>
-    keys.length === 0 ? (
-      <EmptyValue>None</EmptyValue>
-    ) : (
-      <CappedGroup
-        className="flex min-w-0 flex-col items-start gap-1"
-        label={label}
-        max={listMax}
-        name={name}
-      >
-        {keys.map((key) => (
-          <Link
-            className={`${linkText} ${linkHoverText}`}
-            key={key}
-            to={buildIssuePath({ key, kind: "issue" })}
-          >
-            {key}
-          </Link>
-        ))}
-      </CappedGroup>
-    );
+  // Blocked by and Blocks draw each issue by its status, key, status word and title, 10 then
+  // "+N" (the design's Part 2, 11.2; root R13, "what blocks it and what it blocks with each
+  // blocker's title").
+  const keyList = (keys: readonly string[], name: string, label: string) => (
+    <IssueKeyList issueKeys={keys} label={label} max={listMax} name={name} />
+  );
   const tasks = issue.progress?.tasks ?? null;
   const documents = issue.artifacts ?? [];
   return (
@@ -547,12 +657,21 @@ export function IssueSidebarGroups({
           ) : (
             <>
               <ClaimChip claim={issue.claim} liveness={issue} />
+              {/* The name says what the tooltip said, so the control says it where the page
+                  carries no tooltip: no element of the new issue page does (root R6; the
+                  INFRA-6758 architect, 2026-12-03,
+                  dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). Today's
+                  page keeps the tooltip, which R6 does not bind. The name begins with the word
+                  on the button, so a voice reader who says what it reads presses it (WCAG
+                  2.5.3). */}
               <button
-                aria-label={`Release the claim on ${issue.key}`}
+                aria-label={`Release the claim on ${issue.key} so another agent can take the issue`}
                 className={quietButton}
                 disabled={claim.releasing}
                 onClick={claim.release}
-                title="Release this claim so another agent can take the issue"
+                title={
+                  tooltips ? "Release this claim so another agent can take the issue" : undefined
+                }
                 type="button"
               >
                 {claim.releasing ? "Releasing…" : "Release"}
@@ -684,10 +803,24 @@ export function IssueSidebarGroups({
           {tasks === null ? (
             <EmptyValue>None</EmptyValue>
           ) : (
-            <span data-sidebar-tasks="">{`${tasks.done} of ${tasks.total} tasks`}</span>
+            <span data-sidebar-tasks="">{`${tasks.done} of ${tasks.total} ${PROGRESS_NOUNS.tasks}`}</span>
           )}
         </SidebarRow>
-        <SidebarRow label="Blocked by">{keyList(blockers, "blocked-by", "blockers")}</SidebarRow>
+        <SidebarRow label="Blocked by">
+          {blockedBy === undefined ? (
+            keyList(blockers, "blocked-by", "blockers")
+          ) : (
+            <BlockedByControl
+              draft={blockedBy.draft}
+              editing={blockedBy.editing}
+              issue={issue}
+              listMax={listMax}
+              onDraft={blockedBy.onDraft}
+              onEditing={blockedBy.onEditing}
+              write={blockedBy.write}
+            />
+          )}
+        </SidebarRow>
         <SidebarRow label="Blocks">{keyList(blocked, "blocks", "blocked issues")}</SidebarRow>
       </SidebarGroup>
       <SidebarGroup id={REVIEW_GROUP_ID} title="Review">
@@ -728,7 +861,11 @@ export function IssueSidebarGroups({
                 />
               )}
               {entries.length === 0 ? null : (
-                <ApprovalSteps entries={entries} primaryArtifactId={issue.primary_artifact_id} />
+                <ApprovalSteps
+                  actionsOn={approvalActionsOn}
+                  entries={entries}
+                  primaryArtifactId={issue.primary_artifact_id}
+                />
               )}
               {/* "Not requested" where no approval has been asked for: the chip draws nothing
                   for a document with no approval or one still in draft (the design's 11.2,
@@ -793,10 +930,16 @@ export function IssueSidebarGroups({
         <SidebarRow label="Opened by">
           {issue.created_by == null ? (
             <EmptyValue>Unknown</EmptyValue>
-          ) : (
+          ) : tooltips ? (
             <span title={agentText.label(issue.created_by)}>
               <AgentName actor={issue.created_by} inline />
             </span>
+          ) : (
+            // Where the page carries no tooltip (root R6; the INFRA-6758 architect, 2026-12-03,
+            // dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03), the row draws
+            // in words what the tooltip said: the author's whole label, their name with the
+            // owner it acts for. Today's page keeps the tooltip, which R6 does not bind.
+            <span {...page?.authorText}>{agentText.label(issue.created_by)}</span>
           )}
         </SidebarRow>
         <SidebarRow label="Updated">

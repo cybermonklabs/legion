@@ -15,6 +15,7 @@ import { filterRow, gotoIssue, phase } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import {
+  AROUND_THE_TITLE_AT_390,
   expectHeaderDrawn,
   TWENTY_LABELS as HEADER_LABELS,
   IPHONE_13,
@@ -22,6 +23,7 @@ import {
   labelsAgainstTheCount,
   lineOrder,
   MEASURED_TITLE,
+  PULL_REQUEST_AT_390,
   propertiesLine,
   seedHeader,
   stickyReading,
@@ -63,22 +65,37 @@ const SELECTORS = {
   issuePage: "[data-issue-page]",
 } as const;
 
-/** The header's size as root R13 states it: the height from the top of the identity block to the
- *  top of the filter row, and the lines of text and control values drawn between the two, each as
- *  the words it holds, left to right. */
+/** The header's size: the height from the top of the identity block to the top of the filter
+ *  row, the lines of text and control values drawn between the two, each as the words it holds,
+ *  left to right, and the title's own box among them. */
 interface HeaderSize {
   readonly height: number;
   readonly lines: readonly string[];
+  /** The title's height and the lines it wraps to, which the limit at 390 px leaves out: the
+   *  header draws the title whole there, however long it is (the design's 11.1 row 2). */
+  readonly title: { readonly height: number; readonly lines: number };
+  /** Whether the header draws the pull request under the title, as it does at 760 px and below
+   *  while the issue has one (the design's 11.1, "Order"). */
+  readonly pull: boolean;
 }
 
-/** Root R13's limit on the header at `width` (R22 repeats it for the pull request's link): at
- *  1440 px 3 lines and 130 px, at 390 px 6 lines and 180 px, none at any other width. */
+/** The limit on the header at `width`: root R13's 3 lines and 130 px at 1440 px (R22 repeats it
+ *  for the pull request's link), and at 390 px what the design draws around the whole title,
+ *  `AROUND_THE_TITLE_AT_390`, with `PULL_REQUEST_AT_390` besides where the issue draws a pull
+ *  request under it, since 11.7 rewrites R13's bound there ("the header holds the tree, the
+ *  whole title and one line of state, so a long title makes it taller"). None at any other
+ *  width. */
 function headerLimit(
-  width: number
+  width: number,
+  pull: boolean
 ): { readonly height: number; readonly lines: number } | undefined {
   if (width === 1440) return { height: 130, lines: 3 };
-  if (width === 390) return { height: 180, lines: 6 };
-  return undefined;
+  if (width !== 390) return undefined;
+  if (!pull) return AROUND_THE_TITLE_AT_390;
+  return {
+    height: AROUND_THE_TITLE_AT_390.height + PULL_REQUEST_AT_390.height,
+    lines: AROUND_THE_TITLE_AT_390.lines + PULL_REQUEST_AT_390.lines,
+  };
 }
 
 /**
@@ -161,14 +178,30 @@ function headerSize(page: Page): Promise<HeaderSize | null> {
         lineBottom = piece.bottom;
       }
     }
+    // The title's own box, and the lines it wraps to: a range over the heading's words gives
+    // one rectangle per line. The pull request's own line under the title is drawn only while
+    // the issue has one.
+    const heading = header.querySelector("h1");
+    const headingRange = document.createRange();
+    if (heading !== null) headingRange.selectNodeContents(heading);
+    const pullLine = header.querySelector('[data-testid="issue-pull-line"]');
     return {
       height: bottom - top,
+      pull: pullLine !== null && pullLine.getBoundingClientRect().height > 0,
       lines: lines.map((line) =>
         line
           .sort((a, b) => a.left - b.left)
           .map((piece) => piece.text)
           .join(" ")
       ),
+      title: {
+        height: heading?.getBoundingClientRect().height ?? 0,
+        lines:
+          heading === null
+            ? 0
+            : [...headingRange.getClientRects()].filter((box) => box.width > 1 && box.height > 1)
+                .length,
+      },
     };
   }, SELECTORS);
 }
@@ -473,43 +506,29 @@ async function readHeader(page: Page, width: number, where: string): Promise<Hea
   return reading;
 }
 
-/** The header's limit at 390 px on the seeds of the 115-character title with 20 labels, with an
- *  approval request waiting on the reader or with none: part P's limit while a request waits, 9
- *  lines and 280 px (decision 17 of dispatch://INFRA-1196/artifact/part-decisions-md, `headerLimit`
- *  of `e2e/issue-page-p.ts`, which gives 8 lines and 250 px while none waits), applied to both
- *  seeds. Root R13's 6 lines and 180 px hold for a title of at most two lines.
- *  This title takes four lines, and with no pull request link the header takes 9 lines and
- *  265.0 px there with a request waiting, 8 lines and 235.0 px with none. A ruling that sets
- *  another limit changes this one line. */
-const WORST_HEADER_AT_390 = { height: 280, lines: 9 } as const;
-
-/** The limit on the header at `width` for a seed of the row: root R13's, but on a seed with the
- *  115-character title at 390 px `WORST_HEADER_AT_390`. */
-function headerLimitOf(width: number, longTitle: boolean): { height: number; lines: number } {
-  const limit = longTitle && width === IPHONE_13.width ? WORST_HEADER_AT_390 : headerLimit(width);
-  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
-  return limit;
-}
-
 /** `reading` against the limit on the header at `width`, soft so that one run reports every
- *  width and seed, with the lines it counted in the message. `longTitle` is a seed with the
- *  115-character title. */
-function expectHeaderWithinItsLimit(
-  reading: HeaderSize,
-  width: number,
-  where: string,
-  longTitle: boolean
-): void {
-  const limit = headerLimitOf(width, longTitle);
-  const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px`;
+ *  width and seed, with the lines it counted in the message. At 390 px the limit is on what the
+ *  header draws around the title (`AROUND_THE_TITLE_AT_390` of `e2e/issue-page-p.ts`), so the
+ *  title's own lines and height are taken off the reading: the design draws the title whole
+ *  there however long it is, and the 115-character title's four lines are no part of the bound
+ *  (the design's 11.7, which rewrites root R13's 6 lines and 180 px: "the header holds the tree,
+ *  the whole title and one line of state, so a long title makes it taller"). */
+function expectHeaderWithinItsLimit(reading: HeaderSize, width: number, where: string): void {
+  const limit = headerLimit(width, reading.pull);
+  if (limit === undefined) throw new Error(`no limit on the header at ${width} px`);
+  const aroundTheTitle = width === IPHONE_13.width;
+  const height = reading.height - (aroundTheTitle ? reading.title.height : 0);
+  const lines = reading.lines.length - (aroundTheTitle ? reading.title.lines : 0);
+  const what = aroundTheTitle ? "around its title" : "in all";
+  const drawnAs = `${reading.lines.length} lines, ${reading.height.toFixed(1)} px, of which ${lines} lines and ${height.toFixed(1)} px ${what}`;
   expect
     .soft(
-      reading.lines.length,
+      lines,
       `the header takes ${drawnAs} ${where} at ${width} px: ${JSON.stringify(reading.lines)}`
     )
     .toBeLessThanOrEqual(limit.lines);
   expect
-    .soft(reading.height, `the header takes ${drawnAs} ${where} at ${width} px`)
+    .soft(height, `the header takes ${drawnAs} ${where} at ${width} px`)
     .toBeLessThanOrEqual(limit.height);
 }
 
@@ -533,8 +552,10 @@ function expectLinkAddsNothing(
 
 // c-pull-request-link (R22): the header draws the issue's pull request as one link on the
 // properties line, after the assignee and before the count of what waits on the reader, with its
-// number and its state in the page's words, and keeps root R13's sizes: 3 lines and 130 px at
-// 1440 px, 6 lines and 180 px at 390 px. The harness runs with NATS off and serves no webhook, so
+// number and its state in the page's words, and keeps the header's sizes: root R13's 3 lines and
+// 130 px at 1440 px, and at 390 px what the design draws around the whole title
+// (`AROUND_THE_TITLE_AT_390`, the design's 11.7). The harness runs with NATS off and serves no
+// webhook, so
 // the row writes the `pull_request_heads` rows an issue's pull requests would have left, an open
 // one and a newer merged one, and reads the answer of `GET /api/v1/issues/{key}` as the server
 // gives it. An issue with none carries no `pull_request` and draws no link. The row reads the
@@ -542,7 +563,8 @@ function expectLinkAddsNothing(
 // 115-character title and 20 labels without the link and with it, twice: with only the two
 // questions waiting on the reader, where the line of the count and the labels has the
 // least room left, and with an approval request waiting too, the worst header. Each is at 1440 px
-// inside R13's sizes and at 390 px inside `WORST_HEADER_AT_390`, and the link takes no line and
+// inside R13's sizes and at 390 px inside `AROUND_THE_TITLE_AT_390`, and the link takes no line
+// and
 // no pixel of the header the issue draws without it. A pass does not show a state change while
 // the page stays open (the field comes with the issue's read).
 // SLOW(>=2s): 14.1 s on chromium and 8.2 s on iphone (one worker, the pod): a project and
@@ -605,7 +627,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         await expect(link(), "an issue with no pull request draws a link").toHaveCount(0);
         const reading = await readHeader(page, width, `${where}, no pull request`);
         without.set(width, reading);
-        expectHeaderWithinItsLimit(reading, width, `${where}, no pull request`, true);
+        expectHeaderWithinItsLimit(reading, width, `${where}, no pull request`);
       }
       await writePullRequestHead({
         event: "2026-11-10T10:00:00Z",
@@ -618,7 +640,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
         const bare = without.get(width);
         if (bare === undefined)
           throw new Error(`no reading of the header without the link at ${width} px`);
-        expectHeaderWithinItsLimit(reading, width, `${where}, and a pull request`, true);
+        expectHeaderWithinItsLimit(reading, width, `${where}, and a pull request`);
         expectLinkAddsNothing(reading, bare, width, where);
       });
       await sql(`DELETE FROM pull_request_heads WHERE issue_key = '${seeded.key}'`);
@@ -635,7 +657,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       await expect(link(), "an issue with no pull request draws a link").toHaveCount(0);
       const reading = await readHeader(page, width, "on the seeded issue, no pull request");
       without.set(width, reading);
-      expectHeaderWithinItsLimit(reading, width, "on the seeded issue, no pull request", false);
+      expectHeaderWithinItsLimit(reading, width, "on the seeded issue, no pull request");
     }
 
     // An open pull request and a newer merged one: the server names the open one, and the header
@@ -663,7 +685,7 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
       const bare = without.get(width);
       if (bare === undefined)
         throw new Error(`no reading of the header without the link at ${width} px`);
-      expectHeaderWithinItsLimit(reading, width, seededIssue, false);
+      expectHeaderWithinItsLimit(reading, width, seededIssue);
       expectLinkAddsNothing(reading, bare, width, seededIssue);
     });
 

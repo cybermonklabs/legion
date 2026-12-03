@@ -191,7 +191,7 @@ export function issueSidebar(page: Page): Locator {
  *  group names, from 761 to 1279 px (`SidebarFold`); absent at every other width, where the
  *  groups are always drawn. */
 export function sidebarFold(page: Page): Locator {
-  return page.locator("[data-sidebar-fold] button[aria-controls]");
+  return page.locator("[data-sidebar-fold] > button[aria-controls]");
 }
 
 /** Opens the sidebar's groups, unless they are drawn already: the key that opened Details,
@@ -200,6 +200,22 @@ export async function openDetails(page: Page): Promise<void> {
   if (await issueSidebar(page).isVisible()) return;
   await page.keyboard.press("Shift+M");
   await expect(issueSidebar(page), "Shift+M did not open the sidebar").toBeVisible();
+}
+
+/** The sidebar's History group as a whole list: the group draws the three newest events and
+ *  "Show the history", which draws the whole list in their place (the design's Part 2, 11.2),
+ *  so a row that reads the log, the runs, the handoffs or the Legion block presses it. Opens the
+ *  sidebar first where the page folds it, and does nothing where the whole list is drawn
+ *  already - an address of the history draws it at once (`details-more.tsx`). */
+export async function showWholeHistory(page: Page): Promise<void> {
+  await openDetails(page);
+  const showHistory = issueSidebar(page).getByRole("button", {
+    exact: true,
+    name: CONTROL_LABELS.show_history,
+  });
+  if ((await showHistory.count()) === 0) return;
+  await showHistory.click();
+  await expect(page.getByTestId("issue-history"), "Show the history drew no history").toBeVisible();
 }
 
 /** Folds the sidebar's groups away again, where the page folds them; where it does not they

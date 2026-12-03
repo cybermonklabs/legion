@@ -12,7 +12,7 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { issueProject } from "../web/src/lib/issue-key";
 import { baseUrl, e2eAgentToken, getIssue } from "./api";
-import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
+import { gotoIssue, issuePage, issueSidebar, openDetails } from "./issue-page";
 import { focusRow, nodeRow, unfoldEveryBranch } from "./issue-page-g";
 import { focusedNodeId, openEveryDeeperBranch } from "./issue-page-i";
 import { settledState } from "./settled";
@@ -32,7 +32,10 @@ import { settledState } from "./settled";
  * `e2e/issue-page-g.ts` and `e2e/issue-page-i.ts`, `settledState` of `e2e/settled.ts`, and
  * `baseUrl`, `e2eAgentToken` and `getIssue` of `e2e/api.ts`, and copies none of them.
  *
- * The DOM a row reads, all of it inside Details (`[data-testid="desktop-margin-shell"]`):
+ * The DOM a row reads, all of it inside the sidebar (`[data-issue-sidebar]`), which holds every
+ * property the Details panel held (the design's Part 2, 11.2). Its History group draws the three
+ * newest events and "Show the history"; the whole list below is what that control, or an address
+ * of the history, draws in their place (`openHistory` of `e2e/issue-page.ts`):
  *
  * - **The history** `[data-testid="issue-history"]`, a `section` named "History"
  *   (`IssueHistory.tsx`). Each day is `[data-history-day="<YYYY-MM-DD>"]`, drawn open under its
@@ -49,8 +52,8 @@ import { settledState } from "./settled";
  *   focused node's id, or the issue's key with no node focused (`FocusedNodeFacts.tsx`); its
  *   deliveries are `[data-deliveries] li`, its controls `[data-focused-controls]`, and what
  *   references the row is `[data-node-references]` (`node-references/NodeReferences.tsx`).
- * - **The people** in the People section: "Subscribers" and the row
- *   `[data-details-row="collaborators"]` (`details-more.tsx`).
+ * - **The people** in the People group: "Subscribers" and the row
+ *   `[data-sidebar-row="Collaborators"]` (`IssueSidebarGroups.tsx`).
  * - **The runs and the handoffs**, entries of the history (`history-entries.tsx`): under the
  *   history's heading the line `[data-step-variant]` where the newest run names an experiment;
  *   then, still above the entries, each task the plan says something of or none of whose steps
@@ -265,9 +268,10 @@ export async function newestHistoryEntry(page: Page): Promise<Locator> {
   return entry;
 }
 
-/** The facts of the row the reader's focus is on, in Details. */
+/** The facts of the row the reader's focus is on, in the sidebar's "The row you are on" group
+ *  (the design's Part 2, 11.2; they stood in the Details panel before). */
 export function focusedNodeFacts(page: Page): Locator {
-  return marginShell(page).getByTestId("focused-node-facts");
+  return issueSidebar(page).getByTestId("focused-node-facts");
 }
 
 /**

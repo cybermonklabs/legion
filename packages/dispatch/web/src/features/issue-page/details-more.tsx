@@ -138,24 +138,26 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const opensHistory = route?.kind === "activity" || inHistory !== undefined || item !== undefined;
   const opensCollaborators = route?.kind === "collaborators";
   const opensPanel = opensCollaborators || opensHistory;
-  const drawer = useMarginDrawer();
-  const openDetails = drawer?.setOpen;
-  const holdLandedPlace = useLandedPlaceHold(drawer?.open);
-  // Details opens once per following of an address that opens it (`opensPanel`): a link the reader
-  // follows to the address they are on, and a fragment the browser changes under the one key it
-  // gives every entry it makes, are each a following of their own and open it again, and the
-  // reader's Close stands for the rest of the following. `openedFor` holds the following Details
-  // last opened for while the reader stays at it, and none once they are at another following that
-  // opens no Details. So an item's agents' turn, taken back until the outline's reads answer and
-  // told again at the same following, opens nothing the reader closed; and Back to an earlier entry
-  // of `/activity` or `/collaborators` from an address that opens no Details opens it again. Where
-  // Details has no drawer to open, each following is noted as opened all the same.
-  const openedFor = useRef<string | undefined>(undefined);
+  // The sidebar holds every property, and nothing stands behind a Details panel (the design's
+  // 11.4: "The Details panel, closed by default. Every field it held has a place above"). So an
+  // address of the history or of the collaborators opens no drawer over the page: it draws the
+  // whole list in the sidebar's History group and reaches the row there. The margin drawer this
+  // page still has is the document's threads' (`MarginFill`), and these addresses leave it as
+  // the reader left it. It is read here only to tell this page, which draws the sidebar and
+  // keeps a place in it, from every other page, which draws neither.
+  const drawsSidebar = useMarginDrawer() !== undefined;
+  const holdLandedPlace = useLandedPlaceHold(drawsSidebar);
+  // The sidebar is reached once per following of an address that names a row of it: a link the
+  // reader follows to the address they are on, and a fragment the browser changes under the one
+  // key it gives every entry it makes, are each a following of their own and reach it again.
+  // `reachedFor` holds the following last reached for while the reader stays at it, and none
+  // once they are at another following that names no row. So an item's agents' turn, taken back
+  // until the outline's reads answer and told again at the same following, moves no focus twice.
+  const reachedFor = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (openedFor.current === following) return;
-    openedFor.current = opensPanel ? following : undefined;
-    if (!opensPanel || openDetails === undefined) return;
-    openDetails(true);
+    if (reachedFor.current === following) return;
+    reachedFor.current = opensPanel ? following : undefined;
+    if (!opensPanel) return;
     // At the sidebar's Collaborators row, its control focused, and kept where it lands while
     // the rows above it grow (`useLandedPlaceHold`). The sidebar holds every property now (the
     // design's 11.2), so the row is reached there and not in a panel; a frame on, so the
@@ -166,13 +168,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
       });
     }
-  }, [following, holdLandedPlace, openDetails, opensCollaborators, opensPanel]);
+  }, [following, holdLandedPlace, opensCollaborators, opensPanel]);
   // The sidebar's History group is always drawn (the design's 11.2), and holds the three newest
   // events until "Show the history" draws the whole list in their place; an address of the
-  // history - `/activity`, a handoff, `/steps`, a turn - draws the whole list at once, and so
-  // does a host that draws this in a drawer it opens, as Details did.
+  // history - `/activity`, a handoff, `/steps`, a turn - draws the whole list at once.
   const [showAll, setShowAll] = useState(false);
-  const drawsHistory = showAll || opensHistory || drawer?.open === true;
+  const drawsHistory = showAll || opensHistory;
   // The whole list is drawn: its reads - the log, the threads, the runs, the handoffs' bodies -
   // are made only then, so the group costs one read of three events until the press.
   const open = drawsHistory;
@@ -193,7 +194,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // once for each following.
   const fold = useHandoffFold(issue.key, handoff);
   useKeymap("issue", [
-    // Each chord opens its address and reaches its section in Details, as the view chords do.
+    // Each chord opens its address and reaches its group in the sidebar, as the view chords
+    // reach their view.
     {
       effect: "moves the reader",
       id: "tab-activity",
@@ -201,7 +203,6 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       label: CONTROL_LABELS.open_history,
       run: () => {
         navigate(buildIssuePath({ key: issue.key, kind: "activity" }));
-        openDetails?.(true);
         requestAnimationFrame(() => reachInDetails(HISTORY));
         holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
       },
@@ -337,25 +338,21 @@ function reachControlInSidebar(selector: string): void {
   });
 }
 /**
- * What starts the hold of the place a key or an address lands the focus at in Details
- * (`holdLandedPlace`), called right after Details is asked to open there. A hold already running
- * ends first, and Details closing or the page going ends it too. `open` is whether Details is
- * open, undefined where the page draws no Details drawer - every page but the new issue page -
- * where nothing is held.
+ * What starts the hold of the place a key or an address lands the focus at in the sidebar
+ * (`holdLandedPlace`), called right after the sidebar is reached there. A hold already running
+ * ends first, and the page going ends it too. `drawsSidebar` is whether this page draws the
+ * sidebar the hold keeps a place in - the new issue page alone - and where it does not, nothing
+ * is held.
  */
-function useLandedPlaceHold(open: boolean | undefined): (target: string, frames: number) => void {
+function useLandedPlaceHold(drawsSidebar: boolean): (target: string, frames: number) => void {
   const release = useRef<(() => void) | undefined>(undefined);
-  useEffect(() => {
-    if (open === false) release.current?.();
-  }, [open]);
   useEffect(() => () => release.current?.(), []);
-  const drawn = open !== undefined;
   return useCallback(
     (target: string, frames: number) => {
       release.current?.();
-      release.current = drawn ? holdLandedPlace(target, frames) : undefined;
+      release.current = drawsSidebar ? holdLandedPlace(target, frames) : undefined;
     },
-    [drawn]
+    [drawsSidebar]
   );
 }
 

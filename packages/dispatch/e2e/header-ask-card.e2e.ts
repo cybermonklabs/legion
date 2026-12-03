@@ -21,8 +21,13 @@ import {
   ASK_RECORD_WORDS,
   ASK_SHARED_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
+import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
-import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import {
+  BLOCKED_BY_REFUSALS,
+  CONTROL_LABELS,
+  STATE_LINES,
+} from "../web/src/features/issue-page/page-words";
 import { statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, getIssue } from "./api";
@@ -57,9 +62,11 @@ import {
   seedApprovalOfTwo,
   seedApprovalOnALongDashboard,
   seedApprovalWithReplies,
+  seedBlockedBy,
   seedBoxAndBylines,
   seedCardShapes,
   seedCardState,
+  seedClaimedIssue,
   seedDecisionBlock,
   seedDecisionsCards,
   seedEachStatus,
@@ -75,6 +82,7 @@ import {
   seedNamedAgents,
   seedOpenAsk,
   seedR1Shapes,
+  seedReviewStates,
   seedRootIssue,
   seedRootWithLinks,
   seedRowKinds,
@@ -7440,8 +7448,10 @@ test("row 27: from the split width to 1279 px the Inbox's head is one row", asyn
 // its line": with a parent whose title is 200 characters long, the row one of the header laid
 // that title out whole, the row wrapped, and "⋯" fell to a line of its own above the title
 // (dispatch://INFRA-6758/comment/b33d8bfe-1490-4b89-ae77-d958102e50c8, fault 4, read at
-// 1024 px on INFRA-481). The title is cut with an ellipsis now, and the whole of it is the
-// tooltip of the crumb.
+// 1024 px on INFRA-481). The title is cut with an ellipsis now, and the whole of it stands in
+// the crumb's link, in its name, which opens the parent's page: no element of this page carries
+// a tooltip (root R6; Verification v60, which rewrote this row's tooltip clause, the INFRA-6758
+// architect of 2026-12-03, dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03).
 test("row 28: on the new page the breadcrumb keeps the header's controls on its line", async ({
   page,
 }) => {
@@ -7456,13 +7466,27 @@ test("row 28: on the new page the breadcrumb keeps the header's controls on its 
     await page.waitForLoadState("networkidle");
     await nextFrames(page);
 
-    // The parent's title, cut with an ellipsis and whole in its tooltip.
+    // The parent's title, cut with an ellipsis, whole in the crumb's link's name, and that link
+    // opens the parent's page.
     const crumb = header.locator("[data-breadcrumb-title]").first();
     await expect(crumb, `${named}: the parent's title in the breadcrumb`).toBeVisible();
+    expect(
+      await crumb.evaluate((node) => node.closest("a")?.getAttribute("title") ?? null),
+      `${named}: the crumb's link carries no tooltip`
+    ).toBeNull();
+    expect(
+      await crumb.evaluate((node) => node.getAttribute("title")),
+      `${named}: the crumb carries no tooltip`
+    ).toBeNull();
+    const crumbLink = header.locator("a:has([data-breadcrumb-title])").first();
     await expect(
-      crumb,
-      `${named}: the whole of the parent's title is the crumb's tooltip`
-    ).toHaveAttribute("title", seed.parent.title);
+      crumbLink,
+      `${named}: the whole of the parent's title stands in the crumb's link's name`
+    ).toHaveAccessibleName(`${seed.parent.key} ${seed.parent.title}`);
+    await expect(crumbLink, `${named}: the crumb's link opens the parent's page`).toHaveAttribute(
+      "href",
+      new RegExp(`/issues/${seed.parent.key}(?:$|[?#])`)
+    );
     const cut = await crumb.evaluate((node) => ({
       ellipsis: getComputedStyle(node).textOverflow,
       lines: Math.round(node.getBoundingClientRect().height / 18),
@@ -7977,5 +8001,353 @@ test("row 31: an Inbox row is no taller than main's", async ({ page }) => {
         `${named}: the row is ${Math.round(here)} px tall against main's ${onMain} px`
       ).toBeLessThanOrEqual(onMain);
     }
+  }
+});
+
+// Row 32 of Verification v59, "the sidebar's Blocked by and Blocks draw each issue with its
+// title, and Blocked by keeps its editor" (the INFRA-6758 architect, 2026-12-03,
+// dispatch://INFRA-6758/comment/f65350ea-2d9c-491c-81ba-45e2397185f5). At `8e696223` both rows
+// drew each issue by its key alone and Blocked by had no editor at all, against root R13 - "what
+// blocks it and what it blocks with each blocker's title", and "nothing becomes read-only" - and
+// against the design's 11.2, which draws "each issue by its status, key, status word and title,
+// 10 then '+N'", and 11.3, which lists Blocked by among the fields whose editor is one press
+// from the field itself.
+// SLOW(>=2s): five issues seeded, then the sidebar read at three widths on the new page and at
+// one on today's, with two saves through the editor and one refused list.
+test("row 32: the sidebar's Blocked by and Blocks draw each issue with its title, and Blocked by keeps its editor", async ({
+  page,
+}) => {
+  test.slow();
+  const seed = await seedBlockedBy();
+  /** One row of the sidebar, by the label it stands under. */
+  const row = (label: string) =>
+    page.locator("[data-issue-sidebar]").first().locator(`[data-sidebar-row="${label}"]`);
+  /** Opens the sidebar where the width folds it away (the design's 11.2). */
+  const openSidebar = async () => {
+    const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    if ((await fold.count()) === 0) return;
+    if ((await fold.getAttribute("aria-expanded")) === "true") return;
+    await fold.click();
+  };
+
+  for (const [where, address] of [
+    ["the new page", `/issues/${seed.issueKey}?issue_page=new`],
+    ["today's page", `/issues/${seed.issueKey}`],
+  ] as const) {
+    for (const width of where === "the new page" ? [1440, 1024, 390] : [1440]) {
+      const named = `${where} at ${width} px`;
+      await at(page, width);
+      await page.goto(address);
+      await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+      await openSidebar();
+
+      // Each issue it waits on, and the one it blocks: its status as the page's one icon, its
+      // key, its status word and its whole title, all in one link to the issue.
+      for (const [label, issues] of [
+        [PROPERTY_LABELS.blocked_by, seed.blockers],
+        [PROPERTY_LABELS.blocks, [seed.blocked]],
+      ] as const) {
+        for (const issue of issues) {
+          const line = row(label).locator(`[data-sidebar-issue="${issue.key}"]`);
+          await expect(line, `${named}: ${label} draws ${issue.key}`).toBeVisible();
+          await expect(
+            line.locator("svg[data-status-icon]"),
+            `${named}: ${issue.key} is drawn with its status`
+          ).toHaveAttribute("data-status-icon", issue.status);
+          await expect(
+            line,
+            `${named}: ${issue.key} is drawn with its status word and its whole title`
+          ).toContainText(statusLabel(issue.status as Parameters<typeof statusLabel>[0]));
+          await expect(line, `${named}: ${issue.key}'s title is whole`).toContainText(issue.title);
+          await expect(line, `${named}: ${issue.key} links to its own page`).toHaveAttribute(
+            "href",
+            new RegExp(`/issues/${issue.key}(?:$|[?#])`)
+          );
+        }
+      }
+    }
+  }
+
+  // Blocked by's own control opens its editor, and a third blocker saves through it.
+  await at(page, 1440);
+  await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  const blockedBy = row(PROPERTY_LABELS.blocked_by);
+  const editor = blockedBy.getByRole("textbox", { name: `Issues ${seed.issueKey} waits on` });
+  await blockedBy.getByRole("button", { name: blockedByControlName(seed.issueKey, 2) }).click();
+  await expect(editor, "Blocked by's control opened no editor").toBeFocused();
+  const keys = seed.blockers.map((blocker) => blocker.key);
+  await editor.fill([...keys, seed.spare].join(" "));
+  await blockedBy.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }).click();
+  await expect
+    .poll(async () => (await getIssue(seed.issueKey)).blocked_by, {
+      message: "the third blocker was not saved",
+    })
+    .toEqual([...keys, seed.spare]);
+  await expect(
+    blockedBy.locator(`[data-sidebar-issue="${seed.spare}"]`),
+    "the row does not draw the blocker the editor added"
+  ).toBeVisible();
+
+  // And one removed through it.
+  await blockedBy.getByRole("button", { name: blockedByControlName(seed.issueKey, 3) }).click();
+  await editor.fill(keys.join(" "));
+  await blockedBy.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }).click();
+  await expect
+    .poll(async () => (await getIssue(seed.issueKey)).blocked_by, {
+      message: "the blocker the editor removed was not saved away",
+    })
+    .toEqual(keys);
+  await expect(
+    blockedBy.locator(`[data-sidebar-issue="${seed.spare}"]`),
+    "the row still draws the blocker the editor removed"
+  ).toHaveCount(0);
+
+  // A key no issue answers to is refused in the row, in the page's own sentence, with the keys
+  // the reader typed still in the box (`BLOCKED_BY_REFUSALS`).
+  await blockedBy.getByRole("button", { name: blockedByControlName(seed.issueKey, 2) }).click();
+  await editor.fill([...keys, "HAC-99999"].join(" "));
+  await blockedBy.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }).click();
+  await expect(blockedBy.getByRole("alert"), "the refusal is not said in the row").toContainText(
+    `${BLOCKED_BY_REFUSALS.not_found.before}HAC-99999${BLOCKED_BY_REFUSALS.not_found.after}`
+  );
+  await expect(editor, "the refused list left the box").toHaveValue(
+    [...keys, "HAC-99999"].join(" ")
+  );
+});
+
+// Row 33 of Verification v60, "no element of the new page's header or sidebar carries a tooltip"
+// (root R6, "no element of the page, outside the application's shell, carries a tooltip"; the
+// INFRA-6758 architect, 2026-12-03,
+// dispatch://INFRA-6758/comment/b2241d92-8d4a-4d19-aa96-4bb091dd9f03). At `8e696223` four
+// elements of the new page carried a `title`: the header's status, the breadcrumb's parent
+// title (row 28 reads that one), the sidebar's Release and its Opened by. What each said is in
+// its control's own words or in its accessible name now. Today's issue page keeps its tooltips:
+// R6 does not bind it.
+test("row 33: no element of the new page's header or sidebar carries a tooltip", async ({
+  page,
+}) => {
+  test.slow();
+  const seed = await seedClaimedIssue();
+  for (const width of [1440, 1024, 390]) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+    const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+      await fold.click();
+    }
+    const sidebar = page.locator("[data-issue-sidebar]").first();
+    await expect(sidebar, `${named}: the sidebar is drawn`).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await nextFrames(page);
+
+    for (const [what, scope] of [
+      ["the header", page.locator('[data-testid="issue-header"]').first()],
+      ["the sidebar", sidebar],
+    ] as const) {
+      expect(
+        await scope.evaluate((root) =>
+          [...root.querySelectorAll("[title]")].map(
+            (node) => `${node.tagName.toLowerCase()} ${node.getAttribute("title") ?? ""}`
+          )
+        ),
+        `${named}: no element of ${what} carries a tooltip`
+      ).toEqual([]);
+    }
+
+    // The status's word is in its control's own name, where its tooltip said it.
+    const status = page
+      .locator('[data-testid="issue-header"]')
+      .first()
+      .getByRole("combobox", { name: PROPERTY_LABELS.status });
+    await expect(status, `${named}: the status control`).toBeVisible();
+    await expect(
+      status,
+      `${named}: the status's word stands in its control's name`
+    ).toHaveAccessibleName(new RegExp(statusLabel(seed.status)));
+
+    // Release says what its tooltip said, in its name; Opened by says it in its own words.
+    const release = sidebar.getByRole("button", { name: /^Release\b/ });
+    await expect(release, `${named}: the claim's Release`).toBeVisible();
+    await expect(
+      release,
+      `${named}: Release's name says what its tooltip said`
+    ).toHaveAccessibleName(/another agent can take the issue/);
+    await expect(
+      sidebar.locator('[data-sidebar-row="Opened by"]'),
+      `${named}: Opened by draws who opened the issue`
+    ).toContainText(seed.openedBy);
+  }
+
+  // Today's issue page keeps its tooltips: R6 does not bind it.
+  await at(page, 1440);
+  await page.goto(`/issues/${seed.issueKey}`);
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await expect(
+    page.locator("[data-issue-sidebar]").first().locator("[title]").first(),
+    "today's page keeps the tooltips of its sidebar"
+  ).toBeAttached();
+});
+
+// Row 34 of Verification v62, "the Review group keeps today's Approve and Request changes" (the
+// INFRA-6758 architect, 2026-12-03,
+// dispatch://INFRA-6758/comment/35ae648d-f092-413d-a7f9-150869b138cc). At `8e696223` the group
+// drew the two controls only while the document's approval was `awaiting` or `stale`, so an
+// approved document and one whose reviewer asked for changes offered neither, against root R13
+// ("Every control the page offers today it keeps … and nothing becomes read-only") and R31. The
+// rule here is today's page's own (`IssueHeader.tsx` on `main`): every approval that is not a
+// draft keeps the two controls, and a draft keeps them while a request of its issue is open.
+// What the chip draws for a state is today's too: it draws nothing at all for a draft, and no
+// Approve for a document approved at its latest version (`doc/ApprovalChip.tsx`), so the draft
+// draws neither control and the approved document draws Request changes alone.
+// SLOW(>=2s): seven issues seeded, each read on both pages at two widths.
+test("row 34: the sidebar's Review group draws the controls of every approval state @phone", async ({
+  page,
+}) => {
+  test.slow();
+  const states = await seedReviewStates();
+  /** Opens the sidebar where the width folds it away (the design's 11.2). */
+  const openSidebar = async () => {
+    const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    if ((await fold.count()) === 0) return;
+    if ((await fold.getAttribute("aria-expanded")) === "true") return;
+    await fold.click();
+  };
+
+  // 1440 px and 390 px, which the row names; on the `iphone` project, 390 px alone.
+  for (const width of widths().filter((read) => read !== 1024)) {
+    await at(page, width);
+    for (const [where, address] of [
+      ["the new page", (key: string) => `/issues/${key}?issue_page=new`],
+      ["today's page", (key: string) => `/issues/${key}`],
+    ] as const) {
+      for (const state of states) {
+        const named = `${where} at ${width} px, ${state.named}`;
+        await page.goto(address(state.issueKey));
+        await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+        await openSidebar();
+        const review = page.locator('[data-issue-sidebar] [data-testid="issue-review"]').first();
+        await expect(review, `${named}: the sidebar's Review group`).toBeVisible();
+        // The group holds its place with a line saying it is loading until what stands above it
+        // has landed (row 26); what it draws is read once that line has gone.
+        await expect(
+          review.locator("[data-approval-loading]"),
+          `${named}: the Review group has landed`
+        ).toHaveCount(0);
+
+        if (state.chip === null) {
+          await expect(
+            review,
+            `${named}: the group says the document has been asked about`
+          ).toContainText("Not requested");
+        } else {
+          await expect(
+            review.locator("button").first(),
+            `${named}: the state chip names the state`
+          ).toHaveText(state.chip);
+        }
+
+        for (const [name, drawn] of [
+          ["Approve", state.approve],
+          ["Request changes", state.requestChanges],
+        ] as const) {
+          const control = review.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first();
+          if (drawn) {
+            await expect(control, `${named}: ${name} stands in the Review group`).toBeVisible();
+          } else {
+            await expect(control, `${named}: ${name} is in the Review group`).toHaveCount(0);
+          }
+        }
+      }
+    }
+  }
+});
+
+// Row 35 of Verification v62, "on the new page Shift+M names and does what the page does" (the
+// INFRA-6758 architect, 2026-12-03,
+// dispatch://INFRA-6758/comment/5141a332-efe7-4be3-8e1d-834df5ec3460). At `8e696223` the new
+// page's frame still bound Shift+M as "Open or close Details" at every width (`app.tsx`), beside
+// the page's own binding for the sidebar's groups from 761 to 1279 px, so the list of keys named
+// a panel the design took away (11.4, "The Details panel, closed by default… Every field it held
+// has a place above") and the key opened a drawer where the groups are always drawn. The frame
+// binds none now: Shift+M is the sidebar's key alone (the design's 11.5).
+test("row 35: on the new page Shift+M is the sidebar's key, and the list of keys says so @phone", async ({
+  page,
+}) => {
+  const key = await seedRootIssue();
+  for (const width of widths()) {
+    const named = `the new page at ${width} px`;
+    await at(page, width);
+    await page.goto(`/issues/${key}?issue_page=new`);
+    await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+
+    // The list of keys names Details' key nowhere, and names Shift+M by what the page does with
+    // it: the sidebar's groups.
+    await page.keyboard.press("?");
+    const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await expect(keys, `${named}: the list of keys`).toBeVisible();
+    const lines = await keys.evaluate((dialog) =>
+      [...dialog.querySelectorAll("li[data-enabled]")].map((line) => ({
+        keys: [...line.querySelectorAll("kbd")]
+          .map((token) => (token.textContent ?? "").trim())
+          .join(" "),
+        label: (line.querySelector("span")?.textContent ?? "").trim(),
+      }))
+    );
+    expect(
+      lines.map((line) => line.label),
+      `${named}: the list of keys names Details' own key`
+    ).not.toContain("Open or close Details");
+    expect(
+      lines.filter((line) => line.keys === "Shift+M").map((line) => line.label),
+      `${named}: Shift+M in the list of keys`
+    ).toEqual([CONTROL_LABELS.issue_properties]);
+    await page.keyboard.press("Escape");
+    await expect(keys, `${named}: the list of keys closed`).toBeHidden();
+
+    const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    const sidebar = page.locator("[data-issue-sidebar]").first();
+    if (width === 1024) {
+      // Where the page folds the groups to one line, the key opens them and closes them again.
+      await expect(fold, `${named}: the groups are folded to one line`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      await page.keyboard.press("Shift+M");
+      await expect(fold, `${named}: Shift+M opened the groups`).toHaveAttribute(
+        "aria-expanded",
+        "true"
+      );
+      await expect(sidebar, `${named}: the groups are drawn`).toBeVisible();
+      await page.keyboard.press("Shift+M");
+      await expect(fold, `${named}: Shift+M closed the groups again`).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+      continue;
+    }
+
+    // Where they are always drawn, the key opens no drawer and leaves the focus where it was.
+    // The focus is on a row of the page before the press, and the element holding it is marked,
+    // so what the row reads after it is the element itself and not its kind.
+    await expect(fold, `${named}: the page folds no group away`).toHaveCount(0);
+    await focusThePage(page);
+    await page.evaluate(() => document.activeElement?.setAttribute("data-key-held-focus", ""));
+    await page.keyboard.press("Shift+M");
+    await nextFrames(page);
+    await expect(
+      page.getByTestId("desktop-margin-shell"),
+      `${named}: Shift+M opened a drawer`
+    ).toBeHidden();
+    await expect(sidebar, `${named}: the groups are drawn`).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.activeElement?.hasAttribute("data-key-held-focus") ?? false
+      ),
+      `${named}: Shift+M moved the focus`
+    ).toBe(true);
   }
 });

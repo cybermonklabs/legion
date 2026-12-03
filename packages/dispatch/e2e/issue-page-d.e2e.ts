@@ -12,12 +12,12 @@ import {
 import {
   closeDetails,
   contentsPane,
-  detailsClose,
   filterRow,
   gotoIssue,
   iconRail,
   issuePage,
   issueRead,
+  issueSidebar,
   marginResizeHandle,
   marginShell,
   openDetails,
@@ -32,6 +32,7 @@ import {
   presetToggle,
   presetToggles,
   presetToolbar,
+  sidebarFold,
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
@@ -210,72 +211,26 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(column.x, "the page does not start at the rail's edge").toBe(56);
     expect(column.width, "the page's column is not 1384 px wide").toBe(1384);
 
-    // Details: hidden at the load; `Shift+M` opens it over the right of the page, the focus on
-    // its Close, with the prototype's edge shadow, no tab and no shade, the page as wide as it was.
-    await expect(marginShell(page), "Details is open on a fresh load").toBeHidden();
-    await presetToggle(page, "conversation").focus();
-    await page.keyboard.press("Shift+M");
-    await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
-    const drawer = await boxOf(marginShell(page), "Details");
-    expect(Math.round(drawer.x), "Details does not open against the right edge").toBe(1056);
-    expect(Math.round(drawer.width), "Details does not open 384 px wide").toBe(384);
-    await expect(detailsClose(page), "opening Details left the focus off its Close").toBeFocused();
-    expect(
-      await marginShell(page).evaluate((element) => getComputedStyle(element).boxShadow),
-      "Details casts no edge shadow"
-    ).toContain("rgba(28, 25, 23, 0.14) -12px 0px 30px");
-    await expect(marginShell(page).getByRole("tab"), "Details draws a tab").toHaveCount(0);
+    // The sidebar in place of Details: 11.4 takes the panel away ("The Details panel, closed by
+    // default… Every field it held has a place above"), and 11.2 puts every property it held in
+    // the sidebar, which from 1280 px up "stands beside the body, in a column of its own",
+    // always drawn. So at this width the frame opens no drawer over the page, folds nothing
+    // away, and the page keeps the column the rail left it. The drawer's own width, its handle
+    // and its edge shadow went with the panel.
+    await expect(marginShell(page), "a drawer stands over the page").toBeHidden();
+    await expect(issueSidebar(page), "the sidebar is not drawn beside the body").toBeVisible();
     await expect(
-      page.getByTestId("details-shade"),
-      "Details shades the page at 1440 px"
-    ).toBeHidden();
-    expect((await boxOf(issuePage(page), "the page")).width, "Details took a column").toBe(1384);
-    // Escape closes it and gives the focus back to where it was taken from.
-    await page.keyboard.press("Escape");
-    await expect(marginShell(page), "Escape did not close Details").toBeHidden();
-    await expect(presetToggle(page, "conversation")).toBeFocused();
-    // With the list of keys open over it, Escape closes the list alone.
-    await openDetails(page);
-    await page.keyboard.press("?");
-    const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-    await expect(keys).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(keys).toBeHidden();
-    await expect(marginShell(page), "Escape closed Details under the list of keys").toBeVisible();
-
-    // Its handle widens it, and a reload keeps the width.
-    const handle = await boxOf(marginResizeHandle(page), "Details' handle");
-    await page.mouse.move(handle.x + 2, handle.y + 2);
-    await page.mouse.down();
-    await page.mouse.move(handle.x - 120, handle.y + 2);
-    await page.mouse.up();
-    const resized = (await boxOf(marginShell(page), "Details")).width;
-    expect(resized, "dragging the handle did not widen Details").toBeGreaterThan(384 + 50);
-    await page.reload();
-    await issueRead(page);
-    await expectOpeningLanded(page);
-    await expect(marginShell(page), "a load opened Details").toBeHidden();
-    await openDetails(page);
-    expect((await boxOf(marginShell(page), "Details")).width, "the width was not kept").toBeCloseTo(
-      resized,
-      0
-    );
-    // The handle moves by the arrow keys too: ArrowLeft widens Details, ArrowRight narrows it.
-    await marginResizeHandle(page).focus();
-    await page.keyboard.press("ArrowLeft");
-    await expect
-      .poll(async () => (await boxOf(marginShell(page), "Details")).width, {
-        message: "ArrowLeft on the handle did not widen Details",
-      })
-      .toBeGreaterThan(resized + 1);
-    await page.keyboard.press("ArrowRight");
-    await expect
-      .poll(async () => (await boxOf(marginShell(page), "Details")).width, {
-        message: "ArrowRight on the handle did not narrow Details",
-      })
-      .toBeCloseTo(resized, 0);
-
-    // Leaving the issue and coming back finds it closed.
+      sidebarFold(page),
+      "the page folds the sidebar's groups away at 1440 px"
+    ).toHaveCount(0);
+    const sidebar = await boxOf(issueSidebar(page), "the sidebar");
+    const body = await boxOf(page.locator("[data-issue-body]").first(), "the page's body");
+    expect(sidebar.x, "the sidebar does not stand beside the body").toBeGreaterThan(body.x);
+    expect(
+      (await boxOf(issuePage(page), "the page")).width,
+      "the sidebar took a column off the page"
+    ).toBe(1384);
+    // Leaving the issue and coming back draws the groups again, with nothing over the page.
     await iconRail(page)
       .getByRole("link", { name: /^Inbox/ })
       .click();
@@ -285,7 +240,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     // Where the Inbox pushed its selection as an entry of its own, the issue is one more back.
     if (!page.url().includes(`/issues/${key}`)) await page.goBack();
     await issueRead(page);
-    await expect(marginShell(page), "coming back to the issue found Details open").toBeHidden();
+    await expect(marginShell(page), "coming back to the issue found a drawer open").toBeHidden();
+    await expect(issueSidebar(page), "coming back to the issue found no sidebar").toBeVisible();
 
     // The pane: 260 px against the rail with no view on; under a view, no pane and the stage
     // has the column's 1328 px.
@@ -350,8 +306,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       "the frame keeps today's scroll padding at 1279 px"
     ).toBe("0px");
 
-    // At 390 px: no rail; Details a dialog the window's width that holds the focus, over the
-    // shade; the Outline control opens the Contents sheet 56 px from the top.
+    // At 390 px: no rail; the sidebar's groups after the body, drawn without a press and behind
+    // no sheet (11.2); the Outline control opens the Contents sheet 56 px from the top.
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
     await expect(iconRail(page), "the phone draws the rail").toHaveCount(0);
@@ -374,34 +330,29 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       )
       .toBe(0);
     await expectOpeningLanded(page);
+    // The properties stand in the sidebar after the body, where 11.2 puts them at 760 px and
+    // below, so the phone draws no Details dialog over the page and no sheet holds the focus.
+    // The key that opened Details opens the groups only where the page folds them, from 761 to
+    // 1279 px (11.5), and here they are drawn already.
+    await expect(
+      page.getByRole("dialog", { exact: true, name: "Details" }),
+      "the phone draws Details as a dialog"
+    ).toHaveCount(0);
+    await expect(issueSidebar(page), "the phone draws no sidebar").toBeVisible();
+    await expect(sidebarFold(page), "the phone folds the sidebar's groups away").toHaveCount(0);
+    const phoneSidebar = await boxOf(issueSidebar(page), "the sidebar");
+    const phoneBody = await boxOf(page.locator("[data-issue-body]").first(), "the page's body");
+    expect(
+      Math.round(phoneSidebar.y),
+      "the sidebar does not stand after the body at 390 px"
+    ).toBeGreaterThanOrEqual(Math.round(phoneBody.y));
     await focusThePage(page);
     await page.keyboard.press("Shift+M");
-    const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(phoneDetails, "Details is no dialog on the phone").toBeVisible();
-    expect(Math.round((await boxOf(phoneDetails, "Details")).width)).toBe(390);
-    await expect(detailsClose(page)).toBeFocused();
-    const shade = page.getByTestId("details-shade");
-    await expect(shade, "Details draws no shade on the phone").toBeVisible();
-    expect(await shade.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
-      "rgba(28, 25, 23, 0.25)"
-    );
-    // The focus stays inside it: a Tab past its last control comes back into it.
-    for (let press = 0; press < 12; press += 1) {
-      await page.keyboard.press("Tab");
-      expect(
-        await phoneDetails.evaluate((element) => element.contains(document.activeElement)),
-        "a Tab took the focus out of the phone's Details"
-      ).toBe(true);
-    }
-    await page.keyboard.press("Escape");
-    await expect(phoneDetails).toBeHidden();
-    // `Shift+M` opens it and closes it on the phone too.
-    await focusThePage(page);
-    await page.keyboard.press("Shift+M");
-    await expect(phoneDetails).toBeVisible();
-    await expect(detailsClose(page)).toBeFocused();
-    await page.keyboard.press("Shift+M");
-    await expect(phoneDetails, "Shift+M did not close the phone's Details").toBeHidden();
+    await expect(
+      page.getByTestId("details-shade"),
+      "Shift+M drew a shade over the phone's page"
+    ).toHaveCount(0);
+    await expect(issueSidebar(page), "Shift+M took the groups away at 390 px").toBeVisible();
     await outlineControl(page).click();
     const sheet = page.getByRole("dialog", { exact: true, name: "Contents" });
     await expect(sheet).toBeVisible();
@@ -557,9 +508,10 @@ test("the controls are toggles with an address each, one line at every width, an
     }
     // Conversation turns every view off from an address of the issue that is no view's.
     await gotoIssue(page, `/issues/${key}/collaborators`);
-    // `/collaborators` opens Details, which then stands over the page until the reader closes it.
-    await expect(marginShell(page)).toBeVisible();
-    await closeDetails(page);
+    // `/collaborators` opens no drawer: it reads the count and opens the list in the sidebar's
+    // Collaborators row, which stands in the page (the design's 11.2, People: "Collaborators: a
+    // count, and the list one press away"; 11.3).
+    await expect(marginShell(page), "/collaborators opened a drawer over the page").toBeHidden();
     await presetToggle(page, "conversation").click();
     await expect(page).toHaveURL(addressOf(key, "conversation"));
 
@@ -651,8 +603,7 @@ test("the controls are toggles with an address each, one line at every width, an
       await expect(presetChooser(page), "a chosen item left the focus nowhere").toBeFocused();
       // Conversation, chosen from an address of the issue that is no view's, goes to the issue's.
       await gotoIssue(page, `/issues/${key}/collaborators`);
-      await expect(marginShell(page)).toBeVisible();
-      await closeDetails(page);
+      await expect(marginShell(page), "/collaborators opened a drawer over the page").toBeHidden();
       await presetChooser(page).click();
       await presetMenuItem(page, "conversation").click();
       await expect(page).toHaveURL(addressOf(key, "conversation"));
@@ -1046,34 +997,13 @@ test("from an address that names a node, a press on Spec, on Decisions and on Ve
   });
 });
 
-// On the phone, Details is a modal dialog, so a press on its text keeps the focus inside it, and
-// the sheet's own `Shift+M`, which acts only while the focus is inside, still closes it (decision
-// 168 of the parts). With no focusable box in the sheet, the press moves the focus to
-// the body, and this row fails on "a press on Details' text took the focus out of the sheet".
-test("at 390 px a press on Details' text keeps the focus in the sheet, and Shift+M then closes it", async ({
-  browser,
-}) => {
-  await phase(browser, seedFrame, async (page, { key }) => {
-    await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await expectOpeningLanded(page);
-    await focusThePage(page);
-    await page.keyboard.press("Shift+M");
-    const phoneDetails = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(phoneDetails, "Shift+M did not open the phone's Details").toBeVisible();
-    await expect(detailsClose(page)).toBeFocused();
-    await phoneDetails.getByRole("heading", { exact: true, name: "Details" }).click();
-    expect(
-      await phoneDetails.evaluate((sheet) => sheet.contains(document.activeElement)),
-      "a press on Details' text took the focus out of the sheet"
-    ).toBe(true);
-    await page.keyboard.press("Shift+M");
-    await expect(
-      phoneDetails,
-      "Shift+M after a press on Details' text did not close the sheet"
-    ).toBeHidden();
-  });
-});
+// The row "at 390 px a press on Details' text keeps the focus in the sheet, and Shift+M then
+// closes it" is gone with what it read: the design's 11.4 takes the Details panel away ("The
+// Details panel, closed by default… Every field it held has a place above"), and 11.2 draws
+// every field it held in the sidebar, which at 760 px and below "stands after the body", in the
+// page and in no sheet. So there is no modal to keep a press's focus, and Shift+M closes
+// nothing there (11.5: the key opens the groups only from 761 to 1279 px, where the page folds
+// them). What the sidebar draws at 390 px is read by the frame row above.
 
 /** An issue whose spec links another issue, so today's page draws a reference to hover. */
 async function seedTodaysPage(): Promise<{ key: string }> {
