@@ -34,9 +34,9 @@ import (
 // 429 at WARN, once for the attempt it answered (rateLimited), which is the one place a caller's
 // 429 is logged: the agent's runs and the server's short answers each make their calls here. It
 // keeps the status of the last response it handed back, which is how a provider error is given
-// the HTTP status the provider answered with, whether that response's body names the provider's
-// content filter and what the body says of the refusal; and it cuts a response past streamLimit
-// bytes.
+// the HTTP status the provider answered with and the wait an outage's response named, whether
+// that response's body names the provider's content filter and what the body says of the
+// refusal; and it cuts a response past streamLimit bytes.
 type modelTransport struct {
 	base  http.RoundTripper
 	kind  Kind
@@ -58,6 +58,12 @@ type modelTransport struct {
 	// status is the last attempt's response status where it was not a 2xx, and zero where
 	// it was, or where the attempt drew no response at all.
 	status atomic.Int32
+	// named is the wait, in nanoseconds, the last attempt's response named before the call is
+	// made again (serverwait.Read), where the response was an outage (httpoutage.Is) the
+	// transport handed back rather than waiting it out: the run had no time for the wait, or
+	// the response answered the retry. It is zero where the response named no wait, where it
+	// was no outage, and where the attempt drew no response.
+	named atomic.Int64
 	// filtered is set where the last attempt's response was not a 2xx and the first
 	// filterPeek bytes of its body name the provider's content filter (contentFilterMark), and
 	// filterWords holds what those bytes say of the refusal (ContentFilterRefusal), "" where
@@ -107,6 +113,13 @@ func (t *modelTransport) overLimit() bool {
 // was answered with a 2xx or drew no response.
 func (t *modelTransport) failedStatus() int {
 	return int(t.status.Load())
+}
+
+// namedWait is the wait the last attempt's refusal named before the call is made again, where
+// the transport handed that refusal back rather than waiting it out (named), and zero where it
+// named none.
+func (t *modelTransport) namedWait() time.Duration {
+	return time.Duration(t.named.Load())
 }
 
 // contentFiltered reports whether the last attempt was refused with a response whose body names
@@ -248,6 +261,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// Each attempt starts with no status of its own, so a token that could not be read,
 		// or a request that drew no response, is never given an earlier attempt's.
 		t.status.Store(0)
+		t.named.Store(0)
 		t.filtered.Store(false)
 		t.filterWords.Store(nil)
 		var key string
@@ -308,6 +322,13 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if resp.StatusCode/100 != 2 {
 			t.peekFilter(resp)
+			// The wait an outage names, read as retryable reads it, for the caller to wait
+			// before it makes the call again: the transport did not wait it out.
+			if httpoutage.Is(resp.StatusCode) {
+				if wait, named := serverwait.Read(resp.Header, t.clock.Now()); named {
+					t.named.Store(int64(wait))
+				}
+			}
 		}
 		if t.streamLimit > 0 {
 			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}

@@ -138,7 +138,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 			}
 		case stream.Err() != nil:
 			result.Fault, result.Detail = FaultProviderError, transport.failure(stream.Err()).Error()
-			result.Status = transport.failedStatus()
+			result.Status, result.RetryAfter = transport.failedStatus(), transport.namedWait()
 		case len(result.Steps) == r.before:
 			result.Fault, result.Detail = FaultProviderError, "the model made no reply"
 		default:

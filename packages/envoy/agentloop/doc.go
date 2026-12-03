@@ -75,9 +75,12 @@
 // and is never retried, so a caller's OnText never sees the same text twice. A FaultProviderError
 // whose last call was answered with an error status carries that status in Result.Status, read
 // by the transport off the response, so a caller can tell a request the provider refuses outright
-// (a 400) from one it failed to serve. Each 429 is logged at WARN as the transport reads it, once
-// for each attempt, with the deployment the request names, the attempt, the wait before the retry
-// and whether the call is made again, so every caller's 429 is logged in this one place.
+// (a 400) from one it failed to serve. Where that status is an outage whose response named a wait
+// the run did not wait out - one longer than the run had time for, or one named on the retry's
+// refusal - Result.RetryAfter carries the wait, so a caller that makes the call again waits it
+// first. Each 429 is logged at WARN as the transport reads it, once for each attempt, with the
+// deployment the request names, the attempt, the wait before the retry and whether the call is
+// made again, so every caller's 429 is logged in this one place.
 //
 // # The provider's own chunks
 //

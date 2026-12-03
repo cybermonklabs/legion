@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A command-bar run whose model call the model service refuses with a 429 that names a wait
+  longer than the call has time for, such as the model gateway's priority shed of 301 s, calls the
+  model again only once that wait has passed, and the refused call spends none of the model calls
+  its level allows. `agentloop.Result.RetryAfter` carries the wait the refusal named where the
+  transport did not wait it out itself.

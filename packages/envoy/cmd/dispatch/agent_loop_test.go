@@ -870,10 +870,13 @@ func requireTheLevelsBudgets(t *testing.T) {
 
 // requireOneModelCallsBounds: a model call's response is read up to 8 MiB and the reply it builds
 // up to 512 KiB, past which the run fails and says why; a 429 of the model is tried again after
-// the time it names; and the agent and the API each pace to their share of the quota, which a
-// server of its own on each form reads off their lines: the agent's start line names 75% of
+// the time it names, which agentloop's transport waits out where a model call has time for it,
+// and the run's loop waits where it has none, a wait past ModelCallTime, with no model call before
+// it; and the agent and the API each pace to their share of the quota, which a server of its own
+// on each form reads off their lines: the agent's start line names 75% of
 // DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE or DISPATCH_CHAT_TOKENS_PER_MINUTE, and a short answer's
-// steps line 25%.
+// steps line 25%. That a refused call spends none of the run's model calls is going/agent's
+// TestA429IsTriedAgainAfterTheTimeItNames: a stopped run saves no budget to read it from here.
 func requireOneModelCallsBounds(t *testing.T) {
 	server := startModelServer(t, nil)
 	server.waitForAgentRenewal(t)
@@ -906,6 +909,27 @@ func requireOneModelCallsBounds(t *testing.T) {
 		requests := server.fake.Asking(words)
 		if len(requests) != 2 || requests[1].At.Sub(requests[0].At) < 2*time.Second {
 			t.Errorf("the model got %d calls, the second %s after the 429, want 2, at least 2 s apart", len(requests), requests[len(requests)-1].At.Sub(requests[0].At))
+		}
+	})
+	t.Run("a 429 naming a wait past a model call's time is not tried again before it", func(t *testing.T) {
+		const words = "answer when the shed ends"
+		// Every call is shed for 400 s, past ModelCallTime, which a model call of the run has no
+		// time to wait out, so the run's loop waits it.
+		server.script.set(words, func(int) agenttest.Reply {
+			return agenttest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "400"}
+		})
+		run := server.begin(t, agentRun{login: "alice", words: words})[0]
+		server.eventually(t, 30*time.Second, "the run's model call", func() bool { return len(server.fake.Asking(words)) > 0 })
+		time.Sleep(5 * time.Second)
+		if calls, row := len(server.fake.Asking(words)), server.run(t, run); calls != 1 || row.state != "working" {
+			t.Errorf("5 s after a 429 that names 400 s the model got %d calls and the run is %s with %q, want 1 call and the run working, waiting out the 400 s",
+				calls, row.state, row.reason)
+		}
+		if answer := server.send(t, http.MethodPost, "/api/v1/going/runs/"+run+"/stop", "", asUser("alice")); answer.status != http.StatusOK {
+			t.Fatalf("stop the run answered %s", answer)
+		}
+		if row := server.ended(t, run, time.Minute); row.state != "stopped" {
+			t.Fatalf("after its stop the run ended %s with %q, want stopped", row.state, row.reason)
 		}
 	})
 	t.Run("the agent and the API each pace to their share of the quota", func(t *testing.T) {

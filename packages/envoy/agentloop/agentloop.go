@@ -437,6 +437,13 @@ type Result struct {
 	// or a stream that broke after a 2xx. A caller tells a request the provider will not serve
 	// (a 400) from one it could not serve now by it.
 	Status int
+	// RetryAfter is the wait the provider named before the call is made again, in Retry-After
+	// or X-RateLimit-Reset (serverwait.Read), on the outage (a 408, a 429 or a 5xx) whose
+	// status a FaultProviderError's Status carries, where the run did not wait it out and make
+	// the call again itself: a wait longer than the run had time for, or one named on the
+	// refusal of the retry. It is zero on every other outcome, and where the refusal named no
+	// wait or a wait of none. A caller that makes the call again waits it first.
+	RetryAfter time.Duration
 }
 
 // Fault is why a run ended short of an answer. A caller that publishes a reason of its own maps

@@ -311,11 +311,14 @@ func (w *worker) endGrant(reason string) {
 // (runApproved): the create of a new-issue run. A new-issue run whose create ran ends there.
 // A run whose saved steps name a tool this build does not know fails at once (unknownTool). Before
 // its first model call, a turn of the person's words asks Jev for their line on a goroutine of its
-// own where the guard reads it (readWords), which work ends and waits for as it returns. The
-// run's context ends as work returns, however the turn ended: a context left live stays among the
-// children of the agent's, with all made from it, until the agent's process exits. Nothing of the
-// run outlives work but the failed end agent.work makes after a panic, which end makes on the
-// run's context without its cancel.
+// own where the guard reads it (readWords), which work ends and waits for as it returns. A step
+// made again (stepOutcome.retry) waits first: the wait the model service named on the 429 that
+// held its model call back (faulted), and else a second, which doubles at each such wait until a
+// step goes on, up to 30 s. Only the run's context ending cuts a wait short, and a wait is no
+// working time of the run's. The run's context ends as work returns, however the turn ended: a
+// context left live stays among the children of the agent's, with all made from it, until the
+// agent's process exits. Nothing of the run outlives work but the failed end agent.work makes
+// after a panic, which end makes on the run's context without its cancel.
 func (w *worker) work() {
 	defer w.cancel()
 	level, known := Levels[w.run.Level]
@@ -382,14 +385,17 @@ func (w *worker) work() {
 		case w.halted():
 			return
 		case outcome.retry:
-			timer := time.NewTimer(retry)
+			wait := outcome.wait
+			if wait == 0 {
+				wait, retry = retry, min(2*retry, 30*time.Second)
+			}
+			timer := time.NewTimer(wait)
 			select {
 			case <-w.ctx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
 			}
-			retry = min(2*retry, 30*time.Second)
 			continue
 		case outcome.state != "":
 			w.end(outcome.state, outcome.reason, outcome.offers)
@@ -461,10 +467,13 @@ func (w *worker) settled() (bool, string, string) {
 	return false, "", ""
 }
 
-// stepOutcome is how a step ended: retry to make it again after a wait, or the state, reason and
-// offers to end the run's turn with; neither for a step that saved its model call and goes on.
+// stepOutcome is how a step ended: retry to make it again after a wait, which is wait where the
+// model service named one (faulted) and the run loop's own where wait is zero (work); or the
+// state, reason and offers to end the run's turn with; neither for a step that saved its model
+// call and goes on.
 type stepOutcome struct {
 	retry  bool
+	wait   time.Duration
 	state  string
 	reason string
 	offers []string
@@ -627,13 +636,13 @@ func emptyReply(step agentloop.Step) bool {
 
 // emptied is how a step goes on whose model call sent an empty reply (emptyReply), which saves
 // nothing; usage is what that call spent, which the log names. The empty call counts against the
-// run's calls and time as every model call does (runModel). A first empty reply makes the same
-// call again, after the wait a 429 gets (work), where the run's level allows another call. An
-// empty reply to the call made again, or one to the last model call the level allows, stops the
-// run with codeModelEmpty and offers Continue: the model sent no answer, and Continue, or a new
-// question, asks it again. The last call's is not left to the loop, which would stop the run on
-// its level's bound (Level.spent) and not say that the model sent no answer. A step that saves
-// its model call makes the next empty reply a first one again.
+// run's calls and time as every model call that drew an answer does (runModel). A first empty
+// reply makes the same call again, after the run loop's own wait (work), where the run's level
+// allows another call. An empty reply to the call made again, or one to the last model call the
+// level allows, stops the run with codeModelEmpty and offers Continue: the model sent no answer,
+// and Continue, or a new question, asks it again. The last call's is not left to the loop, which
+// would stop the run on its level's bound (Level.spent) and not say that the model sent no
+// answer. A step that saves its model call makes the next empty reply a first one again.
 func (w *worker) emptied(usage agentloop.Usage) stepOutcome {
 	var reason string
 	switch {
@@ -669,14 +678,18 @@ const lastCallNote = "This is the last model call this run's level allows, and i
 // the content filter refused, or whose reply it stopped, spends the run's time and tokens and no
 // call of its level, since it answered nothing: it is made again as withhold says, which ends the
 // run once a call is refused with every result withheld, and a refusal of a run's last call would
-// otherwise end the run with no answer. A call whose reply was empty (emptyReply) spends a call of
-// its level and its time, as a 429's does: it is made again once where the level allows another
-// call, and stops the run where it allows none (emptied). The call is the run's model call in
-// flight (inFlight) until it returns, and adds its time from its request to its last token to the
-// run's model time: the time agentloop.Run took, where no token marked its end (modelCall); and
-// the time the pacer held its HTTP attempts to the run's pace time. The tokens the call spent past
-// those the pacer drew for it are charged to the pacer as it returns (going.Pacer.Owe), the run
-// given up or not.
+// otherwise end the run with no answer. A call the model service refused with a 429 that saved
+// no step, and one the quota could not pace inside its time (heldBack), spend the run's time and
+// no call of its level either, since neither drew an answer: each is made again after its wait
+// (faulted), so a run whose every call is held back never stops on its level's calls. A call
+// whose reply was empty (emptyReply) spends a call of its level and its time: it is made again
+// once where the level allows another call, and stops the run where it allows none (emptied).
+// Every other call that saved a step or ended on a fault spends a call of its level. The call is
+// the run's model call in flight (inFlight) until it returns, and adds its time from its request
+// to its last token to the run's model time: the time agentloop.Run took, where no token marked
+// its end (modelCall); and the time the pacer held its HTTP attempts to the run's pace time. The
+// tokens the call spent past those the pacer drew for it are charged to the pacer as it returns
+// (going.Pacer.Owe), the run given up or not.
 func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, error) {
 	stepCtx, cancel := context.WithCancel(w.ctx)
 	defer cancel()
@@ -703,7 +716,9 @@ func (w *worker) runModel(request agentloop.Request) (agentloop.Result, bool, er
 	w.used.PaceMS += held.Milliseconds()
 	w.turn.Tokens += result.Usage.Output
 	w.used.Tokens += result.Usage.Output
-	if refused := result.Fault == agentloop.FaultContentFilter || errors.Is(err, errReplyFiltered); !refused && (len(result.Steps) > 0 || result.Fault != "") {
+	refused := result.Fault == agentloop.FaultContentFilter || errors.Is(err, errReplyFiltered)
+	unanswered := len(result.Steps) == 0 && heldBack(result)
+	if !refused && !unanswered && (len(result.Steps) > 0 || result.Fault != "") {
 		w.turn.Calls++
 		w.used.Calls++
 	}
@@ -725,9 +740,11 @@ func (w *worker) merge() {
 
 // faulted is how a step whose model call saved nothing ends the run's turn: at its level's time,
 // or at the model call's own; a model call that failed, that the model refused or that passed its
-// size limits fails the run; a model the quota or a 429 held back is tried again. A failed call's
-// reason names the fault agentloop ended it with and its detail (faultDetail), so the reason says
-// why a call that drew no answer failed.
+// size limits fails the run; a model call the quota or a 429 held back (heldBack) is made again,
+// after the wait the 429 named where the transport did not wait it out
+// (agentloop.Result.RetryAfter), and after the run loop's own where it named none or the quota
+// held the call (work). A failed call's reason names the fault agentloop ended it with and its
+// detail (faultDetail), so the reason says why a call that drew no answer failed.
 func (w *worker) faulted(result agentloop.Result) stepOutcome {
 	switch result.Fault {
 	case agentloop.FaultTime:
@@ -742,8 +759,8 @@ func (w *worker) faulted(result agentloop.Result) stepOutcome {
 	case agentloop.FaultLength:
 		return stepOutcome{state: agentwire.StateStopped, reason: w.level.cut(w.name), offers: []string{agentwire.OfferContinue}}
 	}
-	if result.Status == http.StatusTooManyRequests || strings.Contains(result.Detail, going.ErrQuotaPastDeadline.Error()) {
-		return stepOutcome{retry: true}
+	if heldBack(result) {
+		return stepOutcome{retry: true, wait: result.RetryAfter}
 	}
 	detail := "the chat model answered no reply"
 	if result.Status != 0 {
@@ -753,6 +770,13 @@ func (w *worker) faulted(result agentloop.Result) stepOutcome {
 		detail += fmt.Sprintf(" (%s: %s)", result.Fault, faultDetail(result.Detail))
 	}
 	return stepOutcome{state: agentwire.StateFailed, reason: fmt.Sprintf("%s: %s", codeModelFailed, detail)}
+}
+
+// heldBack reports whether result is a model call the model service or the quota held back: the
+// service refused it with a 429, or the quota could not pace it inside the time it had
+// (going.ErrQuotaPastDeadline), so it was never sent.
+func heldBack(result agentloop.Result) bool {
+	return result.Status == http.StatusTooManyRequests || strings.Contains(result.Detail, going.ErrQuotaPastDeadline.Error())
 }
 
 // urlQuery is the query of an address in a fault's detail, which faultDetail leaves out.

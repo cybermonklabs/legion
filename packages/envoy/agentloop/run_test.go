@@ -1807,7 +1807,9 @@ func TestACallThatLosesItsConnectionIsRetriedOnce(t *testing.T) {
 // A provider error carries the status the provider refused the call with, so a caller can tell a
 // request the provider will not serve (a 400, such as a response format it refuses) from one it
 // could not serve now; a 500 the retry cleared is no error and carries none, and a call that drew
-// no response at all - its token could not be read - carries none either.
+// no response at all - its token could not be read - carries none either. A 429 carries the wait
+// it named where the run did not wait it out itself, on every protocol: a wait past the run's
+// time, and one named on the refusal of the retry; a 500 that named a wait of none carries none.
 func TestAProviderErrorCarriesTheStatusItWasRefusedWith(t *testing.T) {
 	t.Parallel()
 	refused := reply{status: http.StatusBadRequest, body: []byte(`{"error":{"message":"response_format is not supported","type":"invalid_request_error"}}`)}
@@ -1815,20 +1817,38 @@ func TestAProviderErrorCarriesTheStatusItWasRefusedWith(t *testing.T) {
 		status: http.StatusInternalServerError, headers: map[string]string{"Retry-After": "0"},
 		body: []byte(`{"error":{"message":"overloaded","type":"server_error"}}`),
 	}
+	// shed is a 429 naming two minutes, past the minute its rows' runs have.
+	shed := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "120"},
+		body: []byte(`{"error":{"message":"rate limited; retry after 120 s","type":"rate_limit_error"}}`)}
+	shedMessages := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "120"},
+		body: []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"rate limited; retry after 120 s"}}`)}
+	limited := reply{status: http.StatusTooManyRequests, headers: map[string]string{"Retry-After": "1"},
+		body: []byte(`{"error":{"message":"rate limited; retry after 1 s","type":"rate_limit_error"}}`)}
 	answered := chatStream("stop", chatUsage{Prompt: 1, Completion: 1}, "The note says plum.")
 	for _, c := range []struct {
 		name    string
 		kind    Kind
 		replies []reply
 		token   bool
-		fault   Fault
-		status  int
+		// bound, where set, is the run's Bounds.Time.
+		bound  time.Duration
+		fault  Fault
+		status int
+		wait   time.Duration
 	}{
 		{name: "a Chat Completions 400", kind: OpenAIChat, replies: []reply{refused}, fault: FaultProviderError, status: http.StatusBadRequest},
 		{name: "a Messages 400", kind: AnthropicMessages, replies: []reply{{status: http.StatusBadRequest, body: []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}`)}}, fault: FaultProviderError, status: http.StatusBadRequest},
 		{name: "a 500 the retry did not clear", kind: OpenAIChat, replies: []reply{overloaded, overloaded}, fault: FaultProviderError, status: http.StatusInternalServerError},
 		{name: "a 500 the retry cleared", kind: OpenAIChat, replies: []reply{overloaded, answered}},
 		{name: "a token that cannot be read", kind: OpenAIChat, replies: []reply{answered}, token: true, fault: FaultProviderError},
+		{name: "a Chat Completions 429 naming a wait past the run's time", kind: OpenAIChat, replies: []reply{shed}, bound: time.Minute,
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: 2 * time.Minute},
+		{name: "a Responses 429 naming a wait past the run's time", kind: OpenAIResponses, replies: []reply{shed}, bound: time.Minute,
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: 2 * time.Minute},
+		{name: "a Messages 429 naming a wait past the run's time", kind: AnthropicMessages, replies: []reply{shedMessages}, bound: time.Minute,
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: 2 * time.Minute},
+		{name: "a 429 the retry did not clear", kind: OpenAIChat, replies: []reply{limited, limited},
+			fault: FaultProviderError, status: http.StatusTooManyRequests, wait: time.Second},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1837,12 +1857,15 @@ func TestAProviderErrorCarriesTheStatusItWasRefusedWith(t *testing.T) {
 			if c.token {
 				f.req.Model.Endpoint.Token = func(context.Context) (string, error) { return "", errors.New("the token file is gone") }
 			}
+			if c.bound != 0 {
+				f.req.Bounds.Time = c.bound
+			}
 			result, err := Run(context.Background(), f.req)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result.Fault != c.fault || result.Status != c.status {
-				t.Errorf("fault %q with status %d, want %q with status %d: %s", result.Fault, result.Status, c.fault, c.status, result.Detail)
+			if result.Fault != c.fault || result.Status != c.status || result.RetryAfter != c.wait {
+				t.Errorf("fault %q with status %d and wait %s, want %q with status %d and wait %s: %s", result.Fault, result.Status, result.RetryAfter, c.fault, c.status, c.wait, result.Detail)
 			}
 		})
 	}
