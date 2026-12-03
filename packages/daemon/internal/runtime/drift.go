@@ -41,7 +41,6 @@ const (
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
-	DriftTaskBranch             DriftKind = "task_branch_image"
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
@@ -120,7 +119,6 @@ var driftDeclarations = []DriftDeclaration{
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +
 		"it."},
-	{Kind: DriftTaskBranch, Reason: "A start on a task branch needs the configured image's shim to adopt that branch's working copy."},
 }
 
 // DriftDeclarations is every kind's declaration, in its declared order.
