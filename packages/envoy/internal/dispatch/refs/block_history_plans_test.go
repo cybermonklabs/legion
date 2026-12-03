@@ -163,6 +163,40 @@ func holdSeeded(ids []string, texts []*string) ([]string, []int, []int) {
 	return heldIn, starts, lengths
 }
 
+// seedCurrentBlocks writes the index's current rows of each seeded document, document_blocks, as
+// the block index leaves them after the history's last version: the list, and under it each item
+// that version kept. They name no node, which placeSeededItem gives the one document it places.
+// The test writes them itself, in its own file, since a seed outside a test file that made rows of
+// a projected table with no store write beside them would be such a writer (api's
+// TestNoProjectionRowIsWrittenWithoutTheStore, docs' TestTheIndexPassesAreStoreWritersAndNoRepairExists).
+func seedCurrentBlocks(t *testing.T, database *store.Store, documents []refstest.SeededDocument) {
+	t.Helper()
+	ctx := context.Background()
+	ids, refKeys := make([]string, len(documents)), make([]string, len(documents))
+	for index, document := range documents {
+		ids[index], refKeys[index] = document.ID, document.RefKey
+	}
+	var kept []string
+	for n := 1; n <= refstest.SeededItems; n++ {
+		if !refstest.SeededDeleted(n) {
+			kept = append(kept, refstest.SeededItem(n))
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id)
+		select d.id::uuid, $3, d.ref_key || '#' || $3, 'bullet_list', 'sha', 'excerpt', $4, now(), null
+		from unnest($1::text[], $2::text[]) as d (id, ref_key)
+		union all
+		select d.id::uuid, i.id, d.ref_key || '#' || i.id, 'paragraph', 'sha', 'excerpt', 1, now(), $3
+		from unnest($1::text[], $2::text[]) as d (id, ref_key) cross join unnest($5::text[]) as i (id)
+	`, ids, refKeys, refstest.SeededList, refstest.SeededVersions, kept); err != nil {
+		t.Fatalf("seed the index's current rows of the seeded documents: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `analyze document_blocks`); err != nil {
+		t.Fatalf("analyze the seeded documents' current rows: %v", err)
+	}
+}
+
 // placeSeededItem states in the store where document's kept item stands, as the block index
 // states it of a block it places (planBlockParents): the nodes of the item and of the list, the
 // item's part_of the list and the list's part_of the document, dated at the document's first
@@ -238,6 +272,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 	if t.Failed() {
 		t.Fatalf("the seeded history is not one this release's copy leaves, so the contract migrations and the plans after them would say nothing")
 	}
+	seedCurrentBlocks(t, database, documents)
 	placeSeededItem(t, database, documents[0])
 	reads := blockHistoryReads(documents[0])
 	keys := explaintest.NewIndexKeys(database.Pool)

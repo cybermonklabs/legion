@@ -1587,7 +1587,8 @@ func TestACopyBatchThatWaitsOnTheOwnerRowReleasesItsLockWithinTheBound(t *testin
 // document its entry again, checks the range again, or copies the new row and deletes the entry
 // again.
 func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it times writes against copyLockBound's one second, which the package's
+	// parallel tests load past that bound under the race detector, and its rows run one at a time.
 	const pause = 2 * time.Second
 	ids, texts := []string{"a", "b", "c"}, []string{"alpha one", "beta two", "gamma three"}
 	const rewritten = "gamma three, which an earlier build rewrote while the copy paused"
@@ -1635,7 +1636,6 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 	}
 
 	t.Run("a pause after the sweep's insert of the entry", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		document := newCopyDocument(t, database, "paused-entry")
 		legacyWrite(t, database, document.ID, 1, ids, texts)
@@ -1658,7 +1658,6 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		requireReads(t, database, document.ID, 1, map[string]string{"a": "alpha one", "c": rewritten})
 	})
 	t.Run("a pause after the verification's mark", func(t *testing.T) {
-		t.Parallel()
 		ctx := context.Background()
 		database := storetest.Open(t)
 		document := newCopyDocument(t, database, "paused-mark")
@@ -1698,7 +1697,6 @@ func TestTheSweepsOwedEntryHoldsNoWriteForASecond(t *testing.T) {
 		requireReads(t, database, document.ID, 1, map[string]string{"b": "beta two", "c": rewritten})
 	})
 	t.Run("a pause after the delete", func(t *testing.T) {
-		t.Parallel()
 		database := storetest.Open(t)
 		document := newCopyDocument(t, database, "paused-delete")
 		const items = 20

@@ -52,8 +52,9 @@ type SeededDocument struct {
 // state the contract migrations need (ApplyContract): every key is in both tables, whole in
 // document_block_texts, written through write_legacy_block_texts so no document is owed a copy,
 // and in document_block_spans in its version's stored form, the list as its own text and each
-// item as a span of it. The index's current rows, document_blocks, hold the list and under it
-// each item the last version kept; they name no node, which no seeded row needs.
+// item as a span of it. It writes no row of document_blocks, a projected table that only a store
+// writer, or a test in its own file, makes rows of: a test that reads the index's current rows
+// writes them itself (refs' seedCurrentBlocks).
 func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 	t.Helper()
 	ctx := context.Background()
@@ -116,15 +117,6 @@ func SeedBlockHistory(t testing.TB, db Database) []SeededDocument {
 			) i
 			where i.text is not null
 			group by d.artifact_id, v.version`, SeededVersions)},
-		{"the index's current rows", fmt.Sprintf(`
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, parent_block_id)
-			select a.id, '%[1]s', a.ref_key || '#%[1]s', 'bullet_list', 'sha', 'excerpt', %[2]d, now(), null
-			from artifacts a where a.project_key = '%[5]s'
-			union all
-			select a.id, %[6]s, a.ref_key || '#' || %[6]s, 'paragraph', 'sha', 'excerpt', 1, now(), '%[1]s'
-			from artifacts a cross join generate_series(1, %[3]d) n
-			where a.project_key = '%[5]s' and n %% %[4]d <> 0`,
-			SeededList, SeededVersions, SeededItems, seededDeletedEvery, seededProject, item)},
 		{"the spans", fmt.Sprintf(`
 			insert into document_block_spans (artifact_id, block_id, version, text, held_in, start, length)
 			select artifact_id, '%[1]s', version, text, null, null, null from seeded_lists
