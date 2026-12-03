@@ -695,6 +695,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},
 	},
+	"pull_request_closes": {
+		meets: "pull_request_closes_check, a done entry with no idle_since and an idle one with no entry_event; " +
+			"pull_request_closes_check2, the first row closed and not dropped; pull_request_closes_rule_check",
+		rows: []map[string]string{
+			{"rule": "'done'", "idle_since": "null", "dropped_at": "null"},
+			{"rule": "'idle'", "idle_since": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"pull_request_heads.state":       {meets: "pull_request_heads_state_check", literal: "'open'"},
 	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
 	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
@@ -736,8 +744,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"session_titles_backfill":        {meets: "session_titles_backfill_pkey: its migration inserts its one row", rows: noSeedRows},
 	"spec_check_results.commit_sha":  {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":     {meets: "spec_check_results_verdict_check", literal: "'pass'"},
-	"suggestion_outcome_cursor":      {meets: "suggestion_outcome_cursor_pkey: its migration inserts its one row", rows: noSeedRows},
-	"user_threads.kind":              {meets: "user_threads_kind_check", literal: "'comment'"},
+	"spec_check_run_reads": {
+		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
+			"results, and a recorded one with neither",
+		rows: []map[string]string{
+			{"outcome": "'refused'", "reason_code": "'SEED_REFUSED'", "reason": "'seed'", "results": "0"},
+			{"outcome": "'recorded'"},
+		},
+	},
+	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
+	"suggestion_outcome_cursor":     {meets: "suggestion_outcome_cursor_pkey: its migration inserts its one row", rows: noSeedRows},
+	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
 	"write_suggestions": {
 		meets: "write_suggestions_check, an issue's suggestion with no artifact; write_suggestions_check1, an issue's with no ask; write_suggestions_check2, the second row's issue",
 		rows: []map[string]string{

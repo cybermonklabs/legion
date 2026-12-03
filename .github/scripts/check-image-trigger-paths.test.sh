@@ -694,7 +694,7 @@ check "a gate missing one input fails, though the trigger covers it" "$(is "$sta
 check "names that input" "$(contains "$out" 'does not cover .dockerignore')"
 
 echo "case: a narrowed output is read as narrowed, and admitted only where nothing is published"
-# `.github/workflows/ci.yaml#full-ci` shape: the filter reaches the job only while the term beside it holds, so
+# The shape of a held-back output of `.github/workflows/ci.yaml#changes`: the filter reaches the job only while the term beside it holds, so
 # the job runs on fewer changes than the filter selects. Read as the plain shape — a search for
 # `steps.<id>.outputs.<name>` anywhere in the expression — it would credit the job with the
 # filter's whole coverage while the real gate is narrower. A job whose builds publish nothing has
@@ -726,23 +726,23 @@ publishing_build() {
     "$1/.github/workflows/image.yaml"
 }
 
-full_ci="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))"
+lane_term="(github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:gated'))"
 
 root=$(fixture narrowed-gate-loads)
 gate_build_job "$root" "$all_inputs"
-narrow_output "$root" "$full_ci"
+narrow_output "$root" "$lane_term"
 run_check "$root"
 check "a narrowed output passes where every build of the job publishes nothing" "$(is "$status" 0)"
 check "and its filter still decides the build" "$(contains "$out" 'jobs.docker.if (jobs.changes filter gated)')"
 
 root=$(fixture narrowed-gate-publishes)
 gate_build_job "$root" "$all_inputs"
-narrow_output "$root" "$full_ci"
+narrow_output "$root" "$lane_term"
 publishing_build "$root"
 run_check "$root"
 check "a narrowed output fails where the job's build publishes" "$(is "$status" 1)"
 check "names the job and the narrowing term" \
-  "$(contains "$out" "^::error::jobs.docker builds or calls an image its job publishes, and is gated on needs.changes.outputs.gated, which hands it steps.filter.outputs.gated only while \`$(printf '%s' "$full_ci" | sed 's|[.*]|\\&|g')\` holds")"
+  "$(contains "$out" "^::error::jobs.docker builds or calls an image its job publishes, and is gated on needs.changes.outputs.gated, which hands it steps.filter.outputs.gated only while \`$(printf '%s' "$lane_term" | sed 's|[.*]|\\&|g')\` holds")"
 check "says what the author must do" "$(contains "$out" 'drop the narrowing term from that output, which leaves the filter deciding the job, or keep the narrowed output for a job whose every docker/build-push-action step publishes nothing')"
 
 echo "case: a widening term may read another step's output, but not a second paths-filter output"

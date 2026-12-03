@@ -546,7 +546,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 			key, _ := createDocument(t, writer, project, "Created on the "+builds.buildName(writer), "spec")
 			writer.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"A comment."}`, http.StatusCreated)
 		}
-		waitForEveryEventPublished(t, builds.database, 60*time.Second)
+		waitForEveryEventPublished(t, builds.database)
 		events := publishedEventIDs(t, builds)
 		maps.DeleteFunc(events, func(id string, _ bool) bool { return lane[id] })
 		streamed := map[string]bool{}
