@@ -397,8 +397,7 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 	headings := map[string]*pmdoc.Node{}
 	for _, child := range doc.Children {
 		if child.Type == "heading" {
-			id, _ := child.Attrs[pmdoc.BlockIDAttr].(string)
-			headings[id] = child
+			headings[child.ID()] = child
 		}
 	}
 	var units []cutUnit
@@ -425,7 +424,8 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 		if !top {
 			continue
 		}
-		level, _ := node.Attrs["level"].(int)
+		heading, _ := node.Attrs.Core.(pmdoc.HeadingAttrs)
+		level := heading.Level.IntOr(0)
 		if level < 1 || level > 2 {
 			continue
 		}
@@ -471,7 +471,7 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string) []cutBlock {
 		if written == nil {
 			written = writtenIDsIn(stored)
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); written.names(id) {
+		if id := node.ID(); written.names(id) {
 			blocks = append(blocks, cutBlock{id: id, node: node})
 		}
 		return true

@@ -509,7 +509,7 @@ func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Nod
 		t.Fatalf("parse appended block: %v", err)
 	}
 	pmdoc.EnsureBlockIDs(parsed)
-	parsed.Children[len(parsed.Children)-1].Attrs[pmdoc.BlockIDAttr] = id
+	parsed.Children[len(parsed.Children)-1].Attrs.BlockID = pmdoc.Some(id)
 	return func(tree *pmdoc.Node) *pmdoc.Node {
 		tree.Children = append(tree.Children, parsed.Children...)
 		return tree

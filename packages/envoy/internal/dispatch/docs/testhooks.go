@@ -103,10 +103,10 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 		Type: "bullet_list",
 		Children: []*pmdoc.Node{{
 			Type:  "list_item",
-			Attrs: pmdoc.Attrs{"checked": true},
+			Attrs: pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(true)}},
 			Children: []*pmdoc.Node{
 				{Type: "paragraph"},
-				{Type: "heading", Attrs: pmdoc.Attrs{"level": float64(2)}, Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable task"}}},
+				{Type: "heading", Attrs: pmdoc.Attrs{Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(2.0)}}, Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable task"}}},
 			},
 		}},
 	}}}

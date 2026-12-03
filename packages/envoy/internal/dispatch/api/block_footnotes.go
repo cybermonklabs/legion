@@ -443,7 +443,7 @@ func footnoteParseOf(markdown, artifactID string, ranged bool) footnoteParse {
 			if !pmdoc.IsTypedBlock(node.Type) {
 				return true
 			}
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+			id := node.ID()
 			if _, found := parse.Called[id]; id != "" && !found {
 				parse.Called[id] = pmdoc.CalledFootnoteLabels(node)
 			}

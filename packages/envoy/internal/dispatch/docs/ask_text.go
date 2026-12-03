@@ -309,8 +309,7 @@ func (s *Service) textAsks(ctx context.Context, artifactID string, tree *pmdoc.N
 	}
 	entries := make([]model.TextAsk, len(blocks))
 	for index, node := range blocks {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		entries[index] = model.TextAsk{BlockID: id}
+		entries[index] = model.TextAsk{BlockID: node.ID()}
 	}
 	nodes, readable := askNodes(tree)
 	if !readable || len(nodes) == 0 {

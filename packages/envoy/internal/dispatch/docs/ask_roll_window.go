@@ -135,13 +135,13 @@ func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 	changed := false
 	for _, name := range answerWords {
-		if _, held := node.Attrs[name]; held {
-			delete(node.Attrs, name)
+		if _, held := node.Attrs.Block[name]; held {
+			delete(node.Attrs.Block, name)
 			changed = true
 		}
 	}
-	if node.Attrs["state"] == asks.StateOpen {
-		delete(node.Attrs, "state")
+	if node.Attrs.Block["state"] == asks.StateOpen {
+		delete(node.Attrs.Block, "state")
 		changed = true
 	}
 	return changed
@@ -289,7 +289,7 @@ func rollWindowAskAttributesWithheld(ask model.Ask, copied string) func(*pmdoc.N
 // kept for one release: stored-ask-state
 func rollWindowAskWrite(ask model.Ask, copied string, words bool) func(*pmdoc.Node) bool {
 	return func(node *pmdoc.Node) bool {
-		desired := pmdoc.Attrs{}
+		desired := pmdoc.BlockValues{}
 		if ask.State != "" {
 			desired["state"] = ask.State
 		}
@@ -314,14 +314,17 @@ func rollWindowAskWrite(ask model.Ask, copied string, words bool) func(*pmdoc.No
 		changed := false
 		for _, name := range storedAskAttributes() {
 			want, wanted := desired[name]
-			got, held := node.Attrs[name]
+			got, held := node.Attrs.Block[name]
 			switch {
 			case wanted && held && sameAskAttribute(got, want):
 			case wanted:
-				node.Attrs[name] = want
+				if node.Attrs.Block == nil {
+					node.Attrs.Block = make(pmdoc.BlockValues, len(desired))
+				}
+				node.Attrs.Block[name] = want
 				changed = true
 			case held:
-				delete(node.Attrs, name)
+				delete(node.Attrs.Block, name)
 				changed = true
 			}
 		}
@@ -345,7 +348,7 @@ var answerWords = [...]string{"selected", "answer"}
 // kept for one release: roll-window-attributes
 func holdsAnswerWords(node *pmdoc.Node) bool {
 	for _, name := range answerWords {
-		if _, held := node.Attrs[name]; held {
+		if _, held := node.Attrs.Block[name]; held {
 			return true
 		}
 	}
@@ -455,8 +458,8 @@ func askStringItems(value any) ([]string, bool) {
 func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 	changed := false
 	for _, name := range storedAskAttributes() {
-		if _, held := node.Attrs[name]; held {
-			delete(node.Attrs, name)
+		if _, held := node.Attrs.Block[name]; held {
+			delete(node.Attrs.Block, name)
 			changed = true
 		}
 	}
@@ -471,7 +474,7 @@ func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 // kept for one release: stored-ask-state
 func holdsKeptAskAttribute(node *pmdoc.Node) bool {
 	for _, name := range storedAskAttributes() {
-		value, held := node.Attrs[name]
+		value, held := node.Attrs.Block[name]
 		if held && !slices.Contains(answerWords[:], name) && (name != "state" || value != asks.StateOpen) {
 			return true
 		}

@@ -146,7 +146,7 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 		if node.Type != "check" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; repeated && id != "" {
 			return true
 		}
@@ -166,15 +166,15 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // whether it holds a mark (checkBlockMarked). The rules read it through CheckAttributesOfBlock.
 func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
 	var check model.CheckBlock
-	check.BlockID, _ = node.Attrs[pmdoc.BlockIDAttr].(string)
-	check.CICheck, _ = node.Attrs["ci_check"].(string)
-	check.Run, _ = node.Attrs["run"].(string)
-	check.When, _ = node.Attrs["when"].(string)
-	check.NegativeControl, _ = node.Attrs["negative_control"].(string)
-	check.Surface, _ = node.Attrs["surface"].(string)
-	check.Serves, _ = node.Attrs["serves"].([]string)
-	check.Subject, _ = node.Attrs["subject"].(string)
-	check.Program, _ = node.Attrs["program"].(string)
+	check.BlockID = node.ID()
+	check.CICheck, _ = node.Attrs.Block["ci_check"].(string)
+	check.Run, _ = node.Attrs.Block["run"].(string)
+	check.When, _ = node.Attrs.Block["when"].(string)
+	check.NegativeControl, _ = node.Attrs.Block["negative_control"].(string)
+	check.Surface, _ = node.Attrs.Block["surface"].(string)
+	check.Serves, _ = node.Attrs.Block["serves"].([]string)
+	check.Subject, _ = node.Attrs.Block["subject"].(string)
+	check.Program, _ = node.Attrs.Block["program"].(string)
 	// The results read served a blank `when` as before_merge before ci_check existed, so the
 	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {
@@ -305,7 +305,7 @@ func deleteJudgedCICheck(judged CheckAttributes) func(*pmdoc.Node) bool {
 		if CheckAttributesOf(node) != judged {
 			return false
 		}
-		delete(node.Attrs, "ci_check")
+		delete(node.Attrs.Block, "ci_check")
 		return true
 	}
 }

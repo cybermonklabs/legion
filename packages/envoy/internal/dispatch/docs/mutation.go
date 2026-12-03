@@ -916,7 +916,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		type reanchor struct {
 			mark   anchoredMark
 			range_ pmdoc.Range
-			attrs  pmdoc.Attrs
+			attrs  pmdoc.MarkAttrs
 		}
 		reanchors := make([]reanchor, 0, len(anchors))
 		if !repairing {
@@ -972,11 +972,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					if err != nil {
 						return reanchorError(reanchor.mark, err)
 					}
-					mark := MarkSpec{
-						Kind:  MarkKind(reanchor.mark.markType),
-						ID:    reanchor.mark.anchor.MarkID,
-						Attrs: reanchor.attrs,
-					}.pmMark()
+					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
 					// Every occurrence the schema refuses the mark on is kept, so a quote with
 					// nowhere left to stand names each place it stands, and how many places of each
 					// kind, rather than the last place tried, and one fix of the markdown resolves
@@ -2194,7 +2190,7 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 		tree := valid.Node()
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == *ask.BlockID {
+			if node.ID() == *ask.BlockID {
 				block = node
 			}
 			return block == nil
@@ -2219,9 +2215,9 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 				}
 			}
 		}
-		attributes := pmdoc.Attrs{}
+		attributes := map[string]any{}
 		for _, name := range storedAskAttributes() {
-			attributes[name] = kept.Attrs[name]
+			attributes[name] = kept.Attrs.Block[name]
 		}
 		next, err := pmdoc.SetBlockAttributes(tree, *ask.BlockID, attributes)
 		if err != nil {
@@ -2518,7 +2514,7 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		taken := attributesOf(node)
 		strip := withoutStoredAskAttributes
 		// kept for one release: stored-ask-state
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); withAsk[id] {
+		if withAsk[node.ID()] {
 			strip = withoutUnkeptAskAttributes
 		}
 		if !strip(taken) {
@@ -2539,7 +2535,7 @@ func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		held = node.Type == "ask" && slices.ContainsFunc(storedAskAttributes(), func(name string) bool {
-			_, present := node.Attrs[name]
+			_, present := node.Attrs.Block[name]
 			return present
 		})
 		return !held

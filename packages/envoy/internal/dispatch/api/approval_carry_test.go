@@ -765,7 +765,7 @@ func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, b
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		var block *pmdoc.Node
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == blockID {
+			if node.ID() == blockID {
 				block = node
 			}
 			return block == nil
@@ -774,7 +774,7 @@ func setLiveBlockAttributes(t *testing.T, documents *docs.Service, artifactID, b
 			return fmt.Errorf("the live document holds no block %q", blockID)
 		}
 		for name, value := range attributes {
-			block.Attrs[name] = value
+			block.Attrs.Block[name] = value
 		}
 		return nil
 	})

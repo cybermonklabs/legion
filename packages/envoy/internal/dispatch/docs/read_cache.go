@@ -219,78 +219,29 @@ func (read *documentRead) measure() int64 {
 	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
 }
 
-// Overheads treeWeight counts: a node's struct; a mark's slot; a child's slot; an attribute map's
-// header, and each group of eight slots its table holds, each slot a string key and an interface
-// value, beside the group's control word; and the header of a string or a list an interface value
-// boxes.
+// Overheads treeWeight counts besides attribute heaps: a node's struct, a mark's slot
+// and a child's slot.
 const (
 	treeNodeOverhead  = int64(unsafe.Sizeof(pmdoc.Node{}))
 	treeMarkOverhead  = int64(unsafe.Sizeof(pmdoc.Mark{}))
 	treeChildOverhead = int64(unsafe.Sizeof((*pmdoc.Node)(nil)))
-	treeMapOverhead   = 48
-	treeGroupOverhead = 8 + 8*int64(unsafe.Sizeof("")+unsafe.Sizeof(any(nil)))
-	treeStringBoxed   = int64(unsafe.Sizeof(""))
-	treeListBoxed     = int64(unsafe.Sizeof([]any(nil)))
 )
 
-// treeWeight is the heap a kept tree holds (documentRead.tree): each node's struct, its type and
-// its text, its marks and its children's slots, and its attributes and its marks' attributes
-// (attrsWeight). A nil tree holds none.
+// treeWeight estimates the retained heap of a tree. A nil tree holds none.
 func treeWeight(node *pmdoc.Node) int64 {
 	if node == nil {
 		return 0
 	}
-	weight := treeNodeOverhead + int64(len(node.Type)+len(node.Text)) + attrsWeight(node.Attrs)
+	weight := treeNodeOverhead + int64(len(node.Type)+len(node.Text)) + node.Attrs.HeapBytes()
 	weight += int64(cap(node.Marks)) * treeMarkOverhead
 	for _, mark := range node.Marks {
-		weight += int64(len(mark.Type)) + attrsWeight(mark.Attrs)
+		weight += int64(len(mark.Type)) + mark.Attrs.HeapBytes()
 	}
 	weight += int64(cap(node.Children)) * treeChildOverhead
 	for _, child := range node.Children {
 		weight += treeWeight(child)
 	}
 	return weight
-}
-
-// attrsWeight is the heap an attribute map holds: its header and groups - one for up to eight
-// attributes, and past that a table of a power of two slots at most 7/8 full - each key's bytes,
-// and what each value boxes (boxedWeight).
-func attrsWeight(attrs pmdoc.Attrs) int64 {
-	if attrs == nil {
-		return 0
-	}
-	slots := int64(8)
-	for slots*7 < int64(len(attrs))*8 && len(attrs) > 8 {
-		slots *= 2
-	}
-	weight := treeMapOverhead + slots/8*treeGroupOverhead
-	for name, value := range attrs {
-		weight += int64(len(name)) + boxedWeight(value)
-	}
-	return weight
-}
-
-// boxedWeight is what value, an attribute's, boxes beside its interface slot: a string's header
-// and bytes, and a list's header, its slots and what each holds. A bool, a number or a nil boxes
-// nothing Go allocates for a value that small.
-func boxedWeight(value any) int64 {
-	switch value := value.(type) {
-	case string:
-		return treeStringBoxed + int64(len(value))
-	case []string:
-		weight := treeListBoxed + int64(cap(value))*treeStringBoxed
-		for _, item := range value {
-			weight += int64(len(item))
-		}
-		return weight
-	case []any:
-		weight := treeListBoxed + int64(cap(value))*int64(unsafe.Sizeof(any(nil)))
-		for _, item := range value {
-			weight += boxedWeight(item)
-		}
-		return weight
-	}
-	return 0
 }
 
 // blockTableWeight is the bytes a table block's rows hold beside the strings they name: a cell's

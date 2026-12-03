@@ -6,6 +6,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unsafe"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 type attrState uint8
@@ -145,6 +148,16 @@ type SuggestionMarkAttrs struct {
 	DebugAutoFixedQuotesReason Attr[string] `attr:"debugAutoFixedQuotesReason"`
 }
 
+// MalformedSuggestionKind reports a proofSuggestion's non-string kind carried
+// for writeback. The document service refuses it rather than applying a default.
+func (a MarkAttrs) MalformedSuggestionKind() (any, bool) {
+	if _, suggestion := a.Core.(SuggestionMarkAttrs); !suggestion {
+		return nil, false
+	}
+	value, found := a.carried["kind"]
+	return value, found
+}
+
 func (a MarkAttrs) ID() Attr[string] {
 	switch core := a.Core.(type) {
 	case RecordMarkAttrs:
@@ -163,6 +176,117 @@ func (a MarkAttrs) By() Attr[string] {
 		return core.By
 	}
 	return Attr[string]{}
+}
+
+// HeapBytes estimates the heap held by the node's attributes, not including
+// the Attrs struct embedded in the node.
+func (a Attrs) HeapBytes() int64 {
+	return int64(len(a.BlockID.Value())) + coreAttrsWeight(a.Core) + attrsWeight(a.Block) + attrsWeight(a.carried)
+}
+
+// HeapBytes estimates the heap held by the mark's attributes, not including
+// the MarkAttrs struct embedded in the mark.
+func (a MarkAttrs) HeapBytes() int64 {
+	return coreAttrsWeight(a.Core) + attrsWeight(a.carried)
+}
+
+// coreAttrsWeight counts the attribute struct boxed by the Core interface and
+// the backing storage for its strings and slices.
+func coreAttrsWeight(value any) int64 {
+	switch core := value.(type) {
+	case HeadingAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.ID.Value()))
+	case CodeBlockAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Language.Value()))
+	case ImageAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Src.Value())+len(core.Alt.Value())+len(core.Title.Value()))
+	case HardbreakAttrs:
+		return int64(unsafe.Sizeof(core))
+	case HTMLAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Value.Value()))
+	case BulletListAttrs:
+		return int64(unsafe.Sizeof(core))
+	case OrderedListAttrs:
+		return int64(unsafe.Sizeof(core))
+	case ListItemAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Label.Value())+len(core.ListType.Value()))
+	case TableCellAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Alignment.Value())) +
+			int64(cap(core.Colwidth.Value()))*int64(unsafe.Sizeof(float64(0)))
+	case FootnoteAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Label.Value()))
+	case LinkAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Href.Value())+len(core.Title.Value()))
+	case StrongAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Marker.Value()))
+	case EmphasisAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.Marker.Value()))
+	case RecordMarkAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.ID.Value())+len(core.By.Value()))
+	case SuggestionMarkAttrs:
+		return int64(unsafe.Sizeof(core)) + int64(len(core.ID.Value())+len(core.Kind.Value())+len(core.By.Value())+
+			len(core.Content.Value())+len(core.Status.Value())+len(core.CreatedAt.Value())+len(core.RunID.Value())+
+			len(core.FocusAreaID.Value())+len(core.FocusAreaName.Value())+len(core.AgentID.Value())+
+			len(core.ProposalID.Value())+len(core.DebugAutoFixedQuotesReason.Value()))
+	}
+	return 0
+}
+
+// An attribute map's header and each group of eight slots in its table, each
+// slot a string key and an interface value beside the group's control word;
+// and the header of a string or a list boxed by an interface value.
+const (
+	treeMapOverhead   = 48
+	treeGroupOverhead = 8 + 8*int64(unsafe.Sizeof("")+unsafe.Sizeof(any(nil)))
+	treeStringBoxed   = int64(unsafe.Sizeof(""))
+	treeListBoxed     = int64(unsafe.Sizeof([]any(nil)))
+)
+
+// attrsWeight is the heap an attribute map holds: its header and groups - one for up to eight
+// attributes, and past that a table of a power of two slots at most 7/8 full - each key's bytes,
+// and what each value boxes (boxedWeight).
+func attrsWeight[M ~map[string]any](attrs M) int64 {
+	if attrs == nil {
+		return 0
+	}
+	slots, count := int64(8), int64(len(attrs))
+	for count > 8 && slots*7 < count*8 {
+		slots *= 2
+	}
+	weight := treeMapOverhead + slots/8*treeGroupOverhead
+	for name, value := range attrs {
+		weight += int64(len(name)) + boxedWeight(value)
+	}
+	return weight
+}
+
+// boxedWeight is what an attribute value holds beside its interface slot: a string's header
+// and bytes, a list's header, slots and what each holds, or a nested attribute map. The estimate
+// does not charge scalar boxes.
+func boxedWeight(value any) int64 {
+	switch value := value.(type) {
+	case string:
+		return treeStringBoxed + int64(len(value))
+	case []string:
+		weight := treeListBoxed + int64(cap(value))*treeStringBoxed
+		for _, item := range value {
+			weight += int64(len(item))
+		}
+		return weight
+	case []any:
+		weight := treeListBoxed + int64(cap(value))*int64(unsafe.Sizeof(any(nil)))
+		for _, item := range value {
+			weight += boxedWeight(item)
+		}
+		return weight
+	case []byte:
+		return treeListBoxed + int64(cap(value))
+	case map[string]any:
+		return attrsWeight(value)
+	case crdt.Attributes:
+		return attrsWeight(value)
+	}
+	return 0
 }
 
 // A struct with no held fields compares equal to a missing Core, as a map

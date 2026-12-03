@@ -719,10 +719,13 @@ func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 //
 // kept for one release: roll-window-attributes
 func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
-	if node.Attrs["state"] == "resolved" {
+	if node.Attrs.Block["state"] == "resolved" {
 		return false
 	}
-	node.Attrs["state"] = "resolved"
+	if node.Attrs.Block == nil {
+		node.Attrs.Block = make(pmdoc.BlockValues, 1)
+	}
+	node.Attrs.Block["state"] = "resolved"
 	return true
 }
 
@@ -762,10 +765,10 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 			return true
 		}
 		index++
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated := seen[id]; repeated {
 			// kept for one release: roll-window-attributes
-			if id != "" && node.Attrs["state"] != "resolved" {
+			if id != "" && node.Attrs.Block["state"] != "resolved" {
 				if _, err := parseAskBlock(node); err == nil {
 					repeats = append(repeats, repeatedAskBlock{index: index, id: id})
 				}
@@ -815,7 +818,7 @@ func markRepeatedAskBlocks(live *pmdoc.Node, artifactID string, repeats []repeat
 		}
 		repeat := repeats[next]
 		next++
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id == repeat.id && resolveUnindexedAskBlock(node) {
+		if id := node.ID(); id == repeat.id && resolveUnindexedAskBlock(node) {
 			marked = append(marked, BlockRef{ArtifactID: artifactID, BlockID: repeat.id})
 		}
 		return next < len(repeats)

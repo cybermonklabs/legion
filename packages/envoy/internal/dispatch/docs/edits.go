@@ -458,7 +458,7 @@ func documentTokens(tree pmdoc.ValidDocument) treeTokens {
 	}
 	tokens := treeTokens{documentErr: err, blocks: make(map[string]string)}
 	pmdoc.Walk(tree.Node(), func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}
@@ -912,7 +912,7 @@ func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
 	}
 	blocks := make([]documentBlock, 0, len(tree.Children))
 	for _, child := range tree.Children {
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := child.ID(); id != "" {
 			blocks = append(blocks, documentBlock{id: id, node: child})
 		}
 	}
@@ -1652,7 +1652,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		if op.Type == "" {
 			return nil, invalidOp("type")
 		}
-		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, pmdoc.Attrs(op.Attributes))
+		out, err := pmdoc.RetypeBlock(tree.node, op.Block, op.Type, op.Attributes)
 		err = blockNotFound(tree, op, "block", op.Block, err)
 		if errors.Is(err, pmdoc.ErrSchema) {
 			field := "attributes"
@@ -2191,8 +2191,7 @@ func unreadableReason(with string, unreadable error) string {
 }
 
 func blockID(block *pmdoc.Node) string {
-	id, _ := block.Attrs[pmdoc.BlockIDAttr].(string)
-	return id
+	return block.ID()
 }
 
 // applyReplace writes a replace's `with` over the text its `find` matched, on budget, the batch's.
@@ -2653,7 +2652,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 		return
 	}
 	if written := blockWithID(next, blockID(fragment.Children[0]), "paragraph"); written != nil {
-		written.Attrs[pmdoc.BlockIDAttr] = held
+		written.Attrs.BlockID = pmdoc.Some(held)
 	}
 }
 
@@ -2661,7 +2660,7 @@ func carryReplacedBlockIDs(next *pmdoc.Node, found matchBlocks, held string, fra
 // stamps that block alone, so the rest of the document is left as it is: a repeat the document
 // already carried is settlement's to repair, not a write's.
 func mintFreshBlockID(block *pmdoc.Node) {
-	delete(block.Attrs, pmdoc.BlockIDAttr)
+	block.Attrs.BlockID = pmdoc.Attr[string]{}
 	pmdoc.EnsureBlockIDs(block)
 }
 

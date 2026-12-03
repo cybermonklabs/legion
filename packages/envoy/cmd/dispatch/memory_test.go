@@ -1117,8 +1117,11 @@ func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 func TestTableRowsOfSpannedTablesShareOneSpanBudget(t *testing.T) {
 	cell := func(kind, value string, colspan, rowspan int) *pmdoc.Node {
 		return &pmdoc.Node{
-			Type:     kind,
-			Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": colspan, "colwidth": nil, "rowspan": rowspan},
+			Type: kind,
+			Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+				Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(float64(colspan)),
+				Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(float64(rowspan)),
+			}},
 			Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: value}}}},
 		}
 	}

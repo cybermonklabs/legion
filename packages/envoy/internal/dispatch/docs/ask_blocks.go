@@ -85,7 +85,7 @@ type settlementReconciliation struct {
 // kept for one release: roll-window-attributes
 type answerInStep struct {
 	node            *pmdoc.Node
-	found           pmdoc.Attrs
+	found           pmdoc.BlockValues
 	write, withheld func(*pmdoc.Node) bool
 	repair, event   int
 }
@@ -296,7 +296,7 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 // goes with the roll window.
 func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID string, twoBuilds bool, ask model.Ask, copied string, event *model.Event) bool {
 	// kept for one release: roll-window-attributes
-	found := maps.Clone(node.Attrs)
+	found := maps.Clone(node.Attrs.Block)
 	// kept for one release: roll-window-attributes
 	repair, eventAt := len(r.repairs), len(r.events)
 	if event == nil {
@@ -321,9 +321,9 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 // held none of, or held another value of.
 //
 // kept for one release: roll-window-attributes
-func wroteAnswerWords(found pmdoc.Attrs, node *pmdoc.Node) bool {
+func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
 	for _, name := range answerWords {
-		value, held := node.Attrs[name]
+		value, held := node.Attrs.Block[name]
 		if !held {
 			continue
 		}
@@ -364,7 +364,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	}
 	changes := make([]bool, len(r.inStep))
 	for index, answer := range r.inStep {
-		answer.node.Attrs = maps.Clone(answer.found)
+		answer.node.Attrs.Block = maps.Clone(answer.found)
 		changes[index] = answer.withheld(answer.node)
 	}
 	returned := make([]bool, len(r.inStep))
@@ -408,14 +408,14 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 	document, was := renderingOf(left), renderingOf(before)
 	for index, answer := range r.inStep {
 		withheld := *answer.node
-		withheld.Attrs = maps.Clone(answer.node.Attrs)
+		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
 		answer.write(answer.node)
 		grown, err := grownBy(document, &withheld, answer.node)
 		if err == nil {
 			err = weigh(was, grown)
 		}
 		if err != nil {
-			answer.node.Attrs = withheld.Attrs
+			answer.node.Attrs.Block = withheld.Attrs.Block
 			continue
 		}
 		document, returned[index] = grown, true
@@ -442,7 +442,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	}
 	unfound := len(holders)
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if holder, wanted := holders[id]; id != "" && wanted && holder == nil {
 			holders[id] = node
 			unfound--
@@ -982,7 +982,7 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 			walkErr = err
 			return false
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); held[id] == value {
+		if held[node.ID()] == value {
 			return true
 		}
 		refusal = reason
@@ -1004,8 +1004,7 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 		if node.Type != "ask" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		held[id], err = fingerprint(node)
+		held[node.ID()], err = fingerprint(node)
 		return true
 	})
 	return held, err
@@ -1021,7 +1020,7 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	held := readableAskBlockIDs(before)
 	added := map[string]struct{}{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		switch node.Type {
 		case "ask":
 			if _, err := parseAskBlock(node); err == nil {
@@ -1040,8 +1039,7 @@ func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
 			if _, err := parseAskBlock(node); err == nil {
-				id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-				ids[id] = struct{}{}
+				ids[node.ID()] = struct{}{}
 			}
 		}
 		return true
@@ -1109,7 +1107,7 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 		if node.Type != "ask" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, duplicate := seen[id]; duplicate {
 			collectErr = fmt.Errorf("duplicate ask block id %q", id)
 			return false
@@ -1139,7 +1137,7 @@ func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) 
 		if node.Type != "ask" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		var reason error
 		if _, duplicate := seen[id]; duplicate {
 			reason = fmt.Errorf("duplicate ask block id %q", id)
@@ -1223,9 +1221,9 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // differ in their question alone. The ask-edit route reads a block leniently to repair it, since
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
-	blockID, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-	urgency, _ := node.Attrs["urgency"].(string)
-	multiple, _ := node.Attrs["multiple"].(bool)
+	blockID := node.ID()
+	urgency, _ := node.Attrs.Block["urgency"].(string)
+	multiple, _ := node.Attrs.Block["multiple"].(bool)
 	if blockID == "" || urgency == "" {
 		return askBlock{}, fmt.Errorf("ask block is missing required attributes")
 	}
@@ -1443,10 +1441,13 @@ func stateBeforeRetraction(ctx context.Context, tx pgx.Tx, askID string) (model.
 }
 
 func setAskInvalidAttribute(node *pmdoc.Node, reason string) bool {
-	if current, present := node.Attrs["invalid"]; present && current == reason {
+	if current, present := node.Attrs.Block["invalid"]; present && current == reason {
 		return false
 	}
-	node.Attrs["invalid"] = reason
+	if node.Attrs.Block == nil {
+		node.Attrs.Block = make(pmdoc.BlockValues, 1)
+	}
+	node.Attrs.Block["invalid"] = reason
 	return true
 }
 
@@ -1459,10 +1460,10 @@ func askInvalidAttribute(reason string) func(*pmdoc.Node) bool {
 // clearAskInvalidAttribute takes `invalid` off node, an ask block settlement reads again, and
 // reports whether it held one, so a repaired block shows no old reason.
 func clearAskInvalidAttribute(node *pmdoc.Node) bool {
-	if _, present := node.Attrs["invalid"]; !present {
+	if _, present := node.Attrs.Block["invalid"]; !present {
 		return false
 	}
-	delete(node.Attrs, "invalid")
+	delete(node.Attrs.Block, "invalid")
 	return true
 }
 

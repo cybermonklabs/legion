@@ -688,13 +688,14 @@ see [link](https://a.example/) here
 	edited := 0
 	var edit func(*pmdoc.Node)
 	edit = func(node *pmdoc.Node) {
-		if selected, ok := node.Attrs["selected"].([]any); ok && len(selected) > 0 {
+		if selected, ok := node.Attrs.Block["selected"].([]string); ok && len(selected) > 0 {
 			selected[0] = "GraphQL"
 			edited++
 		}
-		for _, mark := range node.Marks {
-			if mark.Type == "link" {
-				mark.Attrs["href"] = "https://mutated.example/"
+		for index, mark := range node.Marks {
+			if attrs, ok := mark.Attrs.Core.(pmdoc.LinkAttrs); ok {
+				attrs.Href = pmdoc.Some("https://mutated.example/")
+				node.Marks[index].Attrs.Core = attrs
 				edited++
 			}
 		}

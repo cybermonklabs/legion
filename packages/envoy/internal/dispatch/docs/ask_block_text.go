@@ -118,7 +118,7 @@ func (s *Service) SetAskBlockText(
 			// leaves the block at most one list, and writes at most one itself.
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
 		}
-		attributes := pmdoc.Attrs{}
+		attributes := map[string]any{}
 		if edit.Multiple != nil {
 			want.Multiple = *edit.Multiple
 			attributes["multiple"] = *edit.Multiple
@@ -416,9 +416,10 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	written := &pmdoc.Node{Type: node.Type, Attrs: maps.Clone(node.Attrs), Children: children}
-	written.Attrs["multiple"] = decided.Multiple
-	written.Attrs["urgency"] = decided.Urgency
+	written := &pmdoc.Node{Type: node.Type, Attrs: node.Attrs, Children: children}
+	written.Attrs.Block = maps.Clone(node.Attrs.Block)
+	written.Attrs.Block["multiple"] = decided.Multiple
+	written.Attrs.Block["urgency"] = decided.Urgency
 	reads, err := parseAskBlock(written)
 	if err != nil {
 		return false, err
@@ -677,7 +678,7 @@ func quotedAskChild(child *pmdoc.Node) (string, error) {
 		return "", fmt.Errorf("render a block of a broken ask: %w", err)
 	}
 	name := "a block with no id"
-	if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+	if id := child.ID(); id != "" {
 		name = fmt.Sprintf("block %q", id)
 	}
 	return fmt.Sprintf("%s (%s) reads %q", name, child.Type, strings.TrimSpace(markdown)), nil
@@ -724,7 +725,7 @@ func refuseAskContentEdit(tree *pmdoc.Node, block askBlock) error {
 		if err != nil {
 			return err
 		}
-		if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); id == "" {
+		if child.ID() == "" {
 			settled = false
 		}
 		parts = append(parts, quoted)

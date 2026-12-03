@@ -493,7 +493,7 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 // than the source's, as its row or its node (onNode) holds it (showsItsAsksState with the source's
 // document). Its wording is the source's by the classification that found it.
 func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := node.Attrs.Block["invalid"]; flagged {
 		return false
 	}
 	return showsItsAsksState(node, source.ask, onNode, source.document)
@@ -508,7 +508,7 @@ func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode model
 // (askBlock.asks, settlement's own test), which settlement writes back over a decided block. An
 // open row's body is free: its question is still being written, and the row takes it.
 func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode model.Ask) bool {
-	if _, flagged := node.Attrs["invalid"]; flagged {
+	if _, flagged := node.Attrs.Block["invalid"]; flagged {
 		return false
 	}
 	if !showsItsAsksState(node, ask, onNode, "") {
@@ -548,8 +548,8 @@ func showsItsAsksState(node *pmdoc.Node, ask, onNode model.Ask, copied string) b
 // attributesOf is a node of node's type holding a copy of its attributes alone, for a write to an
 // ask block's attributes to be tried on without changing node.
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {
-	attributes := make(pmdoc.Attrs, len(node.Attrs))
-	maps.Copy(attributes, node.Attrs)
+	attributes := node.Attrs
+	attributes.Block = maps.Clone(attributes.Block)
 	return &pmdoc.Node{Type: node.Type, Attrs: attributes}
 }
 
@@ -565,11 +565,11 @@ func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 // node; every other node is the tree's own, which nothing here changes (withBlocksOfTypeChanged).
 func withoutAskAttributes(tree *pmdoc.Node, names []string) (*pmdoc.Node, bool) {
 	return withBlocksOfTypeChanged(tree, "ask", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		var stripped pmdoc.Attrs
+		var stripped pmdoc.BlockValues
 		for _, name := range names {
-			if _, held := node.Attrs[name]; held {
+			if _, held := node.Attrs.Block[name]; held {
 				if stripped == nil {
-					stripped = maps.Clone(node.Attrs)
+					stripped = maps.Clone(node.Attrs.Block)
 				}
 				delete(stripped, name)
 			}
@@ -578,7 +578,7 @@ func withoutAskAttributes(tree *pmdoc.Node, names []string) (*pmdoc.Node, bool) 
 			return node, false
 		}
 		shown := *node
-		shown.Attrs = stripped
+		shown.Attrs.Block = stripped
 		return &shown, true
 	})
 }
@@ -598,12 +598,12 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 		if _, wasUnmarked := unmarked[check.BlockID]; !wasUnmarked || !checkBlockMarked(check) {
 			return node, false
 		}
-		stripped := maps.Clone(node.Attrs)
+		stripped := maps.Clone(node.Attrs.Block)
 		for _, name := range checkMarkNames {
 			delete(stripped, name)
 		}
 		shown := *node
-		shown.Attrs = stripped
+		shown.Attrs.Block = stripped
 		return &shown, true
 	})
 }
@@ -820,7 +820,7 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 		if node.Type != "ask" {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, repeated = nodes[id]; repeated {
 			return false
 		}
@@ -984,7 +984,7 @@ func blockIDsStand(approved, version *pmdoc.Node) bool {
 	stands := true
 	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
 		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+			id := node.ID()
 			if _, held := standing[id]; !held {
 				stands = false
 			}
@@ -999,8 +999,7 @@ func typedBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			ids[id] = struct{}{}
+			ids[node.ID()] = struct{}{}
 		}
 		return true
 	})
@@ -1132,7 +1131,7 @@ func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
 		copied.Children = append(copied.Children, WithoutAskBlocks(child))
 	}
 	if len(copied.Children) == 0 {
-		copied.Children = append(copied.Children, &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}})
+		copied.Children = append(copied.Children, &pmdoc.Node{Type: "paragraph"})
 	}
 	return &copied
 }

@@ -19,7 +19,7 @@ func separateTokens(t *testing.T, tree *pmdoc.Node) (map[string]string, error) {
 	tokens := make(map[string]string)
 	var failure error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			return true
 		}
@@ -51,10 +51,7 @@ func parseTokenTree(t *testing.T, markdown string) *pmdoc.Node {
 
 // setBlockID gives node the block id id.
 func setBlockID(node *pmdoc.Node, id string) {
-	if node.Attrs == nil {
-		node.Attrs = pmdoc.Attrs{}
-	}
-	node.Attrs[pmdoc.BlockIDAttr] = id
+	node.Attrs.BlockID = pmdoc.Some(id)
 }
 
 // validTokenTree is tree validated as the read cache validates it, for the reads that take a
@@ -137,7 +134,11 @@ func TestDocumentTokensRefuseAnUnencodableValueInsideABlockAsTheBlockDoes(t *tes
 	setBlockID(tree.Children[0], "intro")
 	setBlockID(paragraph, "body")
 	text := paragraph.Children[0]
-	text.Marks = append(text.Marks, pmdoc.Mark{Type: "strong", Attrs: pmdoc.Attrs{"weight": math.NaN()}})
+	mark, err := readYjsMark("strong", map[string]any{"weight": math.NaN()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text.Marks = append(text.Marks, mark)
 	if err := tree.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
@@ -199,10 +200,16 @@ func TestDocumentTokensKeepEveryBlockWhenOnlyTheDocumentCannotBeEncoded(t *testi
 	setBlockID(tree.Children[1], "list")
 	setBlockID(tree.Children[1].Children[1], "item-two")
 	setBlockID(tree.Children[1].Children[1].Children[0], "item-two-text")
-	if tree.Attrs == nil {
-		tree.Attrs = pmdoc.Attrs{}
+	// This paragraph contributes to the document token, but, without a block
+	// id, it has no token of its own and belongs to none of the indexed blocks.
+	mark, err := readYjsMark("strong", map[string]any{"weight": math.NaN()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	tree.Attrs["weight"] = math.NaN()
+	tree.Children = append(tree.Children, &pmdoc.Node{
+		Type:     "paragraph",
+		Children: []*pmdoc.Node{{Type: "text", Text: "Unindexed.", Marks: []pmdoc.Mark{mark}}},
+	})
 	if err := tree.Validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
