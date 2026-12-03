@@ -53,8 +53,10 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
 }
 
 // listAnswersAsTheMergeBaseAnswers is the comparison of both, with the fill's record written to
-// filled before the server's first read and the statement the server sends held to the stored
-// text where filled is set and to the walking one where it is not.
+// filled before the server's first read. The statement the server sends for a request that names
+// an `advances` key is held to the stored text where filled is set and to the walking one where
+// it is not; a request that names no `advances` key is held to the walking text on either side of
+// the fill.
 func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 	t.Helper()
 	corpus := seedListCorpus(t)
@@ -69,9 +71,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 	if got := served.priorityMembersFilled(ctx); got != filled {
 		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, filled)
 	}
-	path, wantText, wantPagedText := "walking", listIssuesQuery, listIssuesPageQuery
+	path, wantText, wantPagedText, wantPagedTextV2 := "walking", listIssuesQuery, listIssuesPageQuery, listIssuesV2PageQuery
 	if filled {
-		path, wantText, wantPagedText = "stored", listIssuesStoredQuery, listIssuesPageStoredQuery
+		path, wantText, wantPagedText, wantPagedTextV2 = "stored", listIssuesStoredQuery, listIssuesPageStoredQuery, listIssuesV2PageStoredQuery
 	}
 	for _, check := range []struct{ target, path, text string }{
 		{"/api/v1/issues?advances=" + corpus.priorities[0], path, wantText},
@@ -167,7 +169,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 		"/api/v2/issues?advances=none&limit=50&offset=100",
 	} {
 		_, sent := listingRequest(t, handler, trace, target)
-		if sent.sql != listingTextsV2.selectText(false, true, filled) {
+		if sent.sql != wantPagedTextV2 {
 			t.Fatalf("%s sent a statement that is not the %s /api/v2 text it must send with the fill done = %t", target, path, filled)
 		}
 		page := &issuePage{}
@@ -175,9 +177,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
-		holdToMergeBase(t, target, "the stored text's answer, against the walking text's,",
+		holdToMergeBase(t, target, "the stored text's answer", "the walking text's",
 			listStatementAnswer(t, mergeBase, listIssuesV2PageStoredQuery, sent.arguments, page), walked)
-		holdToMergeBase(t, target, "the stored text's answer under the generic plan, against the walking text's,",
+		holdToMergeBase(t, target, "the stored text's answer under the generic plan", "the walking text's",
 			listStatementAnswer(t, generic, listIssuesV2PageStoredQuery, sent.arguments, page), walked)
 	}
 
@@ -416,8 +418,8 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
 	served := listAnswer{body: response.Body.Bytes()}
 	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
-	holdToMergeBase(t, target, "the server's answer", served, want)
-	holdToMergeBase(t, target, "the answer of its text under the generic plan", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
+	holdToMergeBase(t, target, "the server's answer", "the merge base's", served, want)
+	holdToMergeBase(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
 	return want, listing
 }
 
@@ -478,8 +480,9 @@ func listAnswerKeys(t *testing.T, body []byte, paged bool) ([]string, int) {
 }
 
 // holdToMergeBase fails the test when got is not want's bytes, naming the issues one answers and
-// the other does not, and where the bytes first part.
-func holdToMergeBase(t *testing.T, target, what string, got, want listAnswer) {
+// the other does not, and where the bytes first part. base names whose answer want is: "the merge
+// base's" or "the walking text's".
+func holdToMergeBase(t *testing.T, target, what, base string, got, want listAnswer) {
 	t.Helper()
 	if bytes.Equal(got.body, want.body) {
 		return
@@ -500,6 +503,6 @@ func holdToMergeBase(t *testing.T, target, what string, got, want listAnswer) {
 		at++
 	}
 	excerpt := func(body []byte) string { return string(body[max(at-80, 0):min(at+160, len(body))]) }
-	t.Errorf("%s: %s is not the merge base's bytes: %d issues of %d against %d of %d; missing from it %v, not in the merge base's %v; the bytes part at %d:\n got  %s\n want %s",
-		target, what, len(got.keys), got.total, len(want.keys), want.total, missing, extra, at, excerpt(got.body), excerpt(want.body))
+	t.Errorf("%s: %s is not %s bytes: %d issues of %d against %d of %d; missing from it %v, not in %s %v; the bytes part at %d:\n got  %s\n want %s",
+		target, what, base, len(got.keys), got.total, len(want.keys), want.total, missing, base, extra, at, excerpt(got.body), excerpt(want.body))
 }

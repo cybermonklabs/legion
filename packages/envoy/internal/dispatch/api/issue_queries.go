@@ -255,13 +255,17 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 		parameter++
 	}
 	const chain = "subjects_chain"
-	filterTerms, live, componentsOn, filtered := issueAdvancesFilterTerms, issueAdvancesLive, issueComponentsTermsOn, issueListFiltered
+	filterTerms, componentsOn, filtered := issueAdvancesFilterTerms, issueComponentsTermsOn, issueListFiltered
+	var advancesTerms string
 	switch source {
 	case listingStored:
-		filterTerms = issueAdvancesFilterTermsStored
+		filterTerms, advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
 	case listingAtCut:
 		filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsAtCut
-		live, componentsOn, filtered = issueAdvancesLiveAtCut, issueComponentsTermsAtCutOn, issueListFilteredAtCut
+		advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLiveAtCut)
+		componentsOn, filtered = issueComponentsTermsAtCutOn, issueListFilteredAtCut
+	default:
+		advancesTerms = issueAdvancesTermsOn(chain, issueAdvancesLive)
 	}
 	advancesColumns := issueAdvancesColumns
 	if !readAdvances {
@@ -288,10 +292,6 @@ func issueListingQuery(filters, priorityTerms string, parameters int, pinned, pa
 	}
 	terms := componentsOn(chain) + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain)
 	if readAdvances {
-		advancesTerms := issueAdvancesTermsStored
-		if source != listingStored {
-			advancesTerms = issueAdvancesTermsOn(chain, live)
-		}
 		terms = advancesTerms + `, ` + terms
 	}
 	return `with recursive ` + filterTerms + `, ` + priorityTerms + `, ` + filtered(filters, rowColumns, pinnedJoin) + pageTerms + `, subjects as (
@@ -730,10 +730,7 @@ func issueAdvancesFilterTermsJoining(live string) string {
 // seeds are every relation then. `advances_originating` is the issues whose own relation to a
 // live priority no issue 1 to parentDepthCap links above them states too: the stored row's `own`
 // and not its `inherited`, which the table reads over the same climb as advancesOriginTerms. It
-// is read only under `?own=true`. It stands first so that the text's first constant is a
-// parameter: pg_stat_statements numbers the `true` of `advancing` as it numbers a parameter, and
-// a reading of the statement there finds it by its text up to the first of either
-// (listingStatementTime).
+// is read only under `?own=true`.
 var issueAdvancesFilterTermsStored = `advances_originating as (
 		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
 		from priority_members m

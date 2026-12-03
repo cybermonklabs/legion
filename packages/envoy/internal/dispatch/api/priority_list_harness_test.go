@@ -217,7 +217,8 @@ func (p forcedPlan) warm(t *testing.T, target string, began time.Time, budget ti
 }
 
 // statementPrefix is statement's text up to its first parameter or constant: a `$` before a digit,
-// a quote, or a digit that starts a number rather than continuing a name (`t1`).
+// a quote, a digit that starts a number rather than continuing a name (`t1`), or a standalone
+// `true` or `false`, which pg_stat_statements numbers as it numbers a parameter.
 func statementPrefix(statement string) string {
 	for at := range len(statement) {
 		switch c := statement[at]; {
@@ -225,15 +226,52 @@ func statementPrefix(statement string) string {
 			return statement[:at]
 		case c == '$' && at+1 < len(statement) && statement[at+1] >= '0' && statement[at+1] <= '9':
 			return statement[:at]
-		case c >= '0' && c <= '9' && at > 0:
-			before := statement[at-1]
-			if before != '_' && !(before >= '0' && before <= '9') &&
-				!(before >= 'a' && before <= 'z') && !(before >= 'A' && before <= 'Z') {
-				return statement[:at]
-			}
+		case c >= '0' && c <= '9' && at > 0 && !isNameByte(statement[at-1]):
+			return statement[:at]
+		case (c == 't' || c == 'f') && standaloneBoolean(statement, at):
+			return statement[:at]
 		}
 	}
 	return statement
+}
+
+// standaloneBoolean is whether statement reads `true` or `false` at at as a word of its own, not
+// as the start or the end of a longer name (`true_value`, `is_false`).
+func standaloneBoolean(statement string, at int) bool {
+	for _, word := range [...]string{"true", "false"} {
+		if !strings.HasPrefix(statement[at:], word) {
+			continue
+		}
+		end := at + len(word)
+		return (at == 0 || !isNameByte(statement[at-1])) && (end == len(statement) || !isNameByte(statement[end]))
+	}
+	return false
+}
+
+// isNameByte is whether c can continue an SQL name: a letter, a digit or an underscore.
+func isNameByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+// TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant holds statementPrefix to the
+// first thing pg_stat_statements numbers: a parameter, a quoted or a numeric constant, and a
+// standalone `true` or `false`, but not those letters inside a longer name.
+func TestAPriorityListStatementPrefixStopsAtTheFirstParameterOrConstant(t *testing.T) {
+	t.Parallel()
+	for _, check := range []struct{ statement, want string }{
+		{"select a from t1 where b = any($11::text[])", "select a from t1 where b = any("},
+		{"select a from t where b = 'x'", "select a from t where b = "},
+		{"select a from t limit 5", "select a from t limit "},
+		{"select true as named from t", "select "},
+		{"select m.key, false from m", "select m.key, "},
+		{"select (true)", "select ("},
+		{"select a from t where not b = true", "select a from t where not b = "},
+		{"select istrue, untrue, true_value, falsey, is_false from t", "select istrue, untrue, true_value, falsey, is_false from t"},
+	} {
+		if got := statementPrefix(check.statement); got != check.want {
+			t.Errorf("statementPrefix(%q) = %q, want %q", check.statement, got, check.want)
+		}
+	}
 }
 
 // listingStatementTime is statement's calls and total execution time in database, as
