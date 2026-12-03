@@ -397,6 +397,7 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // the other reads rule 1's cursors, horizons and marks as its own rightly.
 var markingStatementDigests = map[int]string{
 	1: "c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3",
+	2: "4276ae81881e73eab91ea1718da975249d0e8d948ff1c7893a3c0b8c8784ce59",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

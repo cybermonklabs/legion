@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,12 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// blockIndexHandler is a test server whose documents never settle during the test, so every
-// version a test reads is one its own requests wrote.
+// blockIndexHandler waits for each create's index without running document text settlement,
+// so each version a test reads is one its own requests wrote.
 func blockIndexHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
-	return handler, database
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	return withSettledSpecIndexes(t, handler, database, deps.Docs.(*docs.Service)), database
 }
 
 func createSpecIssue(t *testing.T, handler http.Handler, project, spec string) model.Issue {
@@ -378,10 +379,8 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	requireCitations("one citing block again", 1, 2)
 }
 
-// Migration 0122's trigger marks a document owed on every version insert; each path a block-aware
-// build writes a version through indexes that version's blocks in the same transaction, so none
-// leaves its document owed: issue creation, the edit route, the upload route (a new document and
-// a replacement) and an accepted suggestion.
+// The block index stands at each saved version once its writer and any index pass it owes
+// have run: create, edit, upload (new document or replacement) and accepted suggestion.
 func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

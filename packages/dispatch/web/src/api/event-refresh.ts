@@ -836,6 +836,7 @@ function issueChanges(event: DispatchEvent): ReadonlySet<string> | undefined {
 function changesReferenceGraph(event: DispatchEvent): boolean {
   switch (event.type) {
     case "artifact.created":
+    case "artifact.references_indexed":
     case "artifact.renamed":
     case "artifact.version":
     case "ask.anchor_refreshed":
@@ -1070,6 +1071,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "artifact.changes_requested": "none",
   "artifact.created": "none",
   "artifact.human_edited": "none",
+  "artifact.references_indexed": "none",
   "artifact.removed": "none",
   "artifact.renamed": "none",
   "artifact.version": "version",
@@ -1557,6 +1559,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "role.undelivered") {
     // The outbox's report that an event's copy for a role reached no session: a line in the
     // issue's log and nothing more.
+    return targets;
+  }
+  if (event.type === "artifact.references_indexed") {
+    targets.push(
+      { exact: true, queryKey: ["issue", key, "coverage"] },
+      { exact: true, queryKey: ["issue", key, "results"] },
+      referencePanel(`${issueReference}/spec`)
+    );
     return targets;
   }
   if (event.type === "artifact.created" || event.type === "artifact.version") {

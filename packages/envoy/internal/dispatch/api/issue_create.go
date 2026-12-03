@@ -338,7 +338,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if hasSpec {
 		markdown = *input.Spec
 	}
-	prepared, err := s.deps.Docs.PrepareIssueSeed(markdown)
+	var prepared docs.PreparedSeed
+	if s.deps.inlineCreatedSpecIndex {
+		prepared, err = s.deps.Docs.PrepareIssueSeed(markdown)
+	} else {
+		prepared, err = docs.PrepareSeed(markdown)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -428,11 +433,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		inheritedP0From = parentKey
 	}
 	needsController := makesP0WithoutScope(caller.credential, priority, nil) || inheritedP0From != ""
-	// Read the existing targets and the advice that do not need the allocated key before
-	// taking the owner lock. These reads and the advice savepoint assign no transaction id.
-	if err := prepared.ReadIssueReferences(r.Context(), tx, input.Project, actor); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if s.deps.inlineCreatedSpecIndex {
+		if err := prepared.ReadIssueReferences(r.Context(), tx, input.Project, actor); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	advice := s.newIssueAdvice(r.Context(), tx, routeName(r.Context()), actor,
 		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels})
@@ -464,12 +469,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	// The create's read phase (INFRA-636) holds no transaction id. The spec's text checks,
-	// rendering, encoding, task count and reference scan finish before BEGIN (PrepareIssueSeed).
-	// The dependency locks and parent checks precede the project owner lock. The number
-	// read also checks whether the project now requires proven sessions. Only a create
-	// that needs controller authority for P0 reads the binding under that lock, which orders
-	// the read against a publication or clear. The number and spec id read under the lock
-	// supply the pending address, seed, version, task count and remaining reference reads.
+	// rendering, encoding and task count finish before BEGIN (PrepareSeed).
+	// The dependency locks and parent checks precede the project owner lock. The number read
+	// checks whether the project now requires proven sessions and supplies the pending address.
+	// Only a create that needs controller authority for P0 reads the binding under that lock,
+	// which orders the read against a publication or clear.
 	// Only then does the create update next_number, its first write, using the protected number.
 	// The queued document writes run after the artifact's insert. An issue created
 	// without a spec gets an empty primary document.
@@ -507,6 +511,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if !s.deps.inlineCreatedSpecIndex {
+		if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	specVersion, err := ledger.QueueVersion(r.Context(), artifactID, markdown, []model.Actor{actor}, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -520,10 +530,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	specChanges, specBlocks, err := s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	var specChanges model.ReferenceChanges
+	var specBlocks graphstore.Uncaused
+	if s.deps.inlineCreatedSpecIndex {
+		specChanges, specBlocks, err = s.deps.Docs.IndexDocumentReferences(documentCtx, artifactID, specVersion.Number, markdown)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 
 	// The write phase: the statements from here on run back to back.
@@ -587,9 +601,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 
-	// The issue and spec nodes precede their projection rows. At ledger commit, the spec's
-	// version and block index precede issue.created, whose id then supplies the nodes' cause
-	// (graphstore.QueueCaused). Send the inline statements together unless a check needs their results.
+	// The issue and spec nodes precede their projection rows. The ledger writes the spec's
+	// version before issue.created and gives the two nodes that event's cause.
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.IssueNode(key, input.Project, actor, createdAt),
 		graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt),
@@ -684,30 +697,33 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	issue.LastSeq++
-	payload := issueEventPayload(issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue), ancestors)
+	changes := blockerChanges
+	if s.deps.inlineCreatedSpecIndex {
+		changes = refs.MergeChanges(specChanges, changes)
+	}
+	payload := issueEventPayload(issue, changes, issueChangedFields(unsetIssue, issue), ancestors)
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
-	// The issue.created event and its stamp of the spec's new edges follow the spec's queued
-	// writes: the stamp needs the index's edges written, and the document's pending-settlement row
-	// comes before the event.
 	created := issueOwner(key).event("issue.created", actor, payload)
 	var event model.Event
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		if err := s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, func(written model.Event) { event = written }); err != nil {
 			return err
 		}
-		refs.QueueStamp(b, "artifact", artifactID)
+		if s.deps.inlineCreatedSpecIndex {
+			refs.QueueStamp(b, "artifact", artifactID)
+		}
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// What the spec's block index stated, and what the issue's and the spec's node write stated,
-	// wait for the issue's own event, queued right after it: that event is the cause every node
-	// and tuple of both writes carries (graphstore.QueueCaused).
+	// The issue's and spec's own nodes carry the cause of issue.created.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
-		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		if s.deps.inlineCreatedSpecIndex {
+			graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		}
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)

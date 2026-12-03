@@ -1,7 +1,5 @@
-// issue_create_self_reference_test.go holds what a new issue's spec stores and counts when it
-// cites the issue being created: the create plans the spec's references in its read phase, while
-// the issues row and the spec's artifacts row are queued for its write phase (INFRA-636), so
-// what the plan reads of those two rows it reads from what the transaction has queued.
+// A new issue's spec can cite the issue and document the create committed. Its settlement
+// stores and reports those references without putting them on issue.created.
 package api
 
 import (
@@ -11,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
@@ -47,12 +46,10 @@ func namesReference(references []model.ChangedReference, kind, id string) bool {
 	return false
 }
 
-// A spec written at issue creation can cite the issue it opens: its key bare, and its own
-// document's address. Both name rows this very transaction writes, so the edge the bare key
-// stores and the targets the issue.created event names are read from what it has queued.
+// A spec can cite its own issue by key and its own document by address.
 func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -72,6 +69,7 @@ func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	if issue.Key != "TEST-1" {
 		t.Fatalf("created issue key = %q, want TEST-1", issue.Key)
 	}
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 
 	var edges int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -83,20 +81,19 @@ func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	if edges != 1 {
 		t.Errorf("the spec's edges to its own issue %s = %d, want 1", issue.Key, edges)
 	}
-	references := createdIssueReferences(t, database, issue.Key)
-	if !namesReference(references, "issue", issue.Key) {
-		t.Errorf("the issue.created event names %v, want the issue %s among them", references, issue.Key)
+	if got := createdIssueReferences(t, database, issue.Key); len(got) != 0 {
+		t.Errorf("issue.created named spec references: %v", got)
 	}
-	if !namesReference(references, "artifact", issue.PrimaryArtifactID) {
-		t.Errorf("the issue.created event names %v, want the spec %s among them", references, issue.PrimaryArtifactID)
+	references := createdSpecEventTargets(t, database, model.Issue{Key: issue.Key, PrimaryArtifactID: issue.PrimaryArtifactID})
+	if len(references) != 2 || !namesReference(references, "issue", issue.Key) || !namesReference(references, "artifact", issue.PrimaryArtifactID) {
+		t.Errorf("settlement references = %v; want issue %s and artifact %s", references, issue.Key, issue.PrimaryArtifactID)
 	}
 }
 
-// The citing create's early read cannot see the predecessor. The project owner lock orders
-// the predecessor's commit first, so the citing create must read both targets again.
+// The citing create starts before the predecessor commits. Its settlement must see both targets.
 func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	const project = "CITING"
 	createAdviceProject(t, handler, project)
 	ctx := testwait.Context(t)
@@ -136,6 +133,7 @@ func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
 	if target.Key != "CITING-1" || citing.Key != "CITING-2" {
 		t.Fatalf("issue keys = %s, %s; want CITING-1, CITING-2", target.Key, citing.Key)
 	}
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 	var bare bool
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (select 1 from refs
@@ -143,8 +141,11 @@ func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
 	`, citing.PrimaryArtifactID, target.Key).Scan(&bare); err != nil || !bare {
 		t.Fatalf("the citing spec's bare edge to %s = %t, err = %v", target.Key, bare, err)
 	}
-	references := createdIssueReferences(t, database, citing.Key)
-	if !namesReference(references, "issue", target.Key) || !namesReference(references, "artifact", target.PrimaryArtifactID) {
-		t.Fatalf("issue.created references = %v; want issue %s and artifact %s", references, target.Key, target.PrimaryArtifactID)
+	if got := createdIssueReferences(t, database, citing.Key); len(got) != 0 {
+		t.Errorf("issue.created named spec references: %v", got)
+	}
+	references := createdSpecEventTargets(t, database, citing)
+	if len(references) != 2 || !namesReference(references, "issue", target.Key) || !namesReference(references, "artifact", target.PrimaryArtifactID) {
+		t.Fatalf("settlement references = %v; want issue %s and artifact %s", references, target.Key, target.PrimaryArtifactID)
 	}
 }

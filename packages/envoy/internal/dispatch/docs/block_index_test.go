@@ -41,6 +41,26 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	return database, blockIndexProcess(t, database, "")
 }
 
+func TestBlockIndexPromptlyRevisitsDebtBehindItsCursor(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	document := createOwedDocument(t, database, service, "CORE-1",
+		"00000000-0000-0000-0000-000000000001", "behind-cursor", "A new spec.\n", "")
+	liveAhead := liveAheadDocuments{}
+	var logged BlockIndexTick
+	wait, cursor := service.blockIndexTick(t.Context(), BlockIndexCursors{
+		Documents: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+	}, liveAhead, &logged)
+	if cursor.Documents != "" || wait != blockIndexWakeGap {
+		t.Fatalf("pass at the end of the keyset returned cursor %q and wait %s, want a prompt pass from the start",
+			cursor.Documents, wait)
+	}
+	service.blockIndexTick(t.Context(), cursor, liveAhead, &logged)
+	if indexed := blockIndexAt(t, database, document); indexed == nil || *indexed != 1 {
+		t.Fatalf("the pass from the start left the earlier document indexed at %v; want version 1", indexed)
+	}
+}
+
 // blockIndexProcess is one process's document service on database, serving the build of commit
 // (the empty string: an unstamped build's), whose settle delay is an hour, so no timer settles a
 // document during a test. A test that builds a second one on the same database has a second

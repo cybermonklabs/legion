@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A new issue commits its spec text and first version without waiting for the block or
+  reference index. The index is written together with its excerpts and block graph after
+  the commit. An edit that commits before the index is written keeps its own index and
+  stamps; the superseded first version has no block index.
+time: 2026-12-03T23:09:57Z
+custom:
+    Issue: issue-create-settles-index

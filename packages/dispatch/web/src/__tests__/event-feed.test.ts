@@ -952,6 +952,14 @@ const rules: Record<string, Rule> = {
     refreshes: ["unrelatedDetail", "unrelatedPanel"],
     spares: ["issuePanel", "parentPanel", "inbox"],
   },
+  "a created spec's index refreshes its own panel and the cited issue's backlinks": {
+    event: event("artifact.references_indexed", {
+      artifact_id: "artifact-3",
+      references_changed: [{ id: "CORE-9", kind: "issue" }],
+    }),
+    refreshes: ["specPanel", "unrelatedDetail", "unrelatedPanel", "referencesTab"],
+    spares: ["documentPanel", "parentPanel", "inbox"],
+  },
   "a citation of an ask refreshes its reads, its Inbox row and its panel": {
     event: event("message.created", {
       id: "message-2",
@@ -2122,6 +2130,7 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     ask_id: "ask-1",
   }),
   "artifact.created": event("artifact.created", { artifact: { id: "artifact-3" } }),
+  "artifact.references_indexed": event("artifact.references_indexed", { artifact_id: "artifact-3" }),
   "artifact.renamed": event("artifact.renamed", {
     artifact: { id: "artifact-3", name: "Launch notes" },
     previous_name: "Lanuch notes",

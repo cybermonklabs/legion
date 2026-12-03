@@ -496,6 +496,8 @@ func Quiet(e model.Event) bool {
 		if quietAskEdit(e.Payload) {
 			return true
 		}
+	case "artifact.references_indexed":
+		return true
 	case "artifact.version":
 		// An unnamed version is a document's autosave: every writer makes them constantly, and
 		// neither a wake nor a card is owed for one, whoever wrote it.

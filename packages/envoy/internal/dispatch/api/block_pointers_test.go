@@ -418,6 +418,7 @@ func TestALiveRoomWriteRefusesABlockPointerItMayNotHold(t *testing.T) {
 	// the test, as blockIndexHandler's do not.
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue, paragraph := pointerSpec(t, handler)
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 	spec := "dispatch://" + issue.Key + "/spec"
 	checks := "dispatch://" + issue.Key + "/artifact/checks-md"
 	ask := "dispatch://" + issue.Key + "/ask/22222222-2222-4222-8222-222222222222#b-b2"

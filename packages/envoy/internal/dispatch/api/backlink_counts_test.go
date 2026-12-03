@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -725,12 +726,10 @@ func TestAnOpenedAskPublishesWhatItsQuestionCites(t *testing.T) {
 	}
 }
 
-// POST /api/v1/issues seeds the new issue's spec document from the request and indexes it in the
-// same transaction, so that body's citations move counted nodes: issue.created is the event that
-// has to name them, or the ask card and the ask lists the reader already holds stay one short.
+// The create's spec moves counted edges when its index settles, not when issue.created commits.
 func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	createReferenceAPIProject(t, handler, "CORE")
 	createReferenceAPIProject(t, handler, "OPS")
 	target := createReferenceAPIIssue(t, handler, "CORE")
@@ -767,12 +766,16 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	if created.Type == "" {
 		t.Fatalf("no issue.created event in %s", events.Body.String())
 	}
+	if got := created.Payload.ReferencesChanged; len(got) != 0 {
+		t.Fatalf("issue.created named spec references: %v", got)
+	}
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 	want := []model.ChangedReference{
 		{Kind: "ask", ID: askID, IssueKey: &targetKey},
 		{Kind: "issue", ID: target.Key},
 	}
-	if !reflect.DeepEqual(created.Payload.ReferencesChanged, want) {
-		t.Fatalf("issue.created references_changed = %#v, want %#v", created.Payload.ReferencesChanged, want)
+	if got := createdSpecEventTargets(t, database, source); !reflect.DeepEqual(got, want) {
+		t.Fatalf("settlement references_changed = %#v, want %#v", got, want)
 	}
 
 	// The move the event reports is real: the cited ask's own count carries it.

@@ -55,7 +55,7 @@ type RefsFormsTick struct {
 // pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
 // period the older process served there would drain nothing of this queue. One pass at start,
 // then every blockIndexStep while a batch is full and every BlockIndexReconcileInterval once none
-// is, until ctx ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). The loop
+// is, until ctx ends (duty.RunLeasedAfterEachPass). The loop
 // keeps the block index's two pieces of state across its passes: the keyset cursor each pass
 // starts from, and the documents its passes found live ahead (formsLiveAhead).
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {

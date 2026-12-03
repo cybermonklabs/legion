@@ -772,6 +772,7 @@ func main() {
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
+		Metrics:     met,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
@@ -1230,6 +1231,7 @@ func main() {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
 	excerptsWake := listenerHub.Wake(docs.ExcerptsOwedChannel)
+	blockIndexWake := listenerHub.Wake(docs.BlockIndexOwedChannel)
 	editNoticesWake := listenerHub.Wake(docs.EditNoticesChannel)
 	eventsWake := listenerHub.Wake(api.EventsChannel)
 	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
@@ -1401,7 +1403,7 @@ func main() {
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
-	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
+	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases, blockIndexWake)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, and the catch-up of what a process of another build
 	// writes while one lives.

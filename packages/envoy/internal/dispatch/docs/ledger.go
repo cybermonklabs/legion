@@ -560,6 +560,24 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown))
 }
 
+// OweCreatedSpecIndex records whole-index debt before the version insert, so that insert's
+// version trigger still marks it owed but its reference triggers do not enqueue the same work.
+// Postgres sends the wake only if the create commits.
+func (l *Ledger) OweCreatedSpecIndex(artifactID string) error {
+	return l.Queue(func(b *store.WriteBatch) error {
+		b.Queue("owe the created spec's block index", `
+			with marked as (
+				insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule, create_owed_at)
+				values ($1, statement_timestamp(), $2, statement_timestamp()) returning 1
+			)
+			select pg_notify($3, '') from marked
+		`, artifactID, l.service.markingRule, BlockIndexOwedChannel).QueryRow(func(row pgx.Row) error {
+			return row.Scan(nil)
+		})
+		return nil
+	})
+}
+
 // pendingRoom is a document's stored history (doc_updates) as the writes this transaction has
 // queued to it leave it. A transaction that queues a write to it holds its document lock from
 // before it read the history to the end, so nothing else changes it meanwhile, and these are

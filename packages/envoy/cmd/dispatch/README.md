@@ -2097,6 +2097,14 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is optional to every reader: a page or command of build N+1 works when build N answers without it.
   A member is removed only once no page or command still serving reads it.
 
+- **A new issue's spec index.**
+  This build leaves the version's index owed and wakes the reconciliation on `dispatch_block_index_owed` when the create commits.
+  The previous build can index the null version, but its rule-1 fence keeps the rule-2 mark, so this build still finishes the debt and appends `artifact.references_indexed`.
+  A spec that the previous build indexed in its own create has no create-debt mark and gets no settlement event.
+  If an edit supersedes the initial spec before its index is written, only the later version is indexed and references first written there carry that version's event.
+  `/metrics` reports `envoy_dispatch_created_spec_index_lag_seconds` from the create's debt mark to the index commit.
+  Compute its p99 over a window with `histogram_quantile(0.99, sum by (le) (increase(envoy_dispatch_created_spec_index_lag_seconds_bucket[5m])))`.
+
 - **Stored documents.**
   Reader-first, by the schema manifest (`internal/dispatch/pmdoc/schema/blocks.json`).
   Every node, mark, typed block, attribute and enum value carries `since`, the schema version from which a build reads it, and `creatable_since`, the version from which a build creates it;

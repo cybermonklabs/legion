@@ -190,7 +190,7 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 // reference closure and on a document's outgoing references.
 func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, _, deps := newTestServer(t, testServerOptions{})
 	const cited = "Spec.\n"
 	target := createInteractionIssue(t, handler, "TEST", "Transport decision", cited)
 	citing := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -203,6 +203,7 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, citing)
+	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
 
 	const notes = "# Notes\n"
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/artifacts", map[string]string{

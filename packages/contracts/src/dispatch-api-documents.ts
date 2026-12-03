@@ -183,6 +183,15 @@ export const WrittenArtifactVersionEventPayloadSchema = z
 
 export type ArtifactVersionEventPayload = z.output<typeof WrittenArtifactVersionEventPayloadSchema>;
 
+/** An issue's new spec now has its first block and reference index; no version was saved. */
+export const ArtifactReferencesIndexedEventPayloadSchema = z
+  .strictObject({ artifact_id: artifactVersionEventPayloadFields.artifact_id, ...referenceChangesFields })
+  .readonly();
+
+export type ArtifactReferencesIndexedEventPayload = z.output<
+  typeof ArtifactReferencesIndexedEventPayloadSchema
+>;
+
 /** What a reader of the bus makes of an `artifact.version` payload: the fields a renderer shows,
  *  each optional, and of the version only its number and summary. The version number is read as
  *  the stored field, so a fractional one is refused; no writer emits one. */

@@ -116,6 +116,8 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
+	// inlineCreatedSpecIndex is the old write path used by parity tests.
+	inlineCreatedSpecIndex bool
 	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
 	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it

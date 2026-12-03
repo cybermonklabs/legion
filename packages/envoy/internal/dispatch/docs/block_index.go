@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -36,6 +37,7 @@ const (
 	blockIndexWindowBatch       = 200
 	blockIndexRetireBatch       = 500
 	blockIndexStep              = 2 * time.Second
+	blockIndexWakeGap           = 100 * time.Millisecond
 	BlockIndexReconcileInterval = 30 * time.Second
 )
 
@@ -46,6 +48,12 @@ const (
 // inside such a window would read whole documents of its own, and the peak measured there would
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
+
+// BlockIndexOwedChannel wakes the reconciliation when an issue create leaves its spec owed.
+const BlockIndexOwedChannel = "dispatch_block_index_owed"
+
+// CreatedSpecIndexEvent names the index settlement of an issue's initial spec.
+const CreatedSpecIndexEvent = "artifact.references_indexed"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
@@ -167,25 +175,30 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
-// One tick per lease, at start, then every blockIndexStep while a batch is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends.
-//
-// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
-// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
-// is full and the full interval once none is, so a tick inside it is one some process already
-// made. A tick whose lease another process holds, or whose period that process has already served,
-// waits the full interval: that process is doing this work.
-func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
+// One tick per lease, at start and on a committed create's wake, until ctx ends. Wakes coalesce
+// for at most 100 ms between starts; a held lease is retried at the same pace. Without a wake,
+// a full batch of documents is followed promptly and other full batches keep blockIndexStep;
+// once none is full the 30-second interval remains the backstop.
+func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
 	var cursors BlockIndexCursors
 	// logged is the last tick this loop logged: a tick that indexed nothing and leaves the same
 	// counts (a document whose live text stays ahead, skipped every tick) logs nothing.
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
-		var wait time.Duration
-		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
-		return wait
+	duty.RunWoken(ctx, duty.WokenLoop{
+		Lease:       BlockIndexLease,
+		Leases:      leases,
+		Logger:      s.logger,
+		Wake:        wake,
+		LeasePeriod: blockIndexWakeGap,
+		MinGap:      blockIndexWakeGap,
+		Retry:       blockIndexWakeGap,
+		Pass: func(ctx context.Context) time.Time {
+			var wait time.Duration
+			wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
+			return time.Now().Add(wait)
+		},
 	})
 }
 
@@ -228,6 +241,14 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 			"oldest_owed_at", refs.OwedTimeText(tick.OldestOwedDocumentAt),
 			"oldest_owed_age_seconds", tick.OldestOwedDocumentAge(time.Now()).Seconds())
 		*logged = tick
+	}
+	if tick.Cursor.Documents != "" && tick.Documents > 0 {
+		return blockIndexWakeGap, tick.Cursor
+	}
+	if cursors.Documents != "" && tick.Cursor.Documents == "" && tick.OwedDocuments > 0 {
+		// A create can wake this pass with an id behind its cursor. Revisit the first
+		// page before sleeping for the backstop interval.
+		return blockIndexWakeGap, tick.Cursor
 	}
 	if tick.Full {
 		return blockIndexStep, tick.Cursor
@@ -1149,10 +1170,14 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
+	var createOwedAt *time.Time
+	var alreadyIndexed bool
 	err = tx.QueryRow(queued, `
 		select v.number, v.markdown, v.created_at,
 		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
+		       case when v.number = 1 and b.store_owed_rule <= $2 then b.create_owed_at end,
+		       b.store_version is not null
 		from document_block_versions b
 		join lateral (
 			select number, markdown, created_at from artifact_versions
@@ -1160,7 +1185,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			order by number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &createOwedAt, &alreadyIndexed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -1170,10 +1195,13 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if version != document.version || !owed {
 		return false, false, nil
 	}
+	if createOwedAt != nil && unreadable {
+		return false, false, fmt.Errorf("cannot read the created spec %s to settle its block index", document.id)
+	}
 	switch {
 	case unreadable || markdown == "" && len(blocks) == 0:
 		markdown, blocks = stored, nil
-	case markedAt != nil && markdown != stored:
+	case (markedAt != nil || createOwedAt != nil) && markdown != stored:
 		return false, true, nil
 	}
 	if settle != nil {
@@ -1191,9 +1219,31 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err != nil {
 		return false, false, err
 	}
-	_, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{})
+	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{})
 	if err != nil {
 		return false, false, err
+	}
+	var settlementEvent model.Event
+	if createOwedAt != nil {
+		if owner.IssueKey == nil || eventID == graphstore.NoEvent {
+			return false, false, fmt.Errorf("created spec %s has no issue.created event", document.id)
+		}
+		if alreadyIndexed {
+			// A lower-rule pass can install the same edges without reporting them. They
+			// still belong in the first settlement's change set.
+			prior, err := createdSpecIndexedTargets(queued, tx, document.id)
+			if err != nil {
+				return false, false, err
+			}
+			changes = refs.MergeChanges(changes, prior)
+		}
+		payload := map[string]any{"artifact_id": document.id}
+		model.NameReferenceChanges(payload, changes)
+		// Like artifact.version on an issue document, the event lives on the issue's
+		// stream and names the specific document in the payload.
+		settlementEvent = model.Event{
+			IssueKey: owner.IssueKey, Type: CreatedSpecIndexEvent, Actor: SettlementActor, Payload: payload,
+		}
 	}
 	// The stamp goes in the step that appends the pass's facts under the same event: a block_refs
 	// row's source_seq is the legacy_source_seq of the tuple it projects (graphstore.UncausedTuple's
@@ -1201,6 +1251,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := write(queued, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, stated, eventID)
 		stampVersionEvent(b, document.id, version, versionAt, eventID)
+		if createOwedAt != nil {
+			return s.events.QueueAppend(b, settlementEvent, func(written model.Event) { settlementEvent = written })
+		}
 		return nil
 	}); err != nil {
 		return false, false, err
@@ -1216,7 +1269,35 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
+	if createOwedAt != nil {
+		if s.createdSpecIndexLag != nil {
+			s.createdSpecIndexLag.Observe(max(0, time.Since(*createOwedAt).Seconds()))
+		}
+		s.events.Publish(settlementEvent)
+	}
 	return true, false, nil
+}
+
+// createdSpecIndexedTargets recovers the first change set if an older build indexed the
+// create's version before us. The index's writes are still queued, so this reads its work.
+func createdSpecIndexedTargets(ctx context.Context, tx pgx.Tx, artifactID string) (model.ReferenceChanges, error) {
+	rows, err := tx.Query(ctx, `
+		select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1
+		union
+		select to_kind, to_id from block_refs where artifact_id = $1::text::uuid
+	`, artifactID)
+	if err != nil {
+		return model.ReferenceChanges{}, fmt.Errorf("read the previously indexed targets of %s: %w", artifactID, err)
+	}
+	targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (refs.Target, error) {
+		var target refs.Target
+		err := row.Scan(&target.Kind, &target.ID)
+		return target, err
+	})
+	if err != nil {
+		return model.ReferenceChanges{}, fmt.Errorf("read the previously indexed targets of %s: %w", artifactID, err)
+	}
+	return refs.CountedChanges(ctx, tx, targets)
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for
