@@ -2557,9 +2557,13 @@ not name may see its projects and the approver's member kind, end 2.5 seconds be
 past 1.5 seconds into the request and the rest is left for the kept answers and the transaction.
 On the three bounded routes that check a caller's identity token, `GET /v1/pending`,
 `POST /v1/grants/{id}/revoke-by-approver` and `POST /v1/oauth/revoke`, the check's wait on the
-issuer's key set ends 2 seconds before the route's bound. A set the broker cached answers then
-where it holds the token's key, and otherwise the route answers `503 ISSUER_UNAVAILABLE` with
-`Retry-After` within its bound, never the `401` of a check whose request the bound ended.
+issuer's key set ends about 2 seconds before the route's bound, and leaves the request after it no
+more than half of the time the request had left at the check: on the 4-second routes, whose bound
+starts before the check, it ends halfway to the bound, a little less than 2 seconds before it, and
+on the 8-second `POST /v1/oauth/revoke` it ends 2 seconds before it. A set the broker cached
+answers then where it holds the token's key, and otherwise the route answers
+`503 ISSUER_UNAVAILABLE` with `Retry-After` within its bound, never the `401` of a check whose
+request the bound ended.
 On `POST /v1/grants/{id}/values` the reads of whether a session that does not hold the grant may
 see its projects end 3 seconds before the route's 25, so that session gets its refusal,
 `403 NOT_YOURS` where the kept answers show it the projects, rather than a failure at the bound.

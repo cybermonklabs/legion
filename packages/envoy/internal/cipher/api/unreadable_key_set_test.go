@@ -95,11 +95,9 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 }
 
 // TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound: every row of api.KeySetRoutes that
-// carries a bound (bounded), which today are GET /v1/pending and POST
-// /v1/grants/{id}/revoke-by-approver at wire.RelayedDeadline, 4 s, and POST /v1/oauth/revoke at
-// wire.OAuthDeadline, 8 s, each below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s. The
-// server has never read its key set, and the issuer's key-set endpoint holds its answer past the
-// route's bound (oidctest.Issuer.HoldKeys), so no key can check the caller's token: the check
+// carries a bound (bounded), each below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s.
+// The server has never read its key set, and the issuer's key-set endpoint holds its answer past
+// the route's bound (oidctest.Issuer.HoldKeys), so no key can check the caller's token: the check
 // stops waiting for the set before the bound ends the request, and the route answers 503
 // ISSUER_UNAVAILABLE with Retry-After 5, the outage it is, never a refusal of the token.
 //
