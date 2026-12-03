@@ -154,6 +154,7 @@ packages/daemon:
       - internal/startwalk
       - internal/notify/publishcapture
       - internal/notify/publishfixture
+      - internal/texts
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s
