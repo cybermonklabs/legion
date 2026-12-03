@@ -2044,8 +2044,10 @@ These arrive as messages on the Dispatch issue:
   GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
   the daemon logs a warning, `api: read the open pull request on a completing implementer's
   branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
-  or recorded merged. A pull request recorded open at another head tells the architect, and when
-  the daemon's next read of the issue finds none open on the branch the architect is told too
+  by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
+  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
+  issue on it. A pull request recorded open at another head tells the architect, and when the
+  daemon's next read of the issue finds none open on the branch the architect is told too
   ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
