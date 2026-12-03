@@ -4435,15 +4435,20 @@ a19_pr_mergeable() {
     sleep 10
   done
 }
-# a19_seed_round ISSUE BRANCH NUMBER HEAD TOKEN writes the review round's two rows as the workflow
-# writes them when a reviewer completes undecided: the reviewer's `phases` row naming its claim
-# TOKEN, its handoff commit HEAD and its completion time, and the `pull_requests` row of the smoke
-# pull request NUMBER on BRANCH at HEAD. check_a19 writes them once and A19's control writes them
-# again (control_prepare_a19); the issue's own row is the caller's, and the daemon must be stopped.
+# a19_seed_round ISSUE NUMBER HEAD TOKEN writes the review round's two rows as the workflow writes
+# them when a reviewer completes undecided: the reviewer's `phases` row naming its claim TOKEN, its
+# handoff commit HEAD and its completion time, and the `pull_requests` row of the smoke pull request
+# NUMBER at HEAD. That row is on the issue's own branch, legion/ISSUE (claim.IssueBranch), as the
+# workflow records the pull request of an issue of one task, though the smoke pull request is on
+# legion-e2eal/<issue>: the record keys an issue's pull requests by branch, and the reads that start
+# from the issue (record.Store.PullRequest, PullRequestRow) read that branch's row alone, the merge
+# state read among them (the daemon's issueRecord), while a review reaches its row by number.
+# check_a19 writes them once and A19's control writes them again (control_prepare_a19); the issue's
+# own row is the caller's, and the daemon must be stopped.
 a19_seed_round() {
-  pg_sql "$daemon_db" "insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at) values ('$1', 'reviewer', '$5', '$4', 1, '', now() - interval '2 minutes')" >/dev/null &&
+  pg_sql "$daemon_db" "insert into phases (issue, role, claim, handoff_commit, rounds, verdict, completed_at) values ('$1', 'reviewer', '$4', '$3', 1, '', now() - interval '2 minutes')" >/dev/null &&
     pg_sql "$daemon_db" "insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled, fix_attempts, blocked_attempts, check_runs, generation, snapshot, pushes, head_counted, state)
-      values ('$1', '$repo', $3, '$2', '$4', now(), '[]', '[]', 0, 0, '[]', 0, '', '[]', '', 'open')" >/dev/null
+      values ('$1', '$repo', $2, 'legion/$1', '$3', now(), '[]', '[]', 0, 0, '[]', 0, '', '[]', '', 'open')" >/dev/null
 }
 
 # check_a19: a review round the daemon's record holds open on a pull request of the smoke
@@ -4498,7 +4503,7 @@ check_a19() {
   stop_daemon
   record_tree_issue "$issue" "$issue" "" reviewing "Answer loop proof: the review round ($store)"
   open_tree_lifecycle "$issue"
-  a19_seed_round "$issue" "$branch" "$number" "$head" "$token"
+  a19_seed_round "$issue" "$number" "$head" "$token"
   note "recorded $issue's review round open on #$number at $head, the reviewer $token (session $session) completed undecided: $(review_record "$issue")"
   # A review round whose pull request GitHub cannot merge waits on its merge state (the workflow's
   # classify.RoundWaitsOnMergeState), and in this rig no check webhook reaches the listener to have
@@ -5967,7 +5972,7 @@ control_prepare_a19() {
   if pg_sql "$daemon_db" "update issues set phase = 'reviewing', held_from = null where key = '$issue'" >/dev/null &&
     pg_sql "$daemon_db" "delete from phases where issue = '$issue'" >/dev/null &&
     pg_sql "$daemon_db" "delete from pull_requests where issue = '$issue'" >/dev/null &&
-    a19_seed_round "$issue" "legion-e2eal/${issue,,}" "$number" "$head" "$token"; then
+    a19_seed_round "$issue" "$number" "$head" "$token"; then
     note "recorded $issue's review round open again on #$number at $head: $(review_record "$issue")"
   else
     control_not_taken A19 "the review round of $issue written again" || true
