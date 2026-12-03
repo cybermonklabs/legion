@@ -765,3 +765,70 @@ func TestTheAnswerersSearchNamesNoSearchOnItsRequestLine(t *testing.T) {
 		t.Fatalf("the going request's line names a search: %s", lines[0])
 	}
 }
+
+// A read served at the token's cut logs cut=token. A read served at the query's as_of logs
+// cut=as_of. The token's cut wins over as_of.
+// A read served without a cut, including either identity read, logs no cut. The 403 from
+// refuseLimitedToken and the two 400s from asOfGate also log no cut.
+func TestARequestLineNamesWhereItsCutCameFrom(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	rig := newAsOfRig(t)
+	issue := createInteractionIssue(t, rig.handler, "CUTLOG", "Read at a cut", "")
+	rig.settle(t)
+	cut := rig.cut(t)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	token := rig.cutCaller(t, cut)
+	logged := captureLog(t)
+
+	target := "/api/v1/issues/" + issue.Key
+	const agents = "/api/v1/agents"
+	earlier := asof.CutAt(cut.Time().Add(-time.Hour))
+	atCut := []string{cut.String()}
+	for _, row := range []struct {
+		name, target string
+		useCutToken  bool
+		wantStatus   int
+		wantCode     string
+		wantCut      string
+		wantHeader   []string
+	}{
+		{"the token's cut alone", target, true, http.StatusOK, "", "token", atCut},
+		{"as_of alone", withAsOf(t, target, cut), false, http.StatusOK, "", "as_of", atCut},
+		{"the token's cut with an as_of at another time", withAsOf(t, target, earlier), true, http.StatusOK, "", "token", atCut},
+		{"no cut", target, false, http.StatusOK, "", "", nil},
+		{"the token on whoami", "/api/v1/whoami", true, http.StatusOK, "", "", nil},
+		{"the token on GET /api/v2/me", "/api/v2/me", true, http.StatusOK, "", "", nil},
+		{"the token on a read that holds no history", agents, true, http.StatusForbidden, contracts.DispatchAsOfTokenNotServed, "", nil},
+		{"an as_of that is not a time", withAsOfValue(t, target, malformedAsOf), false, http.StatusBadRequest, contracts.DispatchInvalidAsOf, "", nil},
+		{"an as_of on a read that answers no as_of", withAsOf(t, agents, cut), false, http.StatusBadRequest, contracts.DispatchAsOfNotServed, "", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(accessLines(t, logged))
+			var answer asOfAnswer
+			if row.useCutToken {
+				answer = rig.read(t, token, row.target, false)
+			} else {
+				answer = documentRead(t, rig.handler, row.target)
+			}
+			lines := accessLines(t, logged)[before:]
+			if len(lines) != 1 {
+				t.Fatalf("got %d access-log lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			line := lines[0]
+			if answer.status != row.wantStatus {
+				t.Errorf("got status %d, want %d (body %s): %s", answer.status, row.wantStatus, answer.body, line)
+			}
+			var refusal refusalAnswer
+			_ = json.Unmarshal(answer.body, &refusal)
+			if refusal.Code != row.wantCode {
+				t.Errorf("got refusal code %q, want %q (body %s): %s", refusal.Code, row.wantCode, answer.body, line)
+			}
+			if got := answer.header.Values(contracts.DispatchAsOfHeader); !slices.Equal(got, row.wantHeader) {
+				t.Errorf("got %s %q, want %q: %s", contracts.DispatchAsOfHeader, got, row.wantHeader, line)
+			}
+			if got, found := horizontest.Field(line, "cut"); got != row.wantCut || found != (row.wantCut != "") {
+				t.Errorf("got cut %q (present %t), want %q (present %t): %s", got, found, row.wantCut, row.wantCut != "", line)
+			}
+		})
+	}
+}
