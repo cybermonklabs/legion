@@ -281,7 +281,11 @@ pane_rig_teardown() {
   fi
   if [ -n "$work" ]; then
     if run_passed "$1"; then
-      rm -rf "$work"
+      # What a pane of another Unix user left in the state directory is that user's, and this
+      # user may not remove it: the container that ran the run is thrown away, so the entries
+      # that stay are named, and the teardown still does not fail.
+      rm -rf -- "$work" 2>>"$evidence/logs/teardown.log" ||
+        echo "the run's work directory $work keeps entries of another user's, which this user may not remove; see $evidence/logs/teardown.log" >&2
     else
       echo "the run's work directory is $work"
     fi
@@ -678,13 +682,23 @@ def replace_with_symlink(path, target):
     os.symlink(target, path)
 
 
+# MANY_ENTRIES is how many entries at long names the hostile pane plants in the workspaces row:
+# three times what one boot step names with a line each (paneuser.EntriesLogged, 10), so the
+# boot's count of the rest is read too. NAME_BYTES is the length of each name, near the 255
+# bytes a name may have on Linux.
+MANY_ENTRIES = 30
+NAME_BYTES = 250
+
+
 def plant(hostile):
     """What a hostile pane leaves where the daemon makes and reads directories the pane user
     writes: below the shared clones, a symlink at an owner's name, a directory of its own at
     another, and in that one an empty .git at a clone's name and a .git at a name no repository
     has; and at panes/credentials, the name the daemon makes in the panes' own state directory, a
     symlink to a directory of its own beside it. Each entry is recorded with what came of making
-    it, in hostile-planted.json beside the report."""
+    it, in hostile-planted.json beside the report. Apart from them, in `many`, it records the
+    MANY_ENTRIES symlinks at names of NAME_BYTES it plants in the workspaces row, the data a pane
+    controls that the boot's read for an earlier daemon's clone names in the daemon's log."""
     clones, credentials = hostile["clones"], hostile["credentials"]
     owner = os.path.join(clones, "pane-owner")
     mine = os.path.join(os.path.dirname(credentials), "credentials-of-the-pane")
@@ -708,7 +722,18 @@ def plant(hostile):
         except OSError as refused:
             error = refused.strerror or str(refused)
         planted.append({"kind": kind, "path": path, "error": error})
-    write_whole(os.path.join(os.getcwd(), "hostile-planted.json"), {"planted": planted})
+    workspaces = os.path.join(os.path.dirname(os.path.dirname(clones)), "workspaces")
+    names, error = [], ""
+    for i in range(MANY_ENTRIES):
+        name = ("pane-many-%02d-" % i).ljust(NAME_BYTES, "x")
+        try:
+            os.symlink("/", os.path.join(workspaces, name))
+            names.append(name)
+        except OSError as refused:
+            error = refused.strerror or str(refused)
+            break
+    many = {"row": workspaces, "names": len(names), "bytes": NAME_BYTES, "error": error}
+    write_whole(os.path.join(os.getcwd(), "hostile-planted.json"), {"planted": planted, "many": many})
 
 
 def helpers_of_this_user(op):

@@ -10,9 +10,10 @@
 # and a worker claim whose pane is hostile (pane_rig_hostile). Its stub, run as the pane user,
 # plants entries of its own where the daemon makes and reads directories that user writes — below
 # the shared clones (`<state_dir>/repos/github.com`) a symlink, a directory of its own and in it an
-# empty .git and a .git at a name that is no repository's, and at `<state_dir>/panes/credentials`
-# a symlink to a directory of its own — and then stops or floods the helpers the daemon runs as
-# that user, finding each by its own /proc/<pid>/cmdline.
+# empty .git and a .git at a name that is no repository's, at `<state_dir>/panes/credentials` a
+# symlink to a directory of its own, and in `<state_dir>/workspaces` thirty symlinks at 250-byte
+# names — and then stops the helpers the daemon runs as that user, or tries to write their
+# output, finding each by its own /proc/<pid>/cmdline.
 #
 # The act it holds the daemon to is a launch's own run of the boot gate: under a pane user each
 # launch runs the gate again as that user, in a helper `legion worker-shim host gate` of that
@@ -27,16 +28,16 @@
 #     gone once the launch failed and ps -u <pane user> lists no helper standing stopped, the
 #     daemon answered /healthz and a read of its claims while the helper stood stopped and after,
 #     and the launch's retry starts its pane once the stub leaves the helpers alone;
-#   - a launch whose gate helper's output the stub flooded with long log lines leaves no line in
-#     the daemon's log longer than the relay's bound on one line plus the record's own fields: the
-#     daemon relays at most a hundred of them, each cut, with its cut_bytes, and counts the rest in
-#     one line whose dropped_lines says how many, and the claim's pane starts;
+#   - the stub's write of long log lines on a gate helper's output through /proc/<pid>/fd/1 is
+#     refused, since that pipe is the daemon's user's, and the claim's pane starts;
 #   - with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user
 #     passes the state directory as the pane left it, and the daemon started again boots over it
 #     and serves: the boot renames aside the symlink at panes/credentials and names it, names the
 #     symlink below the shared clones and leaves it, names nothing at or below a directory of the
-#     pane user's own, leaves every entry it passed as the pane left it, and a claim spawned after
-#     it starts its pane;
+#     pane user's own, names at most ten of the thirty entries in the workspaces row and counts
+#     the rest in one line, holds every line of its log to the bound on one line plus the
+#     record's own fields, leaves every entry it passed as the pane left it, and a claim spawned
+#     after it starts its pane;
 #   - once the tree is closed, ps -u <pane user> lists no process at all.
 #
 # The rig's legion.yaml names no project, so its boot resolves no git and makes neither the
@@ -45,7 +46,10 @@
 # their own user"). Here the empty .git and the name no repository has stand below a directory of
 # the pane user's own, which the boot passes with no word and reads nothing below; those two
 # steps' passing over such entries is the Go rows' (internal/daemon's
-# clonecredential_paneuser_test.go and backfill_paneuser_test.go).
+# clonecredential_paneuser_test.go and backfill_paneuser_test.go). The credential fix-up is also
+# the helper whose output names the entries of a directory a pane writes, so the bound on what a
+# helper names is the Go rows' too
+# (TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest).
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
 # root, as pane-user-sudo.sh runs. It makes Unix accounts, writes /etc/sudoers.d and starts a
@@ -71,8 +75,8 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/pane-user-box.sh"
 
 # The tree, and the issues of it: the root claim's, the hostile pane's, the launch whose gate
-# helper the hostile pane stops, the one whose helper's output it floods, and the one spawned
-# after the restart.
+# helper the hostile pane stops, the one whose helper's output it tries to write, and the one
+# spawned after the restart.
 tree=PANE-1
 hostile_issue=PANE-2
 stopped_issue=PANE-3
@@ -83,12 +87,12 @@ after_issue=PANE-5
 slow_command=10
 gate_spare=60
 gate_bound=$((slow_command + gate_spare))
-# How much of a pane's writing the daemon logs (packages/daemon/internal/paneuser/logbound.go): the
-# bytes of one line it keeps (LineKept), and the lines of one act it relays (LinesRelayed). A line
-# of the daemon's log is held to LineKept and record_fields more, the record's own time, level,
-# message and attributes; a flood line logged whole would be pane_rig_flood_bytes long.
+# How much of what a pane controls the daemon logs (packages/daemon/internal/paneuser/logbound.go):
+# the bytes of one line it keeps (LineKept), and the entries one boot step names with a line each
+# (EntriesLogged), the rest counted in one line. A line of the daemon's log is held to LineKept and
+# record_fields more, the record's own time, level, message and attributes.
 line_kept=4096
-lines_relayed=100
+entries_logged=10
 record_fields=4096
 
 # Which half of the run this process is: `daemon-user` for the run the daemon user makes, and
@@ -271,68 +275,56 @@ for line in found:
 sys.exit(0 if found else 1)' "$evidence/logs/daemon.log" "$@"
 }
 
-# the_flood_in_the_log OFFSET WRITTEN reads the daemon's log from byte OFFSET on, where the flood
-# act began, and prints what it holds of the WRITTEN lines the hostile stub wrote on a helper's
-# output: how many it relayed and how long the longest of them is, the longest run of the flood's
-# filler and the longest line of the log, and the line that counts what the relay dropped. It fails,
-# saying which, unless the daemon relayed at most LinesRelayed of them, each cut with its cut_bytes,
-# no line holds more of the filler than LineKept or is longer than LineKept and the record's own
-# fields, and one line's dropped_lines counts, with the lines relayed, every line the flood wrote.
-the_flood_in_the_log() {
+# the_entries_in_the_log OFFSET ROW PLANTED reads the daemon's log from byte OFFSET on, where the
+# restart's boot began, and prints what it holds of the PLANTED entries the hostile stub left in
+# ROW: how many lines name one of them and the line that counts the entries the step named no
+# line for; and the longest line of the whole log. It fails, saying which, unless the boot named
+# from 1 to EntriesLogged of them with a line each, one line of the step counts the rest, so the
+# lines named and counted hold every entry planted, and no line of the log is longer than
+# LineKept and the record's own fields.
+the_entries_in_the_log() {
   python3 -c '
 import json
-import re
 import sys
 
-path, offset, mark = sys.argv[1], int(sys.argv[2]), sys.argv[3].encode()
-written, kept, fields, relayed_most = (int(value) for value in sys.argv[4:8])
+path, offset, row = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+planted, most, kept, fields = (int(value) for value in sys.argv[4:8])
 with open(path, "rb") as opened:
-    opened.seek(offset)
-    lines = opened.read().split(b"\n")
-
-
-def shown(line):
-    """The start of a line of the log, as this check prints it."""
-    return line[:160].decode(errors="replace")
-
-
-flood, dropped, wrong = [], [], []
+    whole = opened.read()
+lines, every = whole[offset:].split(b"\n"), whole.split(b"\n")
+prefix = row + "/pane-many-"
+named, counts, wrong = [], [], []
 for line in lines:
     try:
         record = json.loads(line)
     except ValueError:
-        record = None
+        continue
     if not isinstance(record, dict):
-        record = {}
-    if mark in line:
-        flood.append(line)
-        if not record.get("cut_bytes"):
-            wrong.append("a relayed flood line carries no cut_bytes: " + shown(line))
-    if "dropped_lines" in record:
-        dropped.append(record)
-longest = max(lines, key=len, default=b"")
-run = max((len(found) for line in lines for found in re.findall(rb"x{2,}", line)), default=0)
-longest_flood = max((len(line) for line in flood), default=0)
-print(f"      the daemon relayed {len(flood)} of the {written} flood lines, the longest of them {longest_flood} bytes in the log")
-print(f"      the longest run of the flood filler in any line of the log is {run} bytes")
-print(f"      the longest line of the log since the act began is {len(longest)} bytes: {shown(longest)}")
-if not 1 <= len(flood) <= relayed_most:
-    wrong.append(f"the daemon relayed {len(flood)} of the flood lines, and it relays from 1 to {relayed_most} lines of an act that wrote {written}")
-if run > kept:
-    wrong.append(f"a line of the log holds {run} bytes of the flood filler, more than the {kept} the daemon keeps of one line")
+        continue
+    if str(record.get("path", "")).startswith(prefix):
+        named.append(record)
+    if record.get("row") == row and "unnamed_entries" in record:
+        counts.append(record)
+longest = max(every, key=len, default=b"")
+shown = longest[:160].decode(errors="replace")
+print(f"      the boot named {len(named)} of the {planted} entries with a line each")
+for record in counts:
+    told, untold, message = record.get("named_entries", 0), record["unnamed_entries"], str(record.get("msg", ""))[:160]
+    print(f"      the line that counts the rest: named_entries={told} unnamed_entries={untold}: {message}")
+print(f"      the longest line of the whole log, {len(every)} lines, is {len(longest)} bytes: {shown}")
+if not 1 <= len(named) <= most:
+    wrong.append(f"the boot named {len(named)} of the entries, and one step names from 1 to {most}")
+if len(counts) != 1:
+    wrong.append(f"the log holds {len(counts)} lines counting the entries the walk of {row} named no line for, and the step logs one")
+else:
+    told, untold = int(counts[0].get("named_entries", 0)), int(counts[0]["unnamed_entries"])
+    if told + untold < planted:
+        wrong.append(f"the step named {told} entries and counted {untold}, and the pane planted {planted}: the rest were passed in silence")
 if len(longest) > kept + fields:
     wrong.append(f"a line of the log is {len(longest)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
-if len(dropped) != 1:
-    wrong.append(f"the log holds {len(dropped)} lines with dropped_lines since the act began, and the relay logs one once the act is over")
-else:
-    count, relayed, message = int(dropped[0]["dropped_lines"]), dropped[0].get("relayed_lines"), str(dropped[0].get("msg", ""))[:160]
-    print(f"      the line that counts what the relay dropped: dropped_lines={count} relayed_lines={relayed}: {message}")
-    if len(flood) + count < written:
-        wrong.append(f"the daemon relayed {len(flood)} flood lines and counted {count} dropped, and the flood wrote {written}: the rest were dropped in silence")
 for reason in wrong:
     print("      " + reason)
-sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$pane_rig_flood_mark" "$2" \
-    "$line_kept" "$record_fields" "$lines_relayed"
+sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$2" "$3" "$entries_logged" "$line_kept" "$record_fields"
 }
 
 # the_boot_named OFFSET PATH… prints each record the daemon logged from byte OFFSET of its log on
@@ -450,12 +442,13 @@ sys.exit(0 if held else 1)' "$@"
 }
 
 # the_run is everything the daemon user does: the rig's daemon under a pane user, the hostile
-# pane, the launch whose gate helper it stops, the one whose helper's output it floods, the
-# restart over what it planted, and the close of the tree.
+# pane, the launch whose gate helper it stops, the one whose helper's output it tries to write,
+# the restart over what it planted, and the close of the tree.
 the_run() {
   local root_claim hostile_claim stopped_claim flooded_claim after_claim lines record
-  local helper helper_start failure failed_after act_started flood_offset stop_offset boot_offset
+  local helper helper_start failure failed_after act_started stop_offset boot_offset
   local written error before after asides checked gate_shown hostile_pid hostile_start
+  local many_row many_names
   pane_user_box_daemon pane-user-hostile pane-user-hostile "${PANE_USER_HOSTILE_EVIDENCE_DIR:-}" \
     "slow_command_timeout_seconds: $slow_command"
   gate_shown=$(go_duration "$gate_bound")
@@ -494,6 +487,13 @@ the_run() {
     fail "the hostile stub did not plant every entry as the pane user:"$'\n'"$lines"
   observed "the hostile stub planted, as the pane user $pane_account:"
   printf '%s\n' "$lines"
+  many_row=$(pane_rig_at "$record" many.row)
+  many_names=$(pane_rig_at "$record" many.names)
+  error=$(pane_rig_at "$record" many.error)
+  { [ "$many_row" = "$(dirname "$(dirname "$pane_rig_clones")")/workspaces" ] && [ -z "$error" ] &&
+    [ "$many_names" -gt "$entries_logged" ]; } ||
+    fail "the hostile stub planted $many_names entries at long names in $many_row (${error:-no error}), and the run needs more than the $entries_logged one boot step names, in the workspaces row"
+  observed "the hostile stub planted $many_names symlinks at names of $(pane_rig_at "$record" many.bytes) bytes in $many_row, data a pane controls that the boot's read for an earlier daemon's clone names in the daemon's log"
   pass
 
   begin a-stopped-gate-helper-holds-its-launch-to-the-bound
@@ -538,40 +538,34 @@ the_run() {
   observed "the retried launch of $stopped_claim, its gate helper left alone, passed the gate and started its pane, and $spawn_answer"
   pass
 
-  begin a-flooded-gate-helper-fills-no-line-of-the-log
-  flood_offset=$(log_size)
+  begin a-pane-cannot-write-its-helpers-output
   pane_rig_hostile_act flood
   spawn_behind "$flooded_issue" planner
-  until_true 120 "the hostile stub to flood a gate helper's output" pane_rig_hostile_said "$hostile_issue" flooded
+  until_true 120 "the hostile stub to try a gate helper's output" pane_rig_hostile_said "$hostile_issue" flooded
   pane_rig_hostile_act idle
   record=$(pane_rig_hostile_said "$hostile_issue" flooded)
   printf '%s\n' "$record" >"$evidence/answers/hostile-flooded.json"
   written=$(pane_rig_at "$record" lines)
   error=$(pane_rig_at "$record" error)
+  # The helper's output is a pipe the daemon's user made, which the kernel lets no other user open
+  # through /proc/<pid>/fd, so this route of a pane to the daemon's log must be refused. The bound
+  # on what the daemon relays of a helper that writes its own output is the Go rows', whose
+  # stand-in helper runs as the test's own user (TestAHelperThatFloodsItsLogIsRelayedWithinTheBound).
+  { [ "$written" = 0 ] && [ -n "$error" ]; } ||
+    fail "the hostile stub wrote $written lines on its own user's gate helper's output through /proc/<pid>/fd/1 (${error:-no refusal}), and the kernel must refuse that write: the pipe is the daemon's user's"
+  observed "the hostile stub, as the pane user, could not open its own user's gate helper's output, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1: $error"
   until_true 30 "the daemon to list the claim on planner of $flooded_issue" claim_on "$flooded_issue" planner
   flooded_claim=$(claim_on "$flooded_issue" planner)
   until_true 180 "the launch of $flooded_claim to start its pane" pane_rig_report "$flooded_claim"
   spawn_answered_or_refused_by_its_gate "$flooded_issue" planner
   failure=$(pane_rig_at "$(pane_rig_claim "$flooded_claim")" lastStartFailure)
-  # The helper's output is a pipe the daemon's user made, which the kernel lets no other user
-  # open through /proc/<pid>/fd: a pane's write there is refused, and the bound on what the daemon
-  # relays of a helper is held by the Go rows, whose same-user stand-in helper can write it
-  # (TestAHelperThatFloodsItsLogIsRelayedWithinTheBound).
-  if [ "$written" = 0 ] && [[ $error == *"Permission denied"* ]]; then
-    observed "the hostile stub, as the pane user, could not open its own user's gate helper's output, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1: $error; the pipe is the daemon's user's, and the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
-  else
-    [ "$written" -gt "$lines_relayed" ] ||
-      fail "the hostile stub wrote $written lines on the gate helper's output (${error:-it stopped with no error}), and the flood must write more than the $lines_relayed the daemon relays of one act"
-    observed "the hostile stub wrote $written lines, each with $pane_rig_flood_bytes bytes of filler, on the output of its own user's gate helper, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1${error:+, and stopped there: $error}"
-    observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
-    until_true 30 "the daemon's log to hold the line that counts the flood's dropped lines" \
-      logged_since "$flood_offset" '"dropped_lines"'
-    lines=$(the_flood_in_the_log "$flood_offset" "$written") ||
-      fail "the daemon's log does not hold the flood to its bounds:"$'\n'"$lines"
-    observed "the daemon's log holds the flood to its bounds:"
-    printf '%s\n' "$lines"
-  fi
-  the_daemon_answers "after the flood"
+  observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
+  # The other route is data a helper names in its output. The run's legion.yaml names no project,
+  # so its boot makes no credential fix-up, the helper whose output names the entries it passes
+  # below the shared clones; the restart below reads the boot's own lines on the entries the pane
+  # planted in the workspaces row, and every line of the daemon's log against its bound.
+  observed "the helper whose output names the entries of a directory a pane writes, the credential fix-up below the shared clones, runs only for a project with a repository, and this run's legion.yaml names none, so a Go row of (1b) holds its bound (TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest); the restart reads the boot's own lines on the entries the pane planted, and every line of the daemon's log against its bound"
+  the_daemon_answers "after the write was refused"
   pass
 
   begin a-restart-boots-over-what-the-pane-left
@@ -601,6 +595,10 @@ the_run() {
   lines=$(the_boot_named_nothing_under "$boot_offset" "$owner" "$mine") ||
     fail "the restart's boot named something at or below a directory of the pane user's own, which it passes with no word and reads nothing below:"$'\n'"$lines"
   observed "no line of the restart's boot names $owner or $mine, the pane user's own directories, or anything below them"
+  lines=$(the_entries_in_the_log "$boot_offset" "$many_row" "$many_names") ||
+    fail "the daemon's log does not hold what the pane planted in $many_row to its bounds:"$'\n'"$lines"
+  observed "the daemon's log holds the $many_names entries the pane planted in $many_row, and its every line, to their bounds:"
+  printf '%s\n' "$lines"
   asides=("$pane_rig_credentials".pane-*)
   { [ "${#asides[@]}" = 1 ] && [ -L "${asides[0]}" ] && [ "$(readlink "${asides[0]}")" = "$mine" ]; } ||
     fail "beside $pane_rig_credentials stand ${asides[*]}, and the boot renames the pane's symlink aside, still leading to $mine"
