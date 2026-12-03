@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -33,13 +34,19 @@ type connectionState struct {
 	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
 	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
 	admission *schemaAdmission
-	// deletes is the count of the document's deletes (artifacts.delete_count) the page carried on
-	// its request, as the query's delete_count, nil for a page that carried none: a page of the
-	// build before this one sends none, and is admitted whatever the document's count. ServeHTTP
-	// refuses a socket whose count is below the row's before any sync (admitDeleteCount), and the
-	// answer to the socket's token closes one whose count is below the count its room loaded at
-	// (authorizeSchemaVersion, closeSocketBehindRoom).
-	deletes *int64
+	// fence is what the socket's admission knew of the document's count of deletes
+	// (artifacts.delete_count): the count the page carried on its request, as the query's
+	// delete_count, and the row's own as the admission read it (deleteFence). A page of the build
+	// before this one sends no count, and is admitted whatever the document's. ServeHTTP refuses a
+	// socket whose count is below the row's, or whose room is stale, before any sync
+	// (admitDeleteFence), and the answer to the socket's token closes one whose room is not the
+	// room its count names (authorizeSchemaVersion, closeSocketBehindRoom).
+	fence deleteFence
+	// closeAfter is the close of the stale room this socket joined (closeSocketBehindRoom), which
+	// ServeHTTP runs once the socket has ended, so that the room's close does not reach the socket
+	// before its own close frame does. It is set from ygo's goroutine for the socket and read on
+	// the request's, hence the atomic.
+	closeAfter atomic.Pointer[func()]
 }
 
 type connectionContextKey struct{}
@@ -689,6 +696,9 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	deletes, err := readLiveDeletes(ctx, rooms, room)
 	if err != nil {
 		return err
+	}
+	if s.afterLoadDeletesRead != nil {
+		s.afterLoadDeletesRead(room)
 	}
 	// The room is still loading: ygo hands its document to no peer or caller until this hook
 	// returns (sjawhar/ygo v1.55.1-sami.2, provider/websocket/server.go:1903-1994: loadRoom closes

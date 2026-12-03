@@ -1755,17 +1755,32 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   After a close, the browser reconnects and syncs a reloaded room.
 
 - **A page's count of deletes.**
+  One rule holds at each place that joins, replays or forks: a writer - a room instance, a page's connection or an edit the browser kept - takes part only while its count of the document's deletes (`artifacts.delete_count`) equals the row's current count.
+  A writer with a lower count is stale: it is dropped or closed, and it is never synced with, relayed or replayed.
   A page holds a count of its own, the one its read of the document's text answered (`delete_count`), and sends it as `delete_count` in the query of every document socket it opens.
-  The socket's admission holds that count to the row's once it finds the document live, before it takes a place under any cap or loads a room (`docs.Service.admitDeleteCount`):
-  a count below the row's is closed with `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, since the page read the document before a delete that has committed since, whether or not the restore has cleared the mark.
-  What such a page holds of the document, and what its browser kept of it, is not the document's to store, and the room's own count cannot tell the page's keystrokes from any other's once the room that took them has closed.
-  A count at the row's or above it is admitted, and a count that is not a whole number from 0 is `400`.
-  A socket admitted at the row's count whose room then loads after a delete and its restore that committed in between is closed with `4410` when its token arrives, and is answered read-only until it ends (`docs.Service.closeSocketBehindRoom`).
+  While the document is deleted its socket is answered `404` at the read of its issue, before any count is read, and the page reads that as a document that is gone.
+  Once the restore has committed, the socket's admission holds the page and the room to the row's count after it finds the document live, before it takes a place under any cap or loads a room (`docs.Service.admitDeleteFence`):
+
+  - A count below the row's is closed with `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, since the page read the document before a delete that has committed since.
+    What such a page holds of the document, and what its browser kept of it, is not the document's to store.
+    A count at the row's or above it is admitted, and a count that is not a whole number from 0 is `400`.
+
+  - A resident room instance that loaded at a lower count than the row's, or that has dropped an update the gate refused and has not closed yet, is closed as a writer that finds it outlived closes it (`docs.Service.dropOutlivedInstance`), and the socket is closed before any sync with `4412` (`DOC_ADMISSION_REVOKED`), on which the provider reconnects.
+    Such an instance holds what its browsers typed while the document was deleted, which the store never will: a page that joined it would be handed that text and would send it to the room loaded next, whose gate has no count to refuse it by.
+    The reconnect is admitted to an instance loaded from the store, or refused again while the stale one is closing.
+    A page that sends no count is held to this too, since the room is stale whoever joins it.
+
+  - A socket that has joined a room anyway, because the room was published after the admission looked, is closed with `4410` when its token arrives and is answered read-only until it ends (`docs.Service.closeSocketBehindRoom`):
+    its room loaded at a higher count than the page carries, or at a lower one, or has dropped an update.
+    The room's first frames have reached the page by then, so the page drops its copy of the document and reads it again.
+
   A page that sends no count, as every page of the build before this one does, is admitted as before.
-  The page stops its provider on `4410`, which the provider would otherwise answer by reconnecting with the same count, drops every tab's unsent edits of the document, and reads the document again, which opens a new connection with the count of that read.
-  A document that is still deleted then reads `410 ARTIFACT_DELETED`, and the page shows the deleted document.
-  The browser's saved edits carry the count too: each row records the count its tab's connection carried when it wrote the row, and a connection drops every row of the document, every tab's, written at a lower count than its fresh read answered before it restores any (a row an earlier build wrote, which names none, counts as written at 0).
-  So a tab that closed before the `4410` reached it leaves nothing for a later load to send after the restore.
+  The page stops its provider on `4410`, which the provider would otherwise answer by reconnecting with the same count and the same copy of the document, and reads the document again, which opens a new connection with the count of that read.
+  A document that is still deleted then reads `410 ARTIFACT_DELETED`, and the page drops every edit its browser kept of the document and shows the deleted document.
+  The browser's saved edits carry the count too: each row records the count its tab's connection carried when it wrote the row.
+  A connection drops the rows of the document, every tab's, written at a lower count than its fresh read answered before it opens its store (a row an earlier build wrote, which names none, counts as written at 0), and its store holds the rows a writable admission replays to the same count: the restore reads them in a transaction that deletes the rows below it and returns the others.
+  So a tab that closed before the `4410` reached it leaves nothing for a later load to send after the restore, and a tab still open at a lower count, offline, cannot have a row replayed on a socket that carries the row's count by recording it after the sweep.
+  The page's own close handling drops no row itself: the read that follows the `4410` answers the count, and the next connection's sweep drops the rows below it, so the rows of a tab opened after the restore, at the restored count, stay.
   The store keeps the shape it had (database version 1): no index reads the count.
 
 - **Appends from a room that is behind.**
@@ -8037,7 +8052,7 @@ Each item below names a path with its method and identity, then its purpose.
   On a closed issue they become `withdrawn`, so the issue's reopen opens them, and the restore appends for each an `ask.resolved` marked `quiet`, which notifies no one, as the delete's does.
   The settlement that the document owed at its delete runs, so an edit typed before the delete that no settlement saved is in the document again.
   The restore leaves the count of deletes as it is, so a document room that was open when the delete committed stores nothing after the restore either (Running more than one process, above).
-  A page that read the document before the delete is closed with `4410` when it connects, restore or no restore (Running more than one process, above).
+  A page that read the document before the delete is closed with `4410` once the restore has committed: while the document is still deleted its socket is answered `404` (Running more than one process, above).
   A restore of a live document answers `200` with the document, changes nothing and appends nothing.
   A file, an image and a file of an agent's conversation are `400 ARTIFACT_KIND_MISMATCH`, and an artifact that no row holds is `404 ARTIFACT_NOT_FOUND`.
   `POST /api/v2/artifacts/{id}/restores` is the same row.
@@ -8939,8 +8954,9 @@ Each item below names a status and code, then its meaning.
   The body carries `deleted_at` and `deleted_by` beside `code` and `error`, and the message names the document, who deleted it and when, and says that `dispatch artifact-restore` brings it back.
   The answer carries `Cache-Control: no-store`: a browser may keep a `410` that carries no cache header, and would then read a restored document as deleted.
 
-  The document websocket (`/ws/doc/{room}`) closes a connection whose page read the document before a delete with code `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, as it closes a room outside the Proof schema with `4409`.
-  The dashboard reads the code as "this document was deleted since you opened it": it drops the edits its browser kept of the document and reads the document again (Running more than one process, above).
+  Once the restore has committed, the document websocket (`/ws/doc/{room}`) closes a connection whose page read the document before a delete with code `4410` (reason `DOC_DELETED_SINCE_OPENED`, `DOCUMENT_DELETED_CLOSE_CODE` and `DOCUMENT_DELETED_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync, as it closes a room outside the Proof schema with `4409`, and one that joined a stale room once its token arrives.
+  While the document is still deleted its socket is answered `404`, which the page reads as a document that is gone.
+  The dashboard reads `4410` as "this document was deleted since you opened it": it drops its copy of the document and reads the document again, and the connection that follows drops the edits its browser kept at a lower count (Running more than one process, above).
 
 ## Comment errors
 

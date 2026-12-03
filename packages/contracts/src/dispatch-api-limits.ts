@@ -265,17 +265,20 @@ export function parseAsOfAbsent(header: string | null | undefined): string[] {
 export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
 /**
- * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the count
- * of deletes that connection carries is lower than the document's own (`artifacts.delete_count`):
- * the document was deleted after the page read it, so what the page holds of it, and what it typed
- * since, is not the document's to store. The page reads the count from the answer to its read of
- * the document's text (`ArtifactText.delete_count`) and puts it on the socket's URL as
- * `delete_count`; a page that carries none is admitted as before. The server closes with this code
- * in place of any sync when a socket's admission finds the count lower, and an open socket whose
- * room loaded at a higher count than the socket carried when the socket authenticates. The
- * dashboard reads it as "this document was deleted since you opened it": it stops the provider,
- * drops its copy of the document and the edits its browser kept of it, and reads the document
- * again, so the connection that follows carries the count of that read. The pinned
+ * The close code the document websocket (`/ws/doc/{room}`) closes a connection with when the
+ * connection is not of the document its page read: the count of deletes it carries is lower than
+ * the document's own (`artifacts.delete_count`), so the document was deleted after the page read
+ * it, or the room it joined holds another document than the one that read answered, because the
+ * room was loaded before a delete the document has had since or has dropped an update. What the
+ * page holds of the document, and what it typed since, is not the document's to store. The page
+ * reads the count from the answer to its read of the document's text
+ * (`ArtifactText.delete_count`) and puts it on the socket's URL as `delete_count`; a page that
+ * carries none is admitted as before. The server closes with this code in place of any sync when
+ * a socket's admission finds the count lower, and, once the socket has joined a room, when the
+ * socket authenticates and the room is not the room the page's count names. The dashboard reads it
+ * as "this document was deleted since you opened it": it stops the provider, drops its copy of the
+ * document, and reads the document again, so the connection that follows carries the count of
+ * that read and sweeps the edits its browser kept at a lower count. The pinned
  * `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
  * (`HocuspocusProviderWebsocket.ts` `onClose`), so it would reconnect on this code with the same
  * stale count; the page stops it. It is in the private 4000-4999 range beside

@@ -13,15 +13,22 @@ body: |-
   holds is refused every update and closes. A restore that finds such a room writes the document's
   ask states from the stored document and answers `200`.
   A page that read a document before a delete that has committed since stores nothing it typed
-  into the document, restore or no restore: the text routes answer `delete_count`, the document's
-  count of deletes, the page sends it as `delete_count` in the query of every document socket it
-  opens, and the document websocket closes a socket whose count is below the document's with `4410`
-  (reason `DOC_DELETED_SINCE_OPENED`) before any sync. The page drops the edits its browser kept of
-  the document and reads it again, which opens a connection that carries the new count. A page of
-  the build before this one sends no count, and its socket is admitted as before.
-  Each edit the browser saves of a document records that count too, and a load drops the saved
-  edits of a lower count than its fresh read answered before it restores any, so a tab that closed
-  before the `4410` reached it leaves nothing a later load would send after the restore.
+  into the document once the restore has committed: the text routes answer `delete_count`, the
+  document's count of deletes, the page sends it as `delete_count` in the query of every document
+  socket it opens, and the document websocket closes a socket whose count is below the document's
+  with `4410` (reason `DOC_DELETED_SINCE_OPENED`) before any sync. A room that loaded before a
+  delete, or that dropped an update the gate refused, and has not closed yet is closed when a
+  socket would join it, and the socket is closed before any sync with `4412`, on which the page
+  reconnects to a room loaded from the store, so a page never takes from it what was typed while
+  the document was deleted; a socket that joins such a room anyway is closed with `4410` when its
+  token arrives. A live write forks from the store, not from such a room, wherever it finds the
+  room. On `4410` the page drops its copy of the document and reads it again, which opens a
+  connection that carries the new count. A page of the build before this one sends no count, and
+  its socket is admitted as before. Each edit the browser saves of a document records that count
+  too, and a connection drops the saved edits of a lower count than its fresh read answered, before
+  it opens its store and again in the transaction that reads the rows it replays, so a tab that
+  closed before the `4410` reached it, or one still open at a lower count, leaves nothing a load
+  would send after the restore, and the edits of a tab opened after the restore stay.
 time: 2026-12-01T18:58:02.000000000Z
 custom:
     Issue: pr6573

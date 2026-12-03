@@ -642,6 +642,46 @@ test.each([
   );
 });
 
+// The sweep runs once, as the connection opens, and the rows a writable admission replays are read
+// later, and are every other tab's. A tab that is still open at a lower count, offline, records a
+// row after the sweep; the restore leaves that row out, and deletes it, rather than replaying it
+// on a socket that carries the row's count. A row another tab records at the connection's own
+// count is replayed.
+test.each([
+  [
+    "a row another tab records at a lower count after the sweep is not replayed, and is deleted",
+    2,
+    false,
+  ],
+  ["a row another tab records at the connection's own count after the sweep is replayed", 3, true],
+] as const)("%s", async (_name, recordedAt, restored) => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  await withProvider(
+    artifact,
+    async ({ connection, pending, socket, synced }) => {
+      const first = await socket(0);
+      // The store has opened, and the sweep before it has run, once the host has been told of the
+      // browser's edits for the first time.
+      await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+      await savedEdit(artifact, server, " late", recordedAt);
+      serveInYgoOrder(first, server, "read-write", artifact);
+      await waitFor(() => expect(synced()).toBe(true));
+      if (restored) {
+        await waitFor(() => expect(paragraphText(connection.doc).toString()).toBe("shared late"));
+        answerUpdates(first, server, artifact);
+      } else {
+        expect(paragraphText(connection.doc).toString()).toBe("shared");
+        expect(syncPayloads(first, artifact, 2)).toEqual([]);
+      }
+      await waitFor(async () => expect(await rowsOf(artifact)).toEqual([]));
+    },
+    0,
+    OpenSocket,
+    3
+  );
+});
+
 test("a reopen and a second close name no unsent edit to a person who typed nothing", async () => {
   const artifact = artifactId();
   const server = serverWithHeading(100);

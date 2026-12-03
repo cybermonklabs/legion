@@ -509,6 +509,11 @@ type Service struct {
 	// loads the document's tree (loadTree). Nil outside tests; tests use it to close the issue
 	// while the socket loads.
 	afterSocketIssueRead func(room string)
+	// afterLoadDeletesRead runs in a room's load (onLoadDocument) once it has read the document's
+	// count of deletes (readLiveDeletes), which the instance records, and before the room is
+	// published. Nil outside tests; tests hold the load there while a delete and its restore
+	// commit, which leaves an instance that recorded the count before them.
+	afterLoadDeletesRead func(room string)
 	// afterSocketAdmitted runs in a document socket's admission (ServeHTTP) once its admission has
 	// read the document and decided it, and before the socket is held where the schema switch
 	// closes it (holdDocumentSocket). Nil outside tests; tests run a switch there, the gap the

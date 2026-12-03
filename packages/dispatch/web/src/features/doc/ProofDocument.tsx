@@ -880,16 +880,14 @@ export function ProofDocument({
     // What a socket the server closed in place of any sync leaves to do: the server closes one for
     // a document outside the Proof schema (`onOutsideSchema`), and one whose page read the document
     // before a delete that has committed since (`onDeletedSinceOpened`). The editor and its
-    // connection go, `afterTeardown` runs once they have gone, and the admission reads the text
-    // again on the refusal schedule, once the promise `afterTeardown` returned has settled. The
-    // run of refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the
-    // sockets of either kind is given up on after the same five tries.
-    const readAfterRefusal = (afterTeardown?: () => Promise<void>) => {
+    // connection go, and the admission reads the text again on the refusal schedule. The run of
+    // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets
+    // of either kind is given up on after the same five tries.
+    const readAfterRefusal = () => {
       if (!mounted) {
         return;
       }
       teardown();
-      const dropped = afterTeardown?.();
       const delay = SCHEMA_REFUSAL_DELAYS_MS[refusals];
       refusals += 1;
       if (delay === undefined) {
@@ -899,18 +897,7 @@ export function ProofDocument({
         return;
       }
       setConnection("connecting");
-      refusalTimer = window.setTimeout(
-        dropped === undefined
-          ? admit
-          : () => {
-              void dropped.then(() => {
-                if (mounted) {
-                  admit();
-                }
-              });
-            },
-        delay
-      );
+      refusalTimer = window.setTimeout(admit, delay);
     };
     // Each admission - this mount, a socket the server closed as outside the Proof schema or as
     // opened before a delete, and a blocked admission's re-admission - opens a connection only
@@ -988,12 +975,14 @@ export function ProofDocument({
               editor?.setAccess(editorAccess(page, isClosedRef.current, readOnly));
             },
             onOutsideSchema: () => readAfterRefusal(),
-            // The document was deleted after this connection's read of it: what this browser kept
-            // of it, typed while it was deleted among that, is not the document's to store, and
-            // the document's restore would bring the room back for the first editor after it to
-            // send those rows. They go before the next read admits another editor
-            // (`dropPendingEdits`), which opens a connection with the count of that read.
-            onDeletedSinceOpened: () => readAfterRefusal(() => dropPendingEdits(artifact.id)),
+            // The document was deleted after this connection's read of it, or this connection
+            // joined a room that did not hold the document the read answered. The editor and its
+            // connection go, and the read that follows answers the count the next connection
+            // sends, which sweeps the edits this browser kept at a lower one before it restores
+            // any (`deleteStalePendingEdits`): what was typed while the document was deleted goes,
+            // and what a tab opened after the restore kept, at the count it answers, stays. A read
+            // that finds the document deleted or gone drops every edit of it (`admit`).
+            onDeletedSinceOpened: () => readAfterRefusal(),
             onStatus: (status) => {
               if (!failed) {
                 setConnection(status);

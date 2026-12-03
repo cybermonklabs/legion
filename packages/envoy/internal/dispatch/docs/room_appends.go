@@ -141,14 +141,17 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // ErrIssueClosed), or from which it cuts the update whose call runs the flush (RoomFlush.caller),
 // marks the room's instance (roomCursor.dropRefused) before the unlock: the update leaves the
 // room's queue only when its call returns (StoreUpdateContext), so a writer that takes the
-// document's lock the unlock gives back finds the mark when it meets the gate. A run of an
-// instance that has dropped an update the gate refused - a flush's, or the bytes a commit parked
-// (storeParked), which are given with the instance's cursor - is refused by the gate
+// document's lock the unlock gives back finds the mark when it meets the gate. The mark can also
+// be taken with no update dropped: a writer that finds an instance loaded before a delete the
+// document has had since marks it too (Service.dropOutlivedInstance). Whoever took the mark starts
+// the instance's close: the call of the update the instance dropped, when it returns
+// (StoreUpdateContext, appendFailed), or the writer that found the instance outlived, at once. A
+// run of an instance that has dropped an update the gate refused - a flush's, or the bytes a
+// commit parked (storeParked), which are given with the instance's cursor - is refused by the gate
 // (errRoomDroppedRefusal) and dropped here: nothing is stored and no error is returned, since
-// the call of the update the instance dropped is dropping it already and starts the room's close
-// when it returns (StoreUpdateContext, appendFailed). The close does not begin before that call
-// returns, so a run of the marked instance can reach the gate, and a writer can take the lock,
-// before the close has begun. The reads of the mark that come
+// the call of the update the instance dropped is dropping it already. That close does not begin
+// before that call returns, so a run of the marked instance can reach the gate, and a writer can
+// take the lock, before the close has begun. The reads of the mark that come
 // before this append (StoreUpdateContext, storeParked) only spare it the connection and the
 // lock; this one decides.
 // A call with no cursor takes no mark and is not gated: an update no class was recorded for

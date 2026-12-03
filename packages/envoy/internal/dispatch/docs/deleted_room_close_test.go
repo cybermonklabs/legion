@@ -163,11 +163,13 @@ func requireRoomServes(t *testing.T, connection *gws.Conn, artifactID, what stri
 // A delete's closes of its document's room all come after its commit (deleteCloses), and each
 // can come after the document's restore has committed too and a browser has opened the live
 // document again: the deleting process's own close after a slow commit, and the announcement on a
-// process whose listener was redialing. That browser loaded a room of the restored document, or
-// joined the one a browser kept open across the delete. Such a close reads the document live and
-// closes nothing: the room the name holds stays, and it still serves every browser in it. A close
-// that took whatever room the name held dropped those browsers, with every update their room had
-// not stored yet.
+// process whose listener was redialing. That browser loaded a room of the restored document. Such
+// a close reads the document live and closes nothing: the room the name holds stays, and it still
+// serves every browser in it. A close that took whatever room the name held dropped those
+// browsers, with every update their room had not stored yet. The room a browser kept open across
+// the delete and its restore stays too, with the browser in it, though no browser joins it: its
+// instance is behind the document's count of deletes, and the next socket to reach it closes it
+// (admitDeleteFence).
 //
 // The pass after a LISTEN is not a row here: it reads the rows of the resident rooms first, and
 // leaves out a document its read finds live (recheckRemovedRooms). A document it read deleted is
@@ -184,7 +186,7 @@ func TestALateCloseForADeleteLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 			issueKey := fmt.Sprintf("DOC-%d", issue)
 			opened := "a browser loads the room after the restore"
 			if held {
-				opened = "a browser joins, after the restore, the room another held across the delete"
+				opened = "the room a browser held open across the delete stays open"
 			}
 			t.Run(row.name+", "+opened, func(t *testing.T) {
 				service, server := newTestServiceInstance(t, database)
@@ -197,10 +199,13 @@ func TestALateCloseForADeleteLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 				if err := restoreDocument(context.Background(), database, issueKey, artifactID); err != nil {
 					t.Fatal(err)
 				}
-				after := admitSocket(t, server.URL, artifactID, "the browser that opens the restored document")
+				var after *gws.Conn
+				if !held {
+					after = admitSocket(t, server.URL, artifactID, "the browser that opens the restored document")
+				}
 				live := service.srv.GetDoc(artifactID)
 				if live == nil {
-					t.Fatalf("no room of %s is resident after a browser opened the restored document", artifactID)
+					t.Fatalf("no room of %s is resident after the restore and the opening of the document", artifactID)
 				}
 
 				row.close(t, service, artifactID)
@@ -208,7 +213,9 @@ func TestALateCloseForADeleteLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 				if got := service.srv.GetDoc(artifactID); got != live {
 					t.Fatalf("after the late close for the delete the name holds the room %p, want %p, the room the restored document's browser is in", got, live)
 				}
-				requireRoomServes(t, after, artifactID, "the browser that opened the restored document")
+				if after != nil {
+					requireRoomServes(t, after, artifactID, "the browser that opened the restored document")
+				}
 				if across != nil {
 					requireRoomServes(t, across, artifactID, "the browser that held the room across the delete and the restore")
 				}

@@ -280,3 +280,43 @@ test("a fresh count of 0, or none, drops no row, one that names no count among t
 
   expect(await unnamed.count()).toBe(2);
 });
+
+// The rows a connection replays are read by `restoreRows`, long after the sweep that ran as the
+// connection opened, and a tab still open at a lower count can record one in between. The store
+// holds each row it restores to its own count: a row written at a lower count is deleted in the
+// transaction that reads the rows and is not returned, and one written at the store's count, or a
+// higher one, is returned. A row that names no count reads as written at 0. A store with no count
+// of its own, a server that answers none, restores every row.
+test("a store restores the rows written at its own count or above, and deletes the rows written at a lower one", async () => {
+  const artifact = artifactId();
+  const written = [
+    [1, 2],
+    [2, undefined],
+    [3, 3],
+    [4, 4],
+  ] as const;
+  for (const [client, count] of written) {
+    const writer = await open(artifact, client, count);
+    await writer.record(edit(client, "typed")).written;
+  }
+  const reader = await open(artifact, 9, 3);
+
+  const restored = await reader.restoreRows();
+
+  expect(restored.map((row) => row.key[1])).toEqual([3, 4]);
+  expect(await reader.count()).toBe(2);
+});
+
+test("a store of count 0, or of none, restores every row, one that names no count among them", async () => {
+  for (const count of [0, undefined]) {
+    const artifact = artifactId();
+    const unnamed = await open(artifact, 1);
+    await unnamed.record(edit(1, "earlier build")).written;
+    const named = await open(artifact, 2, 0);
+    await named.record(edit(2, "never deleted")).written;
+    const reader = await open(artifact, 9, count);
+
+    expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([1, 2]);
+    expect(await reader.count()).toBe(2);
+  }
+});

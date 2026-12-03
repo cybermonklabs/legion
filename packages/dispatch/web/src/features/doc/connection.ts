@@ -96,9 +96,12 @@ export interface ConnectionCallbacks {
   onOutsideSchema(): void;
   /**
    * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
-   * deleted after this connection's read of it. The connection has stopped reconnecting, since
-   * the provider would send the same count again; the host drops what it kept of the document
-   * and reads it again, which opens a new connection with the count of that read.
+   * deleted after this connection's read of it, or the socket joined a room that did not hold the
+   * document that read answered. The connection has stopped reconnecting, since the provider would
+   * send the same count, and the same copy of the document, again; the host drops the connection
+   * and its copy and reads the document again, which opens a new connection with the count of that
+   * read. That connection's sweep drops the edits the browser kept at a lower count
+   * (`deleteStalePendingEdits`), and no other.
    */
   onDeletedSinceOpened(): void;
   onStatus(state: ConnectionState): void;
