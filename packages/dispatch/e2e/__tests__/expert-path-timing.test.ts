@@ -224,6 +224,7 @@ function pressExamples(n: number, inboxRoute: (typeof INBOX_PRESS_ROUTES)[number
     return [
       {
         step,
+        issueKey: key,
         mark,
         request: {
           timestamp: stamp(at + serverMs),
@@ -1529,9 +1530,8 @@ test("Cloud and file reads time exact press joins and attribute historical issue
   const askLists = Object.fromEntries(
     issues.map((key) => [
       `${origin}/api/v1/issues/${key}/asks?state=all`,
-      postExamples.flatMap(({ mark, request }) =>
-        request.jsonPayload.route === ROUTES.askAnswer &&
-        mark.attributes.attributes.context.issue_key === key
+      postExamples.flatMap(({ issueKey, request }) =>
+        request.jsonPayload.route === ROUTES.askAnswer && issueKey === key
           ? [
               {
                 id: request.jsonPayload.path.split("/")[4],
