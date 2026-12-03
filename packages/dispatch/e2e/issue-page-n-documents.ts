@@ -640,11 +640,13 @@ export function drawnColours(
           const own = testId === null ? "" : `[data-testid="${testId}"]`;
           const near = testId !== null || around === null ? "" : ` in [data-testid="${around}"]`;
           const at = `${element.tagName.toLowerCase()}${own} "${name}"${near}`;
-          const box = element.getBoundingClientRect();
-          const backdrop =
+          const mayBeBackdrop =
             modalOpen &&
             element.getAttribute("aria-hidden") === "true" &&
-            style.position === "fixed" &&
+            style.position === "fixed";
+          const box = mayBeBackdrop ? element.getBoundingClientRect() : undefined;
+          const backdrop =
+            box !== undefined &&
             box.left <= 0 &&
             box.top <= 0 &&
             box.right >= window.innerWidth &&
