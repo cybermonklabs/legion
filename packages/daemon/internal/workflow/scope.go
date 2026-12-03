@@ -110,9 +110,9 @@ func scopeOfRow(issue record.Issue, stored *record.StoredPlan, row record.PlanTa
 //     admitted of a task at no act.
 //   - A task waiting at no act while no other task of the plan has started stands where the issue
 //     stands: plan rows written while the issue already stood in a step, before any move named a
-//     place (Walk.placeIn reads such a task so). A task that waits while another task has run,
-//     done among them, stands at admitted, so no step of it stands before its start: no run of it
-//     is opened (OpenUncountedRuns) or ended before its first step.
+//     place. A task that waits while another task has run, done among them, stands at admitted, so
+//     no step of it stands before its start: no run of it is opened (OpenUncountedRuns) or ended
+//     before its first step.
 //
 // A held or stopped task stands in its own hold (record.TaskStanding), whatever the issue's.
 func scopeStanding(issue record.Issue, w Walk, stored *record.StoredPlan) (phase.Phase, *record.Hold) {
@@ -142,9 +142,9 @@ func issueStandsAt(issue record.Issue, w Walk, stored *record.StoredPlan) phase.
 // heldStartOf is the phase of the start that issue's wait on its children holds of w's task, of
 // stored, the plan of issue's run, which the caller read: the task's own start (Walk.HeldStart),
 // "" for a task that holds none, where the plan's tasks hold starts of their own
-// (record.StoredPlan.HoldsStarts), which a parent of several tasks writes (waitsByTask); and the
-// issue's start (record.ChildrenWait.Start) where none does, which is the wait of a plan of one task
-// and a wait the release before wrote. issue waits in awaiting_children.
+// (record.StoredPlan.HoldsStarts), which nothing writes yet; and the issue's start
+// (record.ChildrenWait.Start) where none does, which is every wait the move into awaiting_children
+// writes now (awaitChildren) and a wait the release before wrote. issue waits in awaiting_children.
 func heldStartOf(issue record.Issue, w Walk, stored *record.StoredPlan) phase.Phase {
 	if stored.HoldsStarts() {
 		return w.HeldStart.Start
@@ -311,10 +311,10 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 }
 
 // scopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its
-// run's plan rows (scopeOfStepOn). It is the one read of each reader that gives one step its work:
-// the boot's resume (suspendedPhaseOwners) and the silence repair (phaseWorkerRecord). The ready
-// of a claim (readyWorkerTask) takes its scope from scopeOfStepOn, on the plan its fact read once
-// for the ask and the hold too (claimReady).
+// run's plan rows (scopeOfStepOn): the silence repair's (phaseWorkerRecord). The boot's resume
+// (suspendedPhaseOwners) and the ready of a claim (readyWorkerTask) take their scope from
+// scopeOfStepOn, on the plan each read once: the resume for each running step of the issue it
+// resumes, and the ready for the ask and the hold too (claimReady).
 func (e *Engine) scopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -343,10 +343,11 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 // scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names no
 // claim (intake.ClaimFailed, intake.RestartPhase): the task of the first running step of role
 // (record.Issue.Running, a held step among them, in task id order), else the first held or stopped
-// task whose step at its place is role's (Walk.endingRole), since a stopped task's step is no
-// running step. Where role runs no step of the plan and stands at no held or stopped one, the fact
-// is read on the task that stands where the issue stands (standingScopeOn, on the plan read here),
-// whose phase the role works or not. A run with no plan rows is its issue.
+// task whose step at its place is role's (Walk.endingRole, at the phase its copy's hold is from,
+// record.StandsAt: the copy of a held or stopped task stands held), since a stopped task's step is
+// no running step. Where role runs no step of the plan and stands at no held or stopped one, the
+// fact is read on the task that stands where the issue stands (standingScopeOn, on the plan read
+// here), whose phase the role works or not. A run with no plan rows is its issue.
 func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -362,7 +363,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return TaskScope{}, err
 	}
 	for _, s := range scopes {
-		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(s.issue.Phase) == role {
+		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(record.StandsAt(s.issue)) == role {
 			return s, nil
 		}
 	}
@@ -397,8 +398,8 @@ func factAgent(role claim.Role, token claim.Token) claim.Agent {
 	return claim.Agent(role)
 }
 
-// factClaim is the claim a fact of role's claim token is of on issue, as a phases row and a step's
-// start name it (rowClaim): token where it names an agent, and role's own token (claim.NewToken)
+// factClaim is the claim a fact of role's claim token is of on issue, as a phases row names it
+// (record.PhaseRow.Claim): token where it names an agent, and role's own token (claim.NewToken)
 // where it names none, as factAgent reads it; none where issue names no claims (recordsSteps) or
 // role is no role, which claim.NewToken refuses.
 func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Token {
@@ -659,9 +660,8 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 // tasksStanding is where the issue s's copy was read from stands for its tasks as tx holds them now
 // (derivedStanding, over the plan read again, which holds every write of a task the caller made
 // before), with that plan: the phase and the hold putScope writes it in. A run with no plan rows
-// stands where its copy does, with no plan. The return out of awaiting_children
-// (ReturnFromChildren) and the move of a task (arrive) read it before their write, for the one
-// status of the phase its tasks put the issue in.
+// stands where its copy does, with no plan. The move of a task (arrive) reads it before its write,
+// for the one status of the phase its tasks put the issue in.
 func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (phase.Phase, *record.Hold, *record.StoredPlan, error) {
 	if s.plan == nil {
 		return s.issue.Phase, s.issue.Hold, nil, nil
@@ -681,8 +681,8 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 }
 
 // tasksStandingOn is tasksStanding on stored, the plan of s's run, which is not nil and which the
-// caller read after its last write of a task (awaitChildren, on the plan heldWait read), so no plan
-// is read again. A task of it that is no walk of this release is an error (walksOf).
+// caller read after its last write of a task, so no plan is read again. A task of it that is no
+// walk of this release is an error (walksOf).
 func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *record.Hold, error) {
 	walks, err := walksOf(s.issue.Key, stored)
 	if err != nil {
@@ -697,11 +697,11 @@ func tasksStandingOn(s TaskScope, stored *record.StoredPlan) (phase.Phase, *reco
 // waits on a person before its first step stands in awaiting_person over admitted; a parent that
 // waits on its open Dispatch children stands in awaiting_children, whatever phase its other tasks
 // stand at, where a running task stands at the start the wait holds of it (startHeldAt,
-// awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of their own, which a
-// parent of several tasks writes (waitsByTask), and otherwise the issue's
-// (record.ChildrenWait.Start, runsAt), which a plan of one task keeps alone; and, where keepsHold
-// says issue's hold is one the release before wrote on the issue alone beside its running task
-// (heldBefore, heldBeforeOver), that hold stands where the tasks derive none and put the issue in
+// awaitChildren): its own start (Walk.HeldStart) where the tasks hold starts of their own, which
+// nothing writes yet, and otherwise the issue's (record.ChildrenWait.Start, runsAt), which every
+// wait the move into awaiting_children writes now keeps; and, where keepsHold says issue's hold is
+// one the release before wrote on the issue alone beside its running task (heldBefore,
+// heldBeforeOver), that hold stands where the tasks derive none and put the issue in
 // the phase it is from.
 //
 // The wait is kept where any running task stands at its start, not only where that start is the

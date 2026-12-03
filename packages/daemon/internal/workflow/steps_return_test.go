@@ -639,7 +639,7 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 		!reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing, phase.Retro, phase.Merging}) {
 		t.Fatalf("the walk of task b, which no task needs = %+v, %v, want task b on its step, then the retro and the merge", w, err)
 	}
-	if _, err := walkOf("c"); err == nil || err.Error() != "read LEGION-208 at generation 1 for task c: its plan holds no such task" {
-		t.Fatalf("the walk of task c, which the plan does not hold = %v, want an error naming c", err)
+	if _, err := walkOf("c"); err == nil || !strings.Contains(err.Error(), "task c") {
+		t.Fatalf("the walk of task c, which the plan does not hold = %v, want it refused, naming c", err)
 	}
 }

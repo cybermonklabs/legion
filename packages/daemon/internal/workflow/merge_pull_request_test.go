@@ -26,8 +26,8 @@ type mergingIssue struct {
 // 3, whose plan holds task a, done at its one step, and task b, which needs a and so is the task
 // that merges, at its merge. b took legion/LEGION-209.b at its start and a, which started after it
 // in this record, the child's own branch legion/LEGION-209 (record.Store.AssignTaskBranch). a's
-// pull request #43 is merged, with its merge commit, and b's own pull request #45 is open. The
-// engine runs on a deployment that defines b's agent, implementer-2 (definingAgents).
+// pull request #43 is merged, with its merge commit, and b's own pull request #45 is open. b's step
+// names its own agent, implementer-2, and the engine is returnEngine.
 func mergingTasks(t *testing.T) mergingIssue {
 	t.Helper()
 	pool := migratedPool(t)

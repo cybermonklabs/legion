@@ -271,18 +271,12 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	// The role of the step the stop ended, read on the copy as it stood before the stop: its running
-	// step where the copy stood, the stopped task's own, and where no step of it runs there, the
-	// role of that phase (record.Issue.WorkerAt): the architect at admitted, before the task's first
-	// step.
-	notice := record.Notice{Kind: "task-stopped", Role: target.issue.WorkerAt(from), Phase: from, StoppedBy: fact.By,
+	// The role of the step the stop ended, read on the stopped task's walk as it stood before the
+	// stop (Walk.endingRole): at step the role of the step at the task's place, never another task's
+	// step there, and the role of the phase everywhere else: the architect at admitted, before the
+	// task's first step.
+	notice := record.Notice{Kind: "task-stopped", Role: target.walk.endingRole(from), Phase: from, StoppedBy: fact.By,
 		Reason: why + ", the architect " + string(fact.By)}
-	for _, step := range target.issue.RunningAt(from) {
-		if target.plan == nil || step.Task == w.Task {
-			notice.Role = step.Role
-			break
-		}
-	}
 	// The tasks that need the stopped task wait for it, and the notice names them (tasksWaitingOn).
 	switch waiting := tasksWaitingOn(stored, w.Task); len(waiting) {
 	case 0:
@@ -416,7 +410,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
-	role := phase.RoleFor(first)
+	role := s.walk.endingRole(first)
 	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 		return err
 	}

@@ -317,9 +317,9 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 // HoldsStarts says whether a task of p holds the start that the open Dispatch children of its issue
 // hold (PlanTask.HeldStart): the one rule by which the workflow reads a wait on children for each
 // task, from the task's own start, rather than from the issue's wait alone (Issue.ChildrenWait).
-// The move into awaiting_children writes a start on a task of a plan of several, and none on the
-// task of a plan of one, so the wait of an issue of one task, and a wait a release before this one
-// wrote, are read from the issue. A nil plan, of a generation with no plan rows, holds none.
+// No write of this release writes a start on a task: the move into awaiting_children writes the
+// wait on the issue, whatever the plan's count of tasks, so every wait, and a wait a release before
+// this one wrote, is read from the issue. A nil plan, of a generation with no plan rows, holds none.
 func (p *StoredPlan) HoldsStarts() bool {
 	return p != nil && slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.HeldStart != HeldStart{} })
 }
