@@ -17,4 +17,4 @@ body: |-
   its strict enumeration knows.
 time: 2026-11-27T09:25:17Z
 custom:
-    Issue: defect-calls
+    Issue: pr5975
