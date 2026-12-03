@@ -53,6 +53,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -63,6 +64,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -165,6 +167,8 @@ type bootConfig struct {
 	// Set or empty, the CI reconcile pass records only the suites whose App can hold a head
 	// (contracts.GithubSuiteCanHold).
 	VerdictAppID string
+	// ClosePullRequests is true only when DISPATCH_CLOSE_PULL_REQUESTS is set to on.
+	ClosePullRequests bool
 	// MergeWindowRepos is DISPATCH_MERGE_WINDOW_REPOS, the repositories whose merge window facts
 	// the intake records, the merge window reconcile reads and the window's evaluator judges
 	// (mergeWindowRepos); empty turns the window off.
@@ -1551,6 +1555,8 @@ func main() {
 	// a client, exactly like the outbox above. Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
 	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
 	}
@@ -1852,6 +1858,14 @@ func main() {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)
 	}
+}
+
+// pullRequestCloser uses the same GitHub and Envoy clients as the API.
+func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *delivery.Attributor, envoyClient *dispatchenvoy.Client) delivery.PullRequestCloses {
+	if !boot.ClosePullRequests {
+		return nil
+	}
+	return prclose.New(pool, github, broker, attributor, envoyClient)
 }
 
 func defaultDataDir() (string, error) {
@@ -2203,6 +2217,12 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	}
 	if boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos); err != nil {
 		return bootConfig{}, err
+	}
+	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
+		if value != "on" {
+			return bootConfig{}, errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`)
+		}
+		boot.ClosePullRequests = true
 	}
 	for _, setting := range []struct {
 		name   string

@@ -22,16 +22,16 @@ var ErrNoChecksWrite = errors.New("the installation lacks Checks: write")
 
 // RepositoryContentsToken mints a token restricted to one repository and Contents read.
 func (c *Client) RepositoryContentsToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read")
+	return c.repositoryScopedToken(ctx, owner, repo, "contents", "read", nil)
 }
 
 // RepositoryChecksToken mints the merge-window writer's token with Checks write on one
 // repository. It never enters the ordinary installation token cache.
 func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) (string, time.Time, error) {
-	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write")
+	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
 }
 
-func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string) (string, time.Time, error) {
+func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
 	if c == nil {
 		return "", time.Time{}, ErrNoAppKey
 	}
@@ -46,13 +46,13 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if permission == "checks" {
+	if access == "write" {
 		granted, err := c.installationGrant(ctx, id, jwt)
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if granted["checks"] != "write" {
-			return "", time.Time{}, ErrNoChecksWrite
+		if granted[permission] != "write" {
+			return "", time.Time{}, missingGrant(id)
 		}
 	}
 	reader, err := c.Token(ctx, id)

@@ -152,8 +152,10 @@ const defaultBase = "https://api.github.com"
 // GitHub's expiry so a token handed to a caller never dies mid-request.
 const tokenExpirySlack = 5 * time.Minute
 
-// readPermissions bounds ordinary installation tokens to the reads Dispatch uses. The merge
-// window mints its repository-scoped check and worker tokens separately.
+// readPermissions bounds the ordinary installation token to the reads Dispatch uses. A mint asks
+// for only those reads the installation grants at read or write. Closing stale pull requests
+// uses a separate scoped write token. The merge window mints its repository-scoped check and
+// worker tokens separately. Token mints and webhook redelivery use the App JWT.
 var readPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
@@ -1342,8 +1344,9 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 }
 
 // request performs one API call under scope asking for the accept media type and returns its
-// complete body when it fits within limit, status and headers. A token mint or a check-run
-// create or update can carry a body. GraphQL sends its query through send directly. A non-empty
+// complete body when it fits within limit, status and headers. Token mints and repository writes,
+// including check-run creates and updates, can carry a body. GraphQL sends its query through
+// send directly. A non-empty
 // ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //

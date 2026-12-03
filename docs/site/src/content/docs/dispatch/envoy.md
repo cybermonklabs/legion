@@ -39,6 +39,9 @@ GitHub sends webhooks to the listener's public route `/webhook/github`, for exam
   [Running Legion](/legion/legion/running-legion/#the-github-apps) describes registration.
   The merge window needs a separate permission grant before it can post a `merge-window` check
   run (`packages/envoy/cmd/dispatch/README.md`, "The `merge-window` check run").
+  A Dispatch that sets `DISPATCH_CLOSE_PULL_REQUESTS=on` closes stale pull requests, and for that
+  the installation also needs `pull_requests: write`, which Dispatch uses through a token of one
+  repository alone.
 - **A repository webhook**, for a repository the App is not on.
 
 Either way the webhook's secret must equal the listener's `ENVOY_GITHUB_WEBHOOK_SECRET`. The
