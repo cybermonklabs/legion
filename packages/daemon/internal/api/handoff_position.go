@@ -59,11 +59,10 @@ type completingRun struct {
 	place           int
 }
 
-// run is the run role's completion serving entry is of (record.CompletionRow): where role works
-// the issue's phase (Issue.Works), its row where the task stands, so a role that stands at two
-// steps is held to the entry of the step it works and a turn of its other step is told apart;
-// otherwise the row of the entry it serves, so a late report of either of its steps is held to
-// that step's run and keyed by that step's place.
+// run is the run role's completion serving entry is of: its row, by the rule of record.CompletionRow,
+// with the highest entry another of the role's steps holds (record.OtherStepsEntry), which the
+// entry fence reads, and the place its step keys the completion by where the task names the role at
+// two places (record.RunPlace, 0 otherwise).
 func (p completionPosition) run(role claim.Role, entry int64) completingRun {
 	row := record.CompletionRow(p.rows, *p.issue, role, entry, p.task, p.at, p.steps)
 	run := completingRun{row: row, otherStepsEntry: record.OtherStepsEntry(p.rows, row)}

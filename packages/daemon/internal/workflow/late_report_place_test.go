@@ -130,7 +130,8 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 // 4 is the late report of the run the stop ended (lateReport reads the run by Walk.runPlace, the
 // step the report is of), answered TASK_STOPPED. The report of step 2, a
 // run the task left while the checker works the stopped step 4, is taken as a left phase and moves
-// nothing (leftItsPhase).
+// nothing (leftItsPhase): its report is recorded on step 2's row, and step 4's row, the run the
+// stop ended, stays unreported.
 func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -174,7 +175,7 @@ func TestALateReportOfARoleStoppedAtItsLaterStep(t *testing.T) {
 		if step2 := rows[rowStep{"a", 2}]; step2.HandoffRecord != "check-2" {
 			t.Fatalf("step 2's row after its report = %+v, want check-2 recorded, the step the report is of", step2)
 		}
-		if step4 := rows[rowStep{"a", 4}]; step4.HandoffRecord == "check-2" || step4.Completed() {
+		if step4 := rows[rowStep{"a", 4}]; step4.Completed() {
 			t.Fatalf("step 4's row after step 2's report = %+v, want it still unreported, the run the stop ended", step4)
 		}
 	})

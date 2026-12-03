@@ -1045,7 +1045,7 @@ func (e *Engine) drawExperiments(ctx context.Context, tx pgx.Tx, issue string) e
 // one from a role the daemon never started on this issue, which has held no phase to report;
 // any while no role works the issue's phase - on the backlog, closed, held or waiting on its
 // children - which is past recording work at all; any while it stands at admitted; one of a retro
-// or merge the issue has left, whose row keeps place 0, no step a role left; and one of a
+// or merge the issue has left on a task with plan rows, whose row keeps place 0; and one of a
 // phase whose entry was raised before the issue last moved into awaiting_children
 // (record.Issue.ChildrenWaitedAt), which outlives the wait: the wait stopped that phase, and the
 // return starts the work again on an entry of its own (dispatch://INFRA-3320 R10; ranUnreported
@@ -1071,7 +1071,8 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if at == phase.Admitted || phase.LeftBy(role, at) == "" {
 		return false, nil
 	}
-	// A retro or merge the issue has left is no step a role left: its row keeps place 0, not a step.
+	// phase.Of reads a testing issue's implementer as implementing, so a retro turn the move left
+	// would pass here as a left implementing step; the retro and the merge keep place 0, no step.
 	if row.StepTask != "" && row.StepPlace == 0 {
 		return false, nil
 	}
@@ -1212,10 +1213,6 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// step, a completion is current where the role works the issue's phase (Issue.Works).
 	reported := phase.Of(fact.Role, issue.Phase)
 	current := issue.Works(fact.Role)
-	// row is the role's row of the run this completion is of (completionRowIn): for a current
-	// completion the row where the task stands, and for a role that has left its phase the row of
-	// the entry it serves, so a role that stands at two steps reports the step whose run it was,
-	// whichever place the task returned to.
 	row := completionRowIn(rows, *issue, w, fact.Role, fact.Entry)
 	pr, err := e.store.PullRequestRow(ctx, tx, fact.Issue)
 	if err != nil {
@@ -3679,10 +3676,8 @@ func phaseRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.R
 }
 
 // completionRowIn is role's row of the run a completion of it serving entry reports, among rows,
-// issue's phases rows as the caller read them: role's row where the task stands where role works
-// the issue's phase (Issue.Works), and otherwise the row whose entry the completion serves, so
-// a role that stands at two steps reports the step whose run it was (record.CompletionRow). The
-// zero row, where the record holds none, is stamped with its issue and role, as phaseRowIn does.
+// issue's phases rows as the caller read them, by the rule of record.CompletionRow. The zero row,
+// where the record holds none, is stamped with its issue and role, as phaseRowIn does.
 func completionRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Role, entry int64) record.PhaseRow {
 	row := record.CompletionRow(rows, issue, role, entry, storedTask(w), w.Place, w.Steps)
 	row.Issue, row.Role = issue.Key, role
