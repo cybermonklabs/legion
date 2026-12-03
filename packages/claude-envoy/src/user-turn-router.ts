@@ -240,12 +240,14 @@ export interface UserTurnRouterOptions {
 
 export interface UserTurnRouter {
   /**
-   * What one live frame becomes: `true` when the router took it - the person's own message, a
-   * command, a pick or a BTW - and `false` when it keeps today's card. It throws when a message
-   * Dispatch has accepted could not be put into the session, so the frame is not answered and the
-   * listener sends it again.
+   * Prepares the frame without handing anything to the host. Undefined keeps its card.
+   * The returned action runs in delivery order and throws if the host cannot take the frame.
+   * Check the recipient after any wait before asking Dispatch to accept or calling the host.
    */
-  route(rendered: RenderInboundResult): Promise<boolean>
+  prepare(
+    rendered: RenderInboundResult,
+    checkRecipient: () => void,
+  ): Promise<(() => void | Promise<void>) | undefined>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -322,10 +324,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * the steps is the rule itself, and it is stated where the step is written; the comment at
    * the top of this file says what this host puts into it.
    */
-  const accepted = (rendered: RenderInboundResult): Promise<AcceptedUserTurnDelivery | undefined> =>
+  const accepted = (
+    rendered: RenderInboundResult,
+    checkRecipient: () => void,
+  ): Promise<AcceptedUserTurnDelivery | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: async () => {
+        checkRecipient()
+        const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+        checkRecipient()
+        return dispatch
+      },
       handle: state.handle,
       handled: state.handled,
       rendered,
@@ -363,6 +373,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
     eventId: string | undefined,
+    checkRecipient: () => void,
   ): Promise<void> => {
     const pictures = await withDeliveredPictures(
       turn.body,
@@ -371,6 +382,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       false,
       shownPictures,
     )
+    checkRecipient()
     const blocks = claudeContentBlocks(pictures.content)
     // Expected before the message is handed over: the session reports the row as an event of its
     // own, which can reach this process before the call that delivered it answers.
@@ -537,27 +549,22 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async route(rendered) {
+    async prepare(rendered, checkRecipient) {
       const btw = rendered.delivery
-      if (btw?.mode === "btw") {
-        runBtw(btw)
-        return true
-      }
-      const accept = await accepted(rendered)
-      if (accept === undefined) return false
+      if (btw?.mode === "btw") return () => runBtw(btw)
+      const accept = await accepted(rendered, checkRecipient)
+      if (accept === undefined) return undefined
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
-        // The command runs for as long as it runs: the frame is answered now, and its output
-        // reaches the person as a reply when it comes.
-        void runTyped(delivery, turn.body).catch((error: unknown) => {
-          warn(`a command from Dispatch failed — ${messageFor(error)}`)
-        })
-        return true
+        // The command starts in order but does not hold the queue until its reply.
+        return () => {
+          void runTyped(delivery, turn.body).catch((error: unknown) => {
+            warn(`a command from Dispatch failed — ${messageFor(error)}`)
+          })
+        }
       }
-      // The frame's own Envoy event id, which is what makes the person's write and the card
-      // its resend becomes one write (`inject`).
-      await inject(delivery, turn, rendered.envelope?.event_id)
-      return true
+      // The Envoy event id makes the person's write and the card its resend becomes one write.
+      return () => inject(delivery, turn, rendered.envelope?.event_id, checkRecipient)
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,

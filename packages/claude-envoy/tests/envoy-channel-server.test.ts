@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 import { METADATA_HOST_VAR } from "@legion/cipher-client/metadata-identity"
-import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts"
+import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { forgetBrokerClients } from "@legion/envoy-client/broker-credential"
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config"
@@ -13,6 +13,7 @@ import { NATS_AUTH_VAR } from "@legion/envoy-client/nats-credential"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
@@ -28,6 +29,7 @@ import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod
 import pkg from "../package.json" with { type: "json" }
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
 import {
+  type ChannelNotification,
   type ChannelNotifier,
   type ChannelSession,
   CLAUDE_ENVOY_USER_AGENT,
@@ -39,8 +41,15 @@ import {
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { modSession } from "../src/mod-session"
-import { roleStateFile, SessionIdentity } from "../src/session-identity"
-import type { UserTurnRouterOptions } from "../src/user-turn-router"
+import { readReplayState, replayStateFile } from "../src/replay-state"
+import {
+  roleStateFile,
+  SessionIdentity,
+  sessionHandoffFile,
+  writeSessionHandoff,
+} from "../src/session-identity"
+import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
+import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   deliveryRaw,
   directSubject,
@@ -250,36 +259,276 @@ test("delivers each dedupe key once and answers each relayed frame, never a rece
  * Retry (`packages/envoy/internal/contracts/message_envelope.go` AgentSendEnvelope, which
  * `packages/envoy/cmd/listener/api.go` sendHandler calls).
  */
-function listenerSend(send: string): string {
+function listenerSend(
+  send: string,
+  direct?: { readonly messageId: string; readonly recipient: string },
+): string {
+  const recipient = direct?.recipient ?? "ses_claude"
+  const messageId = direct?.messageId ?? "33333333-3333-4333-8333-333333333333"
+  const issueKey = direct === undefined ? "CORE-1" : null
+  const mode = direct === undefined ? "aside" : "steer"
   return JSON.stringify({
     event_id: `evt-${send}`,
     source: "dispatch",
     source_event_id: `src-${send}`,
-    topic: directSubject,
-    dedupe_key: "agent.ses_claude.33333333-3333-4333-8333-333333333333:aside",
+    topic: legacyAgentSubject(recipient),
+    dedupe_key: `agent.${recipient}.${messageId}:${mode}`,
     issued_at: 1_760_000_000_000,
     payload_summary: "Run the migration",
     payload: JSON.stringify({
       event: {
         actor: { id: "alice", kind: "user" },
-        issue_key: "CORE-1",
+        issue_key: issueKey,
         payload: {
           author: { id: "alice", kind: "user" },
           body: "Run the migration",
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
-          id: "33333333-3333-4333-8333-333333333333",
+          id: messageId,
           in_reply_to: null,
-          issue_key: "CORE-1",
-          target: "session:ses_claude",
+          issue_key: issueKey,
+          target: `session:${recipient}`,
         },
         type: "message.created",
       },
-      delivery: { attempt: 1, mode: "aside" },
+      delivery: { attempt: 1, mode },
     }),
     trace_id: `trace-${send}`,
   })
 }
+
+/** The real pane routing path, with a local Dispatch endpoint and two gated host writes. */
+async function paneSendHarness(acceptGate?: {
+  readonly messageId: string
+  readonly waiting: Promise<void>
+}) {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_claude", "/tmp")
+  const nats = new FakeNats()
+  const registrations: string[] = []
+  const accepts: { messageId: string; request: unknown; handled: string[] }[] = []
+  const writes: ChannelNotification[] = []
+  const firstWrite = Promise.withResolvers<void>()
+  const secondWrite = Promise.withResolvers<void>()
+  const notifier: ChannelNotifier = {
+    async notification(notification) {
+      switch (writes.push(notification)) {
+        case 1:
+          await firstWrite.promise
+          break
+        case 2:
+          await secondWrite.promise
+          break
+      }
+    },
+  }
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: keyedLayer(async (request: Request) => {
+      const path = new URL(request.url).pathname
+      const messageId = /^\/api\/v1\/messages\/([^/]+)\/deliveries\/1\/accept$/.exec(path)?.[1]
+      if (request.method !== "POST" || messageId === undefined) {
+        return new Response(`unexpected request: ${request.method} ${path}`, { status: 404 })
+      }
+      const body: unknown = await request.json()
+      const { handled } = await readUserTurnState(userTurnStateFile(stateDirectory, identity.id))
+      accepts.push({ messageId, request: body, handled })
+      if (acceptGate?.messageId === messageId) await acceptGate.waiting
+      return Response.json({ message_id: messageId, body: `stored ${messageId}`, delivery: "steer" })
+    }),
+  })
+  try {
+    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
+    const configFile = sessionConfigFile("claude", process.env)
+    const handoffPid = 781
+    const handoff = sessionHandoffFile(stateDirectory, handoffPid)
+    await writeSessionHandoff(handoff, identity.id)
+    const claude = modSession({
+      link: {
+        connected: () => false,
+        request: () => Promise.reject(new Error("pane Sends must go through the bridge inbox")),
+      },
+      warn: () => undefined,
+    })
+    const channel = await startChannelSession(
+      sessionOptions(identity, stateDirectory, {
+        client: recordingClient(registrations),
+        configFile,
+        connection: nats,
+        handoffPid,
+        notifier,
+        router: (state, reply) =>
+          createUserTurnRouter({
+            dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
+            effortPicked: () => undefined,
+            inbox: notifier.notification,
+            refreshSettings: () => undefined,
+            reply,
+            session: claude,
+            sessionId: () => identity.id,
+            state,
+            warn: () => undefined,
+          }),
+      }),
+    )
+    return {
+      accepts,
+      firstWrite,
+      handoff,
+      nats,
+      registrations,
+      secondWrite,
+      stateDirectory,
+      writes,
+      async stop() {
+        try {
+          await channel.shutdown()
+        } finally {
+          server.stop(true)
+          firstWrite.resolve()
+          secondWrite.resolve()
+        }
+      },
+    }
+  } catch (error) {
+    server.stop(true)
+    throw error
+  }
+}
+
+const FIRST_SEND = "11111111-1111-4111-8111-111111111111"
+const SECOND_SEND = "22222222-2222-4222-8222-222222222222"
+
+for (const first of ["Send", "card"] as const) {
+  test(`a Send reaches Dispatch while an earlier ${first} waits for Claude Code`, async () => {
+    const { accepts, firstWrite, nats, secondWrite, stateDirectory, stop, writes } =
+      await paneSendHarness()
+    const recipient = "ses_claude"
+    const replayFile = replayStateFile(stateDirectory, recipient)
+    const firstEvent = first === "Send" ? "evt-first" : "evt-42"
+    const firstWriteId = first === "Send" ? FIRST_SEND : firstEvent
+    const messageIds = first === "Send" ? [FIRST_SEND, SECOND_SEND] : [SECOND_SEND]
+    try {
+      relayed(
+        nats,
+        1,
+        first === "Send" ? listenerSend("first", { messageId: FIRST_SEND, recipient }) : deliveryRaw,
+      )
+      await waitFor(async () => writes.length === 1, "Claude's first write to start")
+      relayed(nats, 2, listenerSend("second", { messageId: SECOND_SEND, recipient }))
+      await waitFor(
+        async () => accepts.length === messageIds.length,
+        "the second frame's accept request at Dispatch before confirming the first write",
+      )
+
+      expect(accepts).toEqual(
+        messageIds.map((messageId, i) => ({
+          messageId,
+          request: { actor: { id: recipient, kind: "session" } },
+          handled: messageIds.slice(0, i + 1).map((id) => handledAttemptKey(id, 1)),
+        })),
+      )
+      expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId])
+      expect(nats.repliesOn("_INBOX.1")).toEqual(["received"])
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+      expect((await readReplayState(replayFile)).ledger).toEqual([])
+
+      firstWrite.resolve()
+      await waitFor(async () => writes.length === 2, "Claude's second write to start")
+      await waitFor(async () => nats.repliesOn("_INBOX.1").includes("done"), "the first frame's done")
+      expect(writes.map(({ eventId }) => eventId)).toEqual([firstWriteId, SECOND_SEND])
+      expect(writes[1]?.content).toBe(`stored ${SECOND_SEND}`)
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+      expect((await readReplayState(replayFile)).ledger.map((entry) => entry.event_id)).toEqual([
+        firstEvent,
+      ])
+
+      secondWrite.resolve()
+      await waitFor(async () => nats.repliesOn("_INBOX.2").includes("done"), "the second frame's done")
+      expect(nats.repliesOn("_INBOX.1")).toEqual(["received", "done"])
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received", "done"])
+      expect((await readReplayState(replayFile)).ledger.map((entry) => entry.event_id)).toEqual([
+        firstEvent,
+        "evt-second",
+      ])
+    } finally {
+      await stop()
+    }
+  })
+}
+
+test("a /clear keeps queued Sends out of the new session before and after Dispatch acceptance", async () => {
+  const waitingSend = "33333333-3333-4333-8333-333333333333"
+  const newSend = "44444444-4444-4444-8444-444444444444"
+  const accept = Promise.withResolvers<void>()
+  const { accepts, firstWrite, handoff, nats, registrations, secondWrite, stateDirectory, stop, writes } =
+    await paneSendHarness({ messageId: SECOND_SEND, waiting: accept.promise })
+  const oldId = "ses_claude"
+  const nextId = "ses_new"
+  try {
+    relayed(nats, 1, deliveryRaw)
+    await waitFor(async () => writes.length === 1, "the old session's card to start writing")
+    relayed(nats, 2, listenerSend("prepared", { messageId: FIRST_SEND, recipient: oldId }))
+    relayed(nats, 3, listenerSend("accepting", { messageId: SECOND_SEND, recipient: oldId }))
+    relayed(nats, 4, listenerSend("waiting", { messageId: waitingSend, recipient: oldId }))
+    await waitFor(
+      async () => accepts.length === 2 && nats.repliesOn("_INBOX.4").includes("received"),
+      "one prepared, one in Dispatch, and one waiting behind it",
+    )
+
+    await writeSessionHandoff(handoff, nextId)
+    await waitFor(
+      async () => registrations.includes(`subscribe ${nextId} [aside,steer]`),
+      "the post-clear session to register while both gates are held",
+    )
+    for (const seq of [1, 2, 3, 4]) {
+      expect(nats.repliesOn(`_INBOX.${seq}`)).toEqual(["received", "nak"])
+    }
+    const subject = legacyAgentSubject(nextId)
+    nats.emitRelay(nextId, {
+      subject,
+      seq: 5,
+      raw: listenerSend("after-clear", { messageId: newSend, recipient: nextId }),
+      reply: "_INBOX.5",
+    })
+    accept.resolve()
+    await waitFor(async () => accepts.some(({ messageId }) => messageId === newSend), "the new accept")
+    expect(accepts).toEqual([
+      {
+        messageId: FIRST_SEND,
+        request: { actor: { kind: "session", id: oldId } },
+        handled: [handledAttemptKey(FIRST_SEND, 1)],
+      },
+      {
+        messageId: SECOND_SEND,
+        request: { actor: { kind: "session", id: oldId } },
+        handled: [handledAttemptKey(FIRST_SEND, 1), handledAttemptKey(SECOND_SEND, 1)],
+      },
+      {
+        messageId: newSend,
+        request: { actor: { kind: "session", id: nextId } },
+        handled: [handledAttemptKey(newSend, 1)],
+      },
+    ])
+
+    firstWrite.resolve()
+    await waitFor(async () => writes.length === 2, "the new session's Send to reach Claude")
+    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", newSend])
+    secondWrite.resolve()
+    await waitFor(async () => nats.repliesOn("_INBOX.5").includes("done"), "the new frame's done")
+    expect((await readReplayState(replayStateFile(stateDirectory, oldId))).ledger).toEqual([])
+    expect(
+      (await readReplayState(replayStateFile(stateDirectory, nextId))).ledger.map(
+        (entry) => entry.event_id,
+      ),
+    ).toEqual(["evt-after-clear"])
+  } finally {
+    accept.resolve()
+    await stop()
+  }
+})
 
 test("a Dispatch Retry the listener re-sends under the same dedupe key reaches Claude once", async () => {
   const nats = new FakeNats()
@@ -901,7 +1150,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
           notifier: new FakeNotifier(),
           router: (_state, reply) => {
             replies.push(reply)
-            return { route: async () => false, observe: () => undefined }
+            return { prepare: async () => undefined, observe: () => undefined }
           },
         }),
         ...(userAgent === undefined ? {} : { userAgent }),

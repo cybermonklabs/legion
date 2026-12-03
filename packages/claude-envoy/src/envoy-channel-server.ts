@@ -596,7 +596,8 @@ export async function userTurnDispatchClient(
     (
       await sessionDispatchSettings(configFile, process.env, {
         cwd: identity.directory,
-        session: () => identity.id,
+        // A credential can be read after /clear, including on a retry of the same request.
+        session: identity.id,
       })
     ).dispatch,
   )
@@ -618,9 +619,9 @@ export async function userTurnDispatchClient(
  * has it: in a Legion pane, once the bridge answered that Claude Code took the message into a
  * step; in a terminal session, once the mod stored the row.
  *
- * Routing runs in the same queue as the writes, so a person's message and the cards around it
- * reach the session in the order they arrived. A frame whose write the session never confirmed
- * is left unanswered, so Envoy sends it again and the mod writes it once (`./mod-session`).
+ * Dispatch accepts one frame at a time in arrival order, without waiting for earlier host writes.
+ * A separate queue keeps the writes in arrival order. A frame whose write the session never
+ * confirmed is left unanswered, so Envoy sends it again and the mod writes it once.
  */
 export function createChannelDelivery(input: {
   readonly identity: SessionIdentity
@@ -640,6 +641,7 @@ export function createChannelDelivery(input: {
 }): ChannelDeliveryPath {
   const inbox: ChannelInboxEntry[] = []
   let tail = Promise.resolve()
+  let preparing = Promise.resolve()
 
   /** Runs `work` behind everything queued before it, keeping the frames in order. */
   const queued = <T>(work: () => Promise<T>): Promise<T> => {
@@ -704,7 +706,8 @@ export function createChannelDelivery(input: {
 
   return {
     enqueue({ subject, raw, late }) {
-      const rendered = renderInbound(raw, input.identity.id, subject)
+      const recipient = input.identity.id
+      const rendered = renderInbound(raw, recipient, subject)
       if (rendered.skip) return tail.then(() => false)
       // A targeted Dispatch delivery the shared renderer could not validate is
       // never shown to the model: it is answered on Dispatch when it names a
@@ -735,22 +738,38 @@ export function createChannelDelivery(input: {
         return tail.then(() => false)
       }
       if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
-      return queued(async () => {
-        // A message Dispatch accepted as this session's own turn is never also a card. A failure
-        // after that acceptance throws, so the frame is not answered and the listener sends it
-        // again, rather than a person's message vanishing into a delivery nobody kept.
-        const routed = await input.router?.()?.route(rendered)
-        if (routed === true) {
-          list(rendered)
-          return true
+      const checkRecipient = (): void => {
+        if (recipient !== input.identity.id) {
+          throw new Error(
+            `the delivery names session ${recipient}, and this process serves ${input.identity.id}`,
+          )
         }
-        // Written here rather than through another `queued` call: this already runs inside the
-        // queue, and a nested `queued` would wait on a tail this call is itself the end of. A write that failed
-        // throws, so the frame goes unanswered and Envoy sends the event again; the mod writes
-        // the message of one event id once, however many copies of it arrive
-        // (`../hooks/mod-writer.ts`, `writeOnce`), so the resend costs the model nothing and the
-        // listener's copy is the only one that can still reach it.
-        await input.notifier.notification(notification(rendered, rendered.content))
+      }
+      const router = rendered.delivery === undefined ? undefined : input.router?.()
+      const prepared =
+        router === undefined
+          ? undefined
+          : preparing.then(() => {
+              checkRecipient()
+              return router.prepare(rendered, checkRecipient)
+            })
+      if (prepared !== undefined) {
+        preparing = prepared.then(
+          () => undefined,
+          () => undefined,
+        )
+      }
+      return queued(async () => {
+        const write = prepared === undefined ? undefined : await prepared
+        checkRecipient()
+        // A failed write leaves the frame for replay under the same Envoy event id, which the
+        // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
+        if (write === undefined) {
+          await input.notifier.notification(notification(rendered, rendered.content))
+        } else {
+          await write()
+        }
+        checkRecipient()
         list(rendered)
         return true
       })
@@ -1172,13 +1191,13 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   }
 
   /**
-   * Hands one relay frame to the channel's write queue, and answers it once Claude Code has it:
-   * `done` once the notifier resolved the write (`createChannelDelivery`) and the ledger recorded
-   * the frame, at once for a frame skipped, suppressed (a late BTW), rejected (once the reply is
+   * Hands one relay frame to the channel and answers it once Claude Code has it:
+   * `done` once the host confirmed the write (`createChannelDelivery`) and the ledger recorded
+   * the frame, or once it is skipped, suppressed (a late BTW), rejected (once the reply is
    * posted) or already shown. A write that fails throws, which the relay answers `nak`, so the
-   * listener sends the frame again (from its third delivery on, `done` with a failure notice). The
-   * frame stops blocking the next one once it is queued: the write queue keeps the stream's order,
-   * and no frame waits on another's write longer than the queue makes it.
+   * listener sends the frame again (from its third delivery on, `done` with a failure notice).
+   * Releasing a frame lets the next one prepare without settling this one. Both channel queues
+   * stay within the relay's existing window of unacknowledged frames.
    */
   const deliverRelayed = async (owner: Relay, frame: ConsumerFrame): Promise<void> => {
     // The session moved to another id (a `/clear`) or is shutting down: whoever takes it next
@@ -1188,6 +1207,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     await closeRemovedSubscriptions(frame)
+    if (shuttingDown || relay !== owner || owner.sessionID !== identity.id) {
+      frame.nak()
+      return
+    }
     const identityOf = deliveryIdentity(frame.data)
     const claim = dedupe.claim(identityOf)
     // A copy of a frame shown or being shown (another subject, a core frame of an unstored topic).
@@ -1210,7 +1233,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return
     }
     // Recorded before the claim settles and before `done`, so no redelivery shows it again.
-    if (identityOf !== undefined) await ledger.recordDelivered(identityOf)
+    if (identityOf !== undefined) await ledger.recordDeliveredFor(owner.sessionID, identityOf)
     claim.settle()
     frame.done()
     owner.delivery.persist()
