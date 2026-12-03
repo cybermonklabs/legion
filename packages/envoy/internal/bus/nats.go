@@ -1419,6 +1419,30 @@ func (c *Client) jetStreamWait() time.Duration {
 	return cmp.Or(c.requestWait, RequestTimeout)
 }
 
+// flushWait is nats.go's own wait for Flush: nats.Conn.Flush is FlushTimeout(10 * time.Second). It
+// bounds a flush the client makes for its own subscriptions (flushWithinRequestWait) when no
+// WithRequestWait set the client's wait, so every deployed client keeps nats.go's 10 s.
+const flushWait = 10 * time.Second
+
+// flushWithinRequestWait flushes conn, waiting for the server's answer to its PING up to the
+// client's request wait (WithRequestWait), or flushWait for a client that set none, a zero-value
+// Client and a nil one. It is the wait for one answer of the NATS server, as a JetStream request's
+// is (jetStreamWait), so a test client whose requests wait to the shared give-up waits that long
+// for its flush too. what names the flush, and the subject or lane it was for, in the error of one
+// that ran out or failed.
+func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
+	wait := flushWait
+	if c != nil {
+		wait = cmp.Or(c.requestWait, flushWait)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("bus: flush %s within %s: %w", what, wait, err)
+	}
+	return nil
+}
+
 // RequestWait is the client's own WithRequestWait wait: 0 for a client that set none, a zero-value
 // Client and a nil one. No deployment sets WithRequestWait, so a deployed client answers 0 and its
 // caller keeps a wait of its own. cmd/listener's publish route takes a wait set here, in place of

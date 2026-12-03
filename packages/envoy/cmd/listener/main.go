@@ -1747,6 +1747,7 @@ func main() {
 		client.Conn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
+		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
 	)
 	if knownErr != nil {

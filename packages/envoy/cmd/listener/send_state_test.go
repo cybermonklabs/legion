@@ -152,14 +152,18 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 // start waits for that read only where its first open of the bucket succeeded. A row waits for the
 // open as well: under load the first open can give up on its own bound and leave a store that opens
 // the bucket on a later attempt of its own, and a session the row registers before then is
-// recorded with no principal, so the handover gate refuses every claim that names it. options are
-// added to the store's own, so a row that needs each call of the store answered passes
-// session.WithKnownSessionServeWait(untilGiveUp(t)).
+// recorded with no principal, so the handover gate refuses every claim that names it. The store's
+// open waits to the shared give-up for each attempt's request for the bucket
+// (session.WithKnownSessionOpenWait(untilGiveUp(t))), in place of its 2 s, a margin a loaded
+// runner can pass. options are added to the store's own, so a row that needs each call of the store
+// answered passes session.WithKnownSessionServeWait(untilGiveUp(t)), and one that sets an open wait
+// of its own wins over this one.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), conn, append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionClock(clock),
+		session.WithKnownSessionOpenWait(untilGiveUp(t)),
 	}, options...)...)
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
