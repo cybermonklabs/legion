@@ -150,7 +150,7 @@ var idleIssueStatement = `with recursive ` + priorityTerms(`issues i where i.key
 // storeEligible reads today's status, entry, priority, claim and workflow state in one snapshot.
 // The caller checks session liveness only after this transaction has ended (R2, R3).
 func (c *Closer) storeEligible(ctx context.Context, row *candidate, now time.Time) (bool, error) {
-	tx, err := c.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := c.pool.Snapshot(ctx)
 	if err != nil {
 		return false, err
 	}
