@@ -168,9 +168,8 @@ func newFixRig(t *testing.T, issues ...fixRigIssue) *fixRig {
 	return r
 }
 
-// markRunFixesCI sets fixes_ci on every plan_tasks row of key that currently holds !fixes, and
-// fails the test when no row changes: each run below ON is marked after its plan rows exist, and
-// each unmarked control flips a marked row back to false.
+// markRunFixesCI sets fixes_ci to fixes on every plan_tasks row of key that holds the other value,
+// and fails the test when no row changes.
 func (r *fixRig) markRunFixesCI(key string, fixes bool) {
 	r.t.Helper()
 	tag, err := r.st.Pool().Exec(context.Background(), `update plan_tasks set fixes_ci = $2 where issue = $1 and fixes_ci = $3`,
