@@ -42,8 +42,7 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 		return answer
 	}
 	first := keep("3h")
-	// Locate the first stored copy by its event ID so the repeat itself is exercised even if
-	// the listener still puts the first copy on the default lane.
+	// Locate the first stored copy by its event ID so the repeat itself is exercised.
 	var firstAt time.Time
 	for _, filter := range []string{"notifications.envoy.kept.for.*.role." + role, "notifications.envoy.kept.role." + role} {
 		for _, stored := range rig.stored(filter) {

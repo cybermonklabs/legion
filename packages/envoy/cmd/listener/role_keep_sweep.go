@@ -162,7 +162,7 @@ func newKeptRoleSweep() *keptRoleSweep {
 //
 // The lanes of one role with copies left are handed over in a goroutine of their own, under the
 // guard and the slot the sweep took. Each lane's handover reads its head again rather than taking
-// this one, as each of its passes opens by reading it (handOverKeptLane). The role's handover runs
+// this one, as each of its passes opens by reading it (keptLaneHandover.pass). The role's handover runs
 // within roleKeepHandoverWindow, a deadline on the real clock (handOverSweptRole). The goroutine
 // gives the role's guard back once its handover has ended, and only then reads each waiting lane
 // for the role's wake report, which it raises again when a handover found no live holder
@@ -188,32 +188,19 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			slog.String("error", err.Error()))
 	}
 	taken := takenRoles(ctx, cfg)
-	lanes := make([]keptLane, 0, len(walk.lanes)+len(taken))
-	for lane := range walk.lanes {
-		lanes = append(lanes, lane)
+	roleNames := make([]string, 0, len(walk.lanes)+len(taken))
+	for role := range walk.lanes {
+		roleNames = append(roleNames, role)
 	}
 	for role := range taken {
-		// Also visit a role found only in takeover records. The placeholder has no walked copies.
-		lane := keptLane{role: role}
-		if _, found := walk.lanes[lane]; !found {
-			lanes = append(lanes, lane)
+		if _, found := walk.lanes[role]; !found {
+			roleNames = append(roleNames, role)
 		}
 	}
-	slices.SortFunc(lanes, func(a, b keptLane) int {
-		if a.role != b.role {
-			return cmp.Compare(a.role, b.role)
-		}
-		return cmp.Compare(a.keepFor, b.keepFor)
-	})
+	slices.Sort(roleNames)
 	var hold keptSweepHold
-	for len(lanes) != 0 {
-		role := lanes[0].role
-		n := 1
-		for n < len(lanes) && lanes[n].role == role {
-			n++
-		}
-		group := lanes[:n:n]
-		lanes = lanes[n:]
+	var keepTimes []time.Duration
+	for _, role := range roleNames {
 		if ctx.Err() != nil {
 			return
 		}
@@ -223,9 +210,16 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return
 		}
 		release, held := cfg.roleKeepDrains.tryHold(role)
-		left := group[:0]
-		for _, lane := range group {
-			if laneHasCopiesLeft(ctx, cfg, lane, walk.lanes[lane], &hold) {
+		lanes := walk.lanes[role]
+		keepTimes = keepTimes[:0]
+		for keepFor := range lanes {
+			keepTimes = append(keepTimes, keepFor)
+		}
+		slices.SortFunc(keepTimes, cmp.Compare[time.Duration])
+		var left []keptLane
+		for _, keepFor := range keepTimes {
+			lane := keptLane{role: role, keepFor: keepFor}
+			if laneHasCopiesLeft(ctx, cfg, lane, lanes[keepFor], &hold) && held {
 				left = append(left, lane)
 			}
 		}
@@ -259,10 +253,11 @@ type walkedKeptCopy struct {
 	window time.Duration
 }
 
-// keptCopyWalk is what one walk of the kept copies read (walkKeptCopies): each lane's copies, in
-// stream order, how many copies it read, and the newest copy across both families.
+// keptCopyWalk is what one walk of the kept copies read (walkKeptCopies): each role's lanes by
+// keep time, each lane's copies in stream order, how many copies it read, and the newest copy
+// across both families.
 type keptCopyWalk struct {
-	lanes  map[keptLane][]walkedKeptCopy
+	lanes  map[string]map[time.Duration][]walkedKeptCopy
 	copies int
 	last   walkedKeptCopy
 }
@@ -307,9 +302,14 @@ func walkKeptCopies(ctx context.Context, client *bus.Client, from, through uint6
 				walk.last = walked
 			}
 			if walk.lanes == nil {
-				walk.lanes = make(map[keptLane][]walkedKeptCopy)
+				walk.lanes = make(map[string]map[time.Duration][]walkedKeptCopy)
 			}
-			walk.lanes[lane] = append(walk.lanes[lane], walked)
+			lanes := walk.lanes[lane.role]
+			if lanes == nil {
+				lanes = make(map[time.Duration][]walkedKeptCopy)
+				walk.lanes[lane.role] = lanes
+			}
+			lanes[lane.keepFor] = append(lanes[lane.keepFor], walked)
 		}
 	}
 	return walk, nil
@@ -544,19 +544,18 @@ func handOverSweptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	if runTakeoverPasses(handoverCtx, cfg, records) {
 		discovered, err := keptRoleLanes(handoverCtx, cfg.client, role)
 		reportKeptRoleDrain(cfg, role, err)
-		if len(discovered) == 0 {
-			discovered = []keptLane{{role: role}}
-		}
 		if err == nil || len(lanes) == 0 {
 			lanes = discovered
 		}
 	}
 	var waiting []keptLaneWait
-	err := handOverKeptLanes(handoverCtx, cfg, lanes, cfg.now, func(lane keptLane, outcome keptRoleHandover) {
-		if outcome.waiting != 0 && roleKeepable(roles.Resolution{State: outcome.resolved}) {
-			waiting = append(waiting, keptLaneWait{lane: lane, from: outcome.waiting})
+	outcomes, err := handOverKeptLanes(handoverCtx, cfg, lanes, cfg.now)
+	for _, outcome := range outcomes {
+		handover := outcome.handover
+		if handover.waiting != 0 && roleKeepable(roles.Resolution{State: handover.resolved}) {
+			waiting = append(waiting, keptLaneWait{lane: outcome.lane, from: handover.waiting})
 		}
-	})
+	}
 	reportKeptRoleDrain(cfg, role, err)
 	return waiting
 }
