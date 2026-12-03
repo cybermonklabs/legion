@@ -146,6 +146,7 @@ packages/daemon:
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
+      - internal/signals
       - internal/yamlerr
       - internal/repocache/fakegcs
       - internal/repocache/fakegcs/cmd/fakegcs

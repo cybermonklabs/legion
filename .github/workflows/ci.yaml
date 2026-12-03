@@ -747,6 +747,7 @@ jobs:
       # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
       job: code-rules
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      migration-base: ${{ inputs.migration-base }}
 
   # why: .github/ci-notes/ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it
   envoy-go-race:

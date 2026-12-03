@@ -390,9 +390,9 @@ itself, whose tests import its sources by relative path.
   does not parse, a script name that `package.json` does not have, and a script that is not
   one `bun test` command (for example, one with a line break). bun runs a script at its package's
   root and gives the reporter flags to the last command alone. For a chained `test` script,
-  CI runs each test command under its own wrapper invocation. The "Test dispatch dashboard"
-  and "Test Envoy client" steps check that the package's chained script matches the commands
-  CI runs.
+  CI runs each test command under its own wrapper invocation. The "Test dispatch dashboard",
+  "Test Envoy client", "Test pi-legion" and "Test pi-shared" steps check that the package's
+  chained script matches the commands CI runs.
 - The job uploads that directory, its hidden files included, as the artifact
   `bun-test-reports-<job id>` in its step "Keep the bun test reports"
   (`.github/actions/bun-test-reports-upload`), under `if: always()`, after its last bun test step
@@ -485,13 +485,16 @@ itself, whose tests import its sources by relative path.
   its own process and reloads the preload, so a preload's `setDefaultTimeout` does hold there. So
   `packages/test-fixtures` and `packages/pi-envoy`, which run non-parallel, keep `--timeout` in their
   `test` scripts, and a plain `bun test` in them (no `--timeout`) gives each row Bun's 5000 ms
-  default, not the script's guard. `packages/pi-legion` runs `--parallel=4`, so its `test` script
-  sets the guard through a preload instead (`test-timeout-preload.ts`): inside a `--test-worker` it
-  calls `setDefaultTimeout` beside `@legion/test-fixtures/deadline`'s `declareGuard`, so Bun's kill
-  and the shared wait's deadline are one length for every worker. It sets neither outside a worker,
-  because a non-parallel `bun test` would raise the deadline for the first file alone, so `bun test`
-  (and a `--parallel` run of a single file, which takes no worker) keeps Bun's 5000 ms, as on main;
-  only the `--parallel=4` `bun run test` gets the 300000 ms guard. The declared guard wins over the
+  default, not the script's guard. `packages/pi-legion`'s `test` script runs two commands. The
+  first, `test:main`, runs `--parallel=4`, so it sets the guard through a preload instead
+  (`test-timeout-preload.ts`): inside a `--test-worker` it calls `setDefaultTimeout` beside
+  `@legion/test-fixtures/deadline`'s `declareGuard`, so Bun's kill and the shared wait's deadline
+  are one length for every worker. It sets neither outside a worker, because a non-parallel
+  `bun test` would raise the deadline for the first file alone, so `bun test` (and a `--parallel`
+  run of a single file, which takes no worker) keeps Bun's 5000 ms, as on main; only the
+  `--parallel=4` `bun run test:main` gets the 300000 ms guard. The second, `test:score`, runs
+  `scripts/skill-scenarios/score.test.ts` alone and non-parallel, so no worker declares a guard
+  and its own `--timeout` is the guard. The declared guard wins over the
   command line, so the worker `--timeout=5000` that `--parallel` injects does not lower it; a package
   that declares none takes the command line's `--timeout`, unchanged.
 
@@ -820,15 +823,9 @@ A test that reads `pg_locks` or `pg_stat_activity` names its own database in the
 databases cloned from the same template, so a predicate on a relation or a lock key alone counts
 their waiters as its own.
 
-A test beside seven others shares the runner's four cores with them, so a test that proves two
-calls run at once, or that a request does not wait on something, by how many milliseconds it
-took, fails on a correct product whenever the machine is busy. Prove it by the order of events
-instead, with the test binary's deadline as the only bound (`testwait.Receive`): hold each call at
-the stand-in until all of them have arrived, or hold the thing the request must not wait on until
-after its response. A product bound the test does not mean to race takes a value past any run
-through a field of the server that only a test sets, as `server.mentionLookupBound` and
-`server.duplicateBound` do; a package variable would change it for the parallel tests beside it
-(`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
+A test beside seven others shares the runner's four cores with them, so a test that proves two calls run at once, or that a request does not wait on something, by how many milliseconds it took, fails on a correct product whenever the machine is busy.
+Prove it by the order of events instead, with the test binary's deadline as the only bound (`testwait.Receive`): hold each call at the stand-in until all of them have arrived, or hold the thing the request must not wait on until after its response (`comment_delivery_sender_test.go`, `TestMentionLookupsOfOneCommentRunAtOnce`).
+A product bound the test does not mean to race takes a value past any run through a field of the server that only a test sets, as `server.duplicateBound` does; a package variable would change it for the parallel tests beside it (`duplicates_test.go`, `nearCopyVerdictOptions`).
 
 A test in `internal/dispatch/docs`, and a helper it calls (`storetest`, `lockstep`, `docstest`),
 registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`. testing keeps a finished

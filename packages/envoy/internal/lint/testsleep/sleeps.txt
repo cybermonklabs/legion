@@ -33,15 +33,9 @@ internal/dispatch/access/group_delete_race_test.go 1
 internal/dispatch/agentstream/agentstream_test.go 1
 internal/dispatch/api/access_log_test.go 1
 internal/dispatch/api/ask_blocks_test.go 2
-internal/dispatch/api/comment_mention_order_test.go 1
-internal/dispatch/api/comment_mention_park_test.go 2
-internal/dispatch/api/comment_mention_refresh_race_test.go 1
-internal/dispatch/api/comment_mention_takeover_test.go 1
-internal/dispatch/api/comment_mention_warn_test.go 5
+internal/dispatch/api/comment_mention_park_test.go 1
 internal/dispatch/api/delivery_live_outbox_test.go 1
-internal/dispatch/api/event_stream_relay_cadence_test.go 1
 internal/dispatch/api/issue_closed_at_test.go 1
-internal/dispatch/api/priority_expected_test.go 1
 internal/dispatch/api/projection_store_test.go 1
 internal/dispatch/api/search_items_test.go 1
 internal/dispatch/api/search_meaning_bound_test.go 1
