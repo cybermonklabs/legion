@@ -572,11 +572,11 @@ func updateShapes() []countedShape {
 
 // Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
-	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 752.875, most: 751.4228515625, pastMost: 994.47420625, bytesPastMost: 3377.4083946428573, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
-	"replacing every other block/Update":                         {512, countedReading{past: 15495.966145833334, most: 12550.4404296875, pastMost: 16765, bytesPastMost: 6871, targetC: 0.5508, bytesTargetC: 2.0466}},
-	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1138.205357142857, most: 1136.330078125, pastMost: 1321.8663154436383, bytesPastMost: 4524.445022767858, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
-	"seeding a quote of rules/Update":                            {128, countedReading{past: 319, most: 323.328125, pastMost: 422.55285214843747, bytesPastMost: 2171.7545125, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
-	"seeding paragraphs/Update":                                  {128, countedReading{past: 733, most: 734.71875, pastMost: 851.441012060547, bytesPastMost: 3783.4788312500004, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
+	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1016.4742062500001, bytesPastMost: 3441.3816089285715, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
+	"replacing every other block/Update":                         {512, countedReading{past: 15522.466145833334, most: 12576.9443359375, pastMost: 16792, bytesPastMost: 6951, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1178.205357142857, most: 1176.337890625, pastMost: 1361.8663154436383, bytesPastMost: 4652.445022767857, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
+	"seeding a quote of rules/Update":                            {128, countedReading{past: 337, most: 341.53125, pastMost: 440.5528521484375, bytesPastMost: 2235.7545124999997, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
+	"seeding paragraphs/Update":                                  {128, countedReading{past: 769, most: 770.78125, pastMost: 887.4410120605468, bytesPastMost: 3911.47883125, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
 // alternatingBlocks uses a fourfold step for the index walks this shape cannot avoid.
@@ -587,16 +587,16 @@ const alternatingAllowance = 4
 
 // alternatingStatementRatio allows for building and comparing blocks, which takes
 // linear work beside ygo's quadratic index walks. At the two measured sizes, Update
-// uses 1.04 to 1.16 times ygo's statements; one more walk to each replaced index
+// uses 1.04 to 1.17 times ygo's statements; one more walk to each replaced index
 // raises that to 1.49 to 1.59.
 const alternatingStatementRatio = 1.25
 
 // alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
-// are 14.284090 at 512 blocks and 12.208600 at 2,048 blocks.
+// are 14.386073 at 512 blocks and 12.234382 at 2,048 blocks.
 // The bounds are a quarter of the lower reading and four times the higher reading.
 const (
-	alternatingFloor   = 12.208600 / countedMargin
-	alternatingCeiling = 14.284090 * countedMargin
+	alternatingFloor   = 12.234382 / countedMargin
+	alternatingCeiling = 14.386073 * countedMargin
 )
 
 // alternatingShape replaces each heading between two kept paragraphs as a run of its own.
