@@ -531,7 +531,9 @@ func TestLandingCredentialRequestsAreTheValuesTheRouteRelays(t *testing.T) {
 // refusal has it read its page for itself. So is a tab the landing carries no reads of, a tab
 // named with no value and a tab named on a page that has none: answered without the tab's parts,
 // the page would wait a wave on reads it asked the landing for. A refusal of a tab's value names
-// the three tabs the landing carries.
+// the three tabs the landing carries. The Inbox's address is refused the same way, on another
+// page and with a value outside its name's words, each refusal naming the name and its words:
+// answered as though it were the default, the landing would name a row the page does not open.
 func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -549,6 +551,20 @@ func TestLandingRefusesAPageItDoesNotKnow(t *testing.T) {
 		{"a tab the landing carries no reads of", "/api/v1/landing?page=issue&key=LAND-1&tab=steps", landingTabList},
 		{"a tab named with no value", "/api/v1/landing?page=issue&key=LAND-1&tab=", landingTabList},
 		{"a tab of a page with no tabs", "/api/v1/landing?page=board&project=LAND&tab=plan", "page=issue"},
+		{"the Inbox's address on another page", "/api/v1/landing?page=board&project=LAND&item=ask-1", "page=inbox"},
+		{"an Inbox item with no value", "/api/v1/landing?page=inbox&item=", "item"},
+		{"an Inbox assignee with no value", "/api/v1/landing?page=inbox&assignee=", "unassigned, or everyone"},
+		{"an Inbox agent with no value", "/api/v1/landing?page=inbox&agent=", "agent"},
+		{"a section the Inbox does not have", "/api/v1/landing?page=inbox&section=later", "needs-you"},
+		{"a list the Inbox does not show", "/api/v1/landing?page=inbox&show=all", "inbox or dismissed"},
+		{"an Inbox word with no value", "/api/v1/landing?page=inbox&word=", "word"},
+		{"an order the Inbox does not have", "/api/v1/landing?page=inbox&sort=oldest", strings.Join(inboxSorts, ", ")},
+		{"a banding the Inbox does not have", "/api/v1/landing?page=inbox&group=day", strings.Join(inboxGroupBys, ", ")},
+		{"a filter of no field", "/api/v1/landing?page=inbox&filter=assignee:alice", "<field>:<value>"},
+		{"a filter value outside its field's words", "/api/v1/landing?page=inbox&filter=priority:P4", "P0, P1, P2, P3 or none"},
+		{"a filter with no value", "/api/v1/landing?page=inbox&filter=project:", "a project's key"},
+		{"a fold with no login", "/api/v1/landing?page=inbox&fold=:later", "<login>:<band key>"},
+		{"a fold with no colon after its login", "/api/v1/landing?page=inbox&fold=alice", "<login>:"},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, http.MethodGet, refused.target, nil, "alice")

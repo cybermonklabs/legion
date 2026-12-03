@@ -8,8 +8,19 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type { InboxRow, MyReplyRow } from "../../api/types";
+import { capSearchQuery } from "../../lib/query-param";
+import { searchWords } from "../agents/agent-search";
+import type { InboxRoute } from "../refs/page-routes";
 import { askIssueKey } from "./ask-name";
 import type { InboxListRow } from "./list-row";
+
+/** The words the Inbox's search box narrows by: the address's text, cut as the box itself cuts
+ *  what it writes, and split into words once rather than once per row. An address that arrived
+ *  with a longer `?q=` is left as it is: the list is narrowed by the cut text, while the box
+ *  shows what the address holds. */
+export function inboxWords(route: InboxRoute): readonly string[] {
+  return searchWords(capSearchQuery(route.q ?? ""));
+}
 
 /**
  * The text an ask row's words match against: its issue key (which carries the project key), the

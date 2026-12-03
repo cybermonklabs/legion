@@ -9236,7 +9236,7 @@
     },
     "/api/v1/landing": {
       "get": {
-        "description": "One page of the dashboard read cold, in one request in place of ten to twenty-two: {viewer, shell, page}. viewer is what GET /auth/whoami answers (event_head, kind, login), with that route's own refusals, 503 EVENT_HEAD_UNAVAILABLE while no event id is proven final and 503 EVENT_HEAD_READ_FAILED when the head could not be read, since the page resumes its event feed from that id. shell is what every page reads whatever its route: the inbox, the caller's pinned issues, the projects, the caller's agent state, the unread-reply count, the pending credential requests (null without a secrets broker), the two priority fault counts (what GET /api/v1/priorities?summary=true answers) and the agent list. page carries what the page ?page= names reads before it draws: issue (with ?key=), board (?project=), inbox, or document (?project= and ?slug=); any other value, and a page without the parameter it needs, is 400 LANDING_INPUT naming what it takes. An issue page opened at one of three tabs names it with ?tab=, and its page then carries that tab's own reads too: plan or verification, the plan's or the Verification document's artifact, text, blocks and read mark (tab_document), and conversation, the issue's asks with their threads (ask_threads) and its handoffs (handoffs), each null for every other tab; ?tab= on any other page, or with any other value, is 400 LANDING_INPUT naming the three. A document's text in page is in the form its text route serves the same request: under Dispatch-Asks: 1 markdown with none of an ask block's server-owned attributes, and without it the form kept for one release. Every part but the viewer is null when it could not be read or does not exist - an issue key that is no issue, a slug that is no document, a listener or GitHub that did not answer within a second - and the client then reads that part from the route it stands in for. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "One page of the dashboard read cold, in one request in place of ten to twenty-two: {viewer, shell, page}. viewer is what GET /auth/whoami answers (event_head, kind, login), with that route's own refusals, 503 EVENT_HEAD_UNAVAILABLE while no event id is proven final and 503 EVENT_HEAD_READ_FAILED when the head could not be read, since the page resumes its event feed from that id. shell is what every page reads whatever its route: the inbox, the caller's pinned issues, the projects, the caller's agent state, the unread-reply count, the pending credential requests (null without a secrets broker), the two priority fault counts (what GET /api/v1/priorities?summary=true answers) and the agent list. page carries what the page ?page= names reads before it draws: issue (with ?key=), board (?project=), inbox, or document (?project= and ?slug=); any other value, and a page without the parameter it needs, is 400 LANDING_INPUT naming what it takes. An issue page opened at one of three tabs names it with ?tab=, and its page then carries that tab's own reads too: plan or verification, the plan's or the Verification document's artifact, text, blocks and read mark (tab_document), and conversation, the issue's asks with their threads (ask_threads) and its handoffs (handoffs), each null for every other tab; ?tab= on any other page, or with any other value, is 400 LANDING_INPUT naming the three. A landing of page=inbox names the Inbox's address under names of its own, each absent where the address holds its default: ?item= (the row the address names), ?assignee= (repeated: a login, unassigned, or everyone for every person; absent is the caller alone), ?agent= (one session's asks alone), ?section=needs-you, ?show= (inbox or dismissed), ?word= (repeated: each word of the search, lowercased), ?sort=, ?group=, ?filter= (repeated: \u003cfield\u003e:\u003cvalue\u003e for each chosen value of priority, urgency, type and project) and ?fold= (repeated: \u003clogin\u003e:\u003cband key\u003e for each band a login folded under the grouping the address names, or \u003clogin\u003e: for a login that folded none; the caller's are read, and a caller with none named reads Later alone folded). Its page then names in opened the row the Inbox opens in its reading column at that address for the caller, null where it opens none; any of these names on another page, or with a value outside its words, is 400 LANDING_INPUT naming the name and its words. A document's text in page is in the form its text route serves the same request: under Dispatch-Asks: 1 markdown with none of an ask block's server-owned attributes, and without it the form kept for one release. Every part but the viewer is null when it could not be read or does not exist - an issue key that is no issue, a slug that is no document, a listener or GitHub that did not answer within a second - and the client then reads that part from the route it stands in for. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1Landing",
         "parameters": [
           {
@@ -9283,6 +9283,112 @@
                 "conversation"
               ],
               "type": "string"
+            }
+          },
+          {
+            "name": "item",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "assignee",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "agent",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "section",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "needs-you"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "show",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "inbox",
+                "dismissed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "word",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "newest",
+                "priority",
+                "urgency",
+                "type",
+                "project",
+                "assignee"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "priority",
+                "urgency",
+                "type",
+                "project",
+                "assignee",
+                "waiting-on",
+                "none"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          {
+            "name": "fold",
+            "in": "query",
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           {
@@ -27524,6 +27630,13 @@
       },
       "LandingInboxPage": {
         "properties": {
+          "opened": {
+            "description": "The id of the row the Inbox opens in its reading column at the address this query names, for this reader: an ask's id, or reply:\u003cthread id\u003e or agent:\u003cthread id\u003e, the value of that address's ?item=. Null where the Inbox opens none there, and where the landing could not read the rows it draws: the shell's inbox, or the reader's threads of the list the address shows.",
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "threads": {
             "anyOf": [
               {
@@ -27536,7 +27649,8 @@
           }
         },
         "required": [
-          "threads"
+          "threads",
+          "opened"
         ],
         "type": "object"
       },

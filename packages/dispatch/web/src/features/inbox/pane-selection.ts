@@ -578,7 +578,7 @@ function shown(visible: readonly PlacedRow[], id: string | undefined): boolean {
  *  that address yet (`answered` is the `?item=` it answered last) and `listed`, every row it
  *  holds, holds a row with that id; else undefined. */
 function addressedRow(
-  listed: readonly PlacedRow[],
+  listed: readonly Pick<PlacedRow, "row">[],
   item: string | undefined,
   answered: string | undefined
 ): string | undefined {
@@ -592,10 +592,11 @@ function addressedRow(
  *  the column draws before it is selected (`columnPick`) is this. The settling effect
  *  (`settleBesideList`) selects the same row: the addressed one through `readAddress`, which
  *  reads `addressedRow`, and otherwise this, read once `readAddress` has recorded the address,
- *  when it answers the first row the reader can see. */
-function columnDefaultRow(
-  listed: readonly PlacedRow[],
-  visible: readonly PlacedRow[],
+ *  when it answers the first row the reader can see. The row the Inbox opens as it lands
+ *  (`inboxOpenRow`, `inbox-list.ts`) is read through this too. */
+export function columnDefaultRow(
+  listed: readonly Pick<PlacedRow, "row">[],
+  visible: readonly Pick<PlacedRow, "row">[],
   item: string | undefined,
   answered: string | undefined
 ): string | undefined {

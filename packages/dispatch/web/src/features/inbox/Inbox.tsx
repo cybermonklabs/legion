@@ -32,7 +32,6 @@ import {
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { searchWords } from "../agents/agent-search";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
@@ -40,12 +39,7 @@ import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import {
-  ANSWERS_PATH,
-  buildInboxPath,
-  INBOX_FILTER_FIELDS,
-  type InboxRoute,
-} from "../refs/page-routes";
+import { ANSWERS_PATH, buildInboxPath, type InboxRoute } from "../refs/page-routes";
 import { type InboxShow, parseInboxSearch } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -67,17 +61,25 @@ import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
-import { waitingOnHuman } from "./BlockedOnYou";
 import { BlockedOnYou } from "./BlockedOnYouLink";
 import { BulkBar } from "./BulkBar";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import { inboxEntryState } from "./entry-state";
-import { ALL_GROUP_KEY, group, inFieldFilter, LATER_GROUP_KEY, sortRows } from "./grouping";
+import { LATER_GROUP_KEY } from "./grouping";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { InboxBar, type InboxFilters, InboxFilterTokens, type InboxPopover } from "./InboxBar";
-import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import { groupItems } from "./InboxGroups";
+import {
+  asksOfAgent,
+  drawnRows,
+  inboxAsksOnly,
+  inboxBands,
+  inboxCandidates,
+  inboxSelection,
+  inboxShown,
+} from "./inbox-list";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
-import { matchesInboxSearch } from "./inbox-search";
+import { inboxWords, matchesInboxSearch } from "./inbox-search";
 import {
   type InboxListRow,
   rowId,
@@ -106,14 +108,7 @@ import {
 } from "./ReadingView";
 import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
 import { SnoozeControl } from "./SnoozeControl";
-import {
-  type InboxSection,
-  inAssigneeFilter,
-  isOwnList,
-  isUnassigned,
-  sectionOf,
-  sectionTitles,
-} from "./sections";
+import { type InboxSection, isOwnList, isUnassigned, sectionOf } from "./sections";
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
@@ -798,10 +793,7 @@ export function Inbox({
   // state all read this one answer.
   const credentials = useCredentialRequests();
   const viewer = whoAmI.data?.login;
-  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
-  // behind their back.
-  const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
+  const selection = inboxSelection(filter, viewer);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
   const filters: InboxFilters = filter.filters ?? {};
@@ -832,11 +824,8 @@ export function Inbox({
   };
   /** The search box, so `f` can land the reader's focus in it from anywhere on the page. */
   const searchRef = useRef<HTMLInputElement>(null);
-  // What the box narrows by: the address's text, cut as the box itself cuts what it writes, and
-  // split into words once per render rather than once per row. An address that arrived with a
-  // longer `?q=` is left as it is: the list is filtered by the cut text, while the box shows
-  // what the address holds.
-  const words = searchWords(capSearchQuery(filter.q ?? ""));
+  // What the box narrows by, split into words once per render rather than once per row.
+  const words = inboxWords(filter);
   const typeQuery = (typed: string) => {
     // One cut, here rather than a `maxLength` on the box as well: what the box writes and what
     // the list filters by are then the one rule, and the cut stays provable from a browser.
@@ -1009,53 +998,31 @@ export function Inbox({
     [folded, toggleFold]
   );
   // What this list holds, and computed here rather than after the early returns so the bindings
-  // below speak for exactly the rows on the page.
+  // below speak for exactly the rows on the page. The rule from the two reads to the bands is
+  // `inbox-list.ts`'s, which the landing's own pick of the row the column opens is held to.
   const agent = filter.agent;
-  // An agent filter and `?section=needs-you` both narrow the list to asks, so neither lists a
-  // thread: one is about what an agent asked, the other about what waits on the reader now. The
-  // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
-  const asksOnly = agent !== undefined || filter.section === "needs-you";
-  const fromAgent =
-    agent === undefined
-      ? (adoptedInbox ?? [])
-      : (adoptedInbox ?? []).filter(
-          (ask) => ask.author.kind === "session" && ask.author.id === agent
-        );
-  const askRows: InboxListRow[] = showDismissed
-    ? []
-    : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
-        ask,
-        kind: "ask",
-      }));
   // The thread side of this list, in one hook: the reader's Inbox or what they dismissed out of
   // it, the read mark a write over that list carries, and the page behind **Show more**.
-  const threads = useInboxThreadRows({ asksOnly, listRef, show });
+  const threads = useInboxThreadRows({ asksOnly: inboxAsksOnly(filter), listRef, show });
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
-  const candidates = [...askRows, ...threads.rows];
+  const candidates = inboxCandidates(
+    filter,
+    { asks: adoptedInbox ?? [], threads: threads.rows },
+    Date.now()
+  );
   /** Whether the row with this id is still in the reader's Inbox, whatever this list's filters,
    *  section or agent narrow it to: the Inbox read itself, and the thread side of it. */
   const inInbox = (id: string): boolean =>
     (adoptedInbox ?? []).some((ask) => ask.id === id) ||
     threads.rows.some((row) => rowId(row) === id);
-  // The filters and the typed text both decide what is listed, with two exceptions that
-  // outrank them all: a row whose "Assign to me" write is live stays, and so does one whose
-  // hand-on is. Taking a question under the Unassigned filter is exactly the first case - the
-  // row stops matching the moment the optimistic assignment lands - and handing a question on
-  // in the reader's own list is the second, since the optimistic `waiting_on_person` is read
-  // by this very filter. Unmounting either control would take `Assigning…` or `Handing on…`, a
-  // refusal and its Retry off the screen with it.
-  const narrowed = candidates.filter(
-    (row) =>
-      (row.kind === "ask" && (assigning.has(row.ask.id) || handingOn.has(row.ask.id))) ||
-      (inAssigneeFilter(row, selection, viewer ?? "") &&
-        matchesInboxSearch(row, words) &&
-        INBOX_FILTER_FIELDS.every((field) =>
-          inFieldFilter(row, field, filters[field], viewer ?? "")
-        ))
+  // The rows listed: a row whose "Assign to me" or hand-on write is live stays whatever the
+  // narrowing, so the control and its refusal stay on the screen (`inboxShown`).
+  const shown = inboxShown(
+    candidates,
+    filter,
+    viewer,
+    (askId) => assigning.has(askId) || handingOn.has(askId)
   );
-  // The Dismissed view keeps the server's own order, newest dismissal first, and bands nothing:
-  // it is one list of what the reader has already dealt with.
-  const shown = showDismissed ? narrowed : sortRows(narrowed, sort, viewer ?? "");
   const byId = new Map(shown.map((row) => [rowId(row), row]));
   // What a press that names the list's own narrowing rather than ids carries: the read mark of
   // the list read the reader is looking at, and undefined where no such press may be made at
@@ -1075,28 +1042,12 @@ export function Inbox({
   // the first render after its moment passes. Computed here, with the selection, rather than
   // after the early returns, because the bar's count and the bindings both read it.
   const place = viewer === undefined ? undefined : Date.now();
-  // The bands as this list heads them: another person's question is not "Waiting on you".
-  const titles = sectionTitles(selection, viewer ?? "");
   const bands =
-    place === undefined
-      ? []
-      : showDismissed
-        ? [{ key: ALL_GROUP_KEY, label: undefined, rows: shown }]
-        : group(shown, groupBy, { now: place, titles, viewer: viewer ?? "" });
-  // A row in a band the reader has not opened is not on the page: the band renders its heading
-  // and count and none of its rows, so there is no checkbox to untick, and the reader may well
-  // have set that row's own moment since marking it - a pick that wrote it would overwrite what
-  // they chose. A row whose own snooze write is still in flight stays rendered inside the fold,
-  // so it still counts. One rule, read by the selection here and by the render below.
-  const drawnIn = (bandKey: string, rows: readonly InboxListRow[]): readonly InboxListRow[] => {
-    if (folded.has(bandKey)) {
-      return rows.filter((row) => row.kind === "ask" && snoozing.has(row.ask.id));
-    }
-    // The Dismissed view pages at the server: every row a page answered is drawn, and **Show
-    // more** reads the next 200 rather than revealing rows already here.
-    if (showDismissed) return rows;
-    return rows.slice(0, (pages.get(bandKey) ?? 1) * GROUP_PAGE);
-  };
+    viewer === undefined || place === undefined ? [] : inboxBands(shown, filter, viewer, place);
+  // The rows of a band the page draws, one rule read by the selection here and by the render
+  // below (`drawnRows`).
+  const drawnIn = (bandKey: string, rows: readonly InboxListRow[]): readonly InboxListRow[] =>
+    drawnRows(bandKey, rows, { dismissed: showDismissed, folded, pages, snoozing });
   const drawnIds = new Set(
     bands.flatMap(({ key, rows }) => drawnIn(key, rows).map((row) => rowId(row)))
   );
@@ -1860,8 +1811,9 @@ export function Inbox({
 
   // The filtered agent as its asks wrote it (the title it stamped, its attribution), or only its
   // id when none of its asks is listed; either way its registry title names it when listed.
-  // Without the filter, `fromAgent` is every row, so it names no agent.
-  const agentAuthor = agent === undefined ? undefined : fromAgent[0]?.author;
+  // Without the filter there is no agent to name.
+  const agentAuthor =
+    agent === undefined ? undefined : asksOfAgent(adoptedInbox ?? [], agent)[0]?.author;
   const agentSubject =
     agent === undefined
       ? undefined

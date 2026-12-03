@@ -12,10 +12,19 @@ import {
 import type { ComposerOwner } from "../features/conversation/composer-model";
 import { credentialPendingQuery } from "../features/credentials/pending";
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
+import { type FoldStore, storedFoldsByLogin } from "../features/inbox/folded-groups";
+import { inboxWords } from "../features/inbox/inbox-search";
+import { EVERYONE_FILTER_VALUE } from "../features/inbox/sections";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { agentsQuery } from "../features/refs/agent-registry";
-import { issueTabForRoute, parseIssuePath, parseProjectPath } from "../features/refs/page-routes";
-import { buildDispatchReference, documentRoute } from "../features/refs/routes";
+import {
+  INBOX_FILTER_FIELDS,
+  issueTabForRoute,
+  parseIssuePath,
+  parseProjectPath,
+  routeIsInbox,
+} from "../features/refs/page-routes";
+import { buildDispatchReference, documentRoute, parseInboxSearch } from "../features/refs/routes";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -94,7 +103,7 @@ export const whoAmIQuery = () =>
       if (client.getQueryData<AuthenticatedUser>(queryKey) !== undefined) return api.whoAmI();
       // Read on the cold branch alone: `api.whoAmI` takes no signal, and query-core cancels a
       // fetch that read its signal when the last observer unmounts (`boardMovesSettled`).
-      return readLanding(client, window.location.pathname, context.signal);
+      return readLanding(client, window.location.pathname, window.location.search, context.signal);
     },
   });
 
@@ -959,8 +968,8 @@ export const nextOffsetPage = (last: {
 // from its route.
 // ---------------------------------------------------------------------------------------------
 
-/** What the landing route is asked for: the page, the names that page is about, and the issue
- *  page's tab whose own reads it carries. */
+/** What the landing route is asked for: the page, the names that page is about, the issue
+ *  page's tab whose own reads it carries, and the Inbox's narrowing and folds. */
 export type LandingRead = Query<"/api/v1/landing", "get">;
 
 /** The issue page's tabs whose own reads the landing carries beside the page's parts (the route's
@@ -990,9 +999,11 @@ const LANDING_TABS = ["plan", "verification", "conversation"] as const;
  * name from the address, so it is the only one such an address can ask for at all. It costs
  * those pages nothing they cannot use: the threads it carries are the rows the Inbox drawer
  * draws, and that drawer is mounted on every page of the shell (`app.tsx`,
- * `features/inbox/InboxDrawer.tsx`), so a reader who opens it there has them already.
+ * `features/inbox/InboxDrawer.tsx`), so a reader who opens it there has them already. Where the
+ * address is the Inbox page's own (`routeIsInbox`), `search` and the folds `store` keeps name
+ * what that page lists and folds (`inboxLandingRead`); every other page's search is its own.
  */
-export function landingReadOf(pathname: string): LandingRead {
+export function landingReadOf(pathname: string, search = "", store?: FoldStore): LandingRead {
   const issue = parseIssuePath(pathname);
   if (issue !== undefined) {
     const opened = issueTabForRoute(issue, undefined);
@@ -1007,7 +1018,55 @@ export function landingReadOf(pathname: string): LandingRead {
       ? { page: "document", project: project.project, slug: project.slug }
       : { page: "board", project: project.project };
   }
-  return { page: "inbox" };
+  return routeIsInbox(pathname) ? inboxLandingRead(search, store) : { page: "inbox" };
+}
+
+/**
+ * The Inbox's landing, asked for the narrowing its address names and the folds this browser
+ * keeps, so that the answer can name the row the Inbox opens there (`page.inbox.opened`).
+ *
+ * The narrowing is the page's own parse of its address (`parseInboxSearch`), sent under names of
+ * the landing's own, none of which the other pages' `project`, `key` and `slug` can collide
+ * with: `item`, `agent`, `section`, `show`, `sort` and `group` as the address names them;
+ * `assignee` repeated, a login, `unassigned`, or `everyone` for the cleared filter; `word`
+ * repeated, the words the search box narrows by, already split and lowercased (`inboxWords`);
+ * and `filter` repeated, `<field>:<value>` for each chosen value. Nothing the address leaves at
+ * its default is sent, so the Inbox as it opens asks for `page=inbox` alone.
+ *
+ * The folds are kept per login, and this read is made before the browser knows who is signed in.
+ * So each login's folds of the grouping the address names are sent, `fold=<login>:<band key>`
+ * for each band, and `fold=<login>:` alone where that login folded none; a login that stored
+ * nothing for that grouping sends nothing and is read at the default fold. The server takes the
+ * caller's.
+ */
+function inboxLandingRead(search: string, store: FoldStore | undefined): LandingRead {
+  const route = parseInboxSearch(search);
+  const read: LandingRead = { page: "inbox" };
+  if (route.item !== undefined) read.item = route.item;
+  if (route.assignees !== undefined) {
+    read.assignee = route.assignees.length === 0 ? [EVERYONE_FILTER_VALUE] : [...route.assignees];
+  }
+  if (route.agent !== undefined) read.agent = route.agent;
+  if (route.section !== undefined) read.section = route.section;
+  if (route.show !== undefined) read.show = route.show;
+  const words = inboxWords(route);
+  if (words.length > 0) read.word = [...words];
+  if (route.sort !== undefined) read.sort = route.sort;
+  if (route.group !== undefined) read.group = route.group;
+  const chosen = INBOX_FILTER_FIELDS.flatMap((field) =>
+    (route.filters?.[field] ?? []).map((value) => `${field}:${value}`)
+  );
+  if (chosen.length > 0) read.filter = chosen;
+  const by = route.group ?? "priority";
+  const fold: string[] = [];
+  for (const [login, stored] of store === undefined ? [] : storedFoldsByLogin(store)) {
+    const keys = stored[by];
+    if (keys === undefined) continue;
+    if (keys.length === 0) fold.push(`${login}:`);
+    for (const key of keys) fold.push(`${login}:${key}`);
+  }
+  if (fold.length > 0) read.fold = fold;
+  return read;
 }
 
 /**
@@ -1039,16 +1098,19 @@ function refusalIsTheAnswer(error: unknown): boolean {
  * Reads the landing for the address the browser is loading, seeds every part of the answer, and
  * answers the viewer, which is what `["whoami"]` has always held.
  *
- * `pathname` is the browser's own, read before React renders anything: `AuthGate` holds the
- * whole tree - the router included - behind this one read, and the router reads the same address
- * (`BrowserRouter` in `main.tsx`). `signal` is the query's, so a cancel ends the request.
+ * `pathname` and `search` are the browser's own, read before React renders anything: `AuthGate`
+ * holds the whole tree - the router included - behind this one read, and the router reads the
+ * same address (`BrowserRouter` in `main.tsx`). The Inbox's folds are read from this browser's
+ * own store, where its preference keeps them. `signal` is the query's, so a cancel ends the
+ * request.
  */
 export async function readLanding(
   client: QueryClient,
   pathname: string,
+  search = "",
   signal?: AbortSignal
 ): Promise<AuthenticatedUser> {
-  const read = landingReadOf(pathname);
+  const read = landingReadOf(pathname, search, window.localStorage);
   let answer: LandingResponse;
   try {
     answer = await api.getLanding(read, { signal });

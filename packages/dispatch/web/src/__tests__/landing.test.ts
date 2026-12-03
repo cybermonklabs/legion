@@ -686,7 +686,9 @@ test("a board landing seeds the project's open issues, its asks, its sources and
 });
 
 test("an inbox landing seeds the threads the Inbox lists", async () => {
-  const getLanding = spyOn(api, "getLanding").mockResolvedValue(landing({ inbox: { threads } }));
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(
+    landing({ inbox: { opened: null, threads } })
+  );
   const reads = readsBehindTheLanding();
   const client = dashboardClient();
   try {
@@ -701,6 +703,29 @@ test("an inbox landing seeds the threads the Inbox lists", async () => {
   } finally {
     getLanding.mockRestore();
     reads.restore();
+    client.clear();
+  }
+});
+
+// The Inbox's address narrows what it lists, and the landing names the row its reading column
+// opens there: so a landing of the Inbox page carries the address's narrowing, as the page reads
+// it, under the landing's own names (`inboxLandingRead`), and another page's search carries none.
+test("an inbox landing carries the address's narrowing, and another page's search none", async () => {
+  const getLanding = spyOn(api, "getLanding").mockResolvedValue(landing());
+  const client = dashboardClient();
+  try {
+    await readLanding(client, "/", "?sort=urgency&q=Canary+Rollout&item=ask-1");
+    expect(getLanding.mock.calls[0]?.[0]).toEqual({
+      item: "ask-1",
+      page: "inbox",
+      sort: "urgency",
+      word: ["canary", "rollout"],
+    });
+    getLanding.mockClear();
+    await readLanding(client, "/agents", "?sort=urgency");
+    expect(getLanding.mock.calls[0]?.[0]).toEqual({ page: "inbox" });
+  } finally {
+    getLanding.mockRestore();
     client.clear();
   }
 });

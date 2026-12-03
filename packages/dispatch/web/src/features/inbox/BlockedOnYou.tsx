@@ -14,11 +14,12 @@ import { isSnoozed } from "./snooze";
  *  agent, whoever replied last; a snooze keeps its ask off every "needs you" surface - the nav
  *  badge, the sidebar, the Inbox's banner (`BlockedOnYouLink.tsx`) - until it returns, because
  *  deferring it is the viewer saying it does not need them now. A row that carries no snooze at
- *  all (an issue header's `open_asks`) is never deferred. */
+ *  all (an issue header's `open_asks`) is never deferred. A snooze is judged against `now`, the
+ *  clock of whoever draws the list. */
 export function waitingOnHuman<
   T extends Pick<InboxRow, "waiting_on"> & Partial<Pick<InboxRow, "snoozed_until">>,
->(asks: readonly T[]): T[] {
-  return asks.filter((ask) => ask.waiting_on === "human" && !isSnoozed(ask));
+>(asks: readonly T[], now: number = Date.now()): T[] {
+  return asks.filter((ask) => ask.waiting_on === "human" && !isSnoozed(ask, now));
 }
 
 /** The one rule for work waiting on the reader themselves: an open ask whose turn is a

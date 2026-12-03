@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -321,6 +322,11 @@ type landingBoardPage struct {
 type landingInboxPage struct {
 	// Threads is GET /api/v1/me/replies?kind=reply,agent&state=inbox.
 	Threads *model.MyRepliesResponse `json:"threads"`
+	// Opened is the id of the row the Inbox opens in its reading column at the address the query
+	// names, for this reader (inboxOpenRow): an ask's id, or reply:<thread id> or
+	// agent:<thread id>. It is null where the Inbox opens none there, and where the landing could
+	// not read the rows the Inbox draws that row from.
+	Opened *string `json:"opened" description:"The id of the row the Inbox opens in its reading column at the address this query names, for this reader: an ask's id, or reply:<thread id> or agent:<thread id>, the value of that address's ?item=. Null where the Inbox opens none there, and where the landing could not read the rows it draws: the shell's inbox, or the reader's threads of the list the address shows."`
 }
 
 // landingDocumentPage is what a project document's page draws before it paints.
@@ -346,9 +352,9 @@ type landingDocumentPage struct {
 }
 
 // landingRequest is one landing as its query asks for it: the page, the parameters that page
-// needs, and the issue page's tab where the caller named one. parseLandingRequest refuses
-// anything else, so the reads below run only for a request that names a page this server can
-// answer.
+// needs, the issue page's tab where the caller named one, and the Inbox's address where the
+// page is the Inbox. parseLandingRequest refuses anything else, so the reads below run only for
+// a request that names a page this server can answer.
 type landingRequest struct {
 	page    string
 	key     string
@@ -357,12 +363,19 @@ type landingRequest struct {
 	// tab is the issue page's tab whose own reads the landing carries (landingTabList); "" for
 	// none.
 	tab string
+	// inbox is the Inbox's address, read with page=inbox alone; the Inbox as it opens for every
+	// other page.
+	inbox inboxNarrowing
 }
 
-// parseLandingRequest reads ?page=, the parameters that page needs and the issue page's ?tab=,
-// and writes the refusal itself when it cannot. Every refusal is 400 LANDING_INPUT and names what
-// the route takes: a landing answered empty instead would have the dashboard draw nothing, where
-// a refusal has it read its page from the routes it already knows.
+// landingInboxNames are the query names of the Inbox's address as a landing carries it
+// (landingQuery's Item to Fold), which page=inbox alone takes.
+var landingInboxNames = []string{"item", "assignee", "agent", "section", "show", "word", "sort", "group", "filter", "fold"}
+
+// parseLandingRequest reads ?page=, the parameters that page needs, the issue page's ?tab= and
+// the Inbox's address, and writes the refusal itself when it cannot. Every refusal is 400
+// LANDING_INPUT and names what the route takes: a landing answered empty instead would have the
+// dashboard draw nothing, where a refusal has it read its page from the routes it already knows.
 func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest, bool) {
 	query := r.URL.Query()
 	read := landingRequest{
@@ -414,7 +427,116 @@ func parseLandingRequest(w http.ResponseWriter, r *http.Request) (landingRequest
 			return landingRequest{}, false
 		}
 	}
+	if read.page != landingPageInbox {
+		// The Inbox's address answers nothing of another page, and a caller that sent it would
+		// read an answer that left it out without saying so.
+		for _, name := range landingInboxNames {
+			if query.Has(name) {
+				writeError(w, r, apicode.LandingInput,
+					fmt.Sprintf("%s names the Inbox's address, which page=inbox alone takes, not page=%s", name, read.page))
+				return landingRequest{}, false
+			}
+		}
+		return read, true
+	}
+	inbox, refusal := parseLandingInbox(query)
+	if refusal != "" {
+		writeError(w, r, apicode.LandingInput, refusal)
+		return landingRequest{}, false
+	}
+	read.inbox = inbox
 	return read, true
+}
+
+// parseLandingInbox reads the Inbox's address off a landing's query (landingQuery's Item to Fold)
+// and answers the refusal of the first value that is none of its name's words, "" where every
+// one reads. The values are the page's own reading of its address, so each is taken as it is
+// sent: a name the address leaves at its default is not sent at all, and one sent empty is
+// refused, since no row, person, session or word is the empty one.
+func parseLandingInbox(query url.Values) (inboxNarrowing, string) {
+	var narrowing inboxNarrowing
+	if query.Has("item") {
+		if narrowing.item = query.Get("item"); narrowing.item == "" {
+			return inboxNarrowing{}, "item is the row the Inbox's address names: an ask's id, or reply:<thread id> or agent:<thread id>"
+		}
+	}
+	if query.Has("assignee") {
+		// Named at all, the selection replaces the default, the reader alone. everyone is the
+		// cleared selection, which keeps every row, and beside a person it adds nobody, as the
+		// page reads its own address.
+		narrowing.assignees = []string{}
+		for _, assignee := range query["assignee"] {
+			switch assignee {
+			case "":
+				return inboxNarrowing{}, "assignee is a person's login, unassigned, or everyone for every person"
+			case "everyone":
+			default:
+				narrowing.assignees = append(narrowing.assignees, assignee)
+			}
+		}
+	}
+	if query.Has("agent") {
+		if narrowing.agent = query.Get("agent"); narrowing.agent == "" {
+			return inboxNarrowing{}, "agent is the id of the session whose asks alone the Inbox lists"
+		}
+	}
+	if query.Has("section") {
+		if section := query.Get("section"); section != "needs-you" {
+			return inboxNarrowing{}, fmt.Sprintf("section %q is no section of the Inbox: it is needs-you", section)
+		}
+		narrowing.needsYou = true
+	}
+	if query.Has("show") {
+		switch show := query.Get("show"); show {
+		case "inbox":
+		case "dismissed":
+			narrowing.dismissed = true
+		default:
+			return inboxNarrowing{}, fmt.Sprintf("show %q is no list of the Inbox: it is inbox or dismissed", show)
+		}
+	}
+	if narrowing.words = query["word"]; slices.Contains(narrowing.words, "") {
+		return inboxNarrowing{}, "word is one word of the Inbox's search, lowercased"
+	}
+	if query.Has("sort") {
+		if narrowing.sort = query.Get("sort"); !slices.Contains(inboxSorts, narrowing.sort) {
+			return inboxNarrowing{}, fmt.Sprintf("sort %q is no order of the Inbox: it is %s", narrowing.sort, strings.Join(inboxSorts, ", "))
+		}
+	}
+	if query.Has("group") {
+		if narrowing.group = query.Get("group"); !slices.Contains(inboxGroupBys, narrowing.group) {
+			return inboxNarrowing{}, fmt.Sprintf("group %q is no banding of the Inbox: it is %s", narrowing.group, strings.Join(inboxGroupBys, ", "))
+		}
+	}
+	for _, chosen := range query["filter"] {
+		field, value, _ := strings.Cut(chosen, ":")
+		at := slices.Index(inboxFilterFields[:], field)
+		values, closed := inboxFilterValues[field]
+		if at < 0 || value == "" || (closed && !slices.Contains(values, value)) {
+			return inboxNarrowing{}, fmt.Sprintf("filter %q is no filter of the Inbox: it is <field>:<value>, "+
+				"priority P0, P1, P2, P3 or none, urgency low, med, high, blocking or none, "+
+				"type question, decision, approval, reply or agent, or project a project's key or none", chosen)
+		}
+		narrowing.filters[at] = append(narrowing.filters[at], value)
+	}
+	for _, fold := range query["fold"] {
+		// A login holds no colon, so the first one ends it.
+		login, band, found := strings.Cut(fold, ":")
+		if !found || login == "" {
+			return inboxNarrowing{}, fmt.Sprintf("fold %q is no fold: it is <login>:<band key>, or <login>: for a login that folded none", fold)
+		}
+		if narrowing.folds == nil {
+			narrowing.folds = map[string][]string{}
+		}
+		bands := narrowing.folds[login]
+		if band != "" {
+			bands = append(bands, band)
+		} else if bands == nil {
+			bands = []string{}
+		}
+		narrowing.folds[login] = bands
+	}
+	return narrowing, ""
 }
 
 // getLanding answers one page's whole cold read. The caller is resolved as the `me` routes
@@ -486,7 +608,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	case landingPageBoard:
 		answer.Page.Board = s.landingBoardPage(ctx, caller, read.project, trees)
 	case landingPageInbox:
-		answer.Page.Inbox = s.landingInboxPage(ctx, caller, trees)
+		answer.Page.Inbox = s.landingInboxPage(ctx, caller, answer.Shell.Inbox, read.inbox, trees)
 	case landingPageDocument:
 		answer.Page.Document = s.landingDocumentPage(ctx, caller, read.project, read.slug, kept, trees)
 	}
@@ -835,14 +957,51 @@ func (s *server) landingBoardPage(ctx context.Context, caller model.Actor, proje
 
 // landingInboxPage reads what the Inbox page draws: every thread of its two kinds, unpaged, as
 // the page itself asks for them, each row carrying its subject's tree where the request asked for
-// trees, as the route's rows do.
-func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, trees bool) *landingInboxPage {
+// trees, as the route's rows do; and the row the Inbox at narrowing opens, which it picks from
+// inbox, the shell's inbox the page lists its asks from (nil where that part was left out), and
+// those threads.
+func (s *server) landingInboxPage(ctx context.Context, caller model.Actor, inbox []inboxAsk, narrowing inboxNarrowing, trees bool) *landingInboxPage {
 	threads, err := s.readMyReplies(ctx, caller, myRepliesRead{
 		reply: true, agent: true, state: myRepliesStateInbox, trees: trees,
 	})
 	page := &landingInboxPage{}
 	page.Threads = landingPart(ctx, "inbox.threads", &threads, err)
+	page.Opened = s.landingInboxOpened(ctx, caller, inbox, page.Threads, narrowing)
 	return page
+}
+
+// landingInboxOpened is the id of the row the Inbox at narrowing opens (inboxOpenRow), picked from
+// the rows the page draws it from. The page lists the asks of the shell's inbox, and the threads
+// of the list narrowing shows: none for a list of asks alone, the first page of the dismissed
+// threads under show=dismissed, read as the page reads it, with no tree, since nothing of it is
+// answered, and else the Inbox's own threads. It is null where one of those reads was left out:
+// the page reads that part for itself, and what it lists then is no read the landing made.
+func (s *server) landingInboxOpened(ctx context.Context, caller model.Actor, inbox []inboxAsk, threads *model.MyRepliesResponse, narrowing inboxNarrowing) *string {
+	if inbox == nil {
+		return nil
+	}
+	var rows []model.MyReplyRow
+	switch {
+	case narrowing.agent != "" || narrowing.needsYou:
+	case narrowing.dismissed:
+		page := myRepliesDismissedPage
+		dismissed, err := s.readMyReplies(ctx, caller, myRepliesRead{
+			reply: true, agent: true, state: myRepliesStateDismissed, limit: &page,
+		})
+		if landingPart(ctx, "inbox.opened", &dismissed, err) == nil {
+			return nil
+		}
+		rows = dismissed.Rows
+	case threads == nil:
+		return nil
+	default:
+		rows = threads.Rows
+	}
+	opened := inboxOpenRow(caller.ID, s.clock().Now(), inbox, rows, narrowing)
+	if opened == "" {
+		return nil
+	}
+	return &opened
 }
 
 // landingDocumentPage reads what a project document's page draws. The document is the part every

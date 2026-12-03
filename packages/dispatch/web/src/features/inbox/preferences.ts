@@ -13,30 +13,7 @@ import { useCallback } from "react";
 
 import type { InboxGroupBy } from "../refs/routes";
 import { useUserPreference } from "../shell/userPreference";
-import { DEFAULT_FOLDED_GROUPS } from "./grouping";
-
-/** The folded bands of every grouping, as the preference stores them: one list of band keys per
- *  Group by value, so folding `P1` under Priority says nothing about the Project bands. */
-type FoldedByGrouping = Partial<Record<InboxGroupBy, readonly string[]>>;
-
-function readFolded(stored: string | null): FoldedByGrouping {
-  if (stored === null) return {};
-  try {
-    const parsed: unknown = JSON.parse(stored);
-    if (parsed === null || typeof parsed !== "object") return {};
-    const folded: FoldedByGrouping = {};
-    for (const [grouping, keys] of Object.entries(parsed)) {
-      if (Array.isArray(keys)) {
-        folded[grouping as InboxGroupBy] = keys.filter((key) => typeof key === "string");
-      }
-    }
-    return folded;
-  } catch {
-    // A value another build wrote, or a person edited: the reader's folds are not worth a
-    // broken Inbox, so the list opens with the default fold instead.
-    return {};
-  }
-}
+import { type FoldedByGrouping, foldedBands, readFolded } from "./folded-groups";
 
 /**
  * Which bands of `by` are folded shut, and the toggle that folds one. **Later** starts folded -
@@ -49,10 +26,10 @@ export function useFoldedGroups(by: InboxGroupBy): [ReadonlySet<string>, (key: s
     readFolded,
     (value) => JSON.stringify(value)
   );
-  const folded = new Set(stored[by] ?? DEFAULT_FOLDED_GROUPS);
+  const folded = foldedBands(stored, by);
   const toggle = useCallback(
     (key: string) => {
-      const next = new Set(stored[by] ?? DEFAULT_FOLDED_GROUPS);
+      const next = new Set(foldedBands(stored, by));
       if (!next.delete(key)) next.add(key);
       setStored({ ...stored, [by]: [...next] });
     },
