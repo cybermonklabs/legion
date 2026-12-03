@@ -169,7 +169,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (storeReads lists them from the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -224,7 +223,6 @@ var readsWithoutAViewer = map[string]string{
 	"PlanBlocks":                serverWork + " - a version write's read phase plans its block index against what the store holds of the document",
 	"PlanItemIfOwed":            serverWork + " - a write's read phase plans the index an item it writes beside is owed",
 	"PlanReplace":               serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
-	"QueueAskPartIDs":           nodeDetail,
 	"QueueAskPartRows":          nodeDetail,
 	"QueueBlockEmbeddingStates": nodeDetail,
 	"ReadBlockIndex":            serverWork + " - a version write's read phase reads the document's block index it plans against",

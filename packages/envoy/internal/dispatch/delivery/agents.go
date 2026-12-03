@@ -34,7 +34,6 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // title. A session that never stamped one is simply absent from the returned map, and nothing
 // here backfills a name for it; SessionTitle falls back to its bare id.
 func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (map[string]string, error) {
-	// An empty sequential read needs no query.
 	if len(sessionIDs) == 0 {
 		return map[string]string{}, nil
 	}

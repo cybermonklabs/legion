@@ -22,17 +22,12 @@ import (
 // queueSingleAskAtTheCut uses the path's id: the anchor statement itself selects
 // only an anchor with no recorded block at the cut.
 func queueSingleAskAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(*model.Ask) bool {
-	cut, atCut := asof.CutFrom(ctx)
-	if !atCut {
+	apply := queueAsksAtTheCut(ctx, b, ids, trees)
+	if apply == nil {
 		return func(*model.Ask) bool { return false }
 	}
-	var wording, blocks map[string]bool
-	queueIDsAtTheCut(b, asof.AsksWordingUnknownStatement, ids, cut, &wording)
-	queueIDsAtTheCut(b, asof.AskAnchorBlocksNotGivenStatement, ids, cut, &blocks)
 	return func(ask *model.Ask) bool {
-		undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
-		applyAskFieldsAtTheCut(ctx, ask, "/ask", trees, wording[ask.ID], undatedBlock)
-		return undatedBlock
+		return apply(ask, "/ask")
 	}
 }
 
@@ -61,19 +56,30 @@ func leaveOutRouteReach(ctx context.Context, route *string, place string) {
 // queueListedAsksAtTheCut reads omissions beside the other details of the same
 // asks. The omission pointers follow response order, not SQL result order.
 func queueListedAsksAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func([]*model.Ask) {
+	apply := queueAsksAtTheCut(ctx, b, ids, trees)
+	if apply == nil {
+		return func([]*model.Ask) {}
+	}
+	at := elementsOf("")
+	return func(asks []*model.Ask) {
+		for index, ask := range asks {
+			apply(ask, at(index))
+		}
+	}
+}
+
+func queueAsksAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func(*model.Ask, string) bool {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
-		return func([]*model.Ask) {}
+		return nil
 	}
 	var wording, blocks map[string]bool
 	queueIDsAtTheCut(b, asof.AsksWordingUnknownStatement, ids, cut, &wording)
 	queueIDsAtTheCut(b, asof.AskAnchorBlocksNotGivenStatement, ids, cut, &blocks)
-	at := elementsOf("")
-	return func(asks []*model.Ask) {
-		for index, ask := range asks {
-			undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
-			applyAskFieldsAtTheCut(ctx, ask, at(index), trees, wording[ask.ID], undatedBlock)
-		}
+	return func(ask *model.Ask, at string) bool {
+		undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
+		applyAskFieldsAtTheCut(ctx, ask, at, trees, wording[ask.ID], undatedBlock)
+		return undatedBlock
 	}
 }
 

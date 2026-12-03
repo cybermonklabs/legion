@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -61,24 +62,12 @@ func TestReferenceNodeLoadsAtProductionSize(t *testing.T) {
 				t.Fatalf("read inbound edges of %s %s as %s: %v", target.Kind, target.ID, reader.name, err)
 			}
 			subject := target.Kind + ":" + target.ID
-			if !capture.batched {
-				// The old dispatcher iterates a map. The head's batch is already ordered.
-				slices.SortFunc(capture.loads, func(a, b benchtime.Statement) int {
-					if order := cmp.Compare(a.SQL, b.SQL); order != 0 {
-						return order
-					}
-					// Store nodes share SQL and bind the kind first.
-					aKind, _ := a.Args[0].(string)
-					bKind, _ := b.Args[0].(string)
-					return cmp.Compare(aKind, bKind)
-				})
-			}
 			for _, statement := range capture.loads {
 				name := referenceLoaderName(t, statement)
 				b.measure("references in", subject, reader.name, name, statement.SQL, statement.Args...)
 			}
 			if len(capture.loads) != 0 {
-				b.loaderGroup(subject, reader.name, capture.batched, capture.loads)
+				b.loaderGroup(subject, reader.name, capture.loads)
 			}
 		}
 	}
@@ -87,11 +76,9 @@ func TestReferenceNodeLoadsAtProductionSize(t *testing.T) {
 
 // referenceLoadCapture delegates only the edge read. Each loader sees zero rows after it
 // supplies its SQL and arguments, so neither its explain nor another loader's is pre-warmed.
-// The same capture works with the old serial loaders and the batched dispatcher.
 type referenceLoadCapture struct {
 	edgeQueryer refs.Queryer
 	loads       []benchtime.Statement
-	batched     bool
 }
 
 func (c *referenceLoadCapture) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -101,37 +88,26 @@ func (c *referenceLoadCapture) Query(ctx context.Context, sql string, args ...an
 		return q.Query(ctx, sql, args...)
 	}
 	c.loads = append(c.loads, benchtime.Statement{SQL: sql, Args: dismissedScaleArgs(args)})
-	return emptyLoadRows{}, nil
+	return emptyRows{}, nil
 }
 
 func (*referenceLoadCapture) QueryRow(context.Context, string, ...any) pgx.Row {
 	panic("the inbound edge read and its loaders use Query")
 }
 
-func (c *referenceLoadCapture) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return c.SendBatch(ctx, batch)
-}
-
-func (c *referenceLoadCapture) SendBatch(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
-	c.batched = true
+func (c *referenceLoadCapture) SendBatchInOneTrip(_ context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, q := range batch.QueuedQueries {
 		c.loads = append(c.loads, benchtime.Statement{SQL: q.SQL, Args: dismissedScaleArgs(q.Arguments)})
 	}
 	return emptyLoadBatch{Batch: batch}
 }
 
-type emptyLoadRows struct{ pgx.Rows }
-
-func (emptyLoadRows) Close()     {}
-func (emptyLoadRows) Next() bool { return false }
-func (emptyLoadRows) Err() error { return nil }
-
 type emptyLoadBatch struct {
 	pgx.BatchResults
 	Batch *pgx.Batch
 }
 
-func (emptyLoadBatch) Query() (pgx.Rows, error) { return emptyLoadRows{}, nil }
+func (emptyLoadBatch) Query() (pgx.Rows, error) { return emptyRows{}, nil }
 
 func (r emptyLoadBatch) Close() error {
 	for _, q := range r.Batch.QueuedQueries {
@@ -212,7 +188,6 @@ type readSizeMeasurement struct {
 
 type readSizeGroup struct {
 	subject, reader string
-	batched         bool
 	loads           []benchtime.Statement
 	customReading   int
 }
@@ -367,40 +342,30 @@ func readSizeTopNodes(root readSizePlan) []string {
 	return nodes
 }
 
-func (b *readSize) loaderGroup(subject, reader string, batched bool, loads []benchtime.Statement) {
+func (b *readSize) loaderGroup(subject, reader string, loads []benchtime.Statement) {
 	// Attach the group time to its last custom explain. The generic explain, if present, follows it.
 	index := len(b.measurements) - 1
 	if b.pass == "warm" {
 		index--
 	}
-	b.groups = append(b.groups, readSizeGroup{subject, reader, batched, loads, index})
+	b.groups = append(b.groups, readSizeGroup{subject, reader, loads, index})
 }
 
 func (b *readSize) replayLoaderGroup(group readSizeGroup) float64 {
 	b.t.Helper()
 	ctx := b.t.Context()
-	var started time.Time
-	if group.batched {
-		var batch pgx.Batch
-		for _, stmt := range group.loads {
-			batch.Queue(stmt.SQL, stmt.Args...)
-		}
-		tx, err := b.conn.Begin(ctx)
-		if err != nil {
-			b.t.Fatalf("begin the loader replay: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		started = time.Now()
-		if err := store.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); err != nil {
-			b.t.Fatalf("replay loaders for %s as %s: %v", group.subject, group.reader, err)
-		}
-	} else {
-		started = time.Now()
-		for _, stmt := range group.loads {
-			if _, err := b.conn.Exec(ctx, stmt.SQL, stmt.Args...); err != nil {
-				b.t.Fatalf("replay loaders for %s as %s: %v", group.subject, group.reader, err)
-			}
-		}
+	var batch pgx.Batch
+	for _, stmt := range group.loads {
+		batch.Queue(stmt.SQL, stmt.Args...)
+	}
+	tx, err := b.conn.Begin(ctx)
+	if err != nil {
+		b.t.Fatalf("begin the loader replay: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	started := time.Now()
+	if err := store.SendTxBatchInOneTrip(ctx, tx, &batch).Close(); err != nil {
+		b.t.Fatalf("replay loaders for %s as %s: %v", group.subject, group.reader, err)
 	}
 	return float64(time.Since(started)) / float64(time.Millisecond)
 }
@@ -419,11 +384,7 @@ func (b *readSize) finish() {
 		k := key{m.Statement, m.StatementID, m.PlanMode}
 		byKey[k] = append(byKey[k], m.Planning+m.Execution)
 	}
-	keys := make([]key, 0, len(byKey))
-	for k := range byKey {
-		keys = append(keys, k)
-	}
-	slices.SortFunc(keys, func(a, b key) int {
+	keys := slices.SortedFunc(maps.Keys(byKey), func(a, b key) int {
 		return cmp.Or(cmp.Compare(a.statement, b.statement), cmp.Compare(a.id, b.id), cmp.Compare(a.mode, b.mode))
 	})
 	for _, k := range keys {
@@ -444,7 +405,7 @@ func (b *readSize) finish() {
 		for _, group := range b.groups {
 			elapsed := b.replayLoaderGroup(group)
 			times = append(times, elapsed)
-			b.measurements[group.customReading].LoaderGroup = &readSizeGroupTime{Batched: group.batched, ElapsedMS: elapsed}
+			b.measurements[group.customReading].LoaderGroup = &readSizeGroupTime{Batched: true, ElapsedMS: elapsed}
 		}
 		slices.Sort(times)
 		fmt.Fprintf(&report, "\nNode loader group replay after the explains: n %d, p50 %.3f, p95 %.3f, p99 %.3f, max %.3f ms (client elapsed time).\n",

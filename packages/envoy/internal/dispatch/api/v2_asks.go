@@ -336,9 +336,9 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []ask
 	trees := wantsDisplayTrees(r)
 	var threads *listedAskThreadRows
 	if thread {
-		threads = new(listedAskThreadRows)
+		threads = &listedAskThreadRows{includeAnswers: true}
 	}
-	if err := s.readAskListDetails(ctx, s.requestReader(r), askV2Pointers(rows), threads, true, trees); err != nil {
+	if err := s.readAskListDetails(ctx, s.requestReader(r), askV2Pointers(rows), threads, trees); err != nil {
 		return err
 	}
 	reader := s.readDisplayTrees(ctx, trees)
@@ -409,8 +409,7 @@ func finishAsksV2(rows []askV2, reader *displayTreeReader) error {
 		}
 		row.OpenedEventID = *row.Ask.OpenedEventID
 		row.Ref = askV2Ref(*row)
-		// The row's shape is taken once the ask is final: loadAskDetails has just written the
-		// part ids of its options and of its answer into the row these fields stand in front of.
+		// Take the shape after the details read fills the part IDs.
 		row.shape(reader)
 	}
 	return nil
@@ -455,13 +454,10 @@ func askNotFoundV2(id string) *apiError {
 }
 
 // readAskV2 reads the ask id names as GET /api/v2/asks/{id} answers it, with include's members.
-func (s *server) readAskV2(r *http.Request, id string, include askV2Include, heldChecked bool) (askV2, error) {
+func (s *server) readAskV2(r *http.Request, id string, include askV2Include) (askV2, error) {
 	ctx, who := r.Context(), s.requestReader(r)
 	ids := []string{id}
 	var first pgx.Batch
-	if !heldChecked {
-		queueHeldV2(&first, id, "ask", askHeldV2Query, askNotFoundV2(id))
-	}
 	statement, args := askV2RowsQuery(askV2ReadByID(id, include.markOf), nil)
 	var rows []askV2
 	first.Queue(statement, args...).Query(func(result pgx.Rows) error {
@@ -475,7 +471,7 @@ func (s *server) readAskV2(r *http.Request, id string, include askV2Include, hel
 	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
 	var thread singleAskThreadRows
 	if include.thread {
-		queueSingleAskThread(&first, id, ids, &thread)
+		queueSingleAskThread(&first, id, &thread)
 	}
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
 		return askV2{}, err
@@ -828,7 +824,7 @@ func (s *server) getAskV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	row, err := s.readAskV2(r, id, include, heldChecked)
+	row, err := s.readAskV2(r, id, include)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1058,8 +1054,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	query := v2Query[issueAsksV2Query](r)
-	// A mark requires a person. Refuse a missing issue before that check,
-	// as the unbatched read did.
+	// Refuse a missing issue before checking for the person a mark requires.
 	heldChecked := slices.Contains(query.Include, "mark")
 	if heldChecked && !s.requireIssueV2(w, r, key) {
 		return

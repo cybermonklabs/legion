@@ -10,14 +10,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAReferencesReadLoadsItsFarEndsInOneRoundTrip(t *testing.T) {
@@ -44,7 +42,7 @@ func TestAReferencesReadLoadsItsFarEndsInOneRoundTrip(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			seedReferenceNodeLoads(t, database, test.n, test.inboundIssue, test.n == 2000)
-			rig := newReferenceReadWireRig(t, database, testServerOptions{})
+			rig := newReadWireRig(t, database, 1, testServerOptions{})
 			target := "/api/" + test.version + "/references?kind=mentions&" + test.direction + "=" + url.QueryEscape(test.address)
 			for _, pass := range []string{"first connection", "after discard", "warm"} {
 				if pass == "after discard" {
@@ -176,22 +174,6 @@ func referenceNodeLoadKind(sql string) string {
 	return ""
 }
 
-func newReferenceReadWireRig(t *testing.T, database *store.Store, options testServerOptions) readWireRig {
-	t.Helper()
-	sent := &storetest.SentStatements{}
-	options.store = storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), func(config *pgxpool.Config) {
-		// A discarded connection keeps the same identity in the wire recording, and the
-		// request after a reset cannot pick a different connection.
-		config.MinConns, config.MinIdleConns = 0, 0
-	})
-	options.identity, options.settle = headerIdentity(database), time.Hour
-	handler, _, _, served := newRegisteredTestServer(t, options)
-	testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
-	pool := options.store.Pool
-	return readWireRig{handler: handler, database: database, pool: pool, sent: sent,
-		application: pool.Config().ConnConfig.RuntimeParams["application_name"]}
-}
-
 func seedReferenceNodeLoads(t *testing.T, database *store.Store, n int, inbound, large bool) {
 	t.Helper()
 	ctx := t.Context()
@@ -287,7 +269,7 @@ func TestTheClosureKeepsItsBoundForEachNodeLoad(t *testing.T) {
 	}
 	fake := clocktest.New(time.Now())
 	trace := &closureLoadClock{fake: fake}
-	rig := newReferenceReadWireRig(t, database, testServerOptions{clock: fake, tracer: trace})
+	rig := newReadWireRig(t, database, 1, testServerOptions{clock: fake, tracer: trace})
 	response, trips := rig.request(t, "/api/v1/issues/RLOAD-1/references", false)
 	if response.Code != http.StatusServiceUnavailable || decodeBody[apiErrorBody](t, response).Code != "REFERENCES_TIMEOUT" {
 		t.Errorf("closure answered %d %s, want 503 REFERENCES_TIMEOUT", response.Code, response.Body.String())

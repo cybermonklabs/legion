@@ -41,7 +41,7 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 // refuseThreadPageAtCut refuses a page of threads at a cut (refuseParameterAtCut): order names
 // the page of the three issue thread lists (parseThreadPage), and this build reads the page's
 // threads, their last activity and their rows at the present only, where the list at a cut
-// leaves out of its rows what the records at the cut do not give (issueAsksAtTheCut,
+// leaves out of its rows what the records at the cut do not give (queueListedAsksAtTheCut,
 // commentsAtTheCut, messagesAtTheCut). Each list calls it before it parses the page or reads
 // anything, so the refusal stands whatever else the page's keys say. It reports whether it
 // answered.

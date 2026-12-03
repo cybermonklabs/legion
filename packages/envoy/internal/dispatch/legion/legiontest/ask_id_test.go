@@ -9,7 +9,7 @@ import (
 
 // TestEveryAskTheRigWritesCarriesAnIdDispatchCanRead: the ask id in the rig's `ask.opened` and
 // `ask.answered` events must be a uuid, because every reader of an ask casts it to that type —
-// `where s.ask_id = any($1::uuid[])` in refs/ask_blocks.go's askPartRows is the one the event
+// `where s.ask_id = any($1::uuid[])` in refs/ask_blocks.go's askPartRowsStatement is the one the event
 // stream relay runs for each event it carries.
 //
 // The rig previously wrote `ask-<ISSUE>`, so a server that reads an event of it fails that cast

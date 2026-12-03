@@ -17,7 +17,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seed := seedV2InboxPage(t, database)
-	rig := newReadWireRig(t, database, "")
+	rig := newReadWireRig(t, database, 2, testServerOptions{})
 	names, _ := roundTripStatementNames(t, asof.Cut{})
 
 	const pageSize = 20

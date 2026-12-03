@@ -212,6 +212,47 @@ func TestSendBatchInOneTripSendsOneExchange(t *testing.T) {
 			t.Fatalf("batch trace did not report the failure: %+v", recorder)
 		}
 	})
+	t.Run("unread row error stops callbacks on Close", func(t *testing.T) {
+		var batch pgx.Batch
+		batch.Queue("select 10 / n from generate_series($1::int, 0) n", 0)
+		batch.Queue(third).Fn = func(results pgx.BatchResults) error {
+			t.Error("ran a callback after a row error")
+			_, err := results.Exec()
+			return err
+		}
+		results := pool.SendBatchInOneTrip(ctx, &batch)
+		defer func() { _ = results.Close() }()
+		if _, err := results.Query(); err != nil {
+			t.Fatal(err)
+		}
+		var pgErr *pgconn.PgError
+		if err := results.Close(); !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Fatalf("Close = %v, want SQLSTATE 22012", err)
+		}
+	})
+	t.Run("batch holds the tracked connection through callbacks", func(t *testing.T) {
+		tracked := store.WithTransactionTracking(ctx)
+		var batch pgx.Batch
+		batch.Queue(first, 1).QueryRow(func(row pgx.Row) error {
+			var one int
+			if err := row.Scan(&one); err != nil {
+				return err
+			}
+			// Without the guard the only connection is still busy. Cancel the
+			// nested call so a missing guard fails without waiting for that connection.
+			nested, cancel := context.WithCancel(tracked)
+			cancel()
+			if err := pool.QueryRow(nested, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
+				return fmt.Errorf("nested query = %v, want %w", err, store.ErrNestedAcquire)
+			}
+			return nil
+		})
+		mustClose(t, pool.SendBatchInOneTrip(tracked, &batch))
+		var one int
+		if err := pool.QueryRow(tracked, "select 1").Scan(&one); err != nil || one != 1 {
+			t.Fatalf("query after Close = %d, %v; want 1, nil", one, err)
+		}
+	})
 	t.Run("one read only transaction at a cut", func(t *testing.T) {
 		before := at()
 		var batch pgx.Batch

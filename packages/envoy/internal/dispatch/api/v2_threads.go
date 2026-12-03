@@ -334,7 +334,7 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 }
 
 // queueHeldV2 lets a read refuse a missing root before applying any later result.
-// The caller has already checked that the path names a UUID.
+// The caller validates the id, which can be a UUID or an issue key.
 func queueHeldV2(b *pgx.Batch, id, what, exists string, missing error) {
 	b.Queue(exists, id).QueryRow(func(row pgx.Row) error {
 		var held bool
@@ -391,7 +391,9 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeBlocks := slices.Contains(v2Query[commentReadV2Query](r).Include, "blocks")
-	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, wantsDisplayTrees(r), true, includeBlocks)
+	read, blocks, err := s.readCommentThread(r.Context(), s.requestReader(r), id, commentThreadOptions{
+		trees: wantsDisplayTrees(r), v2: true, includeBlocks: includeBlocks,
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

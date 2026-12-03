@@ -310,7 +310,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		if spelled := goRuleCount(string(text)); spelled > 0 {
 			copies = append(copies, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), spelled))
 		}
-		joined := strings.Count(string(text), "left join projects p on p.key = coalesce(i.project_key, ar.project_key)")
+		joined := strings.Count(string(text), "p.key = coalesce(i.project_key, ar.project_key)")
 		if joined > 0 {
 			joins = append(joins, fmt.Sprintf("%s (%d)", filepath.ToSlash(source.path), joined))
 		}
@@ -322,6 +322,9 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 	}
 	if want := []string{"../../../internal/dispatch/api/ask_rows.go (1)"}; !slices.Equal(joins, want) {
 		t.Fatalf("the joins the rule reads are spelled in %v, want them written once, in %v", joins, want)
+	}
+	if !strings.Contains(askThreadRowsQuery, ownerProjectMatch) {
+		t.Fatal("the activity page does not use the shared project match")
 	}
 
 	// No .sql file of the module spells the rule at all. The counts above read Go, and a migration

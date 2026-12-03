@@ -3,7 +3,6 @@ package api
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,14 +16,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const v1CorpusSize = 1000
@@ -69,6 +67,15 @@ func TestDumpTheV1Answers(t *testing.T) {
 		return
 	}
 	state := readV1AnswerState(t, statePath)
+	server, err := url.Parse(dsn)
+	if err != nil || server.Scheme == "" {
+		t.Fatal("V1_ANSWERS_DATABASE_URL must be a PostgreSQL URL")
+	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("parse V1_ANSWERS_DATABASE_URL")
+	}
+	adminURL := testdb.DatabaseURL(*server, "postgres")
 	rows := make([]apiRoute, 0)
 	writeDBs := map[string]string{}
 	for _, route := range readOnlyTable() {
@@ -82,7 +89,7 @@ func TestDumpTheV1Answers(t *testing.T) {
 		// later reads see the seeded events alone.
 		if route.Read.Writes == readWritesState || route.Pattern == "/api/v1/issues/{key}/results" {
 			// CREATE DATABASE ... TEMPLATE requires that our source has no open sessions.
-			writeDBs[route.Pattern] = cloneV1AnswersDB(t, dsn)
+			writeDBs[route.Pattern] = testdb.DatabaseOn(t, adminURL, cfg.Database, "v1_same")
 		}
 	}
 	if len(rows) == 0 {
@@ -142,45 +149,6 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 	return database
 }
 
-func cloneV1AnswersDB(t *testing.T, source string) string {
-	t.Helper()
-	cfg, err := pgx.ParseConfig(source)
-	if err != nil {
-		t.Fatal("parse V1_ANSWERS_DATABASE_URL")
-	}
-	sourceDB := cfg.Database
-	cfg.Database = "postgres"
-	conn, err := pgx.ConnectConfig(t.Context(), cfg)
-	if err != nil {
-		t.Fatalf("connect to create a write-row database: %v", err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
-	name := "v1_same_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	database := pgx.Identifier{name}.Sanitize()
-	if _, err := conn.Exec(t.Context(), "create database "+database+" template "+pgx.Identifier{sourceDB}.Sanitize()); err != nil {
-		t.Fatalf("clone write-row database: %v", err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), time.Minute)
-		defer cancel()
-		admin, err := pgx.ConnectConfig(ctx, cfg)
-		if err != nil {
-			t.Errorf("connect to drop %s: %v", name, err)
-			return
-		}
-		defer func() { _ = admin.Close(ctx) }()
-		if _, err := admin.Exec(ctx, "drop database "+database+" with (force)"); err != nil {
-			t.Errorf("drop %s: %v", name, err)
-		}
-	})
-	uri, err := url.Parse(source)
-	if err != nil || uri.Scheme == "" {
-		t.Fatal("V1_ANSWERS_DATABASE_URL must be a PostgreSQL URL")
-	}
-	uri.Path = "/" + name
-	return uri.String()
-}
-
 func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	t.Helper()
 	state := v1AnswerState{Keys: newDriveKeys(t)}
@@ -194,13 +162,13 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 		state.Bindings = append(state.Bindings, world.values)
 	}
 	world.values = state.Bindings[0]
-	state.ControlReply = seedV1LargeSample(t, world)
+	state.ControlReply, state.Largest = seedV1LargeSample(t, world)
 	for _, values := range state.Bindings[1:] {
 		for _, name := range []string{"timelineFrom", "timelineTo", "measuresFrom", "measuresTo", "pipelineAt"} {
 			values[name] = world.values[name]
 		}
 	}
-	state.Largest, state.ResultIssues = maps.Clone(world.values), world.resultIssues
+	state.ResultIssues = world.resultIssues
 	state.PersonalReadOnly, state.PersonalWriter = world.personalReadOnly, world.personalWriter
 	awaitSettledDocuments(t, world.raw)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
@@ -291,7 +259,7 @@ func seedV1DeploysAndResults(t *testing.T, w *driveWorld, i int) {
 // Grow the first sample, rather than assigning a large case a second set of unrelated bindings.
 // The thread shapes are the round-trip corpus: a long ask, two replies per issue ask, an
 // unlinked document's own asks, a long comment and the caller with both kinds of thread.
-func seedV1LargeSample(t *testing.T, w *driveWorld) string {
+func seedV1LargeSample(t *testing.T, w *driveWorld) (string, map[string]string) {
 	t.Helper()
 	h, values := w.rig.handler, w.values
 	issue, document := "/api/v1/issues/"+values["issue"], "/api/v1/artifacts/"+values["guide"]
@@ -369,8 +337,13 @@ func seedV1LargeSample(t *testing.T, w *driveWorld) string {
 		from sources`, root, v1CorpusSize-2); err != nil {
 		t.Fatalf("seed the largest references node: %v", err)
 	}
-	values["issueRef"] = url.QueryEscape("dispatch://" + root)
-	return controlReply
+	issueRef := url.QueryEscape("dispatch://" + root)
+	values["issueRef"] = issueRef
+	return controlReply, map[string]string{
+		"ask": ask.ID, "comment": values["comment"], "issue": values["issue"],
+		"guide": values["guide"], "person": drivePerson, "issueRef": issueRef,
+		"project": values["project"], "githubOwner": values["githubOwner"], "githubRepo": values["githubRepo"],
+	}
 }
 
 // A query key not named here selects an object. A literal added to a drive cannot silently
@@ -471,8 +444,11 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 				seen[value] = true
 			}
 		}
-		if len(seen) != v1SampleSize || !seen[state.Largest[name]] {
-			t.Fatalf("%s: selector $%s binds %d distinct values, largest included: %v; want %d including the largest", pattern, name, len(seen), seen[state.Largest[name]], v1SampleSize)
+		if len(seen) != v1SampleSize {
+			t.Fatalf("%s: selector $%s binds %d distinct values, want %d", pattern, name, len(seen), v1SampleSize)
+		}
+		if largest, grown := state.Largest[name]; grown && !seen[largest] {
+			t.Fatalf("%s: selector $%s omits the largest seeded case %q", pattern, name, largest)
 		}
 	}
 	result := make([]v1Target, 0, v1SampleSize)

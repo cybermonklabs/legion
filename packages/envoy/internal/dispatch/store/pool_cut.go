@@ -283,13 +283,9 @@ func (b *cutBatchResults) statement() (cutStatement, error) {
 	if b.closed {
 		return cutStatement{}, errors.New("batch already closed")
 	}
-	if b.rows != nil {
-		b.rows.Close()
-		b.err = b.rows.Err()
-		b.rows = nil
-		if b.err != nil {
-			return cutStatement{}, b.err
-		}
+	b.closeRows()
+	if b.err != nil {
+		return cutStatement{}, b.err
 	}
 	if b.next == len(b.statements) {
 		return cutStatement{}, errors.New("no more results in batch")
@@ -344,6 +340,7 @@ func (b *cutBatchResults) Close() error {
 	if b.closed {
 		return b.err
 	}
+	b.closeRows()
 	for b.err == nil && b.next < len(b.statements) {
 		if fn := b.statements[b.next].fn; fn != nil {
 			if err := fn(b); err != nil {
@@ -352,13 +349,7 @@ func (b *cutBatchResults) Close() error {
 		} else {
 			_, _ = b.Exec()
 		}
-	}
-	if b.rows != nil {
-		b.rows.Close()
-		if b.err == nil {
-			b.err = b.rows.Err()
-		}
-		b.rows = nil
+		b.closeRows()
 	}
 	b.closed = true
 	if b.wire != nil {
@@ -369,8 +360,22 @@ func (b *cutBatchResults) Close() error {
 	}
 	if b.wire != nil && b.wire.pooled != nil {
 		b.wire.pooled.Release()
+		if b.wire.release != nil {
+			b.wire.release()
+		}
 	}
 	return b.err
+}
+
+func (b *cutBatchResults) closeRows() {
+	if b.rows == nil {
+		return
+	}
+	b.rows.Close()
+	if b.err == nil {
+		b.err = b.rows.Err()
+	}
+	b.rows = nil
 }
 
 // Tx is nil: a batch under a cut begins no transaction of its own (bindBatch).

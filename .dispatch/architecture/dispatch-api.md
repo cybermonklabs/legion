@@ -11,19 +11,19 @@ The largest package in the server and the one every Dispatch feature touches. It
 The single-ask reads, ask lists, Inbox and single-comment reads queue independent statements in stages.
 At the present, each nonempty batch goes through `store.Pool.SendBatchInOneTrip` or `store.SendTxBatchInOneTrip`: one pipeline ending in one Sync, with no separate prepare exchange.
 The number of round trips is bounded by the selected route and its options, not by the number of asks, replies, rewordings, answers or followers.
-An empty list or a thread with no replies and no stored roster to read can skip a later stage at the present.
+An empty list or a thread with no replies and no stored roster to read skips the later stage.
 At a cut, the store binds each statement to the cut and sends it in its own round trip in the batch's read-only transaction (`dispatch-store`).
 
 The single-ask routes queue the ask row with its opened event id, backlink count and indexed part rows (`getAsk`, `readAskV2`, `queueAskDetailsByID`).
 The v1 route always adds the reply chain, rewordings, answers, followers and route reach to that stage; v2 adds them for `include=thread`.
-The next stage reads the replies' mentions, deliveries and blocks in bulk, with a reply-block statement for each of `ask` and `comment`, even when no reply names that kind.
+When there are replies, the next stage reads their mentions, deliveries and blocks in bulk, with a reply-block statement for each of `ask` and `comment`, even when no reply names that kind.
 When needed, the stored route roster is the last read in that stage, so its failure can leave the replies intact and the route unknown.
-Any listener call for the roster runs after the batch releases its connection (`readAskThreadSides`).
-At a cut, the read leaves out live-only details such as the backlink count and part ids, and queues the queries for fields the historical record cannot supply (`queueSingleAskAtTheCut`, `queueListedAsksAtTheCut`, `queueCommentsAtTheCut`).
+Any listener call for the roster runs after the batch releases its connection (`readAskThreadSides`). `roster_wait_ms` counts the stored roster scan and any listener wait, not the other reads in the batch.
+At a cut, the read leaves out live-only details such as the backlink count and part IDs. It queues the ask omission reads and queues each comment omission read only when at least one comment needs it (`queueAsksAtTheCut`, `queueCommentsAtTheCut`).
 
 An issue's or document's ask list reads the rows first, then batches details for their ids and, when requested, the threads (`readAskListDetails`).
-The v1 document list reads the document and its metadata before the ask rows; the v1 activity page selects ids first, then queues the ask rows and their details together (`queueDocumentAskOwner`, `readAskThreadPage`).
-The v2 owner lists normally queue the owner check, count and page together; `include=mark` checks the owner before resolving the person.
+The v1 document list reads only the document row before the ask rows. The v1 activity page selects IDs first, then queues the ask rows and their details together (`queueDocumentAskOwner`, `readAskThreadPage`).
+The v2 owner lists normally queue the owner check, count and page together; the document check reads only the document row. `include=mark` checks the owner before resolving the person.
 The v1 Inbox still reads its unpaged rows first, then the shared details and thread batch without answers, then the reply side tables and roster when needed (`listInbox`).
 `GET /api/v1/asks/open` still uses one statement and counts the returned rows in Go (`listOpenAsks`).
 
@@ -31,13 +31,13 @@ The v2 Inbox is `GET /api/v2/asks?state=open&include=thread`, with or without `w
 In one read-only, repeatable-read transaction, `listAsksV2` batches the snapshot time, one aggregate of the filtered total and the two waiting-on counts, and one SQL page by `limit` and `offset`.
 The `include=thread` page defaults to 20 and allows at most 20 asks.
 After commit, `completeAsksV2` reads details, threads, rewordings, answers and followers only for those asks, followed by their reply side tables and roster when needed.
-`GET /api/v1/me/replies` and `GET /api/v2/me/threads` share `readMyReplies`, which keeps both batches in the same read-only, repeatable-read transaction: snapshot time, selected kinds' rows and any applicable counts first, then the ask answers and the page's agent session titles before commit.
+`GET /api/v1/me/replies` and `GET /api/v2/me/threads` share `readMyReplies`. In one read-only, repeatable-read transaction it batches snapshot time, the selected kinds' rows and any applicable counts. After merging and slicing the page, it batches ask answers and agent session titles only for rows that need them. It skips the second batch when neither statement is needed.
 
-The first batch of `readCommentThread` reads the requested comment and its replies, plus the v2 existence check and, with `include=blocks`, its indexed block rows, node and block embedding states.
+The first batch of `readCommentThread` reads the requested comment and its replies. With `include=blocks` it also reads indexed block rows, the comment node and block embedding states. The root row decides whether the comment exists.
 `commentThreadRepliesQuery` decides from the requested row which chain to read: a comment with neither `reply_to` nor `ask_id` gets its whole thread through `reply_to`.
 For a nested reply or a comment in an ask thread, it walks only the descendants reached through `answers` or `reply_to`, so it finds both newer replies that point to the head in `reply_to` and older replies that have no `answers` value.
 Both forms order the replies by `created_at, id`.
-The second batch reads mentions, deliveries and reply blocks for the requested comment and all those replies together (`queueCommentSideTables`).
+After the first stage checks for fatal block errors, the second batch reads mentions, deliveries and reply blocks for the requested comment and all those replies together (`queueCommentSideTables`).
 The single-ask and single-comment reads resolve an anchor's position separately through the document service (`anchorBlock`).
 For reads that return stored display trees, `Dispatch-Trees: 1` can add one lookup for the response's cache misses through `texttrees.ReadKeys`, not one per text.
 

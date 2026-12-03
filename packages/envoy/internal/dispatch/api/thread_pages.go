@@ -398,15 +398,7 @@ var (
 	askThreadPageQueryAll      = askThreadPageStatement("")
 	askThreadPageQueryOpen     = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'open'")
 	askThreadPageQueryAnswered = askThreadPageStatement(" and " + askNodeStateOf("a") + " = 'answered'")
-	askThreadRowsQuery         = `select ` + askReadColumns + `
-		from asks a
-		left join lateral (select id, slug, is_primary from artifacts where id = a.block_artifact_id limit 1) ba on true
-		left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + askAnchorArtifactID + ` limit 1) aa on true
-		left join lateral (select project_key, slug, name, is_primary from artifacts where id = (a.approval->>'artifact_id')::uuid limit 1) pa on true
-		left join lateral (select key, project_key, assignee from issues where key = a.issue_key limit 1) i on true
-		left join lateral (select project_key from artifacts where id = a.artifact_id limit 1) ar on true
-		left join lateral (select default_assignee from projects where key = coalesce(i.project_key, ar.project_key) limit 1) p on true
-		` + lastReplyJoin + `
+	askThreadRowsQuery         = `select ` + askReadColumns + ` ` + askReadFromByKey + `
 		where a.id = any($1::uuid[])
 		order by array_position($1::uuid[], a.id)`
 )
@@ -459,9 +451,9 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 	queueAskReads(&stage, &asks, &lastReplies, askThreadRowsQuery, ids)
 	var threads *listedAskThreadRows
 	if withThread {
-		threads = new(listedAskThreadRows)
+		threads = &listedAskThreadRows{includeAnswers: true}
 	}
-	apply := queueAskListDetails(ctx, &stage, who, ids, threads, true, trees)
+	apply := queueAskListDetails(ctx, &stage, who, ids, threads, trees)
 	if err := pool.SendBatchInOneTrip(ctx, &stage).Close(); err != nil {
 		return askThreadPage{}, err
 	}

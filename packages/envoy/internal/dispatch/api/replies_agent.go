@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -333,22 +332,8 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 	}
 }
 
-// readMyAgentRows reads one state's Agent rows under the parameters myRepliesPageArgs built, and
-// the state's own total when the query carries it (counted), which is the same number for every
-// row of the page and 0 when the page holds none - the read having matched no root at all, since
-// the route cuts the offset itself and the statement takes none. Their sessions are named once the
-// merged page is cut, by queueAgentSessionNames.
-func (s *server) readMyAgentRows(
-	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
-) ([]model.MyReplyRow, int, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
-	}
-	defer rows.Close()
-	return s.scanMyAgentRows(rows, counted)
-}
-
+// scanMyAgentRows reads one state's Agent rows and, when counted, the state's
+// total from the same column on every row.
 func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRow, int, error) {
 	read := []model.MyReplyRow{}
 	total := 0
@@ -387,11 +372,15 @@ func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRo
 // queueAgentSessionNames names each Agent row after the page has been cut. A
 // session that never stamped a title is named by its id.
 func queueAgentSessionNames(b *pgx.Batch, rows []model.MyReplyRow) func() {
-	sessions := []string{}
-	for _, row := range rows {
+	var sessions []string
+	for i := range rows {
+		row := &rows[i]
 		if row.Session != nil {
 			sessions = append(sessions, row.Session.ID)
 		}
+	}
+	if len(sessions) == 0 {
+		return func() {}
 	}
 	var titles map[string]string
 	delivery.QueueSessionTitles(b, sessions, &titles)

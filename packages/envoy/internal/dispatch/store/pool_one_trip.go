@@ -32,6 +32,7 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	if err != nil {
 		return errBatchResults{err: err}
 	}
+	release := hold(ctx)
 	conn := pooled.Conn()
 	cut, atCut := asof.CutFrom(ctx)
 	var bindAt *asof.Cut
@@ -40,6 +41,9 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	}
 	if err := prepareOneTrip(ctx, conn, statements, rewrites, bindAt); err != nil {
 		pooled.Release()
+		if release != nil {
+			release()
+		}
 		return errBatchResults{err: err}
 	}
 	var ownTx pgx.Tx
@@ -47,10 +51,15 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 		ownTx, err = conn.BeginTx(ctx, readAtCut)
 		if err != nil {
 			pooled.Release()
+			if release != nil {
+				release()
+			}
 			return errBatchResults{err: err}
 		}
 	}
-	return startOneTrip(ctx, batch, statements, conn, atCut, pooled, ownTx)
+	return startOneTrip(ctx, batch, statements, oneTripTarget{
+		conn: conn, pooled: pooled, ownTx: ownTx, atCut: atCut, release: release,
+	})
 }
 
 // SendTxBatchInOneTrip sends the batch on the caller's transaction without ending it. The
@@ -84,7 +93,7 @@ unwrap:
 	if err := prepareOneTrip(ctx, conn, statements, rewrites, cut); err != nil {
 		return errBatchResults{err: err}
 	}
-	return startOneTrip(ctx, batch, statements, conn, cut != nil, nil, nil)
+	return startOneTrip(ctx, batch, statements, oneTripTarget{conn: conn, atCut: cut != nil})
 }
 
 type oneTripRewrite struct {
@@ -155,16 +164,26 @@ func prepareOneTrip(ctx context.Context, conn *pgx.Conn, statements []cutStateme
 // oneTripWire reads results from a pipeline already sent at the present, or sends the next
 // statement when the caller asks for its result at a cut.
 type oneTripWire struct {
-	ctx    context.Context
-	conn   *pgx.Conn
-	pooled *pgxpool.Conn
-	tracer pgx.BatchTracer
-	multi  *pgconn.MultiResultReader
+	ctx     context.Context
+	conn    *pgx.Conn
+	pooled  *pgxpool.Conn
+	release func()
+	tracer  pgx.BatchTracer
+	multi   *pgconn.MultiResultReader
 }
 
-func startOneTrip(ctx context.Context, batch *pgx.Batch, statements []cutStatement, conn *pgx.Conn, atCut bool, pooled *pgxpool.Conn, ownTx pgx.Tx) pgx.BatchResults {
-	wire := &oneTripWire{ctx: ctx, conn: conn, pooled: pooled}
-	results := &cutBatchResults{ctx: ctx, tx: ownTx, own: ownTx != nil, statements: statements, wire: wire}
+type oneTripTarget struct {
+	conn    *pgx.Conn
+	pooled  *pgxpool.Conn
+	ownTx   pgx.Tx
+	atCut   bool
+	release func()
+}
+
+func startOneTrip(ctx context.Context, batch *pgx.Batch, statements []cutStatement, target oneTripTarget) pgx.BatchResults {
+	conn := target.conn
+	wire := &oneTripWire{ctx: ctx, conn: conn, pooled: target.pooled, release: target.release}
+	results := &cutBatchResults{ctx: ctx, tx: target.ownTx, own: target.ownTx != nil, statements: statements, wire: wire}
 	if tracer, ok := conn.Config().Tracer.(pgx.BatchTracer); ok {
 		wire.tracer = tracer
 		// The batch timer needs each statement, but the argument releaser must not mark
@@ -177,7 +196,7 @@ func startOneTrip(ctx context.Context, batch *pgx.Batch, statements []cutStateme
 		}
 		wire.ctx = tracer.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: traced})
 	}
-	if !atCut {
+	if !target.atCut {
 		var encoded pgconn.Batch
 		var builder pgx.ExtendedQueryBuilder
 		for _, statement := range statements {

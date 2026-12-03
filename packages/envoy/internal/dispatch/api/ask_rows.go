@@ -122,8 +122,12 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
-const ownerProjectJoin = `
-	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
+const (
+	askIssueMatch     = `i.key = a.issue_key`
+	askArtifactMatch  = `ar.id = a.artifact_id`
+	ownerProjectMatch = `p.key = coalesce(i.project_key, ar.project_key)`
+	ownerProjectJoin  = "\n\tleft join projects p on " + ownerProjectMatch
+)
 
 // askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
 // a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
@@ -133,8 +137,9 @@ const ownerProjectJoin = `
 // (api/project_scope.go) - and each builds them from this one text, so the rule and the tables
 // it names move together. The six clauses serve seven reads: askReadFrom serves two of them,
 // askReadColumns and the Inbox's person filter, which share one statement, and each other clause
-// serves one. TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
-// expression to its own.
+// serves one. askReadFromByKey, the activity page's FROM clause, probes each of the three tables
+// by key and builds its predicates from the same match texts. TestOneExpressionDecidesWhoWaits
+// holds them to this one spelling as it holds the expression to its own.
 //
 // Each is an outer join: a question owned by an issue has no document row and one owned by a
 // document has no issue row, and the constraint asks_one_owner (migration 0009) guarantees
@@ -143,8 +148,8 @@ const ownerProjectJoin = `
 // projectListQuery in api/projects.go). The leading newline makes it a block a caller appends
 // to its own `from <table> a`, whatever that caller indents its statement by.
 const askedOfPersonJoins = `
-	left join issues i on i.key = a.issue_key
-	left join artifacts ar on ar.id = a.artifact_id` + ownerProjectJoin
+	left join issues i on ` + askIssueMatch + `
+	left join artifacts ar on ` + askArtifactMatch + ownerProjectJoin
 
 // askItemRefExpression is the SPA item route of the ask aliased a, whose issue is aliased i and
 // whose project document is aliased ar: an issue ask's `/issues/<key>/asks/<id>`, which lands an
@@ -386,7 +391,7 @@ func readAskNodeAnswer(encoded []byte) (asks.NodeAnswer, error) {
 // askAnswerRead is the answer state and answer of the ask askID as every ask read shows them
 // (asks.NodeAnswer.ApplyTo), for a read that selects the ask's row's state and answer (asks.state,
 // and asks.answer, nil for none) and its node's answer (askNodeAnswerColumn) rather than a whole
-// ask: a person's answers (listMyAnswers), the Inbox's reply rows (answerReplyRows) and the
+// ask: a person's answers (listMyAnswers), the Inbox's reply rows (scanMyReplyAnswers) and the
 // answered questions of other projects (relatedOtherProjects).
 func askAnswerRead(askID, state string, answer, nodeAnswer []byte) (model.Ask, error) {
 	ask := model.Ask{ID: askID, State: state}
@@ -409,6 +414,17 @@ func askAnswerRead(askID, state string, answer, nodeAnswer []byte) (model.Ask, e
 // the document's own columns reads them from those joins rather than joining either table
 // again, as the Inbox read does.
 var askReadFrom = askRowFrom + askedOfPersonJoins + lastReplyJoin
+
+// askReadFromByKey has the same joins as askReadFrom. The activity page probes
+// each key separately rather than hashing whole owner and document tables.
+var askReadFromByKey = `from asks a
+	left join lateral (select id, slug, is_primary from artifacts where id = a.block_artifact_id limit 1) ba on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + askAnchorArtifactID + ` limit 1) aa on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = (a.approval->>'artifact_id')::uuid limit 1) pa on true
+	left join lateral (select key, project_key, assignee from issues i where ` + askIssueMatch + ` limit 1) i on true
+	left join lateral (select project_key from artifacts ar where ` + askArtifactMatch + ` limit 1) ar on true
+	left join lateral (select default_assignee from projects p where ` + ownerProjectMatch + ` limit 1) p on true
+	` + lastReplyJoin
 
 // nullableAskArtifactRef holds the nullable columns of one optional document an ask names - a
 // quoted anchor's or an approval request's artifact_id, both resolved through a left join that
@@ -534,10 +550,10 @@ func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 
 // queueAskListDetails groups all reads keyed by the list's ask IDs. A page
 // selection can supply those IDs before the ask rows themselves are read.
-func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, threads *listedAskThreadRows, answers, trees bool) func([]*model.Ask) error {
+func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, threads *listedAskThreadRows, trees bool) func([]*model.Ask) error {
 	details := queueAskDetailsByID(ctx, b, who, ids)
 	if threads != nil {
-		queueListedAskThreads(b, ids, threads, answers)
+		queueListedAskThreads(b, ids, threads)
 	}
 	atCut := queueListedAsksAtTheCut(ctx, b, ids, trees)
 	return func(asks []*model.Ask) error {
@@ -549,13 +565,13 @@ func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids
 	}
 }
 
-func (s *server) readAskListDetails(ctx context.Context, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, answers, trees bool) error {
+func (s *server) readAskListDetails(ctx context.Context, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, trees bool) error {
 	if len(asks) == 0 {
 		return nil
 	}
 	ids := distinctAskIDs(asks)
 	var b pgx.Batch
-	apply := queueAskListDetails(ctx, &b, who, ids, threads, answers, trees)
+	apply := queueAskListDetails(ctx, &b, who, ids, threads, trees)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		return err
 	}

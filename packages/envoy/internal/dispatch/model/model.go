@@ -2666,7 +2666,7 @@ type Ask struct {
 	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
 	// Revision is the current revision of the ask's parts, the number a reference to one of them
 	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.attachAskPartIDs), so it is absent from /api/v1's ask write answers,
+	// and the answer (api.applyAskPartIDs), so it is absent from /api/v1's ask write answers,
 	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
 	// indexed yet, where no revision can be pinned.
 	Revision int     `json:"revision,omitempty"`
@@ -3026,7 +3026,7 @@ type BlockInvalidEventPayload struct {
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.attachAskPartIDs) and no write accepts: a caller that sends an
+// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
 // option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {
@@ -3194,7 +3194,7 @@ type MyReplyRow struct {
 	// RootAuthor is the actor who wrote the thread's root, in the shape of Reply.Author and as it
 	// is stored: an ask's asker, a comment thread's root comment's author or a message thread's
 	// root message's author, so a root the Legion daemon wrote reads as its session,
-	// legion-daemon:<PROJECT>. Only the Reply scan sets it (readMyReplyRows, api/replies.go); an
+	// legion-daemon:<PROJECT>. Only the Reply scan sets it (scanMyReplyRows, api/replies.go); an
 	// Agent row, whose root is always the caller's own message, carries none.
 	RootAuthor *Actor `json:"root_author,omitempty"`
 	// ReadThrough is the caller's read mark on the thread (user_threads.read_through), absent on
@@ -3219,7 +3219,7 @@ type MyReplyRow struct {
 	// Version is a Reply row's user_threads.version, which counts the writes somebody else has
 	// made in the thread: a dismissal of the row carries it back and the route writes the mark
 	// only while the row still holds it, so a press can bury no write the page never drew. Only
-	// the Reply scan sets it (readMyReplyRows, api/replies.go), so an Agent row - which has no
+	// the Reply scan sets it (scanMyReplyRows, api/replies.go), so an Agent row - which has no
 	// user_threads row and no version at all - sends no version key, and a Reply row's own 0
 	// still goes out. What a dismissal of an Agent row carries instead is the reply it drew and
 	// the ids it drew as unread (api/inbox_dismiss.go).

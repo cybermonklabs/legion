@@ -83,7 +83,7 @@ func validateAskWording(question string, options []model.AskOption) error {
 
 // validateAskOptions checks the options a write sends, trims each label, and empties each
 // option's id. An option's id is read-only: it is the part the index minted for that option
-// (attachAskPartIDs), so a caller sending an option back as it read it neither mints a part id
+// (applyAskPartIDs), so a caller sending an option back as it read it neither mints a part id
 // nor moves one, and the id never reaches the ask's row.
 func validateAskOptions(options []model.AskOption) error {
 	if len(options) > maxAskOptions {
@@ -800,6 +800,10 @@ func openAsksStatement(atCut bool) string {
 	if atCut {
 		clock = `$4::timestamptz`
 	}
+	// mine names the ask columns active and the count read: a.* would compute every column for
+	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
+	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
+	// open test reads the ask's node where its row names one (askOpenOf).
 	return `
 		with recursive mine as (
 			select a.id, a.issue_key, a.artifact_id, a.question, a.kind, a.urgency, a.state, a.created_at,
@@ -903,10 +907,6 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	var asOf time.Time
 	var openedSince bool
 	var rawAsks []byte
-	// mine names the ask columns active and the count read: a.* would compute every column for
-	// every ask of the scope, which at a cut includes the asks shadow's search vector, about
-	// 0.7 ms an ask on a copy of production's event log. node_kind is among them because the
-	// open test reads the ask's node where its row names one (askOpenOf).
 	err := s.deps.Store.Pool.QueryRow(r.Context(), openAsksStatement(atCut), args...).Scan(&asOf, &openedSince, &rawAsks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -955,7 +955,7 @@ type issueAskRow struct {
 // Only the surface that draws threads asks for them with ?thread=1, so other readers do not
 // pay to build them. That parameter batches thread reads over the whole answer, and under
 // order=activity only the page's asks are built (readAskThreadPage). At a cut the list answers
-// no page (refuseThreadPageAtCut), and its rows leave out what issueAsksAtTheCut names.
+// no page (refuseThreadPageAtCut), and its rows omit fields the cut does not supply.
 func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || refuseThreadPageAtCut(w, r) {
 		return
@@ -996,9 +996,9 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	var threads *listedAskThreadRows
 	if withThread {
-		threads = new(listedAskThreadRows)
+		threads = &listedAskThreadRows{includeAnswers: true}
 	}
-	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), threads, true, trees); err != nil {
+	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1058,7 +1058,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	})
 	applyDetails := queueAskDetailsByID(ctx, &first, who, ids)
 	var thread singleAskThreadRows
-	queueSingleAskThread(&first, id, ids, &thread)
+	queueSingleAskThread(&first, id, &thread)
 	applyCut := queueSingleAskAtTheCut(ctx, &first, ids, trees)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
 		s.writeHandlerError(w, r, err)

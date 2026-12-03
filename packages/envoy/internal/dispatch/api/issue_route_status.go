@@ -222,12 +222,12 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	if err != nil {
 		return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 	}
-	return s.finishRouteRoster(ctx, roster, fresh, now, seen)
+	return s.finishRouteRoster(ctx, roster, fresh, now, seen), nil
 }
 
-func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time) (routeRoster, error) {
+func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fresh bool, now, seen time.Time) routeRoster {
 	if fresh {
-		return roster, nil
+		return roster
 	}
 	cache := &s.rosters
 	cache.mu.Lock()
@@ -236,7 +236,7 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 		if cache.builtSent.After(seen) {
 			roster = cache.built
 			cache.mu.Unlock()
-			return roster, nil
+			return roster
 		}
 		fetch = &rosterFetch{done: make(chan struct{})}
 		cache.fetch = fetch
@@ -252,9 +252,9 @@ func (s *server) finishRouteRoster(ctx context.Context, roster routeRoster, fres
 	defer cache.waiting.Add(-1)
 	select {
 	case <-fetch.done:
-		return fetch.roster, nil
+		return fetch.roster
 	case <-ctx.Done():
-		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %v", envoy.ErrUnavailable, ctx.Err())}, nil
+		return routeRoster{reason: model.RouteReasonUnreachable, err: fmt.Errorf("%w: %v", envoy.ErrUnavailable, ctx.Err())}
 	}
 }
 
@@ -303,11 +303,12 @@ func (s *server) storedRouteRoster(ctx context.Context) (routeRoster, bool, time
 }
 
 type queuedRouteRoster struct {
-	roster routeRoster
-	fresh  bool
-	now    time.Time
-	sent   time.Time
-	err    error
+	roster   routeRoster
+	fresh    bool
+	now      time.Time
+	sent     time.Time
+	err      error
+	scanTime time.Duration
 }
 
 // queueRouteRoster must be called last in the stage: this read's failure does not
@@ -316,7 +317,9 @@ func (s *server) queueRouteRoster(b *pgx.Batch) *queuedRouteRoster {
 	read := new(queuedRouteRoster)
 	built, known := s.rosters.storedBasis()
 	b.Queue(routeRosterQuery, known).QueryRow(func(row pgx.Row) error {
+		start := time.Now()
 		read.roster, read.fresh, read.now, read.sent, read.err = s.rosters.scanStored(row, built)
+		read.scanTime = time.Since(start)
 		return read.err
 	})
 	return read
@@ -326,8 +329,9 @@ func (s *server) finishQueuedRouteRoster(ctx context.Context, read *queuedRouteR
 	if read.err != nil {
 		return routeRosterOrUnknown(ctx, routeRoster{}, fmt.Errorf("read the stored listener answer: %w", read.err))
 	}
-	roster, err := s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
-	return routeRosterOrUnknown(ctx, roster, err)
+	start := time.Now()
+	defer func() { accesslog.TimingOf(ctx).AddRosterWait(read.scanTime + time.Since(start)) }()
+	return s.finishRouteRoster(ctx, read.roster, read.fresh, read.now, read.sent)
 }
 
 func (cache *rosterCache) storedBasis() (routeRoster, *time.Time) {

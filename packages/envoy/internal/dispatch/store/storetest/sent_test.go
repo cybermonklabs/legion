@@ -949,7 +949,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 	simpleRead := wantTrip{kind: RoundTripSimple, executed: []string{"select 1"}}
 	badBind := []string{batchFirst, bindRefused, batchSkipped}
 	badExecute := []string{batchFirst, executeFails, batchSkipped}
-	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: "bind", Code: "22012"}}}
+	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
 	for _, tc := range []struct {
 		name       string
 		ping       bool

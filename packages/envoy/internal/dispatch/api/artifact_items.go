@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -31,7 +30,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	var first pgx.Batch
 	var artifact model.Artifact
-	queueDocumentAskOwner(ctx, &first, id, &artifact)
+	queueDocumentAskOwner(&first, id, &artifact)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -53,7 +52,7 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	// At a cut each ask leaves out what the records at the cut do not give of it.
 	trees := wantsDisplayTrees(r)
-	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), nil, false, trees); err != nil {
+	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), nil, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -63,17 +62,13 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, reads)
 }
 
-// The path names the document and its details, so the owner check keeps all
-// four artifact reads in the same stage. Only the row is used in the answer.
-func queueDocumentAskOwner(ctx context.Context, b *pgx.Batch, id string, artifact *model.Artifact) {
+// queueDocumentAskOwner reads the row used to validate the owner of the ask list.
+func queueDocumentAskOwner(b *pgx.Batch, id string, artifact *model.Artifact) {
 	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
 		var err error
 		*artifact, err = scanArtifactOrNotFound(row)
 		return err
 	})
-	ids := []string{id}
-	queueArtifactVersions(b, ids)
-	queueApprovalRows(ctx, b, ids)
 }
 
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {

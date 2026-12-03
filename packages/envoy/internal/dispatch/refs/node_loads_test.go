@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -125,7 +124,7 @@ func TestTheBlockNodeLoadProbesItsIndexUnderAGenericPlan(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	array := fmt.Sprintf("array['%s', '%s', '%s']", ids[0], ids[1], ids[2])
+	array := textArrayLiteral(ids)
 	plan := explaintest.AnalyzedGenericPlan(t, ctx, conn, "block_node_load", capture.statements[0].sql,
 		[]string{"text[]", "jsonb"}, []string{array, "null"})
 	var probes float64

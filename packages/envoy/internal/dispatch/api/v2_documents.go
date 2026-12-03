@@ -620,8 +620,8 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[artifactAsksV2Query](r)
 	var b pgx.Batch
 	var artifact model.Artifact
-	queueDocumentAskOwner(ctx, &b, id, &artifact)
-	// Resolve a required person only after the owner's refusal, as before.
+	queueDocumentAskOwner(&b, id, &artifact)
+	// Validate the document owner before checking for the person a mark requires.
 	ownerChecked := slices.Contains(query.Include, "mark")
 	if ownerChecked {
 		if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {

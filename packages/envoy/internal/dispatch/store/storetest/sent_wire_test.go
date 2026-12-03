@@ -123,16 +123,18 @@ func checkTrip(t *testing.T, split, index int, got RoundTrip, want wantTrip) {
 	}
 }
 
-// The JSONL files are the proxy reads from dispatch://INFRA-7291/artifact/wire-fixtures-md@v4.
+// Each JSONL line holds one client-to-server or server-to-client byte chunk,
+// in capture order, with the bytes encoded as hex.
 func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
+	t.Parallel()
 	prepare := func(sql ...string) wantTrip { return wantTrip{kind: RoundTripSync, prepared: sql} }
 	execute := func(sql ...string) wantTrip { return wantTrip{kind: RoundTripSync, executed: sql} }
 	simple := func(sql string) wantTrip { return wantTrip{kind: RoundTripSimple, executed: []string{sql}} }
 	const wide = "select repeat('x', $1::int)"
 	const functionOID = "select 'int4pl(int4,int4)'::regprocedure::oid"
 	batch := execute(batchSQL...)
-	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: "bind", Code: "22012"}}}
-	parseFailure := []RefusedStatement{{SQL: parseRefused, Phase: "parse", Code: "42P01"}}
+	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
+	parseFailure := []RefusedStatement{{SQL: parseRefused, Phase: RefusalParse, Code: "42P01"}}
 	for _, tc := range []struct {
 		name   string
 		trips  []wantTrip
@@ -162,15 +164,22 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		{name: "batch-parse-refused", trips: []wantTrip{{kind: RoundTripSync, prepared: []string{batchFirst}, refused: parseFailure}}},
 		{name: "one-trip-parse-refused", trips: []wantTrip{{kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}, refused: parseFailure}}},
 		{name: "function-call", trips: []wantTrip{prepare(functionOID), execute(functionOID), {kind: RoundTripFunction, executed: []string{"a call of the function with object id 177"}}}},
-		{name: "describe-refused", trips: []wantTrip{{kind: RoundTripSync, refused: []RefusedStatement{{Phase: "describe", Code: "26000"}}}}},
+		{name: "describe-refused", trips: []wantTrip{{kind: RoundTripSync, refused: []RefusedStatement{{Phase: RefusalDescribe, Code: "26000"}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			chunks := readWire(t, tc.name)
-			total := 0
+			// Offset 0 is the intact capture. Boundaries between chunks
+			// already exist, so only offsets inside a chunk add a new one.
+			splits := []int{0}
+			offset := 0
 			for _, chunk := range chunks {
-				total += len(chunk.bytes)
+				for split := 1; split < len(chunk.bytes); split++ {
+					splits = append(splits, offset+split)
+				}
+				offset += len(chunk.bytes)
 			}
-			for split := range total {
+			for _, split := range splits {
 				sent, err := replayWire(tc.name, chunks, split)
 				if err != nil {
 					t.Fatalf("split at %d: %v", split, err)
@@ -224,6 +233,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		})
 	}
 	t.Run("truncated", func(t *testing.T) {
+		t.Parallel()
 		const name = "wide-value"
 		chunks := readWire(t, name)
 		// The final two reads are the end of the server answer and the client's Terminate.
@@ -232,4 +242,29 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 			t.Fatalf("truncated %s: got %v, want an incomplete message error naming the capture", name, err)
 		}
 	})
+}
+
+func TestSentStatementsWireFixtures(t *testing.T) {
+	t.Parallel()
+	const fixture = "batch-bind-refused"
+	sent, err := replayWire(fixture, readWire(t, fixture), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const count = 6 // startup, prepare, refusal, close, prepare, refusal
+	if got := sent.RoundTripCount(); got != count {
+		t.Fatalf("recorded %d exchanges, want %d", got, count)
+	}
+	if got := sent.RoundTripsSince(count); len(got) != 0 {
+		t.Fatalf("recorded unexpected exchanges after the end: %+v", got)
+	}
+	want := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
+	suffix := sent.RoundTripsSince(count - 1)
+	if len(suffix) != 1 {
+		t.Fatalf("recorded %d exchanges after the penultimate exchange, want 1", len(suffix))
+	}
+	checkTrip(t, 0, count-1, suffix[0], want)
+	suffix[0].Statements[0].SQL = ""
+	suffix[0].Refused[0].SQL = ""
+	checkTrip(t, 0, count-1, sent.RoundTripsSince(count - 1)[0], want)
 }

@@ -205,8 +205,8 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 	return BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)
 }
 
-// ReplyBlocksQuery reads the blocks of kind kind that the listed replies name.
-func ReplyBlocksQuery(kind ItemKind) (string, error) {
+// replyBlocksQuery reads the blocks that the listed replies name.
+func replyBlocksQuery(kind ItemKind) (string, error) {
 	tables, err := kind.tables()
 	if err != nil {
 		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
@@ -256,7 +256,7 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 	if len(replyIDs) == 0 {
 		return map[string]*model.ReplyBlock{}, nil
 	}
-	query, err := ReplyBlocksQuery(kind)
+	query, err := replyBlocksQuery(kind)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +270,7 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 
 // QueueReplyBlocks reads a kind's reply blocks beside the other reply side tables.
 func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []string, blocks *map[string]*model.ReplyBlock) error {
-	query, err := ReplyBlocksQuery(kind)
+	query, err := replyBlocksQuery(kind)
 	if err != nil {
 		return err
 	}

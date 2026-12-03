@@ -80,39 +80,32 @@ func (r roundTripRoute) target(c threadCorpus) string {
 	return target
 }
 
-func joinReadStage(parts ...readStage) readStage {
-	var stage readStage
-	for _, part := range parts {
-		stage = append(stage, part...)
-	}
-	return stage
-}
-
 var (
 	askDetailsStage        = readStage{"openedEventIDsStatement", "backlinkCountSQL", "askPartRowsStatement"}
 	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsQuery", "askAnswersQuery", "asks.FollowersQuery", "askReachQuery"}
 	listedAskThreadStage   = readStage{"inboxAskReplyChainsQuery", "inboxAskEditsQuery", "inboxAskFollowersQuery", "askReachQuery"}
 	readReplySides         = readStage{"commentMentionsQuery", "commentDeliveriesQuery", "refs.ReplyBlocksQuery(ask)", "refs.ReplyBlocksQuery(comment)"}
-	readDocumentStage      = readStage{"loadArtifactRowByID", "artifactVersionsStatement", "latestReviewsStatement", "openApprovalAsksStatement"}
+	readDocumentStage      = readStage{"artifactByIDStatement"}
 	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
 )
 
 var roundTripRoutes = []roundTripRoute{
-	{http.MethodGet, singleAskRoute, "", true, []readStage{joinReadStage(readStage{"askRowQuery"}, askDetailsStage, singleAskThreadStage), readReplySides}},
-	{http.MethodGet, v2AskRoute, "", true, []readStage{joinReadStage(readStage{"askHeldV2Query", "askV2RowsQuery(by id)"}, askDetailsStage)}},
-	{http.MethodGet, v2AskRoute, "include=thread", true, []readStage{joinReadStage(readStage{"askHeldV2Query", "askV2RowsQuery(by id)"}, askDetailsStage, singleAskThreadStage), readReplySides}},
+	{http.MethodGet, singleAskRoute, "", true, []readStage{slices.Concat(readStage{"askRowQuery"}, askDetailsStage, singleAskThreadStage), readReplySides}},
+	{http.MethodGet, v2AskRoute, "", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage)}},
+	{http.MethodGet, v2AskRoute, "include=thread", true, []readStage{slices.Concat(readStage{"askV2RowsQuery(by id)"}, askDetailsStage, singleAskThreadStage), readReplySides}},
 	{http.MethodGet, issueAsksRoute, "", true, []readStage{{"listIssueAsksQueryAll"}, askDetailsStage}},
-	{http.MethodGet, issueAsksRoute, "thread=1", true, []readStage{{"listIssueAsksQueryAll"}, joinReadStage(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
-	{http.MethodGet, issueAsksRoute, activityForm, true, []readStage{{"askThreadPageQueryAll"}, joinReadStage(readStage{"askThreadRowsQuery"}, askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
+	{http.MethodGet, issueAsksRoute, "thread=1", true, []readStage{{"listIssueAsksQueryAll"}, slices.Concat(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
+	{http.MethodGet, issueAsksRoute, activityForm, true, []readStage{{"askThreadPageQueryAll"}, slices.Concat(readStage{"askThreadRowsQuery"}, askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
 	{http.MethodGet, v2IssueAsksRoute, "", true, []readStage{{"issueHeldV2Query", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, askDetailsStage}},
-	{http.MethodGet, v2IssueAsksRoute, "include=thread", true, []readStage{{"issueHeldV2Query", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, joinReadStage(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
+	{http.MethodGet, v2IssueAsksRoute, "include=thread", true, []readStage{{"issueHeldV2Query", "askV2Read.ownerCountQuery(issue)", "askV2RowsQuery(issue)"}, slices.Concat(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
 	{http.MethodGet, artifactAsksRoute, "", false, []readStage{readDocumentStage, {"listArtifactAsksQueryAll"}, askDetailsStage}},
-	{http.MethodGet, v2ArtifactAsksRoute, "", false, []readStage{joinReadStage(readDocumentStage, readStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), askDetailsStage}},
-	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", false, []readStage{joinReadStage(readDocumentStage, readStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), joinReadStage(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
+	{http.MethodGet, v2ArtifactAsksRoute, "", false, []readStage{slices.Concat(readDocumentStage, readStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), askDetailsStage}},
+	{http.MethodGet, v2ArtifactAsksRoute, "include=thread", false, []readStage{slices.Concat(readDocumentStage, readStage{"askV2Read.ownerCountQuery(artifact)", "askV2RowsQuery(artifact)"}), slices.Concat(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}},
 	{http.MethodGet, myRepliesRoute, "", true, myRepliesStages(false, false)},
 	{http.MethodGet, myRepliesRoute, "limit=50", true, myRepliesStages(true, false)},
 	{http.MethodGet, myRepliesRoute, "kind=reply,agent&limit=50", true, myRepliesStages(true, true)},
+	{http.MethodGet, myRepliesRoute, "kind=reply,agent&limit=50&offset=10000", false, []readStage{{beginSnapshot}, {clockRead, "myRepliesCountQuery", "myRepliesPageQuery", "myAgentPageQuery"}, {commitRead}}},
 	{http.MethodGet, myThreadsRoute, "", true, myRepliesStages(true, false)},
 	{http.MethodGet, myThreadsRoute, "kind=reply,agent", true, myRepliesStages(true, true)},
 	{http.MethodGet, openAsksRoute, "project=RINB", true, []readStage{{"openAsksStatement"}}},
@@ -123,8 +116,8 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "assignee=me", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
-	{http.MethodGet, v2CommentRoute, "", true, []readStage{joinReadStage(readStage{"commentHeldV2Query"}, readCommentStage), readReplySides}},
-	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{joinReadStage(readStage{"commentHeldV2Query"}, readCommentStage, readCommentBlocksStage), readReplySides}},
+	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
+	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{slices.Concat(readCommentStage, readCommentBlocksStage), readReplySides}},
 }
 
 func myRepliesStages(count, agent bool) []readStage {
@@ -133,19 +126,21 @@ func myRepliesStages(count, agent bool) []readStage {
 		page = append(page, "myRepliesCountQuery")
 	}
 	page = append(page, "myRepliesPageQuery")
+	details := readStage{"myReplyAnswersQuery"}
 	if agent {
 		page = append(page, "myAgentPageQuery")
+		details = append(details, "resolveSessionTitlesQuery")
 	}
-	return []readStage{{beginSnapshot}, page, {"myReplyAnswersQuery", "resolveSessionTitlesQuery"}, {commitRead}}
+	return []readStage{{beginSnapshot}, page, details, {commitRead}}
 }
 
 func v2InboxStages(filter string) []readStage {
 	return []readStage{{beginSnapshot}, {"askSnapshotV2Query", "askV2Read.countsQuery(" + filter + ")", "askV2RowsQuery(" + filter + ")"}, {commitRead},
-		joinReadStage(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}
+		slices.Concat(askDetailsStage, listedAskThreadStage, readStage{"askAnswersQuery"}), readReplySides}
 }
 
 func inboxStages() []readStage {
-	return []readStage{{"inboxRowsQuery"}, joinReadStage(askDetailsStage, listedAskThreadStage), readReplySides}
+	return []readStage{{"inboxRowsQuery"}, slices.Concat(askDetailsStage, listedAskThreadStage), readReplySides}
 }
 
 func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
@@ -212,14 +207,6 @@ func (p *statementProbe) QueryRow(_ context.Context, sql string, _ ...any) pgx.R
 
 func (*statementProbe) Scan(...any) error { return errStatementProbe }
 
-type artifactStatementProbe struct {
-	*statementProbe
-}
-
-func (artifactStatementProbe) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	panic("loading the document row alone must not send a batch")
-}
-
 func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]string, descriptions map[string]bool) {
 	t.Helper()
 	names, descriptions = map[string]string{}, map[string]bool{}
@@ -240,23 +227,21 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for name, sql := range map[string]string{
 		"askRowQuery": askRowQuery, "askEditsQuery": askEditsQuery, "askAnswersQuery": askAnswersQuery(),
-		"asks.FollowersQuery": asks.FollowersQuery, "askReachQuery": askReachQuery,
+		"askReachQuery":      askReachQuery,
 		"inboxAskEditsQuery": inboxAskEditsQuery, "inboxAskFollowersQuery": inboxAskFollowersQuery,
 		"inboxAskReplyChainsQuery": inboxAskReplyChainsQuery, "routeRosterQuery": routeRosterQuery,
 		"replyChainQuery(ask_id)":   fmt.Sprintf(replyChainQuery, "ask_id"),
 		"commentThreadRepliesQuery": commentThreadRepliesQuery,
-		"commentRowQuery":           commentRowQuery, "commentHeldV2Query": commentHeldV2Query,
-		"commentMentionsQuery": commentMentionsQuery, "commentDeliveriesQuery": commentDeliveriesQuery,
-		"itemBlockRowsQueries(comment)":  itemBlockRowsQueries[refs.ItemComment],
-		"refs.BlockEmbeddingStatesQuery": refs.BlockEmbeddingStatesQuery,
-		"listIssueAsksQueryAll":          listIssueAsksQueryAll, "listArtifactAsksQueryAll": listArtifactAsksQueryAll,
+		"commentRowQuery":           commentRowQuery,
+		"commentMentionsQuery":      commentMentionsQuery, "commentDeliveriesQuery": commentDeliveriesQuery,
+		"itemBlockRowsQueries(comment)": itemBlockRowsQueries[refs.ItemComment],
+		"listIssueAsksQueryAll":         listIssueAsksQueryAll, "listArtifactAsksQueryAll": listArtifactAsksQueryAll,
 		"askThreadPageQueryAll": askThreadPageQueryAll, "askThreadRowsQuery": askThreadRowsQuery,
-		"askHeldV2Query": askHeldV2Query, "issueHeldV2Query": issueHeldV2Query,
+		"issueHeldV2Query":    issueHeldV2Query,
 		"askSnapshotV2Query":  askSnapshotV2Query,
 		"myRepliesCountQuery": myRepliesCountQuery, "myRepliesPageQuery": myRepliesPageQuery,
 		"myAgentPageQuery": myAgentPageQuery(myRepliesStateUnread, nil, true), "myReplyAnswersQuery": myReplyAnswersQuery,
-		"artifactVersionsStatement": artifactVersionsStatement, "latestReviewsStatement": latestReviewsStatement,
-		"openApprovalAsksStatement": openApprovalAsksStatement, "openApprovalAsksAtCutStatement": openApprovalAsksAtCutStatement,
+		"artifactByIDStatement":                        artifactByIDStatement,
 		"asof.AsksWordingUnknownStatement":             asof.AsksWordingUnknownStatement,
 		"asof.AskAnchorBlocksNotGivenStatement":        asof.AskAnchorBlocksNotGivenStatement,
 		"asof.CommentBodiesNotGivenStatement":          asof.CommentBodiesNotGivenStatement,
@@ -266,10 +251,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	} {
 		add(name, sql)
 	}
-	if cutGateClockQuery != myRepliesSnapshotQuery {
-		t.Fatal("the cut gate and personal threads no longer use the same snapshot clock statement")
-	}
-	add(clockRead, cutGateClockQuery)
+	add(clockRead, selectNowQuery)
 	for _, sql := range []string{beginRead, beginSnapshot, commitRead, rollbackRead} {
 		add(sql, sql)
 	}
@@ -284,19 +266,23 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	add("openAsksStatement", openAsksStatement(true))
 	add("inboxRowsQuery", inboxRowsQuery(true, 3))
 	add("inboxRowsQuery", inboxRowsQuery(false, 4))
+	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
-		sql, err := refs.ReplyBlocksQuery(kind)
-		if err != nil {
+		if err := refs.QueueReplyBlocks(&batch, model.Actor{}, kind, nil, nil); err != nil {
 			t.Fatal(err)
 		}
-		add("refs.ReplyBlocksQuery("+string(kind)+")", sql)
+		add("refs.ReplyBlocksQuery("+string(kind)+")", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
-	var batch pgx.Batch
 	ids := []string{missingReadID}
+	asks.QueueFollowers(&batch, missingReadID, nil)
+	add("asks.FollowersQuery", batch.QueuedQueries[batch.Len()-1].SQL)
+	kind := refs.ItemComment
+	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(missingReadID), nil, nil)
+	add("refs.BlockEmbeddingStatesQuery", batch.QueuedQueries[batch.Len()-1].SQL)
 	events.QueueOpenedEventIDs(&batch, ids, nil)
-	add("openedEventIDsStatement", batch.QueuedQueries[0].SQL)
-	refs.QueueAskPartIDs(&batch, []*model.Ask{{ID: missingReadID}}, nil)
-	add("askPartRowsStatement", batch.QueuedQueries[1].SQL)
+	add("openedEventIDsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
+	refs.QueueAskPartRows(&batch, ids)
+	add("askPartRowsStatement", batch.QueuedQueries[batch.Len()-1].SQL)
 	for _, ids := range [][]string{ids, {missingReadID, missingReadID}} {
 		if err := refs.QueueBacklinkCounts(t.Context(), &batch, model.Actor{}, "ask", ids, refs.AskBacklinkExclusions, nil); err != nil {
 			t.Fatal(err)
@@ -304,9 +290,6 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		add("backlinkCountSQL", batch.QueuedQueries[batch.Len()-1].SQL)
 	}
 	probe := new(statementProbe)
-	_, _ = loadArtifactRowByID(t.Context(), artifactStatementProbe{probe}, missingReadID)
-	add("loadArtifactRowByID", probe.sql)
-	probe = new(statementProbe)
 	_, _, _ = refs.Node(t.Context(), probe, model.Actor{}, "comment", missingReadID, false)
 	add("refs.loadCommentNodes", probe.sql)
 	probe = new(statementProbe)
@@ -342,11 +325,14 @@ type readWireRig struct {
 	application string
 }
 
-func newReadWireRig(t *testing.T, database *store.Store, listener string) readWireRig {
+func newReadWireRig(t *testing.T, database *store.Store, maxConns int32, options testServerOptions) readWireRig {
 	t.Helper()
 	sent := new(storetest.SentStatements)
-	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(2))
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: recorded, identity: headerIdentity(database), settle: time.Hour, envoyURL: listener})
+	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(maxConns), func(config *pgxpool.Config) {
+		config.MinConns, config.MinIdleConns = 0, 0
+	})
+	options.store, options.identity, options.settle = recorded, headerIdentity(database), time.Hour
+	handler, _, _, served := newRegisteredTestServer(t, options)
 	// newTestServer uses this same constructor. Wait for its asynchronous boot mark before
 	// counting: the event horizon's separate pool inherits the request pool's startup name.
 	testwait.Receive(t, "the recorded server's boot mark", served.bootMark)
@@ -365,7 +351,7 @@ func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
 
 func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, []storetest.RoundTrip) {
 	t.Helper()
-	before := len(r.sent.RoundTrips())
+	before := r.sent.RoundTripCount()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
 	if trees {
 		request.Header.Set(displayTreesHeader, "1")
@@ -373,7 +359,7 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, request)
 	var exchanges []storetest.RoundTrip
-	for _, trip := range r.sent.RoundTrips()[before:] {
+	for _, trip := range r.sent.RoundTripsSince(before) {
 		if trip.ApplicationName != r.application {
 			continue
 		}
@@ -443,7 +429,7 @@ func measureRead(t *testing.T, names map[string]string, descriptions map[string]
 		}
 		for _, refusal := range trip.Refused {
 			label := name(refusal.SQL)
-			x.refused = append(x.refused, label+"!"+refusal.Phase+":"+refusal.Code)
+			x.refused = append(x.refused, label+"!"+string(refusal.Phase)+":"+refusal.Code)
 			if label != "routeRosterQuery" || refusal.Code != "42P01" {
 				t.Errorf("unexpected statement refusal: %s", x.refused[len(x.refused)-1])
 			}
@@ -523,16 +509,11 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 			switch statement {
 			case "backlinkCountSQL", "askPartRowsStatement":
 				continue
-			case "openApprovalAsksStatement":
-				statement = "openApprovalAsksAtCutStatement"
 			}
 			stages[i] = append(stages[i], statement)
 		}
 	}
 	askAbsences := readStage{"asof.AsksWordingUnknownStatement", "asof.AskAnchorBlocksNotGivenStatement"}
-	commentAbsences := readStage{
-		"asof.CommentBodiesNotGivenStatement", "asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement",
-	}
 	switch r.pattern {
 	case singleAskRoute:
 		stages[0] = append(stages[0], askAbsences...)
@@ -543,12 +524,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 		}
 		stages[details] = append(stages[details], askAbsences...)
 	}
-	// The chain supplies the comment ids to the side-table and absence statements.
-	switch {
-	case r.pattern == singleAskRoute || r.pattern == inboxRoute || r.pattern == v1CommentRoute,
-		r.pattern == issueAsksRoute && r.query == "thread=1":
-		stages[len(stages)-1] = append(stages[len(stages)-1], commentAbsences...)
-	}
+	// This corpus has no undated anchors or bodies, so there are no comment absence reads.
 	return http.StatusOK, "", stages
 }
 
@@ -667,7 +643,7 @@ func testRoundTripReads(t *testing.T, atCut bool) {
 				cut = databaseCut(t, database)
 			}
 			names, descriptions := roundTripStatementNames(t, cut)
-			rig := newReadWireRig(t, database, "")
+			rig := newReadWireRig(t, database, 2, testServerOptions{})
 			// Start both connections before taking any readings; each has its own pgx cache.
 			first, second := rig.acquire(t), rig.acquire(t)
 			first.Release()

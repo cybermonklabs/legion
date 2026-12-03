@@ -82,11 +82,20 @@ type RoundTrip struct {
 	Refused  []RefusedStatement
 }
 
+// RefusalPhase is the extended-protocol phase in which a statement was refused.
+type RefusalPhase string
+
+const (
+	RefusalParse    RefusalPhase = "parse"
+	RefusalDescribe RefusalPhase = "describe"
+	RefusalBind     RefusalPhase = "bind"
+)
+
 // RefusedStatement is a Parse, Describe or Bind the server refused before it could execute.
 // SQL is empty if the named statement or portal was not known. Code is the SQLSTATE.
 type RefusedStatement struct {
 	SQL   string
-	Phase string
+	Phase RefusalPhase
 	Code  string
 }
 
@@ -134,6 +143,8 @@ func (s SentStatement) Int8(index int) (int64, bool) {
 // the type. Braces alone cannot distinguish an array from a scalar string.
 var sentArrayCast = regexp.MustCompile(`(?i)\$([1-9][0-9]*)\s*::\s*(?:pg_catalog\.)?(?:text|uuid)\s*\[\s*\]`)
 
+var sentTypeMaps = sync.Pool{New: func() any { return pgtype.NewMap() }}
+
 // Strings reads the index'th bound value as a one-dimensional text[] or uuid[]. It returns
 // false for NULL, a multidimensional array, an array containing NULL, or a value whose
 // array type is not known.
@@ -147,26 +158,7 @@ func (s SentStatement) Strings(index int) ([]string, bool) {
 		oid = s.oids[index]
 	}
 	if oid == 0 {
-		switch format {
-		case pgtype.BinaryFormatCode:
-			// The binary array header identifies the element type.
-			if len(value) >= 12 {
-				switch binary.BigEndian.Uint32(value[8:12]) {
-				case pgtype.TextOID:
-					oid = pgtype.TextArrayOID
-				case pgtype.UUIDOID:
-					oid = pgtype.UUIDArrayOID
-				}
-			}
-		case pgtype.TextFormatCode:
-			number := strconv.Itoa(index + 1)
-			for _, match := range sentArrayCast.FindAllStringSubmatch(s.SQL, -1) {
-				if match[1] == number {
-					oid = pgtype.TextArrayOID
-					break
-				}
-			}
-		}
+		oid = inferredArrayOID(s.SQL, index, format, value)
 	}
 	if oid != pgtype.TextArrayOID && oid != pgtype.UUIDArrayOID {
 		return nil, false
@@ -176,7 +168,10 @@ func (s SentStatement) Strings(index int) ([]string, bool) {
 		oid = pgtype.TextArrayOID
 	}
 	var array pgtype.Array[pgtype.Text]
-	if err := pgtype.NewMap().Scan(oid, format, value, &array); err != nil || len(array.Dims) > 1 {
+	types := sentTypeMaps.Get().(*pgtype.Map)
+	err := types.Scan(oid, format, value, &array)
+	sentTypeMaps.Put(types)
+	if err != nil || len(array.Dims) > 1 {
 		return nil, false
 	}
 	result := make([]string, len(array.Elements))
@@ -187,6 +182,29 @@ func (s SentStatement) Strings(index int) ([]string, bool) {
 		result[i] = element.String
 	}
 	return result, true
+}
+
+func inferredArrayOID(sql string, index int, format int16, value []byte) uint32 {
+	switch format {
+	case pgtype.BinaryFormatCode:
+		// The binary array header identifies the element type.
+		if len(value) >= 12 {
+			switch binary.BigEndian.Uint32(value[8:12]) {
+			case pgtype.TextOID:
+				return pgtype.TextArrayOID
+			case pgtype.UUIDOID:
+				return pgtype.UUIDArrayOID
+			}
+		}
+	case pgtype.TextFormatCode:
+		number := strconv.Itoa(index + 1)
+		for _, match := range sentArrayCast.FindAllStringSubmatch(sql, -1) {
+			if match[1] == number {
+				return pgtype.TextArrayOID
+			}
+		}
+	}
+	return 0
 }
 
 // format is the format code of s's index'th value: none given is text for every value, and one
@@ -213,9 +231,21 @@ func (r *SentStatements) Statements() []SentStatement {
 
 // RoundTrips is every completed exchange, in the order the recorder read their ReadyForQuery.
 func (r *SentStatements) RoundTrips() []RoundTrip {
+	return r.RoundTripsSince(0)
+}
+
+// RoundTripCount is the number of completed exchanges so far.
+func (r *SentStatements) RoundTripCount() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	trips := slices.Clone(r.trips)
+	return len(r.trips)
+}
+
+// RoundTripsSince returns the completed exchanges after the count from an earlier read.
+func (r *SentStatements) RoundTripsSince(from int) []RoundTrip {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	trips := slices.Clone(r.trips[from:])
 	for i := range trips {
 		trip := &trips[i]
 		trip.Statements = slices.Clone(trip.Statements)
@@ -856,13 +886,13 @@ func (c *sendingConn) refused(body []byte) {
 			statement.Failed, statement.Code = true, refusal.Code
 			c.record(statement)
 		case 'P':
-			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: "parse", Code: refusal.Code})
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: head.query, Phase: RefusalParse, Code: refusal.Code})
 		case 'D':
 			query, _ := c.described(head)
-			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: query, Phase: "describe", Code: refusal.Code})
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: query, Phase: RefusalDescribe, Code: refusal.Code})
 		case 'B':
 			statement := c.prepared[head.statement]
-			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: statement.query, Phase: "bind", Code: refusal.Code})
+			c.trip.Refused = append(c.trip.Refused, RefusedStatement{SQL: statement.query, Phase: RefusalBind, Code: refusal.Code})
 		}
 	}
 	if ends {

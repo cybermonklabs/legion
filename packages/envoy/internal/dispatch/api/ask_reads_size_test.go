@@ -2,7 +2,6 @@ package api
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"net/url"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -136,12 +134,14 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	b.stage(call, "replyChainQuery(ask_id)", sql, id)
 	b.stage(call, "askEditsQuery", askEditsQuery, id)
 	b.stage(call, "askAnswersQuery", askAnswersQuery(), ids)
-	b.stage(call, "asks.FollowersQuery", asks.FollowersQuery, id)
+	var followers pgx.Batch
+	asks.QueueFollowers(&followers, id, nil)
+	q := followers.QueuedQueries[0]
+	b.stage(call, "asks.FollowersQuery", q.SQL, q.Arguments...)
 	b.stage(call, "askReachQuery", askReachQuery, ids)
 	b.replySides(call, b.replyRows(sql, false, id))
 
 	call.route = v2AskRoute
-	b.stage(call, "askHeldV2Query", askHeldV2Query, id)
 	read := askV2Read{order: "a.id"}
 	read.where("a.id = " + read.argument(id))
 	sql, args := askV2RowsQuery(read, nil)
@@ -219,11 +219,7 @@ func (b *readSize) askDetails(call askSizeCall, ids []string) {
 	if err := refs.QueueBacklinkCounts(b.t.Context(), &batch, call.who, "ask", ids, refs.AskBacklinkExclusions, nil); err != nil {
 		b.t.Fatal(err)
 	}
-	rows := make([]*model.Ask, len(ids))
-	for i, id := range ids {
-		rows[i] = &model.Ask{ID: id}
-	}
-	refs.QueueAskPartIDs(&batch, rows, nil)
+	refs.QueueAskPartRows(&batch, ids)
 	for i, name := range []string{"openedEventIDsStatement", "backlinkCountSQL", "askPartRowsStatement"} {
 		q := batch.QueuedQueries[i]
 		b.stage(call, name, q.SQL, q.Arguments...)
@@ -278,12 +274,13 @@ func (b *readSize) replySides(call askSizeCall, replies []model.Comment) {
 	}
 	b.stage(call, "commentMentionsQuery", commentMentionsQuery, ids)
 	b.stage(call, "commentDeliveriesQuery", commentDeliveriesQuery, ids)
+	var batch pgx.Batch
 	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment} {
-		sql, err := refs.ReplyBlocksQuery(kind)
-		if err != nil {
+		if err := refs.QueueReplyBlocks(&batch, call.who, kind, blocks[kind], nil); err != nil {
 			b.t.Fatal(err)
 		}
-		b.stage(call, "refs.ReplyBlocksQuery("+string(kind)+")", sql, blocks[kind], refs.VisibilityArg(call.who))
+		q := batch.QueuedQueries[batch.Len()-1]
+		b.stage(call, "refs.ReplyBlocksQuery("+string(kind)+")", q.SQL, q.Arguments...)
 	}
 }
 
@@ -333,9 +330,7 @@ func (b *readSize) commentThread(call askSizeCall) {
 	}
 	b.replySides(call, append([]model.Comment{root}, b.replyRows(commentThreadRepliesQuery, false, id)...))
 
-	call.route = v2CommentRoute
-	b.stage(call, "commentHeldV2Query", commentHeldV2Query, id)
-	call.route += "?include=blocks"
+	call.route = v2CommentRoute + "?include=blocks"
 	kind := refs.ItemComment
 	b.stage(call, "itemBlockRowsQueries(comment)", itemBlockRowsQueries[kind], id)
 	capture := new(referenceLoadCapture)
@@ -347,7 +342,10 @@ func (b *readSize) commentThread(call askSizeCall) {
 	}
 	q := capture.loads[0]
 	b.stage(call, "refs.loadCommentNodes", q.SQL, q.Args...)
-	b.stage(call, "refs.BlockEmbeddingStatesQuery", refs.BlockEmbeddingStatesQuery, kind.WindowKind(), kind.WindowOwnerKey(id))
+	var batch pgx.Batch
+	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(id), nil, nil)
+	embedding := batch.QueuedQueries[0]
+	b.stage(call, "refs.BlockEmbeddingStatesQuery", embedding.SQL, embedding.Arguments...)
 }
 
 // Personal reads normally require a person. The statement benchmark also binds a session
@@ -355,26 +353,33 @@ func (b *readSize) commentThread(call askSizeCall) {
 func (b *readSize) personalReplies(call askSizeCall) {
 	s := &server{}
 	ctx := b.t.Context()
-	b.stage(call, "clock", myRepliesSnapshotQuery)
+	b.stage(call, "clock", selectNowQuery)
 	countArgs := []any{model.CanonicalLogin(call.who.ID), "", (*string)(nil)}
 	b.stage(call, "myRepliesCountQuery", myRepliesCountQuery, countArgs...)
 	// The unpaged v1 form binds a NULL limit; the paged v1 and v2 forms bind 50 (offset 0).
 	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, myRepliesPageArgs(countArgs, nil, nil)...)
 	reach := 50
 	call.route += "?kind=reply,agent&limit=50"
-	query := personalSizeQueryer{b: b, call: call, names: map[string]string{
-		myRepliesPageQuery: "myRepliesPageQuery", myReplyAnswersQuery: "myReplyAnswersQuery",
-		myAgentPageQuery(myRepliesStateUnread, nil, true): "myAgentPageQuery",
-	}}
-	rows, err := s.readMyReplyRows(ctx, &query, myRepliesPageQuery, myRepliesPageArgs(countArgs, &reach, nil))
+	replyArgs := myRepliesPageArgs(countArgs, &reach, nil)
+	b.stage(call, "myRepliesPageQuery", myRepliesPageQuery, replyArgs...)
+	replyRows, err := b.conn.Query(ctx, myRepliesPageQuery, replyArgs...)
+	if err != nil {
+		b.t.Fatalf("query personal replies for %s: %v", call.reader, err)
+	}
+	rows, answered, err := s.scanMyReplyRows(replyRows)
+	replyRows.Close()
 	if err != nil {
 		b.t.Fatalf("read personal replies for %s: %v", call.reader, err)
 	}
-	if !query.readAnswers {
-		b.stage(call, "myReplyAnswersQuery", myReplyAnswersQuery, []string{})
-	}
 	args := myRepliesPageArgs(unreadDirectRepliesArgs(call.who.ID, nil), &reach, nil)
-	agent, _, err := s.readMyAgentRows(ctx, &query, myAgentPageQuery(myRepliesStateUnread, nil, true), args, true)
+	agentQuery := myAgentPageQuery(myRepliesStateUnread, nil, true)
+	b.stage(call, "myAgentPageQuery", agentQuery, args...)
+	agentRows, err := b.conn.Query(ctx, agentQuery, args...)
+	if err != nil {
+		b.t.Fatalf("query agent replies for %s: %v", call.reader, err)
+	}
+	agent, _, err := s.scanMyAgentRows(agentRows, true)
+	agentRows.Close()
 	if err != nil {
 		b.t.Fatalf("read agent replies for %s: %v", call.reader, err)
 	}
@@ -382,31 +387,14 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	slices.SortFunc(rows, func(left, right model.MyReplyRow) int {
 		return cmp.Or(right.Reply.CreatedAt.Compare(left.Reply.CreatedAt), cmp.Compare(right.ThreadID, left.ThreadID))
 	})
-	sessions := []string{}
-	for _, row := range rows[:min(reach, len(rows))] {
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
-		}
+	page := rows[:min(reach, len(rows))]
+	if ids, _ := myReplyAnswerTargets(page, answered); len(ids) != 0 {
+		b.stage(call, "myReplyAnswersQuery", myReplyAnswersQuery, ids)
 	}
-	probe := new(statementProbe)
-	_, _ = delivery.ResolveSessionTitles(ctx, probe, []string{missingReadID})
-	b.stage(call, "resolveSessionTitlesQuery", probe.sql, sessions)
-}
-
-type personalSizeQueryer struct {
-	pgx.Tx
-	b           *readSize
-	call        askSizeCall
-	names       map[string]string
-	readAnswers bool
-}
-
-func (q *personalSizeQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	name, known := q.names[sql]
-	if !known {
-		return nil, fmt.Errorf("unrecognized personal replies statement: %s", sql)
+	var batch pgx.Batch
+	queueAgentSessionNames(&batch, page)
+	if batch.Len() != 0 {
+		q := batch.QueuedQueries[0]
+		b.stage(call, "resolveSessionTitlesQuery", q.SQL, q.Arguments...)
 	}
-	q.readAnswers = q.readAnswers || sql == myReplyAnswersQuery
-	q.b.stage(q.call, name, sql, args...)
-	return q.b.conn.Query(ctx, sql, args...)
 }

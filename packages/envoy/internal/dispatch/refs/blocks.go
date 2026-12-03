@@ -708,8 +708,8 @@ const DocumentWindowKind = "document_block"
 // partial predicate for, whatever a parameter holds (writeWindows).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
-// BlockEmbeddingStatesQuery reads the state of the windows covering each block of one owner.
-const BlockEmbeddingStatesQuery = `
+// blockEmbeddingStatesQuery reads the state of the windows covering each block of one owner.
+const blockEmbeddingStatesQuery = `
 		select covered.block_id, bool_and(e.embedded_hash is not distinct from e.content_hash)
 		from embeddings e cross join unnest(e.covers) as covered(block_id)
 		where e.kind = $1 and e.kind in ` + WindowKinds + `
@@ -730,7 +730,7 @@ const BlockEmbeddingStatesQuery = `
 // one place: this package's WindowKinds, migration 20261102233630's index predicate and the
 // column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string) (map[string]string, error) {
-	rows, err := q.Query(ctx, BlockEmbeddingStatesQuery, kind, ownerKey)
+	rows, err := q.Query(ctx, blockEmbeddingStatesQuery, kind, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)
 	}
@@ -740,7 +740,7 @@ func BlockEmbeddingStates(ctx context.Context, q Queryer, kind, ownerKey string)
 
 // QueueBlockEmbeddingStates reads the states beside an item's block rows.
 func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string, readErr *error) {
-	b.Queue(BlockEmbeddingStatesQuery, kind, ownerKey).Fn = func(results pgx.BatchResults) error {
+	b.Queue(blockEmbeddingStatesQuery, kind, ownerKey).Fn = func(results pgx.BatchResults) error {
 		rows, err := results.Query()
 		if err != nil {
 			*readErr = fmt.Errorf("read the embedding state of the blocks of %s %s: %w", kind, ownerKey, err)

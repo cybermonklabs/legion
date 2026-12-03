@@ -119,7 +119,7 @@ var (
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
 // shows: who wrote the newest write someone else made and its text (last_reply_id: a comment for
 // an ask or a comment thread, a message for a message thread, or the ask itself when that write is
-// its answer, which the statement only marks and answerReplyRows reads off the ask's node), what
+// its answer, which the statement marks and scanMyReplyAnswers reads off the ask's node), what
 // the thread is about (the ask's question, or its root's text) and who wrote it (the ask's asker,
 // or its root's author, as stored), where it lives (the row's own owner columns, its issue's own
 // priority and the one it resolves to, and its project), how far the caller has read it, whether
@@ -605,8 +605,6 @@ type myRepliesRead struct {
 	trees bool
 }
 
-const myRepliesSnapshotQuery = "select now()"
-
 // readMyReplies reads the caller's Inbox threads of the kinds read names, in the state it names,
 // and how many there are in all.
 //
@@ -621,8 +619,8 @@ const myRepliesSnapshotQuery = "select now()"
 // the merged list. Each read is asked for no more rows than the cut can reach, since a row past
 // offset+limit of its own order cannot be inside the merged page, and the total is then counted by
 // a statement of its own. An unpaged read needs neither: in the same snapshot over the same filter
-// it reads every matching row, so what it read is the total. The Agent rows' sessions are named
-// after the cut (nameAgentSessions), so a row the page throws away costs no title.
+// it reads every matching row, so what it read is the total. Only rows on the merged page
+// need their ask answers and agent session titles.
 //
 // The two kinds' blocks below stay two blocks. They share a shape - count when the read is
 // paged, then read the rows - but every line of it differs: a pair of queries each, a login
@@ -650,9 +648,9 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var first pgx.Batch
-	first.Queue(myRepliesSnapshotQuery).QueryRow(func(row pgx.Row) error {
+	first.Queue(selectNowQuery).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&response.AsOf); err != nil {
 			return fmt.Errorf("read my replies: %w", err)
 		}
@@ -679,7 +677,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
 	var replyRows, agentRows []model.MyReplyRow
-	var answered []int
+	var answered map[string]struct{}
 	var replyTotal, agentTotal int
 	if wantReply {
 		countQuery, pageQuery := myRepliesQueries(state, from)
@@ -719,7 +717,6 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return model.MyRepliesResponse{}, err
 	}
 	response.Total = replyTotal + agentTotal
-	ids, answerRows := myReplyAnswerTargets(replyRows, answered)
 	rows := replyRows
 	if len(rows) == 0 {
 		rows = agentRows
@@ -742,18 +739,6 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		}
 		return strings.Compare(right.ThreadID, left.ThreadID)
 	})
-	// Sorting moves the Reply rows. Locate the answer targets again before
-	// cutting the page so the batch reads the same answers as the base read.
-	if len(ids) != 0 {
-		for index := range rows {
-			row := &rows[index]
-			if row.Kind == "ask" {
-				if _, found := answerRows[row.ThreadID]; found {
-					answerRows[row.ThreadID] = row
-				}
-			}
-		}
-	}
 	if offset < len(rows) {
 		rows = rows[offset:]
 	} else {
@@ -773,12 +758,16 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
 	var second pgx.Batch
-	second.Queue(myReplyAnswersQuery, ids).Query(func(result pgx.Rows) error {
-		return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
-	})
+	if ids, answerRows := myReplyAnswerTargets(rows, answered); len(ids) != 0 {
+		second.Queue(myReplyAnswersQuery, ids).Query(func(result pgx.Rows) error {
+			return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
+		})
+	}
 	applySessionNames := queueAgentSessionNames(&second, rows)
-	if err := store.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
-		return model.MyRepliesResponse{}, err
+	if second.Len() != 0 {
+		if err := store.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
+			return model.MyRepliesResponse{}, err
+		}
 	}
 	applySessionNames()
 	if err := tx.Commit(ctx); err != nil {
@@ -854,31 +843,9 @@ func myRepliesOrderOf(state string, row model.MyReplyRow) time.Time {
 	return row.Reply.CreatedAt
 }
 
-// readMyReplyRows reads one state's Reply rows under the parameters myRepliesPageArgs built, then
-// the answer of each row whose newest write by somebody else is its ask's answer
-// (answerReplyRows).
-func (s *server) readMyReplyRows(
-	ctx context.Context, tx pgx.Tx, query string, args []any,
-) ([]model.MyReplyRow, error) {
-	rows, err := tx.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("list my replies: %w", err)
-	}
-	defer rows.Close()
-	read, answered, err := s.scanMyReplyRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	rows.Close()
-	if err := answerReplyRows(ctx, tx, read, answered, s.deps.Origins); err != nil {
-		return nil, err
-	}
-	return read, nil
-}
-
-func (s *server) scanMyReplyRows(rows pgx.Rows) ([]model.MyReplyRow, []int, error) {
+func (s *server) scanMyReplyRows(rows pgx.Rows) ([]model.MyReplyRow, map[string]struct{}, error) {
 	read := []model.MyReplyRow{}
-	var answered []int
+	var answered map[string]struct{}
 	for rows.Next() {
 		var row model.MyReplyRow
 		var issueKey, issueTitle, project, slug, name, replyID *string
@@ -914,7 +881,10 @@ func (s *server) scanMyReplyRows(rows pgx.Rows) ([]model.MyReplyRow, []int, erro
 		}
 		row.Reply.Kind = "reply"
 		if answerWrite {
-			answered = append(answered, len(read))
+			if answered == nil {
+				answered = make(map[string]struct{})
+			}
+			answered[row.ThreadID] = struct{}{}
 		}
 		if issueKey != nil {
 			row.Issue = &model.OpenAskIssue{Key: *issueKey, Title: *issueTitle}
@@ -957,40 +927,29 @@ func (s *server) scanMyReplyRows(rows pgx.Rows) ([]model.MyReplyRow, []int, erro
 
 var myReplyAnswersQuery = `select a.id::text, a.state, a.answer, ` + askNodeAnswerColumn + ` from asks a where a.id = any($1::uuid[])`
 
-// answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
-// by somebody else is its ask's answer, from that answer as the ask's node holds it
-// (askAnswerRead), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
-// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
-// whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
-// a reply with no author and no line. It is a statement of its own, over the asks of those rows
-// alone, rather than a lateral of the page's: the node's facts are read through one text
-// (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
-// held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
-// transaction, so it reads the snapshot the page read.
-func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, answered []int, origins text.Origins) error {
+// myReplyAnswerTargets selects the page rows whose newest write is the ask's answer.
+func myReplyAnswerTargets(page []model.MyReplyRow, answered map[string]struct{}) ([]string, map[string]*model.MyReplyRow) {
 	if len(answered) == 0 {
-		return nil
+		return nil, nil
 	}
-	ids, rowOf := myReplyAnswerTargets(read, answered)
-	rows, err := tx.Query(ctx, myReplyAnswersQuery, ids)
-	if err != nil {
-		return fmt.Errorf("read the answers of my replies: %w", err)
-	}
-	defer rows.Close()
-	return scanMyReplyAnswers(rows, rowOf, origins)
-}
-
-func myReplyAnswerTargets(read []model.MyReplyRow, answered []int) ([]string, map[string]*model.MyReplyRow) {
-	ids := make([]string, len(answered))
-	rowOf := make(map[string]*model.MyReplyRow, len(answered))
-	for index, row := range answered {
-		ids[index] = read[row].ThreadID
-		rowOf[ids[index]] = &read[row]
+	var ids []string
+	var rowOf map[string]*model.MyReplyRow
+	for i := range page {
+		row := &page[i]
+		if _, ok := answered[row.ThreadID]; !ok || row.Kind != "ask" {
+			continue
+		}
+		if rowOf == nil {
+			rowOf = make(map[string]*model.MyReplyRow)
+		}
+		ids = append(ids, row.ThreadID)
+		rowOf[row.ThreadID] = row
 	}
 	return ids, rowOf
 }
 
+// scanMyReplyAnswers reads the current answer from each ask's node in the page's
+// snapshot. It leaves the reply unchanged if the node holds no answer.
 func scanMyReplyAnswers(rows pgx.Rows, rowOf map[string]*model.MyReplyRow, origins text.Origins) error {
 	for rows.Next() {
 		var id, state string

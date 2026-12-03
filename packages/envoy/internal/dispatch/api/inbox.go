@@ -172,7 +172,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// At a cut the inbox applies the same rule to the records at the cut (decision 10 of
 	// INFRA-4620's plan). The caller's snoozes keep no history, so the read joins none and each
-	// row leaves its snooze out (inboxAtTheCut). An ask whose person rests on a project default
+	// row leaves its snooze out. An ask whose person rests on a project default
 	// that the records at the cut do not give has no person at the cut, which is neither the
 	// filter's person nor nobody, so it is in no ?assignee= answer.
 	//
@@ -201,7 +201,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	var threads listedAskThreadRows
-	if err := s.readAskListDetails(ctx, caller, askPointers, &threads, false, trees); err != nil {
+	if err := s.readAskListDetails(ctx, caller, askPointers, &threads, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

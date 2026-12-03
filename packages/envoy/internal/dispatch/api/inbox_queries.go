@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -84,17 +83,18 @@ func scanListedAskFollowers(rows pgx.Rows, askIDs []string) (map[string][]model.
 }
 
 type listedAskThreadRows struct {
-	replies   []model.Comment
-	spans     map[string][2]int
-	edits     map[string][]model.AskEdit
-	followers map[string][]model.AskFollower
-	reaches   map[string]askReach
-	answers   map[string][]model.AskAnswer
+	includeAnswers bool
+	replies        []model.Comment
+	spans          map[string][2]int
+	edits          map[string][]model.AskEdit
+	followers      map[string][]model.AskFollower
+	reaches        map[string]askReach
+	answers        map[string][]model.AskAnswer
 }
 
 // queueListedAskThreads reads all threads on a page together. The Inbox does not
 // read answers: it lists open asks and has always given them an empty answer list.
-func queueListedAskThreads(b *pgx.Batch, ids []string, thread *listedAskThreadRows, answers bool) {
+func queueListedAskThreads(b *pgx.Batch, ids []string, thread *listedAskThreadRows) {
 	b.Queue(inboxAskReplyChainsQuery, ids).Query(thread.scanReplies)
 	b.Queue(inboxAskEditsQuery, ids).Query(func(rows pgx.Rows) error {
 		var err error
@@ -107,7 +107,7 @@ func queueListedAskThreads(b *pgx.Batch, ids []string, thread *listedAskThreadRo
 		return err
 	})
 	queueAskReaches(b, ids, &thread.reaches)
-	if answers {
+	if thread.includeAnswers {
 		queueAskAnswersByAsk(b, ids, &thread.answers)
 	}
 }
@@ -158,7 +158,8 @@ type singleAskThreadRows struct {
 	reaches   map[string]askReach
 }
 
-func queueSingleAskThread(b *pgx.Batch, id string, ids []string, thread *singleAskThreadRows) {
+func queueSingleAskThread(b *pgx.Batch, id string, thread *singleAskThreadRows) {
+	ids := []string{id}
 	thread.replies = []model.Comment{}
 	queueReplyChain(b, "ask_id", id, &thread.replies)
 	queueAskEdits(b, id, &thread.edits)
@@ -190,7 +191,7 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 	readRoster := routed && s.deps.Envoy != nil && !s.deps.ListenerRosterUncached
 	var sides pgx.Batch
 	var applySides func()
-	if len(replies) != 0 || readRoster || atCut {
+	if len(replies) != 0 {
 		var err error
 		applySides, err = queueCommentSideTables(&sides, who, replies)
 		if err != nil {
@@ -200,8 +201,6 @@ func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replie
 	applyCut := queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	var roster *queuedRouteRoster
 	if readRoster {
-		start := time.Now()
-		defer func() { accesslog.TimingOf(ctx).AddRosterWait(time.Since(start)) }()
 		roster = s.queueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -262,7 +263,7 @@ func testExtraRoundTripRows(t *testing.T, rig readWireRig, seed http.Handler, co
 				_, _, stages = ask.atCut()
 			}
 			if cache == "cold" {
-				stages = append(stages[:len(stages):len(stages)], readStage{"texttrees.ReadKeysQuery"})
+				stages = slices.Concat(stages, []readStage{{"texttrees.ReadKeysQuery"}})
 			}
 			if atCut {
 				requireCutStages(t, measurement, stages)
@@ -340,11 +341,11 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	// may change no byte of that answer, including the already-read reply side tables.
 	unknown := dispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
 	requireRoundTripSeedResponse(t, unknown, http.StatusOK, "read the route without a configured listener")
-	rig := newReadWireRig(t, database, listener.URL)
+	rig := newReadWireRig(t, database, 2, testServerOptions{envoyURL: listener.URL})
 	conn := rig.acquire(t)
 	conn.Release()
-	stages := append([]readStage(nil), roundTripRoutes[0].stages...)
-	stages[len(stages)-1] = joinReadStage(stages[len(stages)-1], readStage{"routeRosterQuery"})
+	stages := slices.Clone(roundTripRoutes[0].stages)
+	stages[len(stages)-1] = slices.Concat(stages[len(stages)-1], readStage{"routeRosterQuery"})
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {
 		if roster == "unreadable roster" {

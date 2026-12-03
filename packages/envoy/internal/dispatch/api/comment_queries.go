@@ -281,7 +281,7 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), wantsDisplayTrees(r), false, false)
+	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), commentThreadOptions{trees: wantsDisplayTrees(r)})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -289,27 +289,36 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-// readCommentThread is the comment id names with its mentions, its delivery attempts and its
-// anchor's block position, and every comment replying to it, as who may see them, as GET
-// /api/v1/comments/{id} and GET /api/v2/comments/{id} both read it; a comment that does not exist
-// is pgx.ErrNoRows.
-func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, trees, v2, includeBlocks bool) (commentRead, *model.ItemBlocks, error) {
+type commentThreadOptions struct {
+	trees         bool
+	v2            bool
+	includeBlocks bool
+}
+
+// readCommentThread reads a comment and its replies with mentions, deliveries and
+// reply blocks. It reads the root's anchor position and, when requested, its indexed
+// blocks. A missing root returns pgx.ErrNoRows in v1 or COMMENT_NOT_FOUND in v2.
+func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *model.ItemBlocks, error) {
 	var first pgx.Batch
-	if v2 {
-		queueHeldV2(&first, id, "comment", commentHeldV2Query, commentNotFoundV2(id))
-	}
 	comments := make([]model.Comment, 1)
 	first.Queue(commentRowQuery, id).QueryRow(func(row pgx.Row) error {
 		var err error
 		comments[0], err = scanComment(row)
+		if opts.v2 && errors.Is(err, pgx.ErrNoRows) {
+			return commentNotFoundV2(id)
+		}
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
 	var blockRead *queuedCommentBlocks
-	if includeBlocks {
+	if opts.includeBlocks {
 		blockRead = queueCommentBlocks(&first, who, id)
 	}
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil && !blockRead.failedWith(err) {
+		return commentRead{}, nil, err
+	}
+	blocks, err := blockRead.answer()
+	if err != nil {
 		return commentRead{}, nil, err
 	}
 	var second pgx.Batch
@@ -323,7 +332,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			return "/comment"
 		}
 		return reply(index - 1)
-	}, trees)
+	}, opts.trees)
 	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &second).Close(); err != nil {
 		return commentRead{}, nil, err
 	}
@@ -336,13 +345,12 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			return commentRead{}, nil, err
 		}
 	}
-	reader := s.readDisplayTrees(ctx, trees)
+	reader := s.readDisplayTrees(ctx, opts.trees)
 	read := commentRead{Replies: shapedComments(comments[1:], reader)}
 	read.Comment.Comment = *root
 	read.Comment.shape(reader)
 	reader.resolve()
-	blocks, err := blockRead.answer()
-	return read, blocks, err
+	return read, blocks, nil
 }
 
 // replyChainQuery is every comment transitively replying to the row(s) matching

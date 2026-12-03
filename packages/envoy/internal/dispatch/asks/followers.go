@@ -395,8 +395,7 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 	return true, nil
 }
 
-// FollowersQuery reads one ask's followers.
-const FollowersQuery = `
+const followersQuery = `
 		select session_id, since from ask_followers
 		where ask_id = $1
 		order by since, session_id
@@ -404,7 +403,7 @@ const FollowersQuery = `
 
 // Followers lists askID's followers in the order they joined.
 func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollower, error) {
-	rows, err := db.Query(ctx, FollowersQuery, askID)
+	rows, err := db.Query(ctx, followersQuery, askID)
 	if err != nil {
 		return nil, fmt.Errorf("load followers of ask %q: %w", askID, err)
 	}
@@ -414,7 +413,7 @@ func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollow
 
 // QueueFollowers reads one ask's followers beside the rest of its thread.
 func QueueFollowers(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
-	b.Queue(FollowersQuery, askID).Query(func(rows pgx.Rows) error {
+	b.Queue(followersQuery, askID).Query(func(rows pgx.Rows) error {
 		var err error
 		*followers, err = scanFollowers(rows, askID)
 		return err
