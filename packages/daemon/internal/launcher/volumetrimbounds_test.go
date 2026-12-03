@@ -80,7 +80,7 @@ func TestOnlyADirectoryNamedAsGoNamesAShardIsOpenedAsOne(t *testing.T) {
 		t.Fatalf("the second reclaimable root is %+v, want the Go build cache", cache)
 	}
 	const others = 300
-	names := []string{"AB", "abc", "0g"} // upper case, three digits, a letter past f
+	names := []string{"AB", "abc", "0g"}
 	for at := len(names); at < others; at++ {
 		names = append(names, fmt.Sprintf("made-by-a-role-%03d", at))
 	}

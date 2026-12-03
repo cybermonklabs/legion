@@ -202,6 +202,27 @@ func (i DispatchIssue) LabelledTriageRoot() bool {
 	return i.Status == "triage" && i.Parent == "" && i.HandedOver
 }
 
+// AdmissionBound says whether the fact is an event admission records an unrecorded issue from: in
+// todo, handed to Legion or a child of a tree. The daemon's preparation of an event and of its
+// boot listing read an unrecorded issue's repository and its view in Dispatch only for such an
+// event.
+func (i DispatchIssue) AdmissionBound() bool {
+	return i.Status == "todo" && (i.HandedOver || i.Parent != "")
+}
+
+// QueuesUnderParent says whether the fact's issue, recorded as recorded (nil when the workflow does
+// not record it), is a root the waiting line may hold under an unreleased child of an ancestor's
+// tree (the ancestry hold): a labelled todo under a Dispatch parent, unrecorded or recorded as a
+// root. Its preparation reads its Dispatch parent chain (Ancestry) for such a fact alone.
+func (i DispatchIssue) QueuesUnderParent(recorded *record.Issue) bool {
+	return i.Status == "todo" && i.HandedOver && i.Parent != "" &&
+		(recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree))
+}
+
+// ParentKey is the key a Dispatch parent names, as Dispatch's issue and listing and the record
+// hold one (nil for none), "" for none.
+func ParentKey(parent *string) string { return deref(parent) }
+
 // LabelSetByPerson says whether a person set the label (LabelSetter), by the one rule the daemon
 // has for who is a person (dispatch.Actor.Person): a session's or Dispatch's own label is not,
 // and neither is a setter nothing read.
@@ -898,6 +919,21 @@ type ProjectResumed struct{}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
+// SignalDeadline is the moment a signal that admission by signals reads would cross its limit with
+// no event, applied as a synthetic fact and never decoded from an event: the one admission pass
+// that a project's one timer asks for at the next such moment. At is that moment. Admission
+// promotes on it as on every fact that is not a Dispatch issue, as a pass of kind deadline
+// (signals.PassDeadline), which starts below P0 where a tick's pass does not; the workflow engine
+// and the blockers mirror do nothing for it. It carries nothing else, since the pass reads the
+// whole project and the signals as its caller supplies them (admit.Admission.UseSignals).
+//
+// No live code emits it: the daemon registers no timer in this version.
+type SignalDeadline struct {
+	At time.Time
+}
+
+func (SignalDeadline) namedIssue() (string, bool) { return "", false }
+
 // P0BoundChanged is a change of the project's P0 bound while the daemon runs (dispatch://INFRA-5636
 // C3), applied as a synthetic fact by the P0 bound routes (api's changeP0Bound) and never decoded
 // from an event. Change is the change as the store records it: a set to a number
@@ -1196,6 +1232,13 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // head (workflow's mergeability): a read is one round trip to GitHub, a push can land during it,
 // and a verdict about another head's tree says nothing about this one.
 //
+// BaseSHA is the base commit GitHub's answer names: the same answer's `base.sha` on a GET
+// /pulls/{number}, and `baseRefOid` on a base's batch query, empty where GitHub names none. It
+// decides nothing and is recorded nowhere; the engine logs it with the read (workflow's
+// MergeStateReadLine), so the log names the base of each read. It is the
+// commit the answer names and no more: GitHub does not say it is the base commit its
+// mergeability was computed against (record.ConflictRead).
+//
 // ReadAt is the moment the reader had GitHub's answer in hand, taken from the reader's own clock
 // rather than from the clock of whoever applies the fact: the engine takes no clock of its own, so
 // what it records is the time of the read rather than the time of the apply, and its tests stay
@@ -1220,6 +1263,7 @@ type PullRequestMergeability struct {
 	Repo       string
 	Number     int
 	Base       string
+	BaseSHA    string
 	HeadSHA    string
 	Mergeable  record.Mergeability
 	MergeState record.MergeState
@@ -1259,13 +1303,15 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
-// PullRequestMerged records GitHub's terminal merged observation: the merge commit, and HeadSHA,
-// the head the pull request merged at, "" when the observation names none.
+// PullRequestMerged records GitHub's terminal merged observation: the merge commit, the head
+// and base it merged, and GitHub's merge time. A field is zero if the observation omits it.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
 	MergeSHA string
 	HeadSHA  string
+	Base     string
+	MergedAt time.Time
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -2623,7 +2669,8 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // ended (workflow's lateReport).
 //
 // Where the two differ, the rule first asks whether the role works the phase the issue stands in,
-// because the entry it compares is the role's own row's, which stays where the role's last phase
+// a running step of the role standing there (record.Issue.RunsAt), because the entry it
+// compares is the role's own row's, which stays where the role's last phase
 // left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
 // taken completion always moves the phase on, so a behind completion taken here leaves its claim
 // serving the entry it was behind on, and an issue can leave the phase again before a turn that
@@ -2638,11 +2685,8 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
 // stands on.
 //
-// A completion at admitted is answered so too, whichever role sends it. Admitted is the
-// architect's own phase (phase.RoleFor), and the architect completes nothing (workflow's handoff
-// refuses it ACCEPTANCE_IS_SIGN_OFF), so the guard keeps the answer a completion at admitted had
-// while no role was named for that phase (dispatch://INFRA-2614, R2), now that a root's architect
-// holds an entry there.
+// A completion at admitted is answered so too, whichever role sends it: no step runs there
+// (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
 //
 // An entry above the row's is refused with the entry below it (unraisedEntry), though the record
 // should never produce it: the transition raises the row's entry in the transaction that composes
@@ -2654,7 +2698,7 @@ func EntryFence(issue record.Issue, role claim.Role, entry, current int64, moved
 		return nil
 	}
 	p := issue.Phase
-	if p == phase.Admitted || phase.RoleFor(p) != role {
+	if !issue.RunsAt(p, role) {
 		return NotCurrentPhase(role, p, issue.Key)
 	}
 	if entry > current {

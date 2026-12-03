@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -100,6 +102,19 @@ func TestShownErrCutsOnlyAnErrorPastTheBound(t *testing.T) {
 		}
 		if !transport.Temporary() {
 			t.Errorf("the url.Error whose cause is the cut timeout answers Temporary false; want true, as the timeout answers")
+		}
+	})
+
+	t.Run("a read timeout wrapped by the transport's read loop past the bound", func(t *testing.T) {
+		read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+		wrapped := &url.Error{Op: strings.Repeat("G", shownErrMost), URL: "https://api.github.com/", Err: fmt.Errorf("readLoopPeekFailLocked: %w", read)}
+		cut := ShownErr(wrapped)
+		if _, ok := cut.(*shownError); !ok {
+			t.Fatalf("ShownErr answers %T, want *shownError", cut)
+		}
+		var timeout interface{ Timeout() bool }
+		if !errors.As(cut, &timeout) || !timeout.Timeout() {
+			t.Errorf("the cut error answers Timeout false; want true for a read timeout wrapped by the transport's read loop")
 		}
 	})
 

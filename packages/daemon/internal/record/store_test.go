@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -85,11 +87,40 @@ func issueFixture(key string) Issue {
 	}
 }
 
-// written is got with the movement taken off, after holding it to what PutIssue promises of that
-// column: moved_at is not null and no write of the record names it (PutIssue's own carve-out,
-// which keeps a stale copy from writing a movement away), so a row read back always carries the
-// moment it was written, which no fixture can name. Every comparison below is of the fields
-// PutIssue writes, so the movement is checked here, once, and left out of them.
+// fixtureRunning is the running steps an issue of issueFixture reads back with while it stands in
+// implementing at a generation of no plan rows: the one step of the task default at implementing's
+// place on today's line, worked by the implementer, whose claim its role names (RunningOf). PutIssue
+// writes nothing of them, and every read of the issue gives them back with it
+// (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
+// them beside the fields PutIssue writes.
+var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
+	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer)}}
+
+// readIssue reads the record of key through records, failing where none stands: the read that both
+// branch_started_test.go and claim_left_test.go run to watch one column of the issue across writes.
+func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Issue {
+	t.Helper()
+	var got *Issue
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		got, err = records.Issue(context.Background(), tx, key)
+		must(t, err)
+	})
+	if got == nil {
+		t.Fatalf("issue %s has no record", key)
+	}
+	return got
+}
+
+// written is got with the movement and the stored wait taken off, after holding it to what
+// PutIssue promises of that column and of the merge: moved_at is not null and no write of the
+// record names it (PutIssue's own carve-out, which keeps a stale copy from writing a movement
+// away), so a row read back always carries the moment it was written, which no fixture can name;
+// and the merge snapshot is no write of PutIssue's either, so a row PutIssue wrote reads none.
+// close_wait is jsonb, so Postgres returns it with its keys reordered, not byte for byte as it was
+// written: it is compared on its own, decoded, where a test writes one. So written checks moved_at
+// and the merge here, once, and takes off only moved_at and close_wait: every comparison below is
+// of the fields PutIssue writes.
 func written(t *testing.T, got *Issue) *Issue {
 	t.Helper()
 	if got == nil {
@@ -98,8 +129,12 @@ func written(t *testing.T, got *Issue) *Issue {
 	if got.MovedAt.IsZero() {
 		t.Fatalf("issue %s reads back carrying no movement: moved_at is not null and every row is stamped when it is written", got.Key)
 	}
+	if got.Merge.Merged() {
+		t.Fatalf("issue %s reads back with the merge %+v, want none: PutIssue writes none", got.Key, got.Merge)
+	}
 	bare := *got
 	bare.MovedAt = time.Time{}
+	bare.CloseWait = nil
 	return &bare
 }
 
@@ -164,11 +199,13 @@ func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 			}
 		})
 	}
+	standing := recorded
+	standing.Running = fixtureRunning
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, recorded.Key)
 		must(t, err)
-		if !reflect.DeepEqual(written(t, got), &recorded) {
-			t.Fatalf("issue after writes carrying another repository = %#v, want the recorded one standing: %#v", got, recorded)
+		if !reflect.DeepEqual(written(t, got), &standing) {
+			t.Fatalf("issue after writes carrying another repository = %#v, want the recorded one standing: %#v", got, standing)
 		}
 	})
 }
@@ -527,6 +564,33 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 	})
 }
 
+func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	after := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	const base, repo = "legion/LEGION-200", "acme/widgets"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Title: "another project",
+			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
+			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43,
+				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
+			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		for project, key := range map[string]string{"LEGION": "LEGION-208", "OTHER": "OTHER-1"} {
+			waits, err := records.StackedCheckWaits(ctx, tx, project, "Acme/Widgets", base)
+			must(t, err)
+			if len(waits) != 1 || waits[0].Issue != key || !waits[0].After.Equal(after) {
+				t.Errorf("%s's waits on %s = %+v, want only %s after %s", project, base, waits, key, after)
+			}
+		}
+	})
+}
+
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -534,6 +598,25 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	issue.Tree = "LEGION-200"
 	updatedAt := time.Date(2026, 9, 22, 14, 12, 13, 456000000, time.UTC)
+	// The close's new columns: close_wait_since and closed_on_checks_at are two neighbouring
+	// timestamps, next_change_follows and next_changes two neighbouring integers, so each pair is
+	// given values apart from the other's, and the wait (close_wait) its own stored object. A swap
+	// of either pair in issueColumns or scanIssue reads this record back wrong.
+	waitSince := updatedAt.Add(-time.Hour)
+	closedOnChecks := updatedAt.Add(-30 * time.Minute)
+	standingTold := updatedAt.Add(-15 * time.Minute)
+	wait := StoredWait{Entered: updatedAt.Add(-2 * time.Hour),
+		Withdrawn: []WaitWithdrawal{{ID: 7, Text: "a withdrawn defect", Reason: "the architect withdrew it", At: updatedAt.Add(-45 * time.Minute)}}}
+	encodedWait, err := json.Marshal(wait)
+	must(t, err)
+	issue.CloseWaitSince = &waitSince
+	issue.CloseWait = encodedWait
+	issue.ClosedOnChecksAt = &closedOnChecks
+	issue.NextChange = 5
+	issue.NextChangeFollows = 11
+	issue.NextChanges = 13
+	issue.MergerCompletionOwed = true
+	issue.StandingToldAt = &standingTold
 	approved := 7
 	pushes := []ClassifiedPush{
 		{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true},
@@ -551,7 +634,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 			{Context: "test", State: CommitStatusSuccess, CreatedAt: updatedAt.Add(-2 * time.Minute), Head: "b1c2d3"}},
 		Snapshot: "snapshot-4", Pushes: pushes, Moves: []Move{{Before: "9f8e7d", SHA: "a0b1c2"},
 			{Before: "a0b1c2", SHA: "b1c2d3", Pushed: true, Repeats: []ClassifiedPush{{SHA: "b1c2d3", Before: "a0b1c2", ByReviewApp: true}, {SHA: "b1c2d3", Before: "a0b1c2", Sender: "legion-implement[bot]"}}}},
-		State: PullRequestMerged, MergeSHA: "d4e5f6",
+		State: PullRequestMerged, MergeSHA: "d4e5f6", MergedAt: updatedAt.Add(time.Minute), MergedIntoIssueBase: true,
 		// Every column pullRequestColumns selects is written here and compared by
 		// samePullRequest: a field the store persists and the comparison passes over is a field
 		// this test cannot fail for, whatever the store does with it. The base and the push onto
@@ -626,16 +709,31 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, records.PutSlot(ctx, tx, slot))
 	})
 
+	// close_wait is jsonb, read back with its keys reordered, so `written` takes it off the record
+	// the struct comparisons check: take it off the fixture too, and compare the wait decoded.
+	issue.CloseWait = nil
+	// Every read of the issue gives it back with the running step of its phase, which PutIssue
+	// writes nothing of (fixtureRunning).
+	want := issue
+	want.Running = fixtureRunning
+
 	inTx(t, st, func(tx pgx.Tx) {
 		gotIssue, err := records.Issue(ctx, tx, issue.Key)
 		must(t, err)
-		if !reflect.DeepEqual(written(t, gotIssue), &issue) {
-			t.Fatalf("issue = %#v, want %#v", gotIssue, issue)
+		var gotWait StoredWait
+		must(t, json.Unmarshal(gotIssue.CloseWait, &gotWait))
+		if !gotWait.Entered.Equal(wait.Entered) || len(gotWait.Withdrawn) != len(wait.Withdrawn) ||
+			gotWait.Withdrawn[0].ID != wait.Withdrawn[0].ID || gotWait.Withdrawn[0].Text != wait.Withdrawn[0].Text ||
+			gotWait.Withdrawn[0].Reason != wait.Withdrawn[0].Reason || !gotWait.Withdrawn[0].At.Equal(wait.Withdrawn[0].At) {
+			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutIssue wrote", gotWait, wait)
+		}
+		if !reflect.DeepEqual(written(t, gotIssue), &want) {
+			t.Fatalf("issue = %#v, want %#v", gotIssue, want)
 		}
 		issues, err := records.Issues(ctx, tx)
 		must(t, err)
-		if !reflect.DeepEqual(writtenAll(t, issues), []Issue{issue}) {
-			t.Fatalf("issues = %#v, want %#v", issues, []Issue{issue})
+		if !reflect.DeepEqual(writtenAll(t, issues), []Issue{want}) {
+			t.Fatalf("issues = %#v, want %#v", issues, []Issue{want})
 		}
 		phases, err := records.Phases(ctx, tx, issue.Key)
 		must(t, err)
@@ -677,8 +775,8 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		// a column added to the issue is never left out of it.
 		slotted, err := records.SlottedIssues(ctx, tx, issue.Project)
 		must(t, err)
-		if !reflect.DeepEqual(writtenAll(t, slotted), []Issue{issue}) {
-			t.Fatalf("slotted issues = %#v, want %#v", slotted, []Issue{issue})
+		if !reflect.DeepEqual(writtenAll(t, slotted), []Issue{want}) {
+			t.Fatalf("slotted issues = %#v, want %#v", slotted, []Issue{want})
 		}
 		other, err := records.SlottedIssues(ctx, tx, "OTHER")
 		must(t, err)
@@ -693,6 +791,28 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		must(t, err)
 		if len(slots) != 0 {
 			t.Fatalf("slots after release = %#v, want no rows", slots)
+		}
+	})
+
+	// PutIssue names none of the merge_* columns, so a merge snapshot written onto the row by hand
+	// survives a whole new record of the issue and reads back through scanIssue. Write the six
+	// columns by raw SQL, each of the four text ones apart, and read the snapshot back: a swap of
+	// two of them (merge_head, merge_sha, merge_base, merge_repo) in issueColumns or scanIssue
+	// would read it back wrong.
+	merged := updatedAt.Add(-3 * time.Hour)
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `update issues set merge_number = $2, merge_head = $3, merge_sha = $4,
+			merge_base = $5, merge_repo = $6, merged_at = $7 where key = $1`,
+			issue.Key, 1243, "headcommit", "mergecommit", "basebranch", "acme/widgets", merged)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		want := Merge{Number: 1243, Head: "headcommit", SHA: "mergecommit", Base: "basebranch", Repo: "acme/widgets", MergedAt: merged}
+		if got.Merge.Number != want.Number || got.Merge.Head != want.Head || got.Merge.SHA != want.SHA ||
+			got.Merge.Base != want.Base || got.Merge.Repo != want.Repo || !got.Merge.MergedAt.Equal(want.MergedAt) {
+			t.Fatalf("the merge snapshot = %+v, want %+v: each merge_* column reads into its own field", got.Merge, want)
 		}
 	})
 }
@@ -1045,12 +1165,14 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	cleared := lingering
 	cleared.LingerUntil = nil
 	cleared.Hold = nil
+	want := cleared
+	want.Running = fixtureRunning
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, cleared))
 		got, err := records.Issue(ctx, tx, cleared.Key)
 		must(t, err)
-		if !reflect.DeepEqual(written(t, got), &cleared) {
-			t.Fatalf("cleared issue = %#v, want %#v", got, cleared)
+		if !reflect.DeepEqual(written(t, got), &want) {
+			t.Fatalf("cleared issue = %#v, want %#v", got, want)
 		}
 	})
 
@@ -1109,6 +1231,7 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.Statuses, want.Statuses) &&
 		reflect.DeepEqual(got.Pushes, want.Pushes) && reflect.DeepEqual(got.Moves, want.Moves) &&
 		reflect.DeepEqual(got.Run, want.Run) && got.MergeSHA == want.MergeSHA &&
+		got.MergedAt.Equal(want.MergedAt) && got.MergedIntoIssueBase == want.MergedIntoIssueBase &&
 		got.ReviewSeen.ID == want.ReviewSeen.ID && got.ReviewSeen.SubmittedAt.Equal(want.ReviewSeen.SubmittedAt) &&
 		got.State == want.State &&
 		got.Mergeability == want.Mergeability && got.MergeState == want.MergeState &&
@@ -1150,6 +1273,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
+		// relook_seq and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
+		// two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, Generation: 7,
 	}
 	done := ProductionCheck{
 		Issue: other.Key, Project: "LEGION", Tree: other.Key, Repo: "sjawhar/legion", Number: 1310, MergeSHA: "e5f6a7", Role: claim.RoleImplementer,
@@ -1213,7 +1340,7 @@ func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
 		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
 		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
 		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration
+		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation
 }
 
 // sameInstant is whether two optional times are both absent or name the same instant.
@@ -1298,7 +1425,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			return err
 		}},
 		{name: "a new generation of the tree clears it", key: "LEGION-291", clear: func(tx pgx.Tx, issue Issue) error {
-			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, forgetNothing)
+			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
 	} {
@@ -2744,13 +2871,16 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"ancestry", "handed_over_from", "told_parent", "memory_group", "memory_draw_mode", "memory_drawn_at", "memory_carried",
 			"moved_at", "tree_stalled_told_at", "released_for_wait_at", "view_of",
 			"children_wait_start", "children_wait_task", "children_wait_reason", "children_wait_since", "children_wait_children", "children_waited_at",
-			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from", "claim_left", "observed_step_role"},
+			"members_owed", "priority", "resolved_known", "resolved_priority", "priority_from",
+			"merge_number", "merge_head", "merge_sha", "merge_base", "merge_repo", "merged_at", "close_wait_since",
+			"close_wait", "closed_on_checks_at", "next_change", "next_change_follows", "branch_started_generation", "next_changes", "merger_completion_owed", "standing_told_at", "tree_generation",
+			"never_merged_confirmed", "claim_left", "observed_step_role"},
 		"phases":            {"issue", "role", "claim", "handoff_commit", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "verdict", "summary", "last_handoff", "decision", "completed_at", "merge_note", "entry", "entry_task", "entry_awaiting", "entry_raised_at", "entry_moved_back", "entry_from", "entry_given_task", "entry_given_entry", "entry_given_generation", "handoff_record", "handoff_version", "reviewed_head", "step_task", "step_place"},
-		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice"},
+		"pull_requests":     {"issue", "repo", "number", "branch", "base", "base_moved", "head_sha", "head_updated_at", "failing", "cancelled", "fix_attempts", "blocked_attempts", "check_runs", "generation", "snapshot", "statuses", "pushes", "head_moves", "head_counted", "head_run", "planned_red", "review_seen", "review_seen_at", "state", "checked_head", "required", "required_workflows", "required_workflows_head", "mergeability", "merge_state", "reviews_requested", "head_checks", "null_mergeable_reads", "null_mergeable_since", "evidence_read_at", "state_read_at", "conflicting_head", "merge_sha", "conflict_read", "merge_forward", "conflict_notice", "merged_at", "merged_into_issue_base", "stacked_check_base", "stacked_check_after"},
 		"issue_plans":       {"issue", "generation", "version", "source", "artifact_id", "given_by", "given_at", "earlier_givers"},
-		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told"},
+		"plan_tasks":        {"issue", "generation", "task", "plan_version", "block_text", "needs", "part_of", "parent_ref", "owner_role", "merges", "steps_by_default", "state", "stopped_reason", "running_kind", "position", "pass", "rounds", "conflict_rounds", "backward_moves", "cap_told", "branch", "join_conflicts"},
 		"plan_steps":        {"issue", "generation", "task", "position", "role", "type", "agent_key", "agent"},
-		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation"},
+		"production_checks": {"issue", "project", "tree", "repo", "pr_number", "merge_sha", "opened_at", "bound_at", "role", "looks", "look_open", "look_wake_at", "last_wake_kind", "last_wake_detail", "last_wake_at", "wake_at", "last", "closed_at", "outcome", "failed_looks", "look_id", "look_id_look", "look_id_opened_at", "opened_generation", "relook_seq", "generation"},
 		"design_gates":      {"issue", "step", "artifact_id", "latest_version", "approved_version", "approved_seq", "approved_at", "told_changes_version", "told_changes_reason", "told_changes_seq", "told_changes_at", "ever_opened", "basis_issue", "basis_artifact_id", "basis_version", "basis_approved_seq", "basis_approved_at", "basis_approver", "basis_serves", "basis_reason", "basis_session", "basis_registered_at", "basis_pending_ask", "kept_person_version", "kept_person_seq", "kept_person_at", "rests_on", "basis_moves", "latest_digest_version", "approval_current", "latest_digest", "latest_digest_seq", "latest_digest_at", "approved_digest", "digest_owed", "told_open", "basis_root_version", "carried"},
 		"root_asks":         {"issue", "ask", "kind", "artifact", "open", "seq", "waiting_on", "waiting_on_seq", "closed_by", "closed_seq", "by_tree", "person_seq", "person_answer_seq", "declined", "declined_note", "declined_words"},
 		"dispatch_issues": {"key", "project", "status", "blockers", "dispatch_seq", "parent", "labels", "rank",
@@ -2764,7 +2894,8 @@ func TestRecordMigrationCreatesTheRequiredColumns(t *testing.T) {
 			"first_failed_at", "updated_at", "deliveries", "ended_delivery", "last_error", "given_up_at", "give_up_reason", "notice_id",
 			"replay_claimed_at", "closed_at", "closed_how", "closed_by", "discarded_at", "discarded_by", "discard_reason"},
 		"cleared_pull_requests":      {"repo", "number", "issue", "head_updated_at", "cleared_at"},
-		"pull_request_settled_heads": {"issue", "kind", "position", "head", "fence"},
+		"branch_refusals":            {"issue", "generation", "row_id", "branch_write", "kind", "reason", "refused_at"},
+		"pull_request_settled_heads": {"issue", "branch", "kind", "position", "head", "fence"},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for table, expected := range want {
@@ -3250,6 +3381,325 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 		must(t, err)
 		if byNumber != nil || byBranch != nil || recorded {
 			t.Fatalf("the reads of %s = %#v, %#v, %v; want nothing: it is another repository", other, byNumber, byBranch, recorded)
+		}
+	})
+}
+
+// rowsText is each row query answers in tx, as text, in the query's order.
+func rowsText(t *testing.T, tx pgx.Tx, query string, args ...any) []string {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), query, args...)
+	must(t, err)
+	all, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	must(t, err)
+	return all
+}
+
+// The merge snapshot is the record of the issue's merge: one writer sets it, and nothing else of
+// the record moves it. It stands after each clear of a generation — the issue's own and its
+// tree's — and after a whole new record of the issue, as a re-entry writes one. A snapshot of an
+// older merge changes nothing, and a later one replaces it.
+func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	mergedAt := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	issue := issueFixture("ACME-1")
+	issue.Parent = nil
+	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "main", Repo: issue.Repo, MergedAt: mergedAt}
+	read := func() Issue {
+		t.Helper()
+		var got *Issue
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			got, err = records.Issue(ctx, tx, issue.Key)
+			must(t, err)
+		})
+		return *got
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+		if err != nil || !written {
+			t.Fatalf("record the merge = %t, %v, want it written", written, err)
+		}
+	})
+	if got := read(); got.Merge != merge {
+		t.Fatalf("the issue after its merge holds %+v, want %+v", got.Merge, merge)
+	}
+	for _, write := range []struct {
+		name  string
+		write func(tx pgx.Tx) error
+	}{
+		{"ClearGeneration", func(tx pgx.Tx) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{"ClearTreeGeneration", func(tx pgx.Tx) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+		{"a PutIssue of a whole new record", func(tx pgx.Tx) error {
+			fresh := issueFixture(issue.Key)
+			fresh.Parent, fresh.Generation, fresh.Phase, fresh.Status = nil, 9, "admitted", "todo"
+			return records.PutIssue(ctx, tx, fresh)
+		}},
+		{"a PutMergeSnapshot of an older merge", func(tx pgx.Tx) error {
+			older := Merge{Number: 40, Head: strings.Repeat("c", 40), SHA: strings.Repeat("d", 40), Base: "main", Repo: issue.Repo,
+				MergedAt: mergedAt.Add(-time.Hour)}
+			written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, older)
+			if err == nil && written {
+				t.Errorf("a snapshot of an older merge was written over the newer one")
+			}
+			return err
+		}},
+		{"a PutMergeSnapshot of a merge whose time is unknown", func(tx pgx.Tx) error {
+			unknown := Merge{Number: 39, SHA: strings.Repeat("e", 40)}
+			written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, unknown)
+			if err == nil && written {
+				t.Errorf("a snapshot of a merge whose time is unknown was written over a known one")
+			}
+			return err
+		}},
+	} {
+		inTx(t, st, func(tx pgx.Tx) { must(t, write.write(tx)) })
+		if got := read(); got.Merge != merge {
+			t.Fatalf("the issue after %s holds %+v, want its snapshot %+v", write.name, got.Merge, merge)
+		}
+	}
+	later := Merge{Number: 42, Head: strings.Repeat("f", 40), SHA: strings.Repeat("9", 40), Base: "main", Repo: issue.Repo, MergedAt: mergedAt.Add(time.Hour)}
+	inTx(t, st, func(tx pgx.Tx) {
+		written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, later)
+		if err != nil || !written {
+			t.Fatalf("record a later merge = %t, %v, want it written", written, err)
+		}
+	})
+	if got := read(); got.Merge != later {
+		t.Fatalf("the issue after a later merge holds %+v, want %+v", got.Merge, later)
+	}
+}
+
+// The current pull request's merge replaces a snapshot of another pull request whatever its time,
+// because only the current generation's pull request has a merged row (PutMergeSnapshot's one
+// case). The row is the issue's, the one its number names, on the issue's branch here, so the
+// repository the merge names decides nothing: under a configured rename the fact spells the
+// repository's new name while the row still holds the old one.
+func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	mergedAt := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	issue := issueFixture("ACME-1")
+	issue.Parent = nil
+	earlier := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "main", Repo: issue.Repo, MergedAt: mergedAt}
+	renamed := Merge{Number: 42, Head: strings.Repeat("c", 40), SHA: strings.Repeat("d", 40), Base: "main", Repo: "acme/renamed-widgets"}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, earlier)
+		if err != nil || !written {
+			t.Fatalf("record the earlier merge = %t, %v, want it written", written, err)
+		}
+		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 42, Branch: "legion/ACME-1",
+			HeadSHA: renamed.Head, MergeSHA: renamed.SHA, Base: "main", State: PullRequestMerged}))
+		written, err = records.PutMergeSnapshot(ctx, tx, issue.Key, renamed)
+		if err != nil || !written {
+			t.Fatalf("record the current pull request's merge under the renamed repository = %t, %v, want it written", written, err)
+		}
+	})
+	var got *Issue
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		got, err = records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+	})
+	if got.Merge.Number != 42 || got.Merge.SHA != renamed.SHA {
+		t.Fatalf("the issue's snapshot = %+v, want #42 at %s", got.Merge, renamed.SHA)
+	}
+}
+
+// A path that deletes or replaces a merged pull request row saves the row's merge first, so the
+// issue's evidence of its merge outlives the row. A closed issue holds a retained merged row and no
+// snapshot, as an issue a release before the snapshot merged does. Each clear of a generation, on
+// its own copy of that seed, and a write of a later pull request from the same branch, which
+// replaces the row, leave the snapshot holding the row's number, repository, merge commit, base,
+// final head and merged_at — or no time when the row holds a null merged_at, as a row written
+// before the column existed does — and the issue derives ANSWERED. A cleared row that never
+// merged saves no snapshot, and its kept clock derives PARTIAL.
+func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	at := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	mergedAt := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	seed := func(t *testing.T, state PullRequestState, rowMergedAt time.Time) *store.Store {
+		t.Helper()
+		st := migratedStore(t)
+		inTx(t, st, func(tx pgx.Tx) {
+			issue := issueFixture("ACME-1")
+			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status, issue.Repo = "ACME", "ACME-1", nil, phase.Done, "done", "acme/widgets"
+			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 41, Branch: "legion/ACME-1", Base: "main",
+				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt}))
+		})
+		return st
+	}
+	read := func(t *testing.T, st *store.Store) (Merge, MergeHistoryClass) {
+		t.Helper()
+		var (
+			merge Merge
+			class MergeHistoryClass
+		)
+		inTx(t, st, func(tx pgx.Tx) {
+			issue, err := records.Issue(ctx, tx, "ACME-1")
+			must(t, err)
+			history, err := records.MergeHistoryOf(ctx, tx, "ACME-1")
+			must(t, err)
+			merge, class = issue.Merge, history.Class
+		})
+		return merge, class
+	}
+	for _, tc := range []struct {
+		name  string
+		write func(tx pgx.Tx) error
+	}{
+		{"ClearGeneration", func(tx pgx.Tx) error {
+			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
+			return err
+		}},
+		{"ClearTreeGeneration", func(tx pgx.Tx) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, "ACME-1", issueFixture("ACME-1").Generation, forgetNothing)
+			return err
+		}},
+		{"a PutPullRequest of a later pull request from the branch", func(tx pgx.Tx) error {
+			return records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 42, Branch: "legion/ACME-1", Base: "main",
+				HeadSHA: strings.Repeat("c", 40), HeadUpdatedAt: at.Add(time.Hour), State: PullRequestOpen})
+		}},
+	} {
+		for _, rowTime := range []struct {
+			name string
+			at   time.Time
+		}{
+			{"with merged_at", mergedAt},
+			{"with null merged_at", time.Time{}},
+		} {
+			t.Run(tc.name+"/"+rowTime.name, func(t *testing.T) {
+				st := seed(t, PullRequestMerged, rowTime.at)
+				inTx(t, st, func(tx pgx.Tx) { must(t, tc.write(tx)) })
+				merge, class := read(t, st)
+				want := Merge{Number: 41, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: rowTime.at}
+				if merge != want {
+					t.Fatalf("the snapshot after %s (%s) = %+v, want the merge of the row it deleted, %+v", tc.name, rowTime.name, merge, want)
+				}
+				if class != MergeHistoryAnswered {
+					t.Fatalf("the class after %s (%s) = %s, want %s", tc.name, rowTime.name, class, MergeHistoryAnswered)
+				}
+			})
+		}
+	}
+	t.Run("a cleared row that did not merge", func(t *testing.T) {
+		st := seed(t, PullRequestClosed, time.Time{})
+		inTx(t, st, func(tx pgx.Tx) {
+			_, err := records.ClearGeneration(ctx, tx, issueFixture("ACME-1"), forgetNothing)
+			must(t, err)
+		})
+		merge, class := read(t, st)
+		if merge.Merged() {
+			t.Fatalf("the snapshot after the clear of a closed row = %+v, want none", merge)
+		}
+		if class != MergeHistoryPartial {
+			t.Fatalf("the class after the clear of a closed row = %s, want %s: its kept clock", class, MergeHistoryPartial)
+		}
+	})
+}
+
+// A person's confirmation that an issue's work never merged stands for one take: the first consume
+// takes it, and a second answers false. A write of the issue's whole record keeps it. Positive
+// merge evidence takes it, a snapshot that stands and an older merge refused beside one alike, and
+// so does each clear of a generation. After each of those a new confirmation is taken again, so a
+// case that answered false read a flag the write took, not a flag that was never set. A
+// confirmation of an issue the record holds no row of is refused.
+func TestTheConfirmationIsUsedOnce(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "main", Repo: "acme/widgets", MergedAt: at}
+	consume := func(t *testing.T, key string) bool {
+		t.Helper()
+		var taken bool
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			taken, err = records.ConsumeNeverMergedConfirmation(ctx, tx, key)
+			must(t, err)
+		})
+		return taken
+	}
+	confirm := func(t *testing.T, key string) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) { must(t, records.ConfirmNeverMerged(ctx, tx, key)) })
+	}
+	for i, tc := range []struct {
+		name string
+		// seed runs before the confirmation, write after it.
+		seed, write func(tx pgx.Tx, issue Issue) error
+		kept        bool
+	}{
+		{name: "no write between", kept: true},
+		{name: "a PutIssue of its whole record", kept: true, write: func(tx pgx.Tx, issue Issue) error {
+			issue.Rank = "00099U"
+			return records.PutIssue(ctx, tx, issue)
+		}},
+		{name: "a PutMergeSnapshot", write: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+			return err
+		}},
+		{name: "a PutMergeSnapshot of an older merge beside a snapshot that stands", seed: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
+			return err
+		}, write: func(tx pgx.Tx, issue Issue) error {
+			older := merge
+			older.Number, older.MergedAt = 40, at.Add(-time.Hour)
+			_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, older)
+			return err
+		}},
+		{name: "ClearGeneration", write: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+			return err
+		}},
+		{name: "ClearTreeGeneration", write: func(tx pgx.Tx, issue Issue) error {
+			_, err := records.ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := issueFixture(fmt.Sprintf("ACME-%d", i+1))
+			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status = "ACME", issue.Key, nil, phase.Done, "done"
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				if tc.seed != nil {
+					must(t, tc.seed(tx, issue))
+				}
+			})
+			confirm(t, issue.Key)
+			if tc.write != nil {
+				inTx(t, st, func(tx pgx.Tx) { must(t, tc.write(tx, issue)) })
+			}
+			if got := consume(t, issue.Key); got != tc.kept {
+				t.Fatalf("the first consume after %s = %t, want %t", tc.name, got, tc.kept)
+			}
+			if consume(t, issue.Key) {
+				t.Fatalf("a second consume after %s took a confirmation, want none: a confirmation stands for one take", tc.name)
+			}
+			confirm(t, issue.Key)
+			if !consume(t, issue.Key) {
+				t.Fatalf("a confirmation after %s was not taken, so the flag is never set", tc.name)
+			}
+		})
+	}
+	t.Run("an issue with no record", func(t *testing.T) {
+		err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.ConfirmNeverMerged(ctx, tx, "ACME-999") })
+		if err == nil {
+			t.Fatal("the confirmation of an issue with no record = nil, want it refused")
 		}
 	})
 }

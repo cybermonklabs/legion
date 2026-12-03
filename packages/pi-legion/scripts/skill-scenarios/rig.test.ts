@@ -4191,7 +4191,9 @@ const sentence = (id: string): string => {
   return found.sentence;
 };
 /** One run of a case under a label, as a scored batch leaves it under the name the map gives it:
- * its world.json, and its scored row.json whose clauses pass as `passes` says. */
+ * its world.json, its scored row.json whose clauses pass as `passes` says, and its label's
+ * built-from in the map, its own of each run, so a row that reads one tells a run's from
+ * another's. */
 function plantScored(
   work: string,
   label: string,
@@ -4242,6 +4244,11 @@ function plantScored(
     reach: [],
   });
   writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+  mkdirSync(path.join(work, "maps", "built-from"), { recursive: true });
+  writeFileSync(
+    path.join(work, "maps", "built-from", name),
+    `checkout /checkouts/${label}\nmodel planted/${name}\n`
+  );
 }
 
 describe("rig.sh cell", () => {
@@ -4337,10 +4344,11 @@ esac
   }
   /** The stand-ins scored_attempt runs from $here: rig.sh's `run`, which makes the run's directory
    * as a run leaves it, under a random name in <work>/runs with the map's link to it under the
-   * run's name (map_run; a world.json naming its launch; the HOME copy, the pane, the launch's
-   * request and answer and two secrets directories, each of which can hold a credential; a symlink,
-   * a FIFO and two hard-linked files), records the launch, and fails when FAIL_RUN is set; and
-   * score.ts's `runs --run`, which writes the run's scored row. */
+   * run's name and its label's built-from in the map (map_run, cmd_run; a world.json naming its
+   * launch; the HOME copy, the pane, the launch's request and answer and two secrets directories,
+   * each of which can hold a credential; a symlink, a FIFO and two hard-linked files), records the
+   * launch, and fails when FAIL_RUN is set; and score.ts's `runs --run`, which writes the run's
+   * scored row. */
   function plantLaunch(): string {
     const here = freshDir("launch");
     writeFileSync(
@@ -4350,6 +4358,8 @@ esac
 mkdir -p "$SKILL_SCENARIOS_WORK/runs" "$SKILL_SCENARIOS_WORK/maps/runs"
 dir=$(mktemp -d "$SKILL_SCENARIOS_WORK/runs/XXXXXXXXXXXXXXXX")
 ln -s "../../runs/$(basename "$dir")" "$SKILL_SCENARIOS_WORK/maps/runs/$2-$SKILL_SCENARIOS_OWNER_WALK_CASE-$3-$4"
+mkdir -p "$SKILL_SCENARIOS_WORK/maps/built-from"
+printf 'checkout /checkouts/%s\nmodel planted/launch-%s\n' "$3" "$4" >"$SKILL_SCENARIOS_WORK/maps/built-from/$2-$SKILL_SCENARIOS_OWNER_WALK_CASE-$3-$4"
 mkdir -p "$dir/home/.omp" "$dir/texts" "$dir/cwd" "$dir/secrets" "$dir/state/secrets" "$dir/state/home/.local"
 printf '%s\n' "$4" >>"$SKILL_SCENARIOS_WORK/launches"
 printf '{"launch":%s}\n' "$4" >"$dir/world.json"
@@ -4440,8 +4450,9 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
   // Catches: a Job whose runs live in the pod alone, so an eviction loses the transcripts the
   // scorer reads; a row stored before its pack, which a restart would count with no pack behind
   // it; a stored row that names no pack, which then pairs with any; a pack that keeps a symlink,
-  // a FIFO or a hard link, or the files that can carry the batch's NATS credential; and a run the
-  // rig failed left unstored.
+  // a FIFO or a hard link, or the files that can carry the batch's NATS credential; a pack with no
+  // built-from, which a run scored again is held to, or with other bytes than the map's; and a run
+  // the rig failed left unstored.
   test("each run is stored as it ends: its pack of regular files and directories, then its row, which names the pack's sha256; a run the rig failed too; without RT_STORE, none", () => {
     const store = plantStore();
     const here = plantLaunch();
@@ -4459,6 +4470,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     expect(members(pack)).toEqual(
       [
         `${run(1)}/`,
+        `${run(1)}/built-from`,
         `${run(1)}/cwd/`,
         `${run(1)}/cwd/a`,
         `${run(1)}/cwd/b`,
@@ -4470,6 +4482,14 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       ].sort()
     );
     expect(types(pack).sort()).toEqual(["-", "d"]);
+    expect(
+      childSpawn({ ...RIG_STEP, part: "tar -xzOf" }, [
+        "tar",
+        "-xzOf",
+        pack,
+        `${run(1)}/built-from`,
+      ]).stdout.toString()
+    ).toBe(readFileSync(path.join(work, "maps", "built-from", run(1)), "utf8"));
     expect(JSON.parse(readFileSync(at(store.bucket, 1, "row.json"), "utf8"))).toEqual({
       outcome: "scored",
       run: run(1),
@@ -4596,6 +4616,12 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       run: run(1),
     });
     expect(existsSync(path.join(second, "maps", "runs", run(2)))).toBe(false);
+    // Its label's built-from is back in the map, as the first pod's run had it, and its directory
+    // holds none.
+    expect(readFileSync(path.join(second, "maps", "built-from", run(1)), "utf8")).toBe(
+      readFileSync(path.join(first, "maps", "built-from", run(1)), "utf8")
+    );
+    expect(existsSync(path.join(restored, "built-from"))).toBe(false);
     // Its cell of two: run 1 counts, and its one launch is run 2, whose pack is stored again over
     // the stopped pod's.
     const resumed = cell(second, here, 2, { RT_STORE: store.bin });
@@ -4724,12 +4750,146 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     expect(existsSync(path.join(work, "maps", "runs", run(3)))).toBe(false);
   });
 
+  // Catches: a store that packs the run's own directory alone, or a restore or a check of a
+  // download that lays out the runs with no built-from beside them: the scorer reads a run's
+  // label's model line from the built-from the map holds, so every stored run, scored again, is
+  // the rig error of a run with no built-from, and no cell of it is read; a built-from put back
+  // into the run's own directory, where its agent's files are; and a pack with no built-from
+  // whose restore stops, says nothing, or holds the run to a built-from that a run of its name
+  // left in the map.
+  test("a stored run that restore-stored or check-stored lays out is scored again on the built-from its run started with, which no run's directory holds; a pack with none is restored by name, as the rig error it is", () => {
+    const noBuiltFrom = "it has no built-from, so its label's model line cannot be read";
+    const name = run(1);
+    const builtFrom = `checkout /rig/label-trees/head/tree\ncommit ${"a".repeat(40)}\nmodel standin/standin-model\n`;
+    // The run as rig.sh leaves it: its directory under a random name, the map's link to it, its
+    // label's built-from in the map, and what the scorer reads of a run that ended on one model.
+    const pod = freshDir("built-from-pod");
+    const dir = path.join(pod, "runs", "0123456789abcdef");
+    mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    mkdirSync(path.join(pod, "maps", "runs"), { recursive: true });
+    mkdirSync(path.join(pod, "maps", "built-from"));
+    symlinkSync("../../runs/0123456789abcdef", path.join(pod, "maps", "runs", name));
+    writeFileSync(path.join(pod, "maps", "built-from", name), builtFrom);
+    writeFileSync(
+      path.join(dir, "dispatch.json"),
+      `${JSON.stringify({ postgres: "pg-1", database: "run_0123456789abcdef", port: 20000, url: "http://127.0.0.1:20000" })}\n`
+    );
+    writeFileSync(path.join(dir, "out.txt"), "exit=0\n");
+    writeFileSync(path.join(dir, "calls.jsonl"), "");
+    writeFileSync(
+      path.join(dir, "sessions", "session.jsonl"),
+      [
+        { type: "model_change", model: "standin/standin-model" },
+        {
+          type: "message",
+          message: {
+            role: "assistant",
+            provider: "standin",
+            model: "standin-model",
+            content: [{ type: "text", text: "the plan" }],
+          },
+        },
+      ]
+        .map((entry) => `${JSON.stringify(entry)}\n`)
+        .join("")
+    );
+    /** The row `score.ts runs RUNS --run` writes for the run. */
+    const scoreRun = (runs: string) => {
+      const scored = childSpawn({ ...SCRIPT_RUN, part: "score.ts runs --run" }, [
+        "bun",
+        path.join(scenarios, "score.ts"),
+        "runs",
+        runs,
+        "--run",
+        name,
+      ]);
+      expect({ code: scored.exitCode, stderr: scored.stderr.toString() }).toMatchObject({
+        code: 0,
+      });
+      return JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8"));
+    };
+    /** store_scored_run of the run $2 of the work directory $1. */
+    const storing = `${defs("note", "fail", "store_scored_run")}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`;
+    // The run holds no world, so its row is the rig error of that, which the scorer reaches only
+    // past the model check: the row a run laid out from the store must score as again.
+    const fresh = scoreRun(path.join(pod, "maps", "runs"));
+    expect(fresh.outcome).toBe("rig-error");
+    expect(fresh.error).not.toContain("model");
+
+    const store = plantStore();
+    const stored = bash(storing, [pod, name], { RT_STORE: store.bin });
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    // The store reads the map's built-from, and writes none into the run's directory.
+    expect(existsSync(path.join(dir, "built-from"))).toBe(false);
+
+    // A restart's restore: the run's row again, on the built-from back in the map, byte for byte.
+    const second = freshDir("built-from-restored");
+    expect(restore(second, store.bin)).toMatchObject({ code: 0, stderr: "" });
+    expect(scoreRun(path.join(second, "maps", "runs"))).toEqual(fresh);
+    expect(readFileSync(path.join(second, "maps", "built-from", name), "utf8")).toBe(builtFrom);
+    expect(existsSync(path.join(second, "maps", "runs", name, "built-from"))).toBe(false);
+
+    // A download's check: the built-from beside the checked runs, where the scorer reads it for a
+    // run of <download>/checked.
+    const download = freshDir("built-from-download");
+    cpSync(store.bucket, download, { recursive: true });
+    const log = path.join(pod, "job.log");
+    writeFileSync(log, stored.stdout);
+    const checked = childSpawn({ ...RIG_STEP, part: "rig.sh check-stored" }, [
+      "bash",
+      path.join(scenarios, "rig.sh"),
+      "check-stored",
+      download,
+      log,
+    ]);
+    expect(checked.stdout.toString().split("\n")[0]).toBe(`checked ${name}: as stored`);
+    expect(readFileSync(path.join(download, "built-from", name), "utf8")).toBe(builtFrom);
+    expect(existsSync(path.join(download, "checked", name, "built-from"))).toBe(false);
+    expect(scoreRun(path.join(download, "checked"))).toEqual(fresh);
+
+    // A pack with no built-from, as the pack of a run whose map holds none: its restore names it,
+    // restores the run, and leaves the map with no built-from of it, where a run of the name had
+    // left one. A file of that name in the run's own directory, where the rig writes none, is no
+    // label's built-from: the pack leaves it out by name.
+    rmSync(path.join(pod, "maps", "built-from", name));
+    writeFileSync(path.join(dir, "built-from"), "model standin/standin-model\n");
+    const bare = plantStore();
+    const without = bash(storing, [pod, name], { RT_STORE: bare.bin });
+    expect({ code: without.code, stderr: without.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(without.stdout.split("\n").filter((line) => line.includes("built-from"))).toEqual([
+      `skill-scenarios: the pack of ${name} leaves out the entry built-from of the run's own directory, where the rig writes none: a pack's built-from is the map's`,
+      `skill-scenarios: the map holds no regular file built-from/${name}, so the pack of ${name} holds no built-from`,
+    ]);
+    expect(members(at(bare.bucket, 1, "tar.gz"))).not.toContain(`${name}/built-from`);
+    const third = freshDir("built-from-none");
+    mkdirSync(path.join(third, "maps", "built-from"), { recursive: true });
+    writeFileSync(path.join(third, "maps", "built-from", name), builtFrom);
+    const named = restore(third, bare.bin);
+    expect({
+      code: named.code,
+      stderr: named.stderr,
+      said: named.stdout.split("\n").filter((line) => line.includes("built-from")),
+    }).toEqual({
+      code: 0,
+      stderr: "",
+      said: [
+        `skill-scenarios: runs/${name}.tar.gz holds no built-from, so the map holds none of ${name}: a score of it again is a rig error, because its label's model line cannot be read`,
+      ],
+    });
+    expect(existsSync(path.join(third, "maps", "built-from", name))).toBe(false);
+    expect(scoreRun(path.join(third, "maps", "runs"))).toMatchObject({
+      outcome: "rig-error",
+      error: noBuiltFrom,
+    });
+  });
+
   // Catches: a download read as the pods stored it with nothing compared, so an object changed or
   // mixed up after its store counts in a cell; a pack that is not the one its row names, as when
   // two Jobs on one key pair one's pack with the other's row; a later pod's get that vouches for
   // an object an earlier pod stored with another sha256; a pack whose links write into another
-  // run or outside the download; a file name of the download read as two runs; and a check that
-  // read nothing and reports nothing wrong.
+  // run or outside the download; a file name of the download read as two runs; a checked run
+  // with no built-from beside it, another run's, or its own in its directory, so that a score of
+  // it again reads none or the wrong one; and a check that read nothing and reports nothing wrong.
   test("rig.sh check-stored keeps each run whose row, logged sha256 and pack agree, and makes any other a rig error naming the object at fault", () => {
     const store = plantStore();
     const pod = freshDir("check-pod");
@@ -4782,6 +4942,14 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     expect(readFileSync(path.join(clean, "checked", run(2), "row.json"), "utf8")).toBe(
       readFileSync(path.join(pod, "maps", "runs", run(2), "row.json"), "utf8")
     );
+    // Each run's built-from, which its pack holds, is laid out beside the checked runs, where the
+    // scorer reads it for a run of <download>/checked, and not in the run's directory.
+    for (const n of [1, 2]) {
+      expect(readFileSync(path.join(clean, "built-from", run(n)), "utf8")).toBe(
+        readFileSync(path.join(pod, "maps", "built-from", run(n)), "utf8")
+      );
+      expect(existsSync(path.join(clean, "checked", run(n), "built-from"))).toBe(false);
+    }
 
     // One byte of run 2's stored row changed after the store.
     const logged = sha256(at(store.bucket, 2, "row.json"));
@@ -5143,6 +5311,17 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       said: honest.stdout.filter((line) => line.startsWith("UNKNOWN:")),
       stderr: honest.stderr.includes(`${run(1)}: no world.json`),
     }).toEqual({ rule: "scored-only", code: 0, said: [], stderr: true });
+    // Run 1's pack here holds no built-from: the run is as stored, its line says so, and none is
+    // laid out for it, where run 2's is.
+    expect({
+      rule: "no-built-from",
+      first: honest.stdout[0],
+      laid: [1, 2].map((n) => existsSync(path.join(failedFirst, "built-from", run(n)))),
+    }).toEqual({
+      rule: "no-built-from",
+      first: `checked ${run(1)}: as stored, with no built-from: its pack holds none`,
+      laid: [false, true],
+    });
 
     // A cell line naming a case no run of which is in the download or the logs: measured by
     // nothing, and said so by name.
@@ -5988,7 +6167,12 @@ describe("launch_rpc", () => {
 describe("the model line of a stand-in label", () => {
   // Catches: a try whose one run is a rig error for its model, so it scores nothing.
   test("with SKILL_SCENARIOS_MODEL=standin, the label's built-from names the stand-in as its model line, so the try's run passes the model check and is no rig error", () => {
-    const dir = freshDir("standin-model-line");
+    // The run's directory as the map names it, and its label's built-from where rig.sh keeps it,
+    // in the map beside the runs.
+    const maps = path.join(freshDir("standin-model-line"), "maps");
+    const dir = path.join(maps, "runs", "owner-walk-root-B-claude-head-1");
+    const builtFrom = path.join(maps, "built-from", "owner-walk-root-B-claude-head-1");
+    mkdirSync(path.dirname(builtFrom), { recursive: true });
     const line = bash(
       `${defs("route_model_line")}\n${assignment("model_standin")}\nroute_model_line`,
       [],
@@ -6008,14 +6192,11 @@ describe("the model line of a stand-in label", () => {
         },
       },
     ] as unknown as Parameters<typeof modelProblem>[1];
-    writeFileSync(
-      path.join(dir, "built-from"),
-      `checkout /rig/label\ncommit ${"a".repeat(40)}\n${line.stdout}`
-    );
+    writeFileSync(builtFrom, `checkout /rig/label\ncommit ${"a".repeat(40)}\n${line.stdout}`);
     expect(modelProblem(dir, entries)).toBeUndefined();
     // Control: a built-from that names the gateway's model makes the same run a rig error.
     writeFileSync(
-      path.join(dir, "built-from"),
+      builtFrom,
       `checkout /rig/label\ncommit ${"a".repeat(40)}\nmodel anthropic/claude-opus-5-5\n`
     );
     expect(modelProblem(dir, entries)).toBe(
@@ -6119,7 +6300,12 @@ describe("the model line of a stand-in label", () => {
           );
         expect(said).toContain(MODEL_STANDIN_MESSAGE);
         expect(transcriptModels(entries)).toEqual(["standin/standin-model"]);
-        expect(modelProblem(dir, entries)).toBeUndefined();
+        // As a run's start leaves it (cmd_run): the label's built-from, copied into the map under
+        // the run's name, beside the runs.
+        const run = "owner-walk-root-B-claude-head-1";
+        mkdirSync(path.join(dir, "maps", "built-from"), { recursive: true });
+        cpSync(path.join(dir, "built-from"), path.join(dir, "maps", "built-from", run));
+        expect(modelProblem(path.join(dir, "maps", "runs", run), entries)).toBeUndefined();
         expect(readFileSync(log, "utf8")).toContain('"path":"/anthropic/v1/messages","answered":1');
       } finally {
         server.kill();

@@ -766,6 +766,31 @@ const rules: Record<string, Rule> = {
     refreshes: ["detail"],
     spares: ["advancesWork", "parkedWork", "priorities", "prioritySummary"],
   },
+  // No rule reads the due date: its write refreshes what every write of the issue does - its own
+  // detail and its ancestors', and its project's lists - and nothing that draws no due date.
+  "an issue.updated whose changed names only due_date refreshes the issue and its project's lists and no Inbox row":
+    {
+      event: event(
+        "issue.updated",
+        issue({ ancestors: ["CORE-0"], changed: ["due_date"], due_date: "2026-12-03" })
+      ),
+      refreshes: ["detail", "parent", "projectList", "labelledProjectList"],
+      spares: [
+        "inbox",
+        "projectInbox",
+        "inboxThreads",
+        "replies",
+        "unrelatedDetail",
+        "otherProjectList",
+        "summary",
+        "pinned",
+        "projects",
+        "agentsPicker",
+        "priorities",
+        "advancesWork",
+        "components",
+      ],
+    },
   "a new issue refreshes its ancestors' rollups and the Agents page's issue picker, not every detail or the project counts":
     {
       event: event(
@@ -1915,6 +1940,15 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   ]);
 });
 
+test("closing a pull request does not refresh verification results", () => {
+  const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
+  expect(targets).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { queryKey: ["events", "CORE-1"] },
+    { queryKey: ["issues", "project", "CORE"] },
+  ]);
+});
+
 // A retraction moves exactly the two reads a record moves, for the same reason: the result
 // stays in both listings and stops counting as evidence there. A tab that did not refetch would
 // keep showing a retracted result as proof.
@@ -2196,6 +2230,16 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     from: "CORE-1",
     to: "CORE-2",
     source: "branch",
+  }),
+  "issue.pull_request_closed": event("issue.pull_request_closed", {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-10-25T00:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
   }),
   "role.undelivered": roleUndelivered(),
   "settings.architecture_source.updated": event(

@@ -98,14 +98,16 @@ type rigSetup struct {
 	// hold builds, on the rig's own store, the hold gate the broker's approval page and its routes
 	// ask; nil is a broker with no gate, which holds nobody.
 	hold func(*store.Store) *hold.Gate
-	// signInClock is what the page's sign-in spaces its failed discovery reads on; nil is the
-	// wall clock.
-	signInClock clock.Clock
+	// pageClock is the approval page's clock (approval.Config.Clock): what its sign-in spaces its
+	// failed discovery reads on, and what it bounds its member-kind read of Dispatch on
+	// (projectaccess.RelayedReadBound); nil is the wall clock.
+	pageClock clock.Clock
 }
 
-// withSignInClock has the page's sign-in space its failed discovery reads on c.
-func withSignInClock(c clock.Clock) func(*rigSetup) {
-	return func(s *rigSetup) { s.signInClock = c }
+// withPageClock gives the approval page c as its clock: its sign-in spaces its failed discovery
+// reads on c, and it bounds its member-kind read of Dispatch on c.
+func withPageClock(c clock.Clock) func(*rigSetup) {
+	return func(s *rigSetup) { s.pageClock = c }
 }
 
 // withHold gives the broker the hold gate build makes on the rig's store, as cmd/cipherd gives one
@@ -172,7 +174,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		Audience: srv.URL, Skew: time.Minute, PendingTTL: 15 * time.Minute, CredentialLifetime: 7 * 24 * time.Hour,
 		OAuth: provider, Replay: enr.Replay,
 	}
-	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate), ciphertest.WithApprovalClock(setup.signInClock))
+	page := ciphertest.NewApprovalPage(t, signInConfig, srv.URL, st, reqMachine, ciphertest.WithApprovalHold(gate), ciphertest.WithApprovalClock(setup.pageClock))
 	api.Register(mux, api.Deps{
 		PublicURL:   srv.URL,
 		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, dispatchAccount): ciphertest.Caller(t, "dispatch")},
@@ -477,7 +479,7 @@ func logFields(line slog.Record) map[string]any {
 
 // requireNoErrorLine fails t for each of lines, what what logged, that is an error line: an
 // outcome the broker counts as ordinary, such as a refusal or a dependency that cannot answer,
-// writes none, since alerting reads error lines.
+// writes none, since a broker ERROR line reports a failure a person must read.
 func requireNoErrorLine(t *testing.T, what string, lines []slog.Record) {
 	t.Helper()
 	for _, line := range lines {

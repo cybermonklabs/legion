@@ -18,7 +18,7 @@ import (
 // budget.
 func TestOneProcessServesEachPeriod(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	other := h.replica()
 	leases := storetest.Leases(t, h.pool)
 
@@ -61,7 +61,7 @@ func TestOneProcessServesEachPeriod(t *testing.T) {
 // sent inside a limit may get the integration banned.
 func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	other := h.replica()
 	// Both processes mint their installation token first, on an unread head each, so neither has
 	// to mint one while the limit stands: a mint is budgeted under the App, not under the
@@ -112,7 +112,7 @@ func TestARecordedLimitStopsEveryProcess(t *testing.T) {
 // An alarm reads the pass by that line alone.
 func TestTheStopIsInThePassLine(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, reviewerAppID)
+	h := newHarness(t, verdictAppID)
 	h.listHead()
 	h.github.setCheckRuns(gitHubRepository, headSHA,
 		checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"),

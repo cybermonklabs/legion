@@ -5,7 +5,8 @@
 // unparsed, so the shape a generated client is given has to be named from the broker's own
 // declaration rather than read off the relay. It also holds how long the broker works on one
 // request (RequestDeadline, RequestWriteMargin), which cmd/cipherd serves by and a caller of the
-// broker can count on, so the two read one figure.
+// broker can count on, so the two read one figure, and the shorter bounds of the routes whose
+// callers give up before RequestDeadline (ReleaseDeadline, RelayedDeadline, OAuthDeadline).
 //
 // It is a leaf: data and its doc comments, importing nothing of the broker's API package and
 // nothing holding a store, an OAuth client or a database.
@@ -15,7 +16,9 @@ import "time"
 
 // RequestDeadline is how long the broker lets one request's handler work: cmd/cipherd ends each
 // request's context this long after its handler starts (requestDeadline, withRequestDeadline), so
-// no write a handler makes under that context begins after it.
+// no write a handler makes under that context begins after it. It is the outer bound of every
+// route; a route whose callers give up sooner ends inside it, at its own bound (ReleaseDeadline,
+// RelayedDeadline, OAuthDeadline).
 const RequestDeadline = 45 * time.Second
 
 // RequestWriteMargin is the time past RequestDeadline that the broker's server gives a handler
@@ -28,6 +31,51 @@ const RequestDeadline = 45 * time.Second
 // RequestDeadline + RequestWriteMargin of the handler's start, whether or not that caller is still
 // waiting for the answer.
 const RequestWriteMargin = 15 * time.Second
+
+// HeaderApproverBrowser is set to "true" by Dispatch when it relays a lookup or decision from
+// a human caller. The broker accepts it only from a caller with the relaysDecisions power.
+const HeaderApproverBrowser = "Dispatch-Approver-Browser"
+
+// ReleaseDeadline is how long the broker lets a release of a grant's values (POST
+// /v1/grants/{id}/values) and a reread of a secret (POST /v1/secrets/{name}/reread) work, from
+// the moment the broker's API package starts the route: authentication, the hold step and the
+// handler. Their callers give up after 30 seconds: agent-secrets and agent-secrets-helper
+// (leasetime.RenewClientTimeout) and every client of internal/cipherclient (HTTPClient). Below
+// that, a store or an upstream that stalls ends the request as the broker's own
+// context.DeadlineExceeded while its caller still waits, so the handler writes its failure line
+// and the answer is counted failed. A caller that leaves first ends it as context.Canceled, which
+// writes no line and is counted cancelled; at or past the callers' timeout every stalled request
+// would end that way, and a store that stalls on every request would leave no line at all.
+//
+// It bounds a third thing, the airlock's grant reads (internal/cipher/proxy's grantReads): every
+// grant read and the hold check of one request on the proxy port, from the moment its handler
+// starts, but for the two that come after the proxy has read the command's body or called an
+// upstream, each from its own start; and those of each check of a call the proxy carries, from
+// the check's start, since what the proxy reads is that same release. Their callers are the
+// commands an agent runs through the airlock, whose timeouts are their own or none, so it is this
+// bound that ends a read the store stalls as the broker's own context.DeadlineExceeded, with the
+// proxy's ERROR line, rather than at the command's leaving, which writes the proxy's line at
+// INFO. It bounds no call the proxy carries to a service, nor a tunnel.
+const ReleaseDeadline = 25 * time.Second
+
+// RelayedDeadline is how long the broker lets two routes Dispatch's server relays work: the list
+// of what waits on a person (GET /v1/pending) and a person's revoke of a grant (POST
+// /v1/grants/{id}/revoke-by-approver). Their one caller is Dispatch's broker client, which gives
+// each call 5 seconds (internal/dispatch/cipher's CallTimeout). It is below that timeout for the
+// reason ReleaseDeadline is below its callers': a store that stalls ends the request as the
+// broker's own context.DeadlineExceeded, with its failure line, before Dispatch gives up.
+const RelayedDeadline = 4 * time.Second
+
+// OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
+// /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST
+// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc's TokenTimeout,
+// 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker that is its
+// issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a trade more,
+// and the Go clients 30 seconds (leasetime.RenewClientTimeout, internal/cipherclient's
+// HTTPClient). It is below the shortest for the reason ReleaseDeadline is below its callers': a
+// store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
+// failure line, before the caller gives up.
+const OAuthDeadline = 8 * time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
 // settle, or one whose deadline passed before anybody decided it.
@@ -200,6 +248,8 @@ type PersonSignInResp struct {
 	CreatedAt time.Time `json:"created_at"`
 	// When that box last traded a token under this sign-in.
 	LastUsedAt time.Time `json:"last_used_at"`
+	// Whether the person confirmed Dispatch's approve scope for this sign-in.
+	Approve bool `json:"approve"`
 }
 
 // PersonSignInsResponse is GET /v1/person-signins's answer.
@@ -325,11 +375,15 @@ type RecordDecisionResp struct {
 	CredentialID *string `json:"credential_id"`
 }
 
+// KindPersonSignInApprove is a box sign-in's request for Dispatch's approve scope.
+const KindPersonSignInApprove = "person_signin_approve"
+
 // RecordResponse is a credential-request record as POST /v1/machine-logins/lookup answers it.
 type RecordResponse struct {
-	// The record's id: the SHA-256 of its text.
+	// The record's id: the SHA-256 of its text, or a random id for a box-approve request.
 	RecordID string `json:"record_id"`
-	// "agent_secret" (a secret request) or "launcher_credential" (a machine login).
+	// "agent_secret" (a secret request), "launcher_credential" (a machine login or Dispatch
+	// sign-in), or "person_signin_approve" (a box-approve request).
 	Kind string `json:"kind"`
 	// "pending", or how it ended: "approved", "denied", "expired", "cancelled" or "revoked".
 	State string `json:"state"`
@@ -337,12 +391,16 @@ type RecordResponse struct {
 	// for a shared human-tier secret, and may deny a service's machine login (which only a broker
 	// before token logins opened, and which nobody approves any more), whatever person it names.
 	Approver string `json:"approver"`
-	// The session asking; null for a machine login.
+	// The Google account of the machine for a box-approve request; null for every other kind.
+	MachineAccount *string `json:"machine_account"`
+	// The box key's RFC 7638 thumbprint for a box-approve request; null for every other kind.
+	Thumbprint *string `json:"thumbprint"`
+	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
 	// was never set (LEGION-587).
 	Session RecordSessionResp `json:"session"`
-	// The secrets asked for, or the machine logging in.
+	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`
 	// The service a machine login is for, when it logs a service in rather than a person's
 	// machine; null otherwise.
@@ -351,12 +409,14 @@ type RecordResponse struct {
 	// some or all of (oauthwire.ScopeDispatch): always the scopes asked, in every state, also once
 	// it is decided, expired or its device code is gone, since the broker stores them with the
 	// record. The scopes its person approved are its machine login's
-	// (LauncherCredentialResp.DispatchScopes). Null for a machine login and a secret request.
+	// (LauncherCredentialResp.DispatchScopes). Null for a machine login, a secret request, and a
+	// box-approve request.
 	DispatchScopes *[]string `json:"dispatch_scopes"`
 	// The reason the session gave, verbatim.
 	Reason string `json:"reason"`
 	// How many seconds the grant or credential lasts once approved; null for a grant that lasts
-	// until its session ends. A machine login's credential always names one.
+	// until its session ends or when the decision creates no credential, as for a box-approve
+	// request. A machine login's credential always names one.
 	LifetimeSeconds *int `json:"lifetime_seconds"`
 	// The version of the secret policy it was decided under (the SHA-256 of every agent secret's
 	// name, owner, tier and ARN); for a machine login, the version current when it was asked.
@@ -366,7 +426,8 @@ type RecordResponse struct {
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
 	// How it was decided; null while nobody has decided it: while it is pending, and while it is
-	// expired before the expiry sweep records its expiry.
+	// expired before the expiry sweep records its expiry. A box-approve request has a decision
+	// only if it was approved or denied, never for expiry or revocation.
 	Decided *RecordDecisionResp `json:"decided"`
 }
 

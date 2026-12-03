@@ -49,6 +49,14 @@ type settingsResponse struct {
 	// to a broker that says this, since a broker from before them refuses a decision body carrying
 	// any of them 400 INVALID_DECISION. Dispatch in this tree sends none of them.
 	ApproverFields bool `json:"approver_fields"`
+	// Kinds is each kind the profiles file declares, in the file's order, with the variables it
+	// declares, [] for a kind that declares none: a client reads it to find a dotted name's kind,
+	// and where that name's placeholder goes, before it asks for the name. It lists neither the
+	// kind a file that declares no kind serves each transitional proxy block behind nor a dpop
+	// block's inline rule, since no dotted name may start with one, and so it is [] for such a
+	// file, as for a broker with no profiles file or no policy. Always written: a broker from
+	// before this field writes none.
+	Kinds []settingsKind `json:"kinds"`
 	// Fields are the contributors' own fields (Deps.SettingsFields), written after the ones above
 	// by MarshalJSON: the store's and the identity providers', each documented in its own
 	// SettingsFields struct.
@@ -94,18 +102,34 @@ type judgeKey struct {
 	Source string `json:"source,omitempty"`
 }
 
+// settingsKind is one kind in settingsResponse.Kinds.
+type settingsKind struct {
+	// The kind's name, one lowercase word, as a secret's proxy tag names it.
+	Name string `json:"name"`
+	// The variables the kind declares, in the kind's order, which a client puts the placeholder of
+	// a name behind the kind in; [] for a kind that declares none.
+	Variables []string `json:"variables"`
+}
+
 // readSettings is GET /v1/settings: public, since it answers only the broker's own configuration —
-// where the secrets live, and which names the judge decides and on what guidance — and no secret's
-// value, and since two of its callers hold no credential of the broker's when they read it: a
-// machine's `agent-secrets` reads google_exchange_audience (a field of the google identity
-// provider's) to mint the identity token it trades for its first credential (machineSource), and
-// the secret forms read the store, the prefix and the key under the cloud credential alone, with
-// no identity at the broker at all.
+// where the secrets live, which names the judge decides and on what guidance, and which kinds the
+// profiles file declares — and no secret's value, and since two of its callers hold no credential
+// of the broker's when they read it: a machine's `agent-secrets` reads google_exchange_audience (a
+// field of the google identity provider's) to mint the identity token it trades for its first
+// credential (machineSource), and the secret forms read the store, the prefix and the key under
+// the cloud credential alone, with no identity at the broker at all.
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
-		SecretTypeTag: true, ApproverFields: true, Fields: s.deps.SettingsFields}
+		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
+		for _, kind := range set.Kinds() {
+			variables := kind.Variables
+			if variables == nil {
+				variables = []string{}
+			}
+			resp.Kinds = append(resp.Kinds, settingsKind{Name: kind.Name, Variables: variables})
+		}
 		for name, secret := range set.Secrets {
 			seconds, judged := set.JudgeSeconds(name)
 			if !judged {
@@ -184,12 +208,15 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // before, once the reread is done: whether the broker serves the name, why not, and as which
 // type. That is more than a request for the secret tells a session, which is refused
 // UNKNOWN_SECRET alike for a name no secret carries and for a secret the broker refuses. A
-// session's reread whose request ended first - its caller went away, or its deadline passed - is
-// the request's failure, not the broker's, so it logs nothing, as the miss path logs nothing for
-// one: anyone can end a request, and the "broker: reread secret failed" line is the one an
-// operator's alert counts. The peers are told on the 200, and on the 503 of a reread whose request
-// ended during its value read alone (policy.ErrValueUnchecked), which has already put the tags it
-// read in force here.
+// session's reread whose caller went away first (context.Canceled) is the caller's leaving, not
+// the broker's failure, so it logs nothing, as the miss path logs nothing for one, and its 503
+// REQUEST_ENDED is counted cancelled (answer.Recorder.NoteCallerEnded), not failed: anyone can
+// end a request, and the "broker: reread secret failed" line must report only the broker's own
+// failures to whoever reads its ERROR lines. A reread that passed the request bound
+// (context.DeadlineExceeded) waited on a store too slow to answer, which is such a failure: 500
+// INTERNAL and that line. The peers are told on the 200, and after a reread whose request ended
+// during its value read alone (policy.ErrValueUnchecked), which has already put the tags it read
+// in force here, whichever way its request ended.
 func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	recorder := answer.FromContext(r.Context())
@@ -219,7 +246,8 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	lk, err := s.refreshAndTell(r.Context(), name, nil)
 	switch {
-	case err != nil && r.Context().Err() != nil:
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the reread finished; send it again")
 		return
 	case err != nil:
@@ -298,16 +326,18 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 }
 
 // rereadAfterAnswerTimeout bounds the reread no caller waits on (rereadAfterAnswer): the 45 seconds
-// cmd/cipherd gives every request (its requestDeadline), which bounded this reread too while its
-// caller waited on it. A peer notice has notifyRereadTimeout of its own after the metadata merge;
-// a timeout before that merge sends no notice.
+// cmd/cipherd gives every request (its requestDeadline). The reread route's shorter bound
+// (wire.ReleaseDeadline) is for a session that waits on its reread and gives up after 30 seconds;
+// nobody waits on this one. A peer notice has notifyRereadTimeout of its own after the metadata
+// merge; a timeout before that merge sends no notice.
 const rereadAfterAnswerTimeout = 45 * time.Second
 
 // notifyPeers tells the other pods to reread name (Deps.NotifyReread) once this pod's own reread
-// of it has merged what it read into the live policy: on a session's 200, and on the 503
-// REQUEST_ENDED of a reread whose request ended during its value read alone
-// (policy.ErrValueUnchecked), which serves the tags it read here as a 200 would; and once a
-// reread run after its answer (rereadAfterAnswer) has done the same. A reread that merged nothing
+// of it has merged what it read into the live policy: on a session's 200, and on the answer of a
+// reread whose request ended during its value read alone (policy.ErrValueUnchecked), the 503
+// REQUEST_ENDED of a caller that went away or the 500 of a reread that passed the request bound,
+// which serves the tags it read here as a 200 would; and once a reread run after its answer
+// (rereadAfterAnswer) has done the same. A reread that merged nothing
 // - a name no secret can carry, a request that ended before or during the metadata read, a store
 // that failed, or the 429 refuseReread wrote before any work - is nothing for a peer to copy, and
 // neither calls it for any of them. ctx is the context the reread ran on, whose values it keeps,

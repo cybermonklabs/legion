@@ -236,7 +236,8 @@ func reclaimListsKeepTheExemptions(text string) error {
 //
 // internal/runtime/sandbox keeps a parse of the same shape over the same file, and the copy
 // stands rather than being shared: this file may not import that package (see treeRoot above),
-// and a package both could import would be a new package of this module carrying nine lines.
+// and internal/testdoc, which both import, leaves to each test a list whose shape is its own, as
+// these two lists under their headings are.
 //
 // The two do not read the extract identically. That one refuses a line outside TreeRoot, because
 // a path outside the tree answers for no rendered directory there; this one takes the line, and
