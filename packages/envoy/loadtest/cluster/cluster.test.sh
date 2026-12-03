@@ -203,7 +203,7 @@
 # anything.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-rollout replay-mix-drain replay-mix-rollback replay-mix-creds)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -574,6 +574,11 @@ case $verb in
         fi
         exit 0
         ;;
+      # replay-mix: loadgen fleet-peers reads the copy's server_processes for fleet.json. The fake
+      # records the call; its script composes the DSN but carries no credential on a command line.
+      *"/work/loadgen fleet-peers"*)
+        printf '%s\n' "$c" >>"$FAKE_DIR/fleet-peers-runs"
+        ;;
       # cluster.sh copy step 2: the clone's ranking through dispatch-rank. The runner reads the
       # ranking copy's DSN on standard input and runs loadgen copy -rank -rank-side clone, then
       # touches the step dir's marker so copy --resume skips it; the fake records the call and the
@@ -708,7 +713,11 @@ case $verb in
         printf '%s\n%s' "$answer_body" "$answer_status"
         ;;
       *"/healthz")
-        echo '{"ok":true,"nats":true,"schema_version":121}'
+        # outbox_publisher is true only for FAKE_OUTBOX_HOLDER's pod (the exec names the pod right
+        # after "exec "), so replay-mix --kill outbox-holder finds the lease holder by its /healthz.
+        oh_pub=false
+        [ -z "${FAKE_OUTBOX_HOLDER:-}" ] || [[ " $* " != *" exec ${FAKE_OUTBOX_HOLDER} "* ]] || oh_pub=true
+        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s}\n' "$oh_pub"
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
@@ -2998,7 +3007,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   source "$cluster"
   NS=$ns
   digest=sha256:$(printf '%064d' 7)
-  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch
+  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch DISPATCH_ROLE=dispatch DISPATCH_BUILD=
     "OIDC_ISSUER=http://oidc-issuer.$ns.svc:8080"
     "ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest" "LISTENER_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest"
     "PG_IMAGE=mirror.gcr.io/pgvector/pgvector@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
@@ -6081,6 +6090,13 @@ for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smok
   [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
 done
 grep -q 'loadtest-file' "$tmp/out" || fail "replay-mix did not write framed step files to the Job's log (loadtest-file lines)"
+# Every run writes images.json (build commit -> image) and runs loadgen fleet-peers for fleet.json,
+# shipped with job-files; a run without --fleet does it for its one build.
+jq -e --arg c "$commit_ok" 'has($c)' "$run_dir/steps/smoke/images.json" >/dev/null ||
+  fail "replay-mix did not write images.json mapping the build commit to its image: $(cat "$run_dir/steps/smoke/images.json" 2>/dev/null)"
+grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "replay-mix did not run loadgen fleet-peers"
+grep -q -- '-out /work/steps/smoke/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
+grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
 pass "replay-mix: the Service, the log followers, the sampler, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN"
@@ -6126,17 +6142,38 @@ part_replay_mix_kill() {
 reset_fake
 replay_mix_setup "$tmp/root-replay-mix-kill"
 run_cluster replay-mix --namespace "$ns" k --mix "$replay_mix_file" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill 1
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill dispatch-pod
 ((RC == 0)) || fail "replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
 kill=$(rline2 'delete pod dispatch-5d9c' 'grace-period=0')
-[ -n "$kill" ] || fail "--kill-at did not delete a Dispatch pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+[ -n "$kill" ] || fail "--kill dispatch-pod did not delete a Dispatch pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
 run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-smoke 'kill -TERM')
 [ -z "$pgstop" ] && pgstop=$(rline2 pg-k 'kill -TERM')
 [ -n "$run_at" ] && [ -n "$pgstop" ] || fail "--kill-at: no run or pg-statements stop to place the kill between"
 ((run_at < kill && kill < pgstop)) || fail "--kill-at did not fire at its offset during the window (run $run_at, kill $kill, pgstop $pgstop)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --kill-at: a Dispatch pod deleted with --grace-period=0 at its offset, during the window"
+pass "replay-mix --kill-at --kill dispatch-pod: a Dispatch pod deleted with --grace-period=0 at its offset, during the window"
+}
+
+part_replay_mix_kill_outbox_holder() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix-kill-outbox-holder"
+# The fake answers /healthz outbox_publisher true for dispatch-5d9c, so the arm finds that pod as
+# the outbox publisher's lease holder and deletes it.
+FAKE_OUTBOX_HOLDER=dispatch-5d9c run_cluster replay-mix --namespace "$ns" oh --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill outbox-holder
+((RC == 0)) || fail "replay-mix --kill outbox-holder exited $RC: $(cat "$tmp/out")"
+hz=$(rline2 'exec dispatch-5d9c' /healthz)
+[ -n "$hz" ] || fail "--kill outbox-holder did not read a Dispatch pod's /healthz to find the holder: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+kill=$(rline2 'delete pod dispatch-5d9c' 'grace-period=0')
+[ -n "$kill" ] || fail "--kill outbox-holder did not delete the holder pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-oh 'kill -TERM')
+[ -n "$run_at" ] && [ -n "$pgstop" ] || fail "--kill outbox-holder: no run or pg-statements stop to place the kill between"
+((run_at < hz && hz < kill && kill < pgstop)) ||
+  fail "--kill outbox-holder did not read /healthz then delete the holder at its offset during the window (run $run_at, healthz $hz, kill $kill, pgstop $pgstop)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --kill outbox-holder exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --kill outbox-holder: the outbox publisher's lease holder found by its /healthz outbox_publisher and its pod deleted --grace-period=0 at the offset, during the window"
 }
 
 part_replay_mix_rollout() {
@@ -6157,38 +6194,57 @@ run_cluster down --namespace "$ns"
 pass "replay-mix --rollout-at: Dispatch's image rolled in place (set image) at its offset, during the window"
 }
 
-part_replay_mix_drain() {
+part_replay_mix_fleet() {
 reset_fake
-replay_mix_setup "$tmp/root-replay-mix-drain"
-# FAKE_DISPATCH_REPLICAS 3, so --drain 1 scales to 2, apart from the final scale to 0.
-FAKE_DISPATCH_REPLICAS=3 run_cluster replay-mix --namespace "$ns" dr --mix "$replay_mix_file" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --drain-at 30s --drain 1
-((RC == 0)) || fail "replay-mix --drain-at exited $RC: $(cat "$tmp/out")"
-drain=$(rline 'scale deployment dispatch --replicas 2')
-[ -n "$drain" ] || fail "--drain-at did not scale Dispatch down by 1 to 2: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
-run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-dr 'kill -TERM')
-[ -n "$run_at" ] && [ -n "$pgstop" ] || fail "--drain-at: no run or pg-statements stop to place the drain between"
-((run_at < drain && drain < pgstop)) || fail "--drain-at did not fire at its offset during the window (run $run_at, drain $drain, pgstop $pgstop)"
+local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb dep
+replay_mix_setup "$tmp/root-replay-mix-fleet"
+run_cluster replay-mix --namespace "$ns" fl --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
+  --fleet "$sha_a:1,$sha_b:2" --drain-at 30s --drain "$sha_a"
+((RC == 0)) || fail "replay-mix --fleet exited $RC: $(cat "$tmp/out")"
+# The single Dispatch deployment scaled to 0, then two build Deployments, one per build.
+grep -q 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" || fail "--fleet did not scale the single Dispatch deployment to 0"
+for dep in "$dep_a" "$dep_b"; do
+  grep -q "name: $dep\$" "$fake/applied.yaml" || fail "--fleet did not apply the build Deployment $dep"
+done
+# The builds carry a distinct build label and the shared role=dispatch label the one dispatch
+# Service and the sampler's dispatch-pods Service select, so that one Service reaches both.
+[ "$(grep -c 'dispatch-loadtest/build: "dispatch-' "$fake/applied.yaml")" -ge 2 ] || fail "--fleet's builds carry no distinct build label"
+grep -q 'dispatch-loadtest/role: dispatch' "$fake/applied.yaml" || fail "--fleet's build pods do not carry the shared role=dispatch label the one Service selects"
+grep -q "scale deployment $dep_a --replicas 1" "$fake/kubectl.log" || fail "--fleet did not scale $dep_a to 1"
+grep -q "scale deployment $dep_b --replicas 2" "$fake/kubectl.log" || fail "--fleet did not scale $dep_b to 2"
+# --drain-at scales the build of --drain's sha to 0 at its offset, during the window.
+run_at=$(rline 'run -source mix'); drain=$(rline "scale deployment $dep_a --replicas 0"); pgstop=$(rline2 pg-fl 'kill -TERM')
+[ -n "$run_at" ] && [ -n "$drain" ] && [ -n "$pgstop" ] || fail "--fleet drain: no run, drain or pg-statements stop to order"
+((run_at < drain && drain < pgstop)) || fail "--fleet --drain-at did not scale the build to 0 at its offset during the window (run $run_at, drain $drain, pgstop $pgstop)"
+# images.json maps both build commits to their images; loadgen fleet-peers writes fleet.json.
+jq -e --arg a "$sha_a" --arg b "$sha_b" 'has($a) and has($b)' "$run_dir/steps/fl/images.json" >/dev/null ||
+  fail "images.json does not map both fleet builds: $(cat "$run_dir/steps/fl/images.json" 2>/dev/null)"
+grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "--fleet run did not run loadgen fleet-peers"
+grep -q -- '-out /work/steps/fl/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
+grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
 run_cluster down --namespace "$ns"
-((RC == 0)) || fail "down after replay-mix --drain-at exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --drain-at: Dispatch scaled down by --drain at its offset, during the window, apart from the final scale to 0"
+((RC == 0)) || fail "down after replay-mix --fleet exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --fleet: two build Deployments behind the one dispatch Service, each at its replicas, --drain-at scaling one build to 0 at its offset, images.json and loadgen fleet-peers for fleet.json"
 }
 
-part_replay_mix_rollback() {
+part_replay_mix_rollback_after_ddl() {
 reset_fake
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd
-replay_mix_setup "$tmp/root-replay-mix-rollback"
+replay_mix_setup "$tmp/root-replay-mix-rollback-after-ddl"
 run_cluster replay-mix --namespace "$ns" rb --mix "$replay_mix_file" \
-  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl --to-commit "$commit_roll"
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl "$commit_roll"
 ((RC == 0)) || fail "replay-mix --rollback-after-ddl exited $RC: $(cat "$tmp/out")"
 jobfiles=$(rline 'job-files'); set_at=$(rline 'set image deployment/dispatch')
 [ -n "$jobfiles" ] && [ -n "$set_at" ] || fail "--rollback-after-ddl: no job-files or roll to place in order"
 ((jobfiles < set_at)) || fail "--rollback-after-ddl rolled the older server before the run's own files were shipped (job-files $jobfiles, set image $set_at)"
+[ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_roll" ] || fail "--rollback-after-ddl did not record the older commit $commit_roll"
 grep -qE 'the server of .* (serves|does NOT serve) the head-migrated copy' "$tmp/out" ||
   fail "--rollback-after-ddl did not report whether the older server serves: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --rollback-after-ddl exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --rollback-after-ddl: after the run, the older --to-commit server started on the head-migrated copy and whether it serves reported"
+pass "replay-mix --rollback-after-ddl <sha>: after the run, the older server started on the head-migrated copy and whether it serves reported (its /healthz answer)"
 }
 
 part_replay_mix_creds() {

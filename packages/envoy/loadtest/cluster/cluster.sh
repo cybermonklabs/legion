@@ -109,8 +109,8 @@
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
 #                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
-#                 [--kill-at OFFSET --kill N] [--rollout-at OFFSET --to-commit SHA]
-#                 [--drain-at OFFSET --drain N] [--rollback-after-ddl]
+#                 [--kill-at OFFSET --kill dispatch-pod|outbox-holder] [--rollout-at OFFSET --to-commit SHA]
+#                 [--fleet SHAa:N,SHAb:N [--drain-at OFFSET --drain SHA]] [--rollback-after-ddl SHA]
 #       Only for a --database cloudsql run whose copy is up (its Dispatch scaled above 0). Replays
 #       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
 #       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
@@ -121,16 +121,25 @@
 #       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
 #       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
 #       drain of 60 s and two scrape intervals, stops each Dispatch pod so it writes its final
-#       metrics lines, writes pods.json and stops the sampler, collects the step's files, and runs
-#       loadgen judge-input and loadgen job-files in the runner so the judge's input and the final
-#       metrics lines reach the Job's log. The judge is no cluster.sh command: loadgen judge, in the
-#       issue pod, reads that log and gives the verdict. With --probe both|one it passes -probe to
-#       loadgen run (Part E's access probe). The arms, each at its OFFSET of the window: --fault-delay
-#       and --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
-#       --kill-at deletes N Dispatch pods with --grace-period=0; --rollout-at rolls Dispatch to
-#       --to-commit's image in place (cluster.sh rollout); --drain-at scales Dispatch down by N;
-#       --rollback-after-ddl starts --to-commit's server on the head-migrated copy after the run and
-#       reports whether it serves. (The --fleet arm of plan v34 is not built; see the handoff.)
+#       metrics lines, writes pods.json and stops the sampler, writes <step>/images.json and runs
+#       loadgen fleet-peers (the copy's DSN) for <step>/fleet.json, collects the step's files, and
+#       runs loadgen judge-input and loadgen job-files in the runner so the judge's input, fleet.json
+#       and the final metrics lines reach the Job's log. The judge is no cluster.sh command: loadgen
+#       judge, in the issue pod, reads that log and gives the verdict. With --probe both|one it
+#       passes -probe to loadgen run (Part E's access probe). The arms: --fault-delay and
+#       --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
+#       --kill-at deletes, with --grace-period=0, one Dispatch pod (--kill dispatch-pod) or the pod
+#       holding the outbox publisher's lease dispatch-outbox (--kill outbox-holder, the Dispatch
+#       process whose /healthz reports outbox_publisher true, read per pod); --rollout-at rolls
+#       Dispatch to --to-commit's image in place (cluster.sh rollout); --fleet runs two builds, each
+#       a dispatch-<short sha> Deployment of SHA's image at N replicas behind the one dispatch
+#       Service, and --drain-at scales the build of --drain's SHA to 0 at its offset;
+#       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run and reports
+#       whether it serves (its /healthz answer, or the refusal it logged and its exit). images.json
+#       and loadgen fleet-peers run for every run, a --fleet run's two builds or the one build. Each
+#       build's image comes from image_for_commit, the route up uses, which reads GitHub (gh api) to
+#       walk to an image; the run's Job has no GitHub credential, so a cluster run must take each
+#       build's image by digest as a flag instead -- a mode a later round adds; this names it.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -796,7 +805,7 @@ declare -A PLACEHOLDER_KIND=(
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256 [OMP_SESSION]=label_value
   [DSN_SECRET_NAME]=pod [DSN_HOST_KEY]=secret_key [DSN_PORT_KEY]=secret_key
   [DSN_USER_KEY]=secret_key [DSN_PASSWORD_KEY]=secret_key [DSN_INSTANCE_KEY]=secret_key
-  [DISPATCH_NAME]=pod
+  [DISPATCH_NAME]=pod [DISPATCH_ROLE]=pod [DISPATCH_BUILD]=label_value
 )
 
 # The placeholders that are a label's whole value, on that label's own line
@@ -804,7 +813,7 @@ declare -A PLACEHOLDER_KIND=(
 # no session labels no pod with one, and any other value is written in double quotes, so YAML
 # reads it as the string a label value must be (123 and true are label values, which YAML would
 # read as a number and a boolean).
-LABEL_PLACEHOLDERS=" OMP_SESSION "
+LABEL_PLACEHOLDERS=" OMP_SESSION DISPATCH_BUILD "
 
 # manifest_markers_ok FILE: FILE's # @incluster / # @cloudsql blocks are each closed by a # @end,
 # none nested and none left open. Returns non-zero when a marker is unclosed, nested or an # @end
@@ -861,7 +870,7 @@ render_manifest() {
 # OMP_SESSION an empty value, so no pod carries the session label.
 manifest_values() {
   jq -r '"NAMESPACE=\(.namespace)", "RUN_ID=\(.run)", "STORAGE_CLASS=\(.storage_class)", "OIDC_ISSUER=\(.oidc_issuer)",
-    "DISPATCH_NAME=dispatch",
+    "DISPATCH_NAME=dispatch", "DISPATCH_ROLE=dispatch", "DISPATCH_BUILD=",
     "ENVOY_IMAGE=\(.images.dispatch)", "LISTENER_IMAGE=\(.images.listener)",
     "PG_IMAGE=\(.images.postgres)", "SOCAT_IMAGE=\(.images.socat)", "RUNNER_IMAGE=\(.images.runner)",
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
@@ -2120,7 +2129,7 @@ apply_dispatch_rank() {
   local values=()
   mapfile -t values < <(manifest_values)
   render_manifest "$MANIFESTS/dispatch.yaml" \
-    "DISPATCH_NAME=dispatch-rank" "DSN_SECRET_NAME=dispatch-copy-$RANK_SECRET" \
+    "DISPATCH_NAME=dispatch-rank" "DISPATCH_ROLE=dispatch-rank" "DSN_SECRET_NAME=dispatch-copy-$RANK_SECRET" \
     "DSN_HOST_KEY=$RANK_HOST_KEY" "DSN_PORT_KEY=$RANK_PORT_KEY" "DSN_USER_KEY=$RANK_USER_KEY" \
     "DSN_PASSWORD_KEY=$RANK_PASSWORD_KEY" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
     die "copy: applying dispatch-rank (the ranking Dispatch) failed"
@@ -4659,7 +4668,7 @@ cmd_copy() {
 # the runner so the judge's input and the final metrics lines reach the Job's log; the judge itself
 # is no cluster.sh command (loadgen judge, in the issue pod, reads that log).
 cmd_replay_mix() {
-  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit drain-at drain" "rollback-after-ddl" "$@"
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit drain-at drain rollback-after-ddl fleet" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -4688,11 +4697,11 @@ cmd_replay_mix() {
 }
 
 # replay_mix_validate_arms: each arm's flags, before use_run, so a malformed arm is refused before
-# anything of the run is touched. A timed arm (--kill-at, --rollout-at, --drain-at) needs its offset
-# and its count or commit; --rollback-after-ddl needs --to-commit; --to-commit serves one roll, so
-# --rollout-at and --rollback-after-ddl are not both given.
+# anything of the run is touched. --kill-at names what to kill (one Dispatch pod, or the outbox
+# holder); --rollout-at rolls to --to-commit; --fleet runs two builds and --drain-at drains one of
+# them to 0; --rollback-after-ddl names the older commit whose server starts on the migrated copy.
 replay_mix_validate_arms() {
-  local delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-}
+  local delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} fleet=${OPT[fleet]:-}
   if [ -n "$delay" ]; then
     [[ $delay =~ ^[A-Z]+\ [^=]+=[0-9]+(ns|us|ms|s|m|h)$ ]] ||
       die "replay-mix: --fault-delay '$delay' is not '<METHOD> <route>=<Go duration>' (for example 'GET /api/v1/issues/{key}=250ms')"
@@ -4702,29 +4711,73 @@ replay_mix_validate_arms() {
       die "replay-mix: --fault-plant '$plant' is not '<METHOD> <route>=<issue key>' (for example 'GET /api/v1/issues/{key}/references=ACME-1')"
   fi
   if [ -n "${OPT[kill-at]:-}" ] || [ -n "${OPT[kill]:-}" ]; then
-    [ -n "${OPT[kill-at]:-}" ] && [ -n "${OPT[kill]:-}" ] || die "replay-mix: --kill-at <offset> and --kill <n> go together"
+    [ -n "${OPT[kill-at]:-}" ] && [ -n "${OPT[kill]:-}" ] || die "replay-mix: --kill-at <offset> and --kill <target> go together"
     valid offset "${OPT[kill-at]}" || die "replay-mix: --kill-at '${OPT[kill-at]}' is not an offset (0, or a whole number of s, m or h)"
-    [[ ${OPT[kill]} =~ ^[1-9][0-9]*$ ]] || die "replay-mix: --kill '${OPT[kill]}' is not a whole number of Dispatch pods to delete"
+    [ "${OPT[kill]}" = dispatch-pod ] || [ "${OPT[kill]}" = outbox-holder ] ||
+      die "replay-mix: --kill '${OPT[kill]}' is not dispatch-pod (one Dispatch pod) or outbox-holder (the pod holding the outbox publisher's lease)"
   fi
+  [ -z "$fleet" ] || replay_fleet_parse "$fleet"
   if [ -n "${OPT[drain-at]:-}" ] || [ -n "${OPT[drain]:-}" ]; then
-    [ -n "${OPT[drain-at]:-}" ] && [ -n "${OPT[drain]:-}" ] || die "replay-mix: --drain-at <offset> and --drain <n> go together"
+    [ -n "${OPT[drain-at]:-}" ] && [ -n "${OPT[drain]:-}" ] || die "replay-mix: --drain-at <offset> and --drain <sha> go together"
+    [ -n "$fleet" ] || die "replay-mix: --drain-at and --drain belong to --fleet: --drain names the fleet build scaled to 0 at --drain-at"
     valid offset "${OPT[drain-at]}" || die "replay-mix: --drain-at '${OPT[drain-at]}' is not an offset (0, or a whole number of s, m or h)"
-    [[ ${OPT[drain]} =~ ^[1-9][0-9]*$ ]] || die "replay-mix: --drain '${OPT[drain]}' is not a whole number of replicas to scale Dispatch down by"
+    valid commit "${OPT[drain]}" || die "replay-mix: --drain '${OPT[drain]}' is not a full 40-hex commit sha of a --fleet build"
+    replay_fleet_has "$fleet" "${OPT[drain]}" ||
+      die "replay-mix: --drain '${OPT[drain]}' is no build of --fleet ($fleet); drain one of the fleet's builds"
   fi
   if [ -n "${OPT[rollout-at]:-}" ]; then
+    [ -z "$fleet" ] || die "replay-mix: --rollout-at and --fleet both change the running build; give one"
     valid offset "${OPT[rollout-at]}" || die "replay-mix: --rollout-at '${OPT[rollout-at]}' is not an offset (0, or a whole number of s, m or h)"
     [ -n "${OPT[to-commit]:-}" ] || die "replay-mix: --rollout-at needs --to-commit <sha>: the commit whose envoy image Dispatch rolls to at that offset"
   fi
   if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
-    [ -n "${OPT[to-commit]:-}" ] || die "replay-mix: --rollback-after-ddl needs --to-commit <sha>: the older commit whose server starts on the head-migrated copy"
-    [ -z "${OPT[rollout-at]:-}" ] || die "replay-mix: give --rollout-at or --rollback-after-ddl, not both: --to-commit names one roll"
+    valid commit "${OPT[rollback-after-ddl]}" || die "replay-mix: --rollback-after-ddl '${OPT[rollback-after-ddl]}' is not a full 40-hex commit sha"
+    [ -z "${OPT[rollout-at]:-}" ] || die "replay-mix: give --rollout-at or --rollback-after-ddl, not both: each rolls the server once"
   fi
   if [ -n "${OPT[to-commit]:-}" ]; then
-    [ -n "${OPT[rollout-at]:-}" ] || [ -n "${OPT[rollback-after-ddl]:-}" ] ||
-      die "replay-mix: --to-commit is used only by --rollout-at or --rollback-after-ddl"
+    [ -n "${OPT[rollout-at]:-}" ] || die "replay-mix: --to-commit is used only by --rollout-at"
     valid commit "${OPT[to-commit]}" || die "replay-mix: --to-commit '${OPT[to-commit]}' is not a full 40-hex commit sha"
   fi
 }
+
+# replay_fleet_parse SPEC: refuse a --fleet SPEC that is not '<shaA>:<n>,<shaB>:<n>' -- two builds
+# of two distinct 40-hex commits, each with a replica count above 0. Prints nothing.
+replay_fleet_parse() {
+  local spec=$1 pairs pair sha n seen=" "
+  IFS=, read -r -a pairs <<<"$spec"
+  [ "${#pairs[@]}" -eq 2 ] || die "replay-mix: --fleet '$spec' is not two builds '<shaA>:<n>,<shaB>:<n>'"
+  for pair in "${pairs[@]}"; do
+    [[ $pair == *:* ]] || die "replay-mix: --fleet build '$pair' is not '<sha>:<replicas>'"
+    sha=${pair%%:*} n=${pair#*:}
+    valid commit "$sha" || die "replay-mix: --fleet build '$pair' names '$sha', not a full 40-hex commit sha"
+    [[ $n =~ ^[1-9][0-9]*$ ]] || die "replay-mix: --fleet build '$pair' names replicas '$n', not a whole number above 0"
+    [[ $seen != *" $sha "* ]] || die "replay-mix: --fleet names commit $sha twice; its two builds must differ"
+    seen+="$sha "
+  done
+}
+
+# replay_fleet_has SPEC SHA: whether a --fleet SPEC names build SHA.
+replay_fleet_has() {
+  local pairs pair
+  IFS=, read -r -a pairs <<<"$1"
+  for pair in "${pairs[@]}"; do
+    [ "${pair%%:*}" = "$2" ] && return 0
+  done
+  return 1
+}
+
+# replay_fleet_builds SPEC: one '<sha> <replicas>' line per --fleet build, in SPEC's order.
+replay_fleet_builds() {
+  local pairs pair
+  IFS=, read -r -a pairs <<<"$1"
+  for pair in "${pairs[@]}"; do
+    printf '%s %s\n' "${pair%%:*}" "${pair#*:}"
+  done
+}
+
+# replay_fleet_deployment SHA: the Deployment and role-label name of a fleet build, dispatch-<short
+# sha> (the first 12 hex of SHA); a DNS-1123 name under 63 bytes.
+replay_fleet_deployment() { printf 'dispatch-%s\n' "${1:0:12}"; }
 
 # replay_dispatch_pods: the names of the run's Dispatch pods not being deleted, one a line.
 replay_dispatch_pods() {
@@ -4760,21 +4813,24 @@ replay_logs_stop() {
   REPLAY_LOG_PIDS=()
 }
 
-# replay_mix_hooks NAME: the server's two test hooks set on the running Dispatch before the run, for
-# --fault-delay and --fault-plant, through DISPATCH_TEST_HOOKS=1 (a rolling set env the deployment's
-# RollingUpdate replaces the pod for). Without either arm Dispatch keeps no hook. None is a
+# replay_mix_hooks NAME: the server's two test hooks set on each serving Dispatch deployment before
+# the run, for --fault-delay and --fault-plant, through DISPATCH_TEST_HOOKS=1 (a rolling set env the
+# deployment's RollingUpdate replaces the pod for). REPLAY_DISPATCH_DEPLOYMENTS is the one dispatch
+# deployment, or a --fleet run's two builds. Without either arm Dispatch keeps no hook. None is a
 # credential, so each is a set env argument.
 replay_mix_hooks() {
-  local name=$1 delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} env=(DISPATCH_TEST_HOOKS=1)
+  local name=$1 delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} env=(DISPATCH_TEST_HOOKS=1) d
   [ -n "$delay$plant" ] || return 0
   [ -z "$delay" ] || env+=("DISPATCH_TEST_ROUTE_DELAY=$delay")
   [ -z "$plant" ] || env+=("DISPATCH_TEST_PLANT_ITEM=$plant")
-  copy_is_ours "deployment dispatch" ||
-    die "replay-mix: the lock does not give this run the Dispatch deployment, so its test hooks are not set"
-  note "replay-mix $name: setting the server's test hooks before the run (${env[*]})"
-  kube set env deployment/dispatch "${env[@]}" >/dev/null || die "replay-mix: setting the Dispatch test hooks failed"
-  kube_for 960 rollout status deployment/dispatch --timeout=900s >/dev/null ||
-    die "replay-mix: Dispatch did not finish rolling with the test hooks within 900 s"
+  for d in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do
+    copy_is_ours "deployment $d" ||
+      die "replay-mix: the lock does not give this run the Dispatch deployment $d, so its test hooks are not set"
+    note "replay-mix $name: setting the server's test hooks on deployment/$d before the run (${env[*]})"
+    kube set env "deployment/$d" "${env[@]}" >/dev/null || die "replay-mix: setting the Dispatch test hooks on $d failed"
+    kube_for 960 rollout status "deployment/$d" --timeout=900s >/dev/null ||
+      die "replay-mix: Dispatch ($d) did not finish rolling with the test hooks within 900 s"
+  done
   wait_dispatch_healthy
 }
 
@@ -4802,19 +4858,45 @@ replay_mix_arms_fire() {
   done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
 }
 
-# replay_arm_kill NAME: --kill Dispatch pods deleted with --grace-period=0, so each loses its last
-# interval and writes no final metrics line (its request measures are unmeasured).
+# replay_arm_kill NAME: --kill deletes a Dispatch pod with --grace-period=0, so the killed process
+# loses its last interval and writes no final metrics line (its request measures are unmeasured).
+# --kill dispatch-pod deletes one Dispatch pod; --kill outbox-holder deletes the pod holding the
+# outbox publisher's lease (replay_outbox_holder_pod).
 replay_arm_kill() {
-  local name=$1 n=${OPT[kill]} pods pod killed=0
+  local name=$1 target=${OPT[kill]} pod
   copy_is_ours "the Dispatch pods" || die "replay-mix --kill-at: the lock does not give this run Dispatch, so no pod is deleted"
-  mapfile -t pods < <(replay_dispatch_pods)
-  for pod in ${pods[@]+"${pods[@]}"}; do
-    ((killed < n)) || break
-    kube delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1 ||
-      note "replay-mix --kill-at: deleting pod $pod failed"
-    killed=$((killed + 1))
-  done
-  note "replay-mix $name: --kill-at deleted $killed Dispatch pod(s) with --grace-period=0 at offset ${OPT[kill-at]}"
+  if [ "$target" = outbox-holder ]; then
+    pod=$(replay_outbox_holder_pod) ||
+      die "replay-mix --kill-at: no Dispatch pod reports it holds the outbox publisher's lease (outbox_publisher), so none is deleted"
+  else
+    pod=$(replay_dispatch_pods | head -n1)
+    [ -n "$pod" ] || die "replay-mix --kill-at: no running Dispatch pod to delete"
+  fi
+  kube delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1 ||
+    note "replay-mix --kill-at: deleting pod $pod failed"
+  note "replay-mix $name: --kill-at deleted the $target pod $pod with --grace-period=0 at offset ${OPT[kill-at]}"
+}
+
+# replay_outbox_holder_pod: the run's Dispatch pod that holds the outbox publisher's lease. The
+# lease is dispatch-outbox in the copy's duty_holds table, its holder the publishing process's
+# instance (cmd/dispatch's outbox.publisherHold); each Dispatch process reads that lease row and
+# reports whether it is the holder in its /healthz member outbox_publisher (cmd/dispatch), so the
+# holder's pod is the one whose /healthz reports it true. Prints that pod; fails when none does.
+# (The plan would read the lease row from the copy in the runner; the runner image carries no SQL
+# client, no loadgen subcommand reads duty_holds, and server_processes carries no pod address, so a
+# holder uuid maps to no pod on its own: /healthz, which the plan names as the alternative, is the
+# mapping, read from each Dispatch pod with curl. See the header and the report.)
+replay_outbox_holder_pod() {
+  local pod body
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null) || continue
+    if jq -e '.outbox_publisher == true' <<<"$body" >/dev/null 2>&1; then
+      printf '%s\n' "$pod"
+      return 0
+    fi
+  done < <(replay_dispatch_pods)
+  return 1
 }
 
 # replay_arm_rollout NAME: Dispatch rolled to --to-commit's image in place (cluster.sh rollout), so
@@ -4828,15 +4910,13 @@ replay_arm_rollout() {
   note "replay-mix $name: --rollout-at rolled Dispatch to $image (commit $commit) at offset ${OPT[rollout-at]}"
 }
 
-# replay_arm_drain NAME: Dispatch scaled down by --drain, so that many processes drain mid-window.
+# replay_arm_drain NAME: with --fleet, the Deployment of --drain's build scaled to 0, so that
+# build's processes drain mid-window while the other build keeps serving the one Service.
 replay_arm_drain() {
-  local name=$1 n=${OPT[drain]} cur target
-  cur=$(kube get deployment dispatch -o jsonpath='{.spec.replicas}') || die "replay-mix --drain-at: reading Dispatch's replicas failed"
-  [[ $cur =~ ^[0-9]+$ ]] || cur=1
-  target=$((cur - n))
-  ((target >= 0)) || target=0
-  scale_to dispatch "$target"
-  note "replay-mix $name: --drain-at scaled Dispatch from $cur down by $n to $target at offset ${OPT[drain-at]}"
+  local name=$1 d
+  d=$(replay_fleet_deployment "${OPT[drain]}")
+  scale_to "$d" 0
+  note "replay-mix $name: --drain-at scaled the fleet build $d (commit ${OPT[drain]}) to 0 at offset ${OPT[drain-at]}"
 }
 
 # replay_pods_json NAME DIR: one record per Dispatch pod the run saw (REPLAY_LOG_SEEN), in
@@ -4892,8 +4972,68 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls final-metrics-*.log copy.json census-*.md rank-*.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls final-metrics-*.log copy.json census-*.md rank-*.json fleet.json images.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
+}
+
+# apply_dispatch_fleet NAME IMAGE: one --fleet build, rendered from the one dispatch.yaml with the
+# build's object name NAME (dispatch-<short sha>), the build label DISPATCH_BUILD=NAME that keeps the
+# two builds' Deployment selectors apart, the shared role label dispatch so the one dispatch Service
+# and the sampler's dispatch-pods Service reach both builds, and the build's image, at 0 replicas
+# (the caller scales it up). The copy's DSN Secret and keys come from state.json (manifest_values).
+apply_dispatch_fleet() {
+  local name=$1 image=$2 values=()
+  mapfile -t values < <(manifest_values)
+  render_manifest "$MANIFESTS/dispatch.yaml" \
+    "DISPATCH_NAME=$name" "DISPATCH_ROLE=dispatch" "DISPATCH_BUILD=$name" "ENVOY_IMAGE=$image" "${values[@]}" | kube "${SSA[@]}" >/dev/null ||
+    die "replay-mix: applying the fleet build $name failed"
+}
+
+# replay_mix_fleet_up NAME: the --fleet arm's two Dispatch Deployments, one per build. The single
+# dispatch Deployment is scaled to 0 first, so only the fleet serves; each build is a
+# dispatch-<short sha> Deployment of the build's image at its replica count, behind the one dispatch
+# Service (apply_dispatch_fleet). REPLAY_DISPATCH_DEPLOYMENTS becomes the builds, so the hooks, the
+# final stop and the log followers cover both.
+replay_mix_fleet_up() {
+  local name=$1 sha n d image deployments=()
+  note "replay-mix $name: --fleet: scaling the single Dispatch deployment to 0 and bringing up the two builds (${OPT[fleet]})"
+  scale_to dispatch 0
+  while read -r sha n; do
+    d=$(replay_fleet_deployment "$sha")
+    image=$(image_for_commit "$sha")
+    apply_dispatch_fleet "$d" "$image"
+    scale_to "$d" "$n"
+    deployments+=("$d")
+    note "replay-mix $name: --fleet: build $d is the image $image (commit $sha) at $n replica(s)"
+  done < <(replay_fleet_builds "${OPT[fleet]}")
+  REPLAY_DISPATCH_DEPLOYMENTS=("${deployments[@]}")
+  wait_dispatch_healthy
+}
+
+# replay_images_json NAME: the run's build-commit -> image-reference map into <step>/images.json,
+# then loadgen fleet-peers (in the runner, reading the copy's DSN composed from the runner's
+# secretKeyRef env) writes one fleet.json entry per Dispatch process of the run, each with its
+# build's image digest from images.json. A run without --fleet writes its one build; a --fleet run
+# writes both. It runs while the processes are still registered (before the final stop); fleet.json
+# ships to the Job's log with job-files (replay_judge) and the report carries it as fleet.peers.
+replay_images_json() {
+  local name=$1 dir=$RUN_DIR/steps/$name images script sha _
+  if [ -n "${OPT[fleet]:-}" ]; then
+    images='{}'
+    while read -r sha _; do
+      images=$(jq -c --arg c "$sha" --arg i "$(image_for_commit "$sha")" '. + {($c): $i}' <<<"$images")
+    done < <(replay_fleet_builds "${OPT[fleet]}")
+  else
+    images=$(jq -nc --arg c "$(state .dispatch_commit)" --arg i "$(state .images.dispatch)" '{($c): $i}')
+  fi
+  printf '%s\n' "$images" >"$dir/images.json"
+  runner_put "$dir/images.json" "/work/steps/$name/images.json"
+  note "replay-mix $name: reading the fleet's processes from the copy (loadgen fleet-peers) into fleet.json"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable, composed from its secretKeyRef env
+  script=$(printf '%s\n/work/loadgen fleet-peers -pg-file "$f" -images %s -out %s\n' \
+    "$COPY_DSN_ENV_PREFIX" "/work/steps/$name/images.json" "/work/steps/$name/fleet.json")
+  runner_exec -i sh -c "$script" sh ||
+    note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
 }
 
 # replay_mix_run NAME MIX RATE SESS HOUR DURATION PROBE: the replay of the saved mix against the
@@ -4910,6 +5050,11 @@ replay_mix_run() {
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
   REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
   note "replay-mix $name: mix ${base}, rate-multiple $rate, session-multiple $sess, mix-hour $hour, window $duration${probe:+, probe $probe}"
+
+  # The serving Dispatch deployments: the one dispatch, or a --fleet run's two builds behind the one
+  # dispatch Service. The hooks, the final stop and the log followers read it.
+  REPLAY_DISPATCH_DEPLOYMENTS=(dispatch)
+  [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
 
   # The server's two test hooks, before the run (--fault-delay, --fault-plant).
   replay_mix_hooks "$name"
@@ -4973,21 +5118,26 @@ replay_mix_run() {
   note "replay-mix $name: stopping the per-process sampler"
   runner_stop "scrape-$name" TERM || note "replay-mix $name: stopping the sampler returned non-zero"
 
+  # fleet.json, while the Dispatch processes are still registered (loadgen fleet-peers).
+  replay_images_json "$name"
+
   # Each Dispatch process stopped so it writes its final metrics lines, which the followers keep.
   replay_logs_follow "$name" "$dir"
   note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
-  scale_to dispatch 0
+  local stopd
+  for stopd in "${REPLAY_DISPATCH_DEPLOYMENTS[@]}"; do scale_to "$stopd" 0; done
   replay_logs_stop
 
   # The step's files collected, then judge-input and job-files run in the runner (the Job's log).
   replay_collect "$name" "$dir"
   replay_judge "$name"
 
-  # --rollback-after-ddl: the older server of --to-commit started on the head-migrated copy, and
-  # whether it serves (rollout_image waits for the RollingUpdate to finish, which is the new pod
-  # becoming ready).
+  # --rollback-after-ddl: the older server of the named commit started on the head-migrated copy
+  # (the head's Dispatch migrated it during the run), and whether it serves: its /healthz answer, or
+  # the refusal it logged and its exit. rollout_image waits for the roll to finish (the new pod
+  # becoming ready); a server that refuses the ahead schema never becomes ready, which it reports.
   if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
-    local commit=${OPT[to-commit]} image
+    local commit=${OPT[rollback-after-ddl]} image pod body="" logs
     image=$(image_for_commit "$commit")
     # shellcheck disable=SC2016 # $c and $i are jq's variables
     state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
@@ -4995,9 +5145,12 @@ replay_mix_run() {
     scale_to dispatch 1
     isolated rollout_image dispatch envoy-dispatch "$image"
     if ((ISOLATED_RC == 0)); then
-      note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy"
+      pod=$(find_pod dispatch || true)
+      [ -z "$pod" ] || body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz 2>/dev/null || true)
+      note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy (/healthz ${body:-unavailable})"
     else
-      note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (exit $ISOLATED_RC)"
+      logs=$(kube logs deployment/dispatch -c envoy-dispatch --tail=20 2>/dev/null | tr '\n' ' ' || true)
+      note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (its roll did not become ready, exit $ISOLATED_RC); the refusal it logged: ${logs:-none}"
     fi
   fi
   note "replay-mix $name done: steps/$name (loadgen judge, in the issue pod, reads the Job's log for the verdict)"

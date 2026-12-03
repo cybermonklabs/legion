@@ -27,7 +27,7 @@ spec:
   type: ClusterIP
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: http
       port: 8766
@@ -45,7 +45,7 @@ spec:
   type: ClusterIP
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: pprof
       port: 6061
@@ -63,7 +63,7 @@ spec:
   type: ClusterIP
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: metrics
       port: 6062
@@ -90,13 +90,15 @@ spec:
   selector:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__
-      dispatch-loadtest/role: __DISPATCH_NAME__
+      dispatch-loadtest/role: __DISPATCH_ROLE__
+      dispatch-loadtest/build: __DISPATCH_BUILD__
   template:
     metadata:
       labels:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
-        dispatch-loadtest/role: __DISPATCH_NAME__
+        dispatch-loadtest/role: __DISPATCH_ROLE__
+        dispatch-loadtest/build: __DISPATCH_BUILD__
         theorem.dev/omp-session: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
