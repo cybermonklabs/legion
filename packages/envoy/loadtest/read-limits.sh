@@ -21,7 +21,7 @@ routes_of() { awk '/^# route=/ { sub(/^# route=/, ""); print }' "$1"; }
 if [ "${1:-}" = --preflight ]; then
   [ "$#" = 6 ] || die "preflight needs MIX READERS SUBSCRIBERS ASKS_CENSUS STEP_DIR"
   exec >"$6/preflight.log" 2>&1
-  "$stack" loadgen seed-asks --verify --census "$5"
+  "$stack" loadgen seed-asks --verify
   "$stack" loadgen run --preflight-mix "$4" --route-mix "$2" --readers "$3"
   "$stack" pg-statements create
   exit
@@ -116,7 +116,7 @@ if $dry; then
   step_args read-limits "$mix" "$rate" "$judged"
   print_command "${step[@]}" --before-window "$cold"
   printf '  after reset, before the window:\n'
-  print_command "$stack" loadgen seed-asks --verify --census "$asks"
+  print_command "$stack" loadgen seed-asks --verify
   print_command "$stack" loadgen run --preflight-mix "$mode" --route-mix "$mix" --readers "$readers"
   print_command "$stack" pg-statements create
   print_command "$stack" cold-restart
@@ -128,7 +128,7 @@ if $dry; then
   print_file_command "$run/verdict.md" "${verdict[@]}"
   step_args read-limits-supplemental "$rare" "$rare_rate" "$supplemental"
   print_command "${step[@]}"
-  print_command "$stack" loadgen seed-asks --verify --census "$asks"
+  print_command "$stack" loadgen seed-asks --verify
   print_command "$stack" loadgen run --preflight-mix "$mode" --route-mix "$rare" --readers "$readers"
   print_command "$stack" pg-statements create
   print_file_command "$supplemental/routes.txt" "$here/read-limits.sh" --list-routes "$rare"
