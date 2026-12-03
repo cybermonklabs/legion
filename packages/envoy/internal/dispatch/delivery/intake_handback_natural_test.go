@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -54,15 +55,18 @@ func requireStalledWriteDeadline(t *testing.T, conn *natsgo.Conn) {
 // internal/bus's row, TestASeverDoesNotWaitForACallerHoldingTheClientsLock in sever_lock_test.go.
 //
 // The stop's deadline is on the holder's stop clock (heldDurable.clock), a fake the row moves once
-// the write is held (passStop). The hold runs on a fake of its own (heldDurable.holdClock), which
-// renews nothing, so the row keeps the hold's row live as the renewals would (keepHoldRowLive): the
-// row moves the hold clock to the loss deadline and past the wait the loss watcher arms for a flush's
-// answer there, until the connection is closed (loseHoldUntilSevered), and only then lapses the
-// hold's row on the database's clock (lapseHoldRow), so the standby, which tries for the hold only
-// where the row moves its own fake (holdTries), takes the durable over. Once the standby has created
-// it, the row lets the link move, waits until the hand-back's publish has returned, flushes the
-// holder's connection unless it has closed, and takes a barrier of its watch before it reads the
-// events.
+// the write is held (passStop), after it has waited for the first hand-back's publish and the
+// second's connected read to park on nats.go's lock and passed each one's call wait
+// (passCallWaitOnceParked): a mayHandBack that reads the client's flag (bus.Client.Connected), which
+// waits on no lock, fails there by name. The hold runs on a fake of its own
+// (heldDurable.holdClock), which renews nothing, so the row keeps the hold's row live as the
+// renewals would (keepHoldRowLive): the row moves the hold clock to the loss deadline and past the
+// wait the loss watcher arms for a flush's answer there, until the connection is closed
+// (loseHoldUntilSevered), and only then lapses the hold's row on the database's clock
+// (lapseHoldRow), so the standby, which tries for the hold only where the row moves its own fake
+// (holdTries), takes the durable over. Once the standby has created it, the row lets the link move,
+// waits until the hand-back's publish has returned, flushes the holder's connection unless it has
+// closed, and takes a barrier of its watch before it reads the events.
 func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	t.Parallel()
 	testnats.RequireSocketQueues(t)
@@ -110,9 +114,11 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	t.Cleanup(restoreWait)
 	var holding sync.Once
 	held := make(chan struct{})
+	stopID := make(chan uint64, 1)
 	thawed := make(chan func(), 1)
 	hook := func() {
 		holding.Do(func() {
+			stopID <- goroutinetest.ID()
 			restoreWait()
 			thawed <- link.HoldStalledWrite(t, holderConn)
 			close(held)
@@ -131,7 +137,10 @@ func TestALostHoldSeversAPendingHandBackBehindAConnectedRead(t *testing.T) {
 	})
 	holder.release()
 	testwait.Receive(t, "the stop's hand-back to reach its publish (control)", held)
+	stopping := testwait.Receive(t, "the stop's goroutine id, sent before held closed", stopID)
 	row.thaw = testwait.Receive(t, "the hook's stalled write, sent before held closed", thawed)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the first hand-back's publish", handBackPublish...)
+	passCallWaitOnceParked(t, row.callClock, stopping, "the second hand-back's connected read", mayHandBackRead...)
 	row.passStop(t)
 	if !row.handBackPending() {
 		t.Fatal("control: the stop's hand-back reached NATS while the write was held")
