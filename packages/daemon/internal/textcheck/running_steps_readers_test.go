@@ -77,7 +77,13 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// The running steps of the issue a leave writes: those the move of its last task left, read
 	// fresh by that move (moveTask), none for a task moved to done or left.
 	{file: "internal/workflow/linger.go", fn: "Engine.endTaskWithLeave"}: {calls: 2, tests: []string{"TestTheTaskPlaceAndThePhaseMoveInOneWrite"}},
-	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}:   {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
+	// The role of a held task's own step at the phase the hold is from, which its held notice names
+	// and a retry of its hold starts again, whatever other task works a step of the same phase.
+	{file: "internal/workflow/plan_stop.go", fn: "heldStepRole"}: {calls: 1, tests: []string{
+		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold"}},
+	// The stopped task's step where the issue stands, and the steps at the phase the stop moves
+	// from, so the stop ends the stopped task's own step alone.
+	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 2, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
 		"TestEachResumePathReachesEachRunningStep", "TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting"}},
 	{file: "internal/workflow/steps.go", fn: "Engine.startAgent"}: {calls: 1, tests: []string{

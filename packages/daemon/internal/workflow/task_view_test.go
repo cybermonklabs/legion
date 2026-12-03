@@ -110,13 +110,46 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 	}
 }
 
-// tasksIn is each task of stored by its id.
-func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {
-	tasks := make(map[string]record.PlanTask, len(stored.Tasks))
-	for _, task := range stored.Tasks {
-		tasks[task.Task] = task
+// A task that does not merge is done when its last step passes: with task a, `implementer
+// reviewer`, at its review and task b, `implementer`, needing it, so b is the plan's one task that
+// merges, a's approved review leaves a done at step 2 and starts no retro of a's, since a does not
+// merge. The issue does not leave the workflow: b, whose need is done, starts at its first step in
+// the same transaction (startReady), the issue stands in implementing, and Legion writes no status
+// of done and begins no linger.
+//
+// The fault it catches is a task that does not merge running a retro and a merge of its own, or an
+// issue that leaves the workflow when one of its tasks is done (its control: the transition's leave
+// on its row's done rather than on the phase its tasks put the issue in).
+func TestATaskThatPassesItsLastStepIsDoneAndTheIssueGoesOn(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskWaiting})
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+	if starts, rows := retroStarts(t, pool, root.Key); starts != 0 || rows != 0 {
+		t.Fatalf("the retro of %s counts %d starts on %d rows, want none: task a does not merge", root.Key, starts, rows)
 	}
-	return tasks
+	if retro := startsIn(t, pool, root.Key, claim.RoleImplementer, phase.Retro); len(retro) != 0 {
+		t.Fatalf("the starts of the implementer in retro = %+v, want none: task a does not merge", retro)
+	}
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	issue := issueOf(t, pool, engine, root.Key)
+	if issue.Phase != phase.Implementing || issue.Hold != nil || issue.Status == "done" || issue.Lingers() {
+		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want implementing, where task b starts, with no done and no linger",
+			root.Key, issue.Phase, issue.Hold, issue.Status, issue.Lingers())
+	}
+	for _, write := range statusWrites(t, pool, root.Key) {
+		if write.Status == "done" {
+			t.Fatalf("the status writes of %s hold %+v, want no done: the issue goes on", root.Key, write)
+		}
+	}
 }
 
 // A move of one task writes the issue in the phase its tasks put it in, with that phase's Dispatch

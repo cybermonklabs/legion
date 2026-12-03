@@ -814,7 +814,8 @@ func entryWork(issue record.Issue, row record.PhaseRow, at Standing) string {
 // task of the phase it stands in (resumeTaskOn), on s, the scope of the task of the role's step
 // (PromotedScope), and the entry it raises, which the start ends, for the tester of a parent, with
 // the sentence that asks it to test the head merged with its base's tip (enter). Both are the
-// promotion's start here: the pass's return is the one the promotion would have made.
+// promotion's start here: the pass's return is the one the promotion would have made. Its start
+// names the plan task of the step (startRequest), as every start of a run with plan rows does.
 //
 // It raises the entry, where the promotion's other role starts raise none: the promotion is
 // handing that role its work again, and the re-admission cleared the task its entry named with
@@ -950,10 +951,13 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
 // door: the one builder of a phase worker's start, which started writes for its doors and the
-// ready of a claim level with its entry enqueues as it is (readyWorkerTask).
+// ready of a claim level with its entry enqueues as it is (readyWorkerTask). It names the plan task
+// whose step it starts (record.SuperviseRequest.PlanTask) for every start of a run with plan rows,
+// and none for a run with none (the task pullRequestTask answers), which is what
+// Store.EnqueueStart matches a pending start by.
 func startRequest(s TaskScope, role claim.Role, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
-	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task,
+	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.Generation, Phase: issue.Phase, Entry: entry, ResendEntry: marks.resend, Decided: marks.decided,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
 		FreshSession: marks.freshSession}
@@ -1043,15 +1047,20 @@ const (
 // would stand beside that row rather than in its place.
 //
 // The row is written through Store.EnqueueStart, the one statement that takes out the start the
-// issue already owes and writes this one in its place. It matches that row by issue and not by
-// role because the row's creation time is the issue's place in the waiting line: an issue that
-// already owes a start and has not had its slot keeps that place — what is written is a row of
-// its own carrying that creation time — and carries the later transition's task instead, so two
-// transitions before the slot start the worker once. The superseded role never starts, which is
-// right — the issue has left that phase, so that role never had work to do, while the role the
-// later transition names has it. Where there is no such row — the first start, or one the lane
-// has already leased because the slot came — the same statement writes the caller's own row,
-// which is what the daemon has always done for back-to-back transitions.
+// issue already owes the same task and writes this one in its place: a start of a run with plan
+// rows names the plan task whose step it starts (startRequest), and one of a run with none names
+// none, so the row is matched by its plan task and not by its role or its claim. The starts of two
+// tasks' steps stand side by side, whatever agents work them, and the start of a task's later step
+// takes the place of its earlier step's, of another role and agent as well. The row's creation time
+// is the issue's place in the waiting line: an issue that already owes a start of that task and has
+// not had its slot keeps that place — what is written is a row of its own carrying that creation
+// time — and carries the later transition's task instead, so two transitions of one task before
+// the slot start its worker once. The superseded step never starts, which is right — the task has
+// left it, so its role never had work to do, while the role the later transition names has it. A
+// row that names no plan task, of a run with no plan rows or one the release before wrote, is
+// taken out by any start. Where there is no such row — the first start, or one the lane has
+// already leased because the slot came — the same statement writes the caller's own row, which
+// is what the daemon has always done for back-to-back transitions.
 //
 // No other start of the daemon's comes through here, and none may: the tree architect's start
 // (admit's promotion, awaiting_reconcile.go), which waits for no slot of its own, since the row

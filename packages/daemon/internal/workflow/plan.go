@@ -99,11 +99,12 @@ func takesNoPlan(group record.Assignment) bool {
 // rows, the owner's own or a hand-over's carried plan, keeps them. One whose generation holds none
 // takes the newest plan its owner gave, of any generation, generation 0 among them, which holds a
 // plan given before the daemon recorded the issue (record.OwnersNewestPlan), carried from
-// its start (CarryPlan without carried): each task waits at no act, and the transition starts the
-// first step of its line. Where the owner gave none, the run takes the project's default steps
-// (defaultRows). Nothing is passed over in silence, and the plan the run takes is the one the
-// telling names (tellPassedOver). The task the run walks takes its branch in the transaction that
-// moves it into its first step (takeFirstPlan, startTaskCopy).
+// its start (CarryPlan without carried): each task waits at no act, and the gate's opening starts
+// each task whose needs are done at the first step of its line (startReady). Where the owner gave
+// none, the run takes the project's default steps (defaultRows). Nothing is passed over in silence,
+// and the plan the run takes is the one the telling names (tellPassedOver). Each task takes its
+// branch in the transaction that moves it into its first step (startReady, startTaskCopy), whatever
+// the plan's count of tasks.
 //
 // An issue whose group runs the project's default steps (groupOf, takesNoPlan) takes the default
 // steps: the owner's plans are passed over too (passOverOwners), and the one notice that tells
@@ -142,11 +143,11 @@ func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // takeFirstPlan writes stored, the plan the first step of issue's run walks, at the run's
-// generation, gives the task the run walks its branch (startTaskCopy), and tells what passed over
-// earlier (tellPassedOver): the project's default steps for none (defaultRows), a plan of another
-// generation carried from its start (CarryPlan without carried), and the generation's own rows kept
-// as they are. planFirstStep and the stop of a task before that step (taskStopped) take the first
-// plan through it.
+// generation, and tells what passed over earlier (tellPassedOver): the project's default steps for
+// none (defaultRows), a plan of another generation carried from its start (CarryPlan without
+// carried), and the generation's own rows kept as they are. It gives no task its branch: each task
+// takes its own at its start (startTaskCopy). planFirstStep and the stop of a task before that step
+// (taskStopped) take the first plan through it.
 func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, earlier []record.PlanVersion) error {
 	switch {
 	case stored == nil:
@@ -163,13 +164,6 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
-	}
-	task, err := stored.Task()
-	if err != nil {
-		return err
-	}
-	if err := e.startTaskCopy(ctx, tx, issue, task); err != nil {
-		return err
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
 }
@@ -346,13 +340,15 @@ func listed(words []string, conjunction string) string {
 	return strings.Join(words[:last], ", ") + " " + conjunction + " " + words[last]
 }
 
-// WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from its
-// walk, where the run's work starts: at the run's move out of admitted (transition's
-// TriggerGateOpened, which queues it on the walk it read, writePlanOn), after the first step has
-// settled the plan (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new
-// generation in the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted,
-// after the carry has written its plan rows (record.Store.CarryPlan). A record key that is no
-// issue key writes nothing (recordsSteps), and reads no walk.
+// WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
+// walk of the task of its plan that merges (mergingScope), where the run's work starts: at the
+// run's move out of admitted (startReady at the gate's opening, which queues it on the walk of the
+// first task it starts, after that task's status, writePlanOn; and transition's TriggerGateOpened
+// for a run with no plan rows), after the first step has settled the plan (planFirstStep), and at a
+// hand-over's carry, which re-admits an orphan at a new generation in the phase it ran in elsewhere
+// (admit's readmit), so that run never leaves admitted, after the carry has written its plan rows
+// (record.Store.CarryPlan). A record key that is no issue key writes nothing (recordsSteps), and
+// reads no walk.
 func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if !recordsSteps(issue) {
 		return nil

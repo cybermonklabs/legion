@@ -563,6 +563,24 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 	return e.scopeOf(ctx, tx, *issue, s.walk.Task)
 }
 
+// scopePullRequest is the pull request of s's task, read whole (record.Store.PullRequestOfTask):
+// the row on the branch s's task holds (record.PullRequest.Task, pullRequestTask), nil where it has
+// none.
+func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
+	return e.store.PullRequestOfTask(ctx, tx, s.issue.Key, s.pullRequestTask())
+}
+
+// pullRequestTask is the task a pull request of s's task names (record.PullRequest.Task), which
+// record.Store.PullRequestOfTask reads by: s's task, and "" for a run with no plan rows, whose row
+// is the issue's own. The one task of a plan of one holds the issue's branch
+// (record.StoredPlan.TaskOfBranch), so each of them reads the issue's pull request.
+func (s TaskScope) pullRequestTask() string {
+	if s.plan == nil {
+		return ""
+	}
+	return s.walk.Task
+}
+
 // PromotedScope is the scope a re-admitted tree's promotion starts role on (admit's
 // startMidPhaseMembers): the scope of the task whose step role works among the steps that take
 // work (OpenStepsOf, the first in task id order, as the promotion takes each role once), else the

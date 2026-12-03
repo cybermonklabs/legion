@@ -49,6 +49,10 @@ const (
 	// itsFact is the row of the pull request number a fact names, among the rows of each task of the
 	// issue (record.Store.TaskPullRequests).
 	itsFact pullRequestClass = "the number its fact names, among each task's"
+	// itsScope is the pull request of the task a step handler's scope is read for
+	// (record.Store.PullRequestOfTask): the task whose first step a ready start starts; the issue's
+	// own for a plan of one task and a run with no plan rows.
+	itsScope pullRequestClass = "the task its scope is read for"
 )
 
 // pullRequestReads are the reads of the record whose call the list counts: the two reads of the
@@ -157,6 +161,8 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest"},
 	{file: "internal/workflow/run_end.go", fn: "Engine.mergeCanLand"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
+	{file: "internal/workflow/scope.go", fn: "Engine.scopePullRequest"}: {reads: []string{"PullRequestOfTask"}, class: itsScope, part: "P4",
+		test: "TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone"},
 }
 
 // The reader list is complete, each reader reads what its row pins,
