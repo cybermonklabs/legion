@@ -170,9 +170,8 @@ refuse() {
 
 # list_from <line>: the settings of a line `postgres -c <name>=<value> ...` into the array
 # settings, in order, in place of this copy's list; status 1 for a line of any other shape, which
-# leaves settings as it was, since the pairs are read into an array of their own and settings
-# takes them only once every pair has passed. A name is a Postgres setting's, letters, digits, `_`
-# and `.`, so no line can put anything but a setting into a `show`.
+# leaves settings as it was. A name is a Postgres setting's, letters, digits, `_` and `.`, so no
+# line can put anything but a setting into a `show`.
 list_from() {
   local -a words parsed=()
   local index

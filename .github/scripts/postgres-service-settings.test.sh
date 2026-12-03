@@ -4,7 +4,7 @@
 # settings back" step runs. --command prints the line; a server on every setting, with a 1 GiB
 # /dev/shm, passes and prints what it read; a server off any of them fails the step, naming the
 # service and every value that is off; a read docker cannot make, an empty container id and a
-# wrong call (four arguments among them, a form the script no longer takes) each fail it by name.
+# wrong call each fail it by name.
 #
 # The step names the workflow revision that defined the service in its own env:, as
 # WORKFLOW_REPOSITORY and WORKFLOW_SHA, and the read-back holds the server to that revision's

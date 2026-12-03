@@ -910,13 +910,13 @@ check "names the read-back step whose revision is in its job's env: alone" \
   "$(contains "$out" "$(env_refusal 170 job-env 166 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
 check "names the read-back step that passes the revision as its third and fourth arguments, with no env:" \
   "$(contains "$out" "$(env_refusal 179 positional 175 'it does not set WORKFLOW_REPOSITORY, and it does not set WORKFLOW_SHA')")"
-check "nor the job whose container id and env: values are unquoted and unspaced" "$(is "$(contains "$out" 'job unquoted ')" false)"
+check "nor the job whose container id is unquoted and whose env: values have no spaces inside the braces" "$(is "$(contains "$out" 'job unquoted ')" false)"
 check "refuses those thirteen and nothing else" "$(contains "$out" '^13 problem(s) across the 1 workflow file(s) under .github/workflows$')"
 
 echo "case: a settings script that prints no command line is refused by name, and the read-back is still held"
 broken="$work/broken-scripts"
 mkdir -p "$broken"
-cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$broken/"
+cp "$check_script" "$script_dir/workflow_paths.py" "$script_dir/postgres_service_steps.py" "$script_dir/bun_test_steps.py" "$script_dir/bun_test_record.py" "$broken/"
 printf '#!/usr/bin/env bash\necho "no settings here" >&2\nexit 3\n' > "$broken/postgres-service-settings.sh"
 root="$work/broken-settings"
 mkdir -p "$root/.github/scripts" "$root/.github/workflows"
