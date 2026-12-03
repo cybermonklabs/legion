@@ -5,18 +5,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// heldRelations is the list of cybermonklabs/legion#6918's held_tables.go at b5566853cc; where
-// that pull request is on main this test reads heldTables there instead.
+// heldRelations are the 24 relations that long reads hold in production, so no audited migration
+// may take ACCESS EXCLUSIVE on any of them.
 var heldRelations = []string{
 	"graph_nodes",
 	"artifacts",
@@ -60,50 +60,34 @@ var expectedGraphEdgesRestatements = []string{
 	"20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql",
 }
 
-// auditedMigrationVersions are the 39 forward-migration versions this branch adds over its base at
-// commit 8827bf7a, so every migration of this branch goes through the reader-held lock audit while
-// base and main migrations apply plainly in version order. Listing versions rather than file names
-// avoids repeating removed table names outside store/migrations.
-var auditedMigrationVersions = []int{
-	20261116102759,
-	20261116102800,
-	20261116102801,
-	20261116102802,
-	20261116114515,
-	20261116124447,
-	20261116135959,
-	20261116140000,
-	20261116140001,
-	20261116150000,
-	20261116160000,
-	20261116160001,
-	20261116170000,
-	20261117132340,
-	20261120090000,
-	20261120090002,
-	20261121083000,
-	20261122075823,
-	20261122100004,
-	20261122100112,
-	20261122100114,
-	20261122100115,
-	20261122100116,
-	20261122100117,
-	20261122100118,
-	20261122100119,
-	20261122100120,
-	20261122100121,
-	20261122100122,
-	20261122100123,
-	20261122100124,
-	20261122100125,
-	20261125052902,
-	20261125053125,
-	20261126045001,
-	20261126045002,
-	20261126045003,
-	20261126045004,
-	20261126045005,
+// olderMigrationsPath holds the frozen list of forward-migration file names that the base
+// already ships. Every embedded migration not listed there is audited under the held-table reader,
+// so any new migration added to store/migrations is audited by default without updating a list.
+const olderMigrationsPath = "testdata/one_inbox_older_migrations.txt"
+
+// readOlderMigrations reads the frozen base migration file names from olderMigrationsPath,
+// failing on missing files, empty lists or duplicate entries.
+func readOlderMigrations(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile(olderMigrationsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", olderMigrationsPath, err)
+	}
+	older := map[string]bool{}
+	for line := range strings.Lines(string(raw)) {
+		name := strings.TrimSpace(line)
+		if name == "" || strings.HasPrefix(name, "#") {
+			continue
+		}
+		if older[name] {
+			t.Errorf("%s lists %s more than once", olderMigrationsPath, name)
+		}
+		older[name] = true
+	}
+	if len(older) == 0 {
+		t.Fatalf("%s holds no migration names", olderMigrationsPath)
+	}
+	return older
 }
 
 const (
@@ -145,38 +129,41 @@ type migrationLockAudit struct {
 }
 
 // TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations applies the shipped migration set in
-// version order on an empty database of its own, running every migration in auditedMigrations
-// while a separate reader transaction holds ACCESS SHARE on every existing relation in
-// heldRelations. An observer connection polls pg_locks (granted or not) so an ACCESS EXCLUSIVE
-// lock that queues behind the reader is caught and named rather than hidden by `l.granted` or a
-// bare timeout. It also asserts that granted ACCESS EXCLUSIVE on admittedView (graph_edges) is
-// held by exactly the five expected restatements and no other audited migration, and logs every
-// lock at SHARE UPDATE EXCLUSIVE or above on pre-existing relations for the pull request body.
+// version order on an empty database of its own, auditing every embedded migration not in
+// testdata/one_inbox_older_migrations.txt while a separate reader transaction holds ACCESS SHARE
+// on every existing relation in heldRelations. An observer connection polls pg_locks (granted or
+// not) so an ACCESS EXCLUSIVE lock that queues behind the reader is caught and named rather than
+// hidden by `l.granted` or a bare timeout. It also asserts that granted ACCESS EXCLUSIVE on
+// admittedView (graph_edges) is held by exactly the five expected restatements and no other
+// audited migration, and logs every lock at SHARE UPDATE EXCLUSIVE or above on pre-existing
+// relations.
 func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	t.Parallel()
 	migrations := shippedMigrations(t)
+	older := readOlderMigrations(t)
 
-	audited := make(map[int]bool, len(auditedMigrationVersions))
-	t.Run("every audited migration is embedded", func(t *testing.T) {
-		embeddedByVersion := make(map[int]string, len(migrations))
-		embeddedByName := make(map[string]int, len(migrations))
+	t.Run("every older migration is embedded", func(t *testing.T) {
+		embedded := make(map[string]bool, len(migrations))
 		for _, m := range migrations {
-			embeddedByVersion[m.Version] = m.Name
-			embeddedByName[m.Name] = m.Version
+			embedded[m.Name] = true
 		}
-		for _, version := range auditedMigrationVersions {
-			if audited[version] {
-				t.Errorf("auditedMigrationVersions lists %d more than once", version)
+		for name := range older {
+			if !embedded[name] {
+				t.Errorf("%s lists %s, which is not in the embedded migrations", olderMigrationsPath, name)
 			}
-			audited[version] = true
-			if _, ok := embeddedByVersion[version]; !ok {
-				t.Errorf("auditedMigrationVersions lists %d, which is not in the embedded migrations", version)
+		}
+		auditedCount := 0
+		for _, m := range migrations {
+			if !older[m.Name] {
+				auditedCount++
 			}
+		}
+		if auditedCount == 0 {
+			t.Errorf("every embedded migration is listed in %s; nothing would be audited", olderMigrationsPath)
 		}
 		for _, name := range expectedGraphEdgesRestatements {
-			version, ok := embeddedByName[name]
-			if !ok || !audited[version] {
-				t.Errorf("expectedGraphEdgesRestatements lists %s, which is not in auditedMigrationVersions", name)
+			if !embedded[name] || older[name] {
+				t.Errorf("expectedGraphEdgesRestatements lists %s, which must be an audited embedded migration", name)
 			}
 		}
 		if slices.Contains(heldRelations, admittedView) {
@@ -198,7 +185,7 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	var graphEdgesAccessExclusive []string
 
 	for _, migration := range migrations {
-		if !audited[migration.Version] {
+		if older[migration.Name] {
 			if err := store.applyMigration(ctx, migrations, migration); err != nil {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}
