@@ -68,7 +68,9 @@ test("the layout refuses a procedure stored in an unsupported subsection", () =>
   const anchor = "rolling-back-idle-release";
   const archived = "docs/rollbacks/sections/archive/idle.md";
 
-  expect(() => splitGuide(guide(title, pointer(archived, anchor)))).toThrow(archived);
+  expect(() => splitGuide(guide(title, pointer(archived, anchor)))).toThrow(
+    new RegExp(`the working tree.*${archived.replaceAll(".", "\\.")}`)
+  );
 });
 
 test("two read-only pointers may name one canonical page", () => {
@@ -263,6 +265,19 @@ test("a bold procedure title ends the refusal region", () => {
 
   expect(guideWithBoldBoundary).not.toBe(split);
   expect(() => splitGuide(guideWithBoldBoundary, STUBS)).not.toThrow();
+});
+
+test("a bold title in an example does not end the refusal region", () => {
+  const identifier =
+    "The `20261111225552` is the identifier of `20261111225552_phase_entry.up.sql`.";
+  const stray = "20990101000009_ninth is named here in passing.";
+  const split = splitGuide(OLD, STUBS).guide;
+  const example = split.replace(
+    identifier,
+    `${identifier}\n\n\`\`\`markdown\n**Rolling back or recovering controller publication.**\n\`\`\`\n\n${stray}`
+  );
+
+  expect(() => splitGuide(example, STUBS)).toThrow(stray);
 });
 
 test("a rollback section moves to a file named for its anchor, and its heading stays in the guide", () => {
@@ -546,6 +561,18 @@ test("legacy directory links normalize at the carry input boundary", () => {
   const layout = normalizeRollbackLayout(legacyGuide, new Map(), "source", false, false);
   expect(layout.guide).toContain(
     "See [migrations](rollbacks/README.md) and [procedures](rollbacks/README.md)."
+  );
+});
+
+test("carry relinks an old migration page from a canonical page that stays in place", () => {
+  const reference = "docs/rollbacks/sections/release-notes.md";
+  const body =
+    "# Release notes\n\n" +
+    "See [the first migration](../../kubernetes/migrations/20990101000001_first.md).\n";
+  const layout = normalizeRollbackLayout(OLD, new Map([[reference, body]]), "source", false, false);
+
+  expect(layout.files.get(reference)).toBe(
+    "# Release notes\n\nSee [the first migration](../20990101000001_first.md).\n"
   );
 });
 /** A scratch repository whose `base` commit holds `base` and whose branches `a` and `b` each hold

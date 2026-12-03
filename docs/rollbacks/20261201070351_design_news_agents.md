@@ -4,5 +4,4 @@ It gives each holder row to the agent that holds its issue's phase and names the
 It adds the table `design_news_inherited` and the functions `design_news_recipient` and `design_news_standing`, and replaces six functions of `20261119203047_design_news`.
 It touches none of the six columns, so the phase-entry rollback block holds over it.
 To roll back past this migration, stop every daemon sharing the database and first run the way back in its migration header.
-See [the design-news rollback](20261119203047_design_news.md#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version) for the rollback order and what the newer migration preserves.
-
+See [the design-news rollback](20261119203047_design_news.md#rolling-back-the-release-that-tells-a-holder-of-an-approved-new-version) for the rollback order, the records it folds and the permanent loss.

@@ -5,6 +5,7 @@ export const GUIDE = "docs/kubernetes.md";
 const GUIDE_DIR = "docs";
 const ROLLBACK_DIR = "docs/rollbacks/sections";
 const MIGRATIONS_DIR = "docs/rollbacks";
+export const CANONICAL_ROLLBACK_DIRS = [MIGRATIONS_DIR, ROLLBACK_DIR] as const;
 const LEGACY_ROLLBACK_DIR = "docs/kubernetes/rollback";
 const LEGACY_MIGRATIONS_DIR = "docs/kubernetes/migrations";
 
@@ -311,7 +312,7 @@ function fallbackSectionPath(
 }
 
 /** A guide snapshot whose rollback destinations contribute to one carry's shared map. */
-export interface RollbackSnapshot {
+interface RollbackSnapshot {
   guide: string;
   pages: ReadonlyMap<string, string | undefined>;
   includeLegacy?: boolean;
@@ -319,7 +320,7 @@ export interface RollbackSnapshot {
 }
 
 export function isCanonicalRollbackPage(path: string): boolean {
-  return markdownPageIn(path, MIGRATIONS_DIR, ROLLBACK_DIR);
+  return markdownPageIn(path, ...CANONICAL_ROLLBACK_DIRS);
 }
 
 /** Former split pages can be removed by carry, but are never output destinations. */
@@ -426,9 +427,10 @@ export function resolveCanonicalDestinations(
 function sectionDestinations(
   guide: string,
   pages: ReadonlyMap<string, string | undefined> = new Map(),
-  includeLegacy: boolean = false
+  includeLegacy: boolean = false,
+  source: string = "the working tree"
 ): Map<string, string> {
-  return resolveCanonicalDestinations([{ guide, pages, includeLegacy }]);
+  return resolveCanonicalDestinations([{ guide, pages, includeLegacy, source }]);
 }
 
 /** The canonical path for one legacy page, using the section destinations already resolved. */
@@ -477,10 +479,10 @@ function normalizeLegacyGuide(guide: string, destinations: ReadonlyMap<string, s
 }
 
 /**
- * `text`, read where the guide stood, with each link rewritten for a file at `to` (a path from the
- * root): a link to a moved section names that section's file, a link to another section of the
- * guide names the guide, and a relative path is resolved from the guide's directory. A link inside
- * a fenced block or a code span is left as it is.
+ * Rewrite links from the file at `from` for the file at `to`. Resolve relative paths from `from`'s
+ * directory. Links to moved guide sections and former split pages name their canonical pages.
+ * Other links keep their spelling when `from === to`. Leave links in fenced blocks and code spans
+ * unchanged.
  */
 function relinked(
   text: string,
@@ -731,7 +733,8 @@ function refusalRegion(
   for (let i = anchorAt + 1; anchorAt >= 0 && i < kept.length; i++) {
     const line = kept[i];
     if (line === undefined) continue;
-    const level = keptFence[i] === true ? undefined : HEADING.exec(line)?.[1]?.length;
+    if (keptFence[i] === true) continue;
+    const level = HEADING.exec(line)?.[1]?.length;
     if (
       (level !== undefined && level <= 3) ||
       (listEnd >= 0 && i > listEnd && BOLD_PROCEDURE_TITLE.test(line))
@@ -913,7 +916,7 @@ export function normalizeRollbackLayout(
   rev: string,
   atCommit: boolean,
   edited: boolean,
-  destinations: ReadonlyMap<string, string> = sectionDestinations(guide, pages, true)
+  destinations: ReadonlyMap<string, string> = sectionDestinations(guide, pages, true, rev)
 ): Layout {
   const normalizedGuide = normalizeLegacyGuide(guide, destinations);
   let layout: Layout;

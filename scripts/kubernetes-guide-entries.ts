@@ -15,13 +15,13 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
   assertCarryMigrationEntry,
+  CANONICAL_ROLLBACK_DIRS,
   GUIDE,
   guideBaseForCarry,
   isCanonicalRollbackPage,
   isLegacyCarryPage,
   type Layout,
   normalizeRollbackLayout,
-  type RollbackSnapshot,
   resolveCanonicalDestinations,
   STUBBED,
   splitGuide,
@@ -77,7 +77,7 @@ function merged(
 }
 
 /** Read one carry side before resolving its shared canonical destinations. */
-function snapshotAt(root: string, rev: string): RollbackSnapshot {
+function snapshotAt(root: string, rev: string) {
   const guide = shown(root, rev, GUIDE);
   if (guide === undefined) throw new Error(`${rev} holds no ${GUIDE}`);
   const listed = spawnSync(
@@ -179,7 +179,7 @@ async function carry(root: string): Promise<boolean> {
   const base = normalizeRollbackLayout(
     baseSnapshot.guide,
     baseSnapshot.pages,
-    baseSnapshot.source ?? "a carry input",
+    baseSnapshot.source,
     atCommit,
     false,
     destinations
@@ -187,7 +187,7 @@ async function carry(root: string): Promise<boolean> {
   const ours = normalizeRollbackLayout(
     oursSnapshot.guide,
     oursSnapshot.pages,
-    oursSnapshot.source ?? "a carry input",
+    oursSnapshot.source,
     atCommit,
     true,
     destinations
@@ -195,7 +195,7 @@ async function carry(root: string): Promise<boolean> {
   const theirs = normalizeRollbackLayout(
     theirsSnapshot.guide,
     theirsSnapshot.pages,
-    theirsSnapshot.source ?? "a carry input",
+    theirsSnapshot.source,
     atCommit,
     false,
     destinations
@@ -483,14 +483,14 @@ async function persistOutputs(
 /** The canonical pages whose headings can already own restored inline guide content. */
 async function canonicalRollbackPages(root: string): Promise<Map<string, string>> {
   const pages = new Map<string, string>();
-  for (const directory of ["docs/rollbacks", "docs/rollbacks/sections"]) {
+  for (const directory of CANONICAL_ROLLBACK_DIRS) {
     if (!(await outputDirectory(root, directory, false))) continue;
     try {
       const entries = await readdir(join(root, directory), { withFileTypes: true });
       for (const entry of entries) {
-        if (!entry.name.endsWith(".md")) continue;
-        if (!entry.isFile()) throw new Error(`${directory}/${entry.name} is not a regular file`);
         const path = `${directory}/${entry.name}`;
+        if (!isCanonicalRollbackPage(path)) continue;
+        if (!entry.isFile()) throw new Error(`${path} is not a regular file`);
         const text = await held(root, path);
         if (text === undefined) throw new Error(`${path} disappeared while the guide was read`);
         pages.set(path, text);

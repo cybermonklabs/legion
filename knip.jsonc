@@ -54,6 +54,8 @@
         "scripts/github-apps/create.ts",
         // scripts/semantic-line-breaks.test.ts runs it as a process.
         "scripts/semantic-line-breaks.ts",
+        // scripts/kubernetes-guide-entries.test.ts runs it as a process, and docs/kubernetes.md gives its commands.
+        "scripts/kubernetes-guide-entries.ts",
         // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
         "scripts/sessions/message-wait.ts",
         // .github/scripts/ci_citations.py runs it.
