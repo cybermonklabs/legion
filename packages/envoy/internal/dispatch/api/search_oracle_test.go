@@ -3169,6 +3169,7 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		{"no filter", nil, false},
 		{"project " + project, func(p *searchParameters) { p.project = project }, false},
 		{"status todo", func(p *searchParameters) { p.status = "todo" }, true},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true},
 		{"author alice", func(p *searchParameters) { p.author = "alice" }, true},
 		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true},
 		{"kinds comment and message", func(p *searchParameters) { p.kinds = searchNoKind &^ (1<<2 | 1<<4) }, false},

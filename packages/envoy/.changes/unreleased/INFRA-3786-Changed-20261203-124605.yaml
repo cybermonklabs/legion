@@ -7,8 +7,9 @@ body: |-
   post or a document belongs to, is read from its present row where no event of it is later than
   the cut, and from its state at the cut only where one is; a document itself is read from its
   state at the cut either way. Each item is read once, by the test of its window, and a
-  document's newest version at the cut is read in one probe. The answer is the one a search at
-  that cut gave before.
+  document's newest version at the cut is read in one probe. The comment and document arms read
+  each issue's state at the cut once for all the windows of it they keep, and read the projects
+  at the cut once for the statement. The answer is the one a search at that cut gave before.
 time: 2026-12-03T12:46:05Z
 custom:
     Issue: INFRA-3786

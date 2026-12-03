@@ -185,6 +185,91 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	}
 }
 
+// cutReadsSharedIssuesCounts is cutReadsCounts with few issues, so that each issue of the project
+// searched holds many comment and document windows: on 2026-12-03 the project searched held 52 of
+// the 80 issues, with 1,741 comment windows and 1,794 document windows, about 34 of each kind for
+// each issue, against about two at cutReadsCounts.
+var cutReadsSharedIssuesCounts = func() asOfSyntheticCounts {
+	counts := cutReadsCounts
+	counts.issues, counts.issueWindows = 80, 80
+	counts.issueCloses, counts.issueClaims, counts.issueReleases = 40, 20, 10
+	return counts
+}()
+
+// TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows holds the comment and document arms
+// of a search at a past time, where every issue changed after the cut, to reading each issue as it
+// stood at the cut once, and not once for each window of it the arm checks, and so to
+// cutReadsBound times the same arm at the present.
+//
+// On production at search 2's cut (INFRA-3786), most of the comment and document arms' windows
+// belonged to an issue whose updated_at is after the cut, so asof.IssueUnchangedAfter failed and
+// each window's test read the issues shadow, about 22 to 28 blocks: the comment arm read 1.90
+// times the present arm and the document arm 1.54. The corpus is
+// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's, built the same way, with few issues
+// (cutReadsSharedIssuesCounts), and every issue's updated_at set after the cut, which sends each
+// issue's read to the shadow (the shadow reads the events, none of which is after the cut, so the
+// issue at the cut is its present row's and every answer is as before). The issue read is the
+// scans of the issues table in the arm's plan other than its present row's (present_issue): each
+// arm may run them at most once for each issue of the project searched.
+func TestASearchAtACutReadsEachChangedIssueOnceForAllItsWindows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	database.TextVersionsReachMargin = asOfReachMargin
+	corpus := newAsOfSyntheticCorpus(t, cutReadsSharedIssuesCounts.scaled(1))
+	corpus.copyEvents(t, database)
+	if !deriveAsOfCorpus(t, database) {
+		t.Fatalf("derived no present table from corpus.events")
+	}
+	cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
+	fillTextVersionsPast(t, database, cut)
+	if _, err := database.Pool.Exec(ctx, `update public.issues set updated_at = $1`, cut.Time().Add(time.Minute)); err != nil {
+		t.Fatalf("set every issue's updated_at after the cut: %v", err)
+	}
+	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
+	if _, err := database.Pool.Exec(ctx, `drop index public.embeddings_cosine`); err != nil {
+		t.Fatalf("drop embeddings_cosine before the load: %v", err)
+	}
+	loadCutReadsWindows(t, database, corpus, embedder.Identity())
+	asOfSyntheticFinish(t, database, "128MB", 0)
+	for _, table := range []string{"events", "search_text_versions", "issues"} {
+		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
+			t.Fatalf("vacuum public.%s: %v", table, err)
+		}
+	}
+	recordEmbeddingProjectKeyFill(t, database, true)
+
+	var project string
+	var issues int
+	if err := database.Pool.QueryRow(ctx, `select project_key, count(*) from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project, &issues); err != nil {
+		t.Fatalf("read the project with the more issues: %v", err)
+	}
+	t.Logf("the project searched, %s, holds %d issues and these windows: %s", project, issues, cutReadsWindowCounts(t, database, project))
+
+	statements := &statementCounter{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
+	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
+	presentArms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, target, ""))
+	cutArms := cutReadsArmBlocks(t, database, cutReadsMeaningStatement(t, statements, handler, withAsOf(t, target, cut), cut.String()))
+	for _, kind := range []string{"comment", "document"} {
+		window := searchMeaningArmKinds[kind]
+		now, then := presentArms[window], cutArms[window]
+		if now.blocks == 0 || then.checked == 0 {
+			t.Fatalf("the %s arm reads %.0f blocks at the present and checks %.0f windows at the cut: an arm the plans lack says nothing of its reads", kind, now.blocks, then.checked)
+		}
+		ratio := then.blocks / now.blocks
+		t.Logf("the %s arm: %.0f blocks at the present, %.0f at the cut (%.2f times), %.0f windows checked, the issue read %.0f times; at the cut, by scan:\n%s",
+			kind, now.blocks, then.blocks, ratio, then.checked, then.issueReads, then.reads)
+		if then.issueReads > float64(issues) {
+			t.Errorf("at the cut the %s arm read an issue as it stood then %.0f times for the %.0f windows it checked, more than the %d issues of %s: it read the issue once for each window",
+				kind, then.issueReads, then.checked, issues, project)
+		}
+		if ratio > cutReadsBound {
+			t.Errorf("at the cut the %s arm read %.2f times the blocks it reads at the present, over %v", kind, ratio, cutReadsBound)
+		}
+	}
+}
+
 // loadCutReadsWindows writes one row of embeddings for each window of corpus (windowKinds), as
 // copyWindows writes the synthetic corpus's windows (asOfSyntheticCorpus.windowRow), but with a
 // vector whose cosine with queryVector() is drawn from 0.3 to 0.95: its first component that
@@ -287,12 +372,14 @@ func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handle
 // cutReadsArm is what one meaning arm's subtree read: the shared buffers it hit and read, the
 // rows its root answered, the buffers of its walk (the scan of embeddings and the nodes under it),
 // the windows its test checked at a cut (the rows the walk handed up to it, searchAsOfWindows'
-// level e; 0 at the present, which has no such level), and, for the test's log, the buffers each
-// kind of node of the arm read itself (its own less its children's) with how often it ran, the
-// most first.
+// level e; 0 at the present, which has no such level), how many times it read an issue as it
+// stood at the cut (the loops of its scans of the issues table other than its present row's,
+// present_issue), and, for the test's log, the buffers each kind of node of the arm read itself
+// (its own less its children's) with how often it ran, the most first.
 type cutReadsArm struct {
 	blocks, rows  float64
 	walk, checked float64
+	issueReads    float64
 	reads         string
 }
 
@@ -347,8 +434,12 @@ func cutReadsArmBlocks(t *testing.T, database *store.Store, statement explaintes
 			arm.walk = tree.nodes[nodes[at]].SharedHitBlocks + tree.nodes[nodes[at]].SharedReadBlocks
 		}
 		for _, at := range nodes {
-			if node := tree.nodes[at]; node.Type == "Subquery Scan" && cutReadsWalkLevel.MatchString(node.Alias) {
+			node := tree.nodes[at]
+			if node.Type == "Subquery Scan" && cutReadsWalkLevel.MatchString(node.Alias) {
 				arm.checked += node.Rows * node.Loops
+			}
+			if tree.relationOf(t, at, catalog) == "issues" && !strings.HasPrefix(node.Alias, "present_issue") {
+				arm.issueReads += node.Loops
 			}
 		}
 		read[kind] = arm
