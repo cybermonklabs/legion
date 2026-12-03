@@ -534,6 +534,7 @@ test("a margin thread's replies link each reference the shared table links and n
     const card = await openMarginThread(page, testInfo.project.name, root.id);
     const replies = card.locator("li[data-reply]");
     await expect(replies).toHaveCount(cases.length);
+    const body = (item: Case) => replies.nth(cases.indexOf(item)).locator(RENDERED_BODY).first();
     // Every reply read in one pass and compared at once: a reply that finds other references
     // than its row's, draws one as no link, or whose link to a question this world made does not
     // read as that question, is named in the comparison beside every reply that holds. The
@@ -571,7 +572,7 @@ test("a margin thread's replies link each reference the shared table links and n
     // down to its status mark and its name.
     for (const item of cases) {
       await expectMadeTitles(
-        replies.nth(cases.indexOf(item)).locator(RENDERED_BODY).first(),
+        body(item),
         (link) => `a[data-dispatch-ref="${link}"]`,
         titles,
         issueLinks(item, titles)
@@ -579,10 +580,7 @@ test("a margin thread's replies link each reference the shared table links and n
     }
 
     // A bare key opens its issue.
-    await replies
-      .nth(cases.indexOf(caseOf(cases, "See XCORE-1 here.")))
-      .locator(RENDERED_BODY)
-      .first()
+    await body(caseOf(cases, "See XCORE-1 here."))
       .getByRole("link", { exact: true, name: issueReferenceName(world.other) })
       .click();
     await expect(page).toHaveURL(new RegExp(`/issues/${OTHER_KEY}$`));
