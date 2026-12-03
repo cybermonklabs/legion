@@ -1456,6 +1456,9 @@ func BlockTargets(
 // made in F: F is 1, or a block-aware build indexed version F-1, which did not hold it. A block
 // first seen when its document was first indexed, or after a version no block-aware build
 // indexed, may be older than F. A block with no recorded text leaves every column null.
+//
+// The inner probe reads only the keys of document_block_texts_first_version. That partial
+// index excludes removals, so the probe can stop at its first entry without reading the text.
 func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version,
@@ -1463,10 +1466,13 @@ func blockFirstVersion(alias, artifact, block string) string {
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from (
+			select t.artifact_id, t.version
+			from document_block_texts t
+			where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+			order by t.version limit 1
+		) t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
-		order by t.version limit 1
 	) ` + alias + ` on true`
 }
 

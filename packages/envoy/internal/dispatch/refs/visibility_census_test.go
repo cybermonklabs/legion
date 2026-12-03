@@ -399,10 +399,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 		families = append(families, graphReadFamily{name: name, calls: calls})
 	}
 	sendQueued := func(recorder *recordingQueryer, batch *pgx.Batch) error {
-		for _, queued := range batch.QueuedQueries {
-			recorder.statements = append(recorder.statements, queued.SQL)
-		}
-		return database.Pool.SendBatchInOneTrip(ctx, batch).Close()
+		return recorder.SendBatchInOneTrip(ctx, batch).Close()
 	}
 	family("Edges", func(recorder *recordingQueryer, record recordCall) {
 		for _, query := range []Query{
@@ -708,9 +705,9 @@ func storeReads(t *testing.T) (viewing, without []string) {
 	return viewing, without
 }
 
-// recordingQueryer is the Queryer a read runs on while this test reads the statements it issues.
+// recordingQueryer records the statements a read sends on their own or in a one-trip batch.
 type recordingQueryer struct {
-	inner      Queryer
+	inner      *store.Pool
 	statements []string
 }
 
@@ -722,4 +719,11 @@ func (r *recordingQueryer) Query(ctx context.Context, sql string, args ...any) (
 func (r *recordingQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	r.statements = append(r.statements, sql)
 	return r.inner.QueryRow(ctx, sql, args...)
+}
+
+func (r *recordingQueryer) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, queued := range batch.QueuedQueries {
+		r.statements = append(r.statements, queued.SQL)
+	}
+	return r.inner.SendBatchInOneTrip(ctx, batch)
 }

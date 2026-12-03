@@ -536,7 +536,7 @@ func idsAndCredential(ids []string) []any { return []any{ids, VisibilityArg(mode
 // blockNodesBound is the arguments loadBlockNodes binds for ids, read as somebody who proves no
 // author (blockNodesAddressed).
 func blockNodesBound(ids []string) []any {
-	_, args := blockNodesAddressed(ids, model.Actor{})
+	_, _, args := blockNodesAddressed(ids, VisibilityArg(model.Actor{}))
 	return args
 }
 
@@ -553,7 +553,7 @@ var (
 func (loader timedLoader) statement(t *testing.T, runner *benchtime.Runner, ids []string) recordedStatement {
 	t.Helper()
 	recorder := &statementRecorder{Queryer: runner.Conn()}
-	if err := loader.load(context.Background(), recorder, model.Actor{}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
+	if err := loader.load(nodeRead{ctx: context.Background(), q: recorder}, loader.kind, false, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("%s over %s: %v", loader.name, idCount(len(ids)), err)
 	}
 	if len(recorder.statements) != 1 {

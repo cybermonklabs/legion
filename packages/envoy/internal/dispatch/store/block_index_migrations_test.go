@@ -286,3 +286,38 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 		t.Fatalf("an image has row %v, want none", version)
 	}
 }
+
+func TestTheDocumentBlockFirstVersionIndexIsBuiltConcurrently(t *testing.T) {
+	t.Parallel()
+	const version = 20261203152123
+	var found bool
+	for _, migration := range shippedMigrations(t) {
+		if migration.Version != version {
+			continue
+		}
+		found = true
+		if !migration.NonTransactional || migration.Census == "" {
+			t.Fatalf("%s must build outside the migration transaction and declare a census", migration.Name)
+		}
+	}
+	if !found {
+		t.Fatal("no migration builds document_block_texts_first_version")
+	}
+	database := openMigratedTestStore(t, version-1)
+	migrateAbove(t, database, version-1, version)
+	var valid bool
+	var keys []string
+	var predicate, table string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select i.indisvalid, array(select pg_get_indexdef(i.indexrelid, n, true)
+		       from generate_series(1, i.indnkeyatts) n order by n),
+		       pg_get_expr(i.indpred, i.indrelid), i.indrelid::regclass::text
+		from pg_index i where i.indexrelid = 'document_block_texts_first_version'::regclass`,
+	).Scan(&valid, &keys, &predicate, &table); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"artifact_id", "block_id", "version"}; !valid || table != "document_block_texts" ||
+		!reflect.DeepEqual(keys, want) || predicate != "(text IS NOT NULL)" {
+		t.Errorf("first-version index: valid=%t table=%q keys=%v predicate=%q; want valid, document_block_texts, %v, (text IS NOT NULL)", valid, table, keys, predicate, want)
+	}
+}

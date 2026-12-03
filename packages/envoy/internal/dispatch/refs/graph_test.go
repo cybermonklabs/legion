@@ -225,9 +225,8 @@ const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_
 		and b.ask_id::text = g.from_id)))))
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true order by created_at desc, kind, other_kind, other_id, at_block`
 
-// mainLoadCommentNodes is loadCommentNodes' statement, which resolveNodes sends for every
-// comment at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the
-// comments' ids, as text.
+// mainLoadCommentNodes is the timing comparison's base statement, before the loader read only
+// the excerpt window. It binds the comment ids as text at $1.
 const mainLoadCommentNodes = `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.reply_to::text, c.replies_to_block, c.ask_id::text, doc.id::text, doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, doc.slug, doc.kind, doc.is_primary,
@@ -277,19 +276,17 @@ const mainLoadAskNodes = `
 	) first on true
 		where k.id::text = any($1)`
 
-// mainLoadMessageNodes is loadMessageNodes' statement, which resolveNodes sends for every message
-// at the other end of an edge (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the messages'
-// ids, as text.
+// mainLoadMessageNodes is the timing comparison's base statement, before the loader read only
+// the excerpt window. It binds the message ids as text at $1.
 const mainLoadMessageNodes = `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.in_reply_to::text, m.replies_to_block
 		from messages m
 		left join issues i on i.key = m.issue_key
 		where m.id::text = any($1)`
 
-// mainLoadBlockNodes is loadBlockNodes' statement, which resolveNodes sends for every block of a
-// document at the other end of an edge, and for the blocks a document's read lists edges at
-// (refs.Edges, refs.Node, refs.TargetNames). It binds $1 the blocks' node ids,
-// '<document ref_key>#<block id>'.
+// mainLoadBlockNodes is the timing comparison's base statement, before the loader joined the
+// requested ids to document_blocks and probed the partial first-version index. It binds block
+// node ids ('<document ref_key>#<block id>') as an array at $1.
 const mainLoadBlockNodes = `
 		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, first.version, first.known, first.authors, first.created_at
