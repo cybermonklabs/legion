@@ -22,7 +22,7 @@ import (
 // after the documented ways back to an earlier release of main, 20261203030347 among them, and a
 // roll forward, the boot succeeds (record.RetainLingers over a linger the release before left) and
 // the store admits every kind this release writes, retention_end among them, as a fresh head does.
-// The ways back run this release's own steps first (the way back of 20261203033814_retention_end,
+// The ways back run this release's own steps first (the way back of 20261203194500_retention_end,
 // then the per-project way back of 20261122154645_issue_facts), then main's own, newest first, for
 // each version the main build lacks.
 func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
@@ -69,10 +69,11 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	if !slices.Contains(freshKinds, "retention_end") {
 		t.Fatalf("premise: a fresh head admits %v, want retention_end among them", freshKinds)
 	}
-	// bLacks is what every main build below lacks: this release's own versions, and main's
+	// bLacks is what every main build below lacks: this release's own versions, main's
 	// 20261121103000_slots_reading_times, which #6728 brought to main under a number below each
-	// build's newest after all five of them.
-	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotsReadingVersion}
+	// build's newest after all five of them, and main's 20261201160224_outbox_awaits_pod, which came
+	// to main after all five under a number below the newest of three.
+	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotsReadingVersion, outboxAwaitsPodVersion}
 	ownSteps := []string{wayBackOf(t, retentionEndVersion, conversionRelease)}
 	bStep := wayBackOf(t, issueFactsVersion, conversionRelease)
 	doneA, doneB := doneByChecksWayBack(t)
@@ -83,9 +84,10 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	}
 	wb := func(v int) wbStep { return wbStep{v, false, wayBackOf(t, v, fmt.Sprint(v))} }
 	steps := []wbStep{
-		wb(migrations.OutboxKinds), wb(mergedIntoIssueBaseVersion),
+		wb(phaseStepKeyVersion), wb(migrations.OutboxKinds), wb(mergedIntoIssueBaseVersion),
 		wb(branchRefusalsVersion), wb(pullRequestsByTaskVersion), wb(migrations.TaskCopies), wb(mergedNewWorkVersion),
-		{doneByChecksVersion, true, doneA}, {doneByChecksVersion, false, doneB}, wb(designNewsAgentsVersion),
+		{doneByChecksVersion, true, doneA}, {doneByChecksVersion, false, doneB}, wb(outboxAwaitsPodVersion),
+		wb(designNewsAgentsVersion),
 		{controllerPub, false, "delete from outbox where kind='project_controller_publish';"},
 		wb(observedStepRoleVersion), {deploymentRolesVersion, false, headerWayBack(t, deploymentRolesVersion)},
 		wb(claimStartWorkVersion), wb(stackedCheckWaitsVersion), wb(podReplacementHoldVersion),
@@ -95,9 +97,10 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	// Each main's migration set is the embedded set up to its newest less what it lacks: this
 	// release's own versions, and each main version a later merge of main brought in under a
 	// number at or below that main's newest (20261201070351_design_news_agents came to main after
-	// e95fb04f and 4e9b03a4, and 20261121103000_slots_reading_times after all five). Each count is the number of migration files main's tree holds at that
-	// commit. e6bc1bf8 is the merge of main this head stands on, with 20261203030347; ab9c434a, its
-	// first parent, is the newest main build below 20261203030347; 3a202333 is the first parent of
+	// e95fb04f and 4e9b03a4, and 20261121103000_slots_reading_times and 20261201160224_outbox_awaits_pod
+	// after all five). Each count is the number of migration files main's tree holds at that
+	// commit. e6bc1bf8 is main's commit that added 20261203030347; ab9c434a, its first parent, is the
+	// newest main build below 20261203030347; 3a202333 is the first parent of
 	// 71ad531c, which added 20261129041016_drop_merge_holds.
 	for _, m := range []struct {
 		name          string
@@ -144,7 +147,7 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 			conn := openWayBackConn(t, st)
 			for _, block := range ownSteps {
 				if _, err := conn.run(t, block, ""); err != nil {
-					t.Fatalf("this release's way back of 20261203033814_retention_end: %v", err)
+					t.Fatalf("this release's way back of 20261203194500_retention_end: %v", err)
 				}
 			}
 			for _, p := range projects {
