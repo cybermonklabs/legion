@@ -205,7 +205,7 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			if err != nil {
 				t.Fatalf("upgrade %s as alice: %v", route, err)
 			}
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			testwait.Until(t, "the upgrade of "+route+" to be observed at its 101 while its socket is open", func() (int64, bool) {
 				upgraded, _ := rig.series(t, route, "1xx")
 				return upgraded, upgraded == 1

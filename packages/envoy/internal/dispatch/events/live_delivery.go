@@ -177,15 +177,18 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, at time.Time) {
 	}
 }
 
+// series is the histogram series path's deliveries are observed on.
+func (d *LiveDelivery) series(path DeliveryPath) *metrics.HistogramSeries {
+	if path == DeliveredBus {
+		return d.bus
+	}
+	return d.socket
+}
+
 // observeLocked observes one delivery that took took, a negative time (the two clocks a step
 // apart) as none.
 func (d *LiveDelivery) observeLocked(path DeliveryPath, took time.Duration) {
-	seconds := max(took, 0).Seconds()
-	if path == DeliveredBus {
-		d.bus.Observe(seconds)
-		return
-	}
-	d.socket.Observe(seconds)
+	d.series(path).Observe(max(took, 0).Seconds())
 }
 
 // stampLocked keeps commit as id's commit time, arrived at arrived, unless one is kept already,
@@ -253,11 +256,7 @@ func (d *LiveDelivery) giveUpLocked(delivery *waitingDelivery) {
 	} else {
 		d.waiting[delivery.id] = remaining
 	}
-	if delivery.path == DeliveredBus {
-		d.bus.Observe(unstampedSeconds)
-	} else {
-		d.socket.Observe(unstampedSeconds)
-	}
+	d.series(delivery.path).Observe(unstampedSeconds)
 	d.unstamped++
 	d.logUnstampedLocked()
 }

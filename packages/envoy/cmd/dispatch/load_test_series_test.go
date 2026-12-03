@@ -329,7 +329,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	rig.cancel()
 	// Released once the stop has closed the listener, so the request ends inside the shutdown's
 	// drain, after the signal and after anything the stop did before it began to drain.
-	testwait.Until(t, "the stop to close the listener", func() (error, bool) {
+	_ = testwait.Until(t, "the stop to close the listener", func() (error, bool) {
 		conn, err := net.Dial("tcp", strings.TrimPrefix(rig.url, "http://"))
 		if err == nil {
 			_ = conn.Close()

@@ -79,8 +79,21 @@ func (o *Observer) observe(method, route string, status int, took time.Duration)
 	o.histogram.Observe(took.Seconds(), [2]string{"method", method}, [2]string{"route", route}, [2]string{"code", statusClass(status)})
 }
 
-// statusClass is status's class as the series labels it: "2xx" for 204.
+// statusClass is status's class as the series labels it: "2xx" for 204. A class of a real status
+// is a constant, so the per-request observation allocates no label.
 func statusClass(status int) string {
+	switch status / 100 {
+	case 1:
+		return "1xx"
+	case 2:
+		return "2xx"
+	case 3:
+		return "3xx"
+	case 4:
+		return "4xx"
+	case 5:
+		return "5xx"
+	}
 	return strconv.Itoa(status/100) + "xx"
 }
 
