@@ -588,6 +588,7 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		ControllerCredential: staticControllerCredential,
 		GH:                   fakeGH,
 		ClaimRepository:      acmeWidgets,
+		ClaimRole:            claimNamedRole,
 	}
 	for _, f := range adjust {
 		f(&opts)
