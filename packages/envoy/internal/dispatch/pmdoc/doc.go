@@ -39,7 +39,7 @@
 // by the headless Milkdown engine (@legion/proof-editor/headless),
 // and every Update result is decoded back with the browser's own
 // y-prosemirror, not with this package's Read. See read_test.go,
-// update_test.go, and gen/decode.ts.
+// update_test.go, engine_answers_test.go and gen/engine.ts.
 //
 // # Regenerating fixtures
 //
@@ -68,8 +68,8 @@
 // hand-written. To add a document fixture, drop a markdown file in
 // testdata/corpus/ and regenerate:
 //
-//	cd gen && bun run gen     # rewrite generated fixtures
-//	cd gen && bun run check   # verify they are up to date (CI)
+//	bash gen/engine-answers.sh   # record engine questions and rewrite fixtures through gen.ts
+//	cd gen && bun run check     # verify they are up to date (CI)
 //
 // gen is a workspace member, so the repo-root bun install covers its
 // dependencies, @legion/proof-editor among them.
@@ -82,5 +82,14 @@
 // documented splice cases and writes their engine JSON.
 // Go tests decode Yjs updates with Read, compare browser fixture JSON, and
 // compare Splice with those replaceRange results; Update output is decoded
-// by the browser's y-prosemirror through gen/decode.ts.
+// by the browser's y-prosemirror.
+//
+// No Go test runs the engine. testdata/engine-answers.json holds the engine's
+// answer to each question the tests ask it (a markdown's reading, an Update
+// result's y-prosemirror decoding, the browser edit of one document and the
+// entity names the engine decodes), each beside its input, and gen.ts writes
+// and checks it with the other fixtures. A test whose question the file does
+// not answer fails; record and answer the questions again with
+//
+//	bash gen/engine-answers.sh   # needs go and bun
 package pmdoc

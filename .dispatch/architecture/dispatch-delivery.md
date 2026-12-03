@@ -2,9 +2,39 @@
 title: Delivery timeline intake and reconcile
 parent: dispatch-server
 depends_on: [contracts, envoy-listener, dispatch-auth, dispatch-duty, dispatch-events, dispatch-model, dispatch-refs, dispatch-store]
-paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow]
+paths: [packages/envoy/internal/dispatch/delivery, packages/envoy/internal/dispatch/mergewindow, packages/envoy/internal/dispatch/prclose]
 ---
 The Delivery page's record of pull requests, workflow runs and deploys, kept from GitHub two ways. The intakes consume GitHub notifications from NATS on durable consumers (one binder per durable, the other process standing by): `Intake` checks each message's subject before decoding anything, and runs pull requests and workflow runs at once up to the consumer's `MaxAckPending`, in delivery order per pull request or run; `StopDelivering` hands its queued messages back to NATS for the next holder. `Intake` also hands each push of a branch to the architecture importer, while delivery settings are saved (it runs only then) and as no delivery fact, so a component source is imported when its branch moves; it reaches the importer through `PushImports`, an interface this package declares, so the package imports no `architecture` package (`cmd/dispatch` passes the importer to `StartIntakes`). Both intakes route by one `SettingsCache`, read at start and again when `delivery_settings_changed` notifies `dispatch_delivery_settings` (migration 0156). The reconcile (`Reconcile.Run`) is a five-minute timer loop (`duty.RunJittered`, lease `delivery-reconcile`) that catches up what no webhook delivered, since GitHub has no feed of what was missed; `measures` computes the DORA and pipeline figures from the stored rows. The unowned P0 measure and the open P0 set (`ListUnownedP0`, `CountUnownedP0`, `OpenP0Keys`) count an issue that inherits P0 beside one whose own priority is 0, live at each read: each statement starts with `openP0Descent` (`unowned.go`), which takes the issues whose own priority is 0 through `issues_open_p0` and `issues_done_p0` and descends through `issues_parent_key` to each issue under them that takes that P0. It reaches NATS through the listener's bus client (`envoy-listener`), GitHub through the App client (`dispatch-auth`), and decodes envelopes with the generated Go contracts (`contracts`).
+
+With `DISPATCH_CLOSE_PULL_REQUESTS=on`, `prclose` runs after the head refresh even without delivery settings.
+It considers attributed pull requests from branches in the same repository: those whose own issue is `done` or has been in `backlog` for at least an hour and has no unfinished Legion phase, and those of other issues that advance a live priority, have no running Legion tree or live or unresponsive session claim, and have not changed on GitHub for more than seven days.
+Locked conversations and archived repositories cannot be closed by the step.
+An idle priority close needs the Envoy client to check session claims.
+Each pass reads at most 20 pull requests afresh and records at most five closes.
+It tries unfinished attempts with no refusal first, then new status and idle entries, then deferred attempts, oldest refusal first.
+Locked or archived pull requests are deferred, and a new fork entry is marked dropped.
+Before retrying a write, the step reads the pull request, recovers a missing comment ID from the App's marker, and repairs any completed close before checking eligibility again.
+The marker search starts one minute before the attempt.
+`pull_request_closes` holds one attempt per pull request, issue, rule and entry.
+It saves the issue status that Dispatch checked before its latest close request, or the status when it created the attempt if it sent no close request.
+The close event uses the status saved with the request that closed the pull request, even if the issue moved before repair.
+On a closed pull request with a recorded comment, Dispatch reads GitHub's issue events with its read token.
+It records the close on the original issue only if the newest close event is by the App's bot at or after the comment.
+It drops a merged attempt or a closed attempt without that evidence.
+If Dispatch sent a close and the pull request is open, the same events tell it whether the App closed it and someone reopened it.
+Dispatch records that close without sending a new close request.
+The search goes newest first and stops at the first close event for a closed pull request, or the first close by the App for an open one.
+It stops without a match at an event older than the comment or the end of the history, and refuses to read more than ten pages.
+A GitHub 4xx other than a rate limit clears the sent marker.
+A 5xx keeps the marker, which Dispatch clears if the pull request is open and the events show no close by the App.
+If an open attempt is no longer eligible, Dispatch drops it if it has a comment or deletes it if it has none.
+Closed and dropped entries are not retried.
+The comment explains the reason and how to keep the pull request; Dispatch posts it before closing and records the close and the issue's `issue.pull_request_closed` event in one transaction.
+The two GitHub writes use a token for one repository with `pull_requests: write` alone, apart from GitHub's implicit `metadata: read`, minted only after checking the installation's grant.
+A missing write grant is kept for the whole installation and logged once per pass without failing it.
+Once Dispatch knows the grant is missing, only a stored closed head or an attempt with a sent close gets a fresh read.
+An attempt whose sent close did not apply costs one fresh read and one issue-events lookup before Dispatch clears the sent marker and skips later reads once it knows the grant is missing.
+The step is off when the setting is unset.
 
 The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
 

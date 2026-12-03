@@ -33,12 +33,14 @@ var (
 
 // deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
 // the role migration revokes from dispatch_app: main's three search coverage tables
-// (20261124011834, plan departure 16) and search_items (20261201082431, written only on the system
-// pool and read by nothing in this release).
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items"}
+// (20261124011834, plan departure 16), search_items (20261201082431, written only on the system
+// pool and read by nothing in this release) and main's pull_request_closes (20261202061244, read
+// and written only on the system pool).
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "pull_request_closes"}
 
-// deploymentWideCoverageSequence is the identity sequence of search_coverage_deltas.
-const deploymentWideCoverageSequence = "search_coverage_deltas_id_seq"
+// deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas and
+// pull_request_closes, whose privileges the role migration revokes from dispatch_app too.
+var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq"}
 
 // requestPoolFixture is the database the request pool's rows share: a migrated database whose
 // pool is the system pool, PUB (public) and PRIV (private, owned by alice) each holding an issue
@@ -387,7 +389,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			if err := rows.Scan(&name, &kind, &first, &second, &third, &fourth); err != nil {
 				t.Fatalf("read %s's privileges: %v", requestRole, err)
 			}
-			if slices.Contains(deploymentWideCoverageTables, name) || name == deploymentWideCoverageSequence {
+			if slices.Contains(deploymentWideCoverageTables, name) || slices.Contains(deploymentWideCoverageSequences, name) {
 				continue
 			}
 			if kind != "S" {
@@ -441,20 +443,22 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 			_, err := request.Exec(WithViewer(ctx, seesBoth), "delete from public."+pgx.Identifier{table}.Sanitize())
 			refused("a write", err)
 		}
-		var next int64
-		if err := request.QueryRow(WithViewer(ctx, seesBoth), `select nextval('public.`+deploymentWideCoverageSequence+`')`).Scan(&next); err == nil {
-			t.Errorf("%s took %d from %s, the identity sequence of search_coverage_deltas, want 42501 (permission denied)", requestRole, next, deploymentWideCoverageSequence)
-		} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
-			t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, deploymentWideCoverageSequence, err)
-		}
-		var sequenceGranted bool
-		if err := f.system.Pool.QueryRow(ctx, `
-			select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
-			requestRole, "public."+deploymentWideCoverageSequence).Scan(&sequenceGranted); err != nil {
-			t.Fatalf("read %s's privileges on %s: %v", requestRole, deploymentWideCoverageSequence, err)
-		}
-		if sequenceGranted {
-			t.Errorf("%s holds a privilege on %s, the identity sequence of search_coverage_deltas, want none", requestRole, deploymentWideCoverageSequence)
+		for _, sequence := range deploymentWideCoverageSequences {
+			var next int64
+			if err := request.QueryRow(WithViewer(ctx, seesBoth), `select nextval('public.`+sequence+`')`).Scan(&next); err == nil {
+				t.Errorf("%s took %d from %s, an identity sequence of a table of class X, want 42501 (permission denied)", requestRole, next, sequence)
+			} else if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+				t.Errorf("%s's use of %s answered %v, want 42501 (permission denied)", requestRole, sequence, err)
+			}
+			var sequenceGranted bool
+			if err := f.system.Pool.QueryRow(ctx, `
+				select has_sequence_privilege($1, $2, 'USAGE') or has_sequence_privilege($1, $2, 'SELECT') or has_sequence_privilege($1, $2, 'UPDATE')`,
+				requestRole, "public."+sequence).Scan(&sequenceGranted); err != nil {
+				t.Fatalf("read %s's privileges on %s: %v", requestRole, sequence, err)
+			}
+			if sequenceGranted {
+				t.Errorf("%s holds a privilege on %s, an identity sequence of a table of class X, want none", requestRole, sequence)
+			}
 		}
 	})
 
