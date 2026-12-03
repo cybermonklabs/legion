@@ -137,12 +137,6 @@ describe("OpenAI's cyber_policy texts", () => {
       expect(classifyProviderError(text)).toEqual(CYBER_POLICY);
     }
   });
-
-  test("a word that only contains cyber_policy is a provider error", () => {
-    expect(classifyProviderError("my_cyber_policy_flag failed")).toEqual({
-      kind: "provider-error",
-    });
-  });
 });
 
 describe("a structured stop the provider sent", () => {
@@ -178,6 +172,10 @@ describe("a provider failure that is no refusal", () => {
       expect(classifyProviderTurn(errorTurn(text))).toEqual({ kind: "provider-error" });
     }
     expect(classifyProviderTurn({ stopReason: "error" })).toEqual({ kind: "provider-error" });
+    // A word that only contains `cyber_policy` is no cyber_policy refusal.
+    expect(classifyProviderError("my_cyber_policy_flag failed")).toEqual({
+      kind: "provider-error",
+    });
   });
 });
 
