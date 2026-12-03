@@ -12,13 +12,14 @@ import (
 
 // TestV2Refusals is c-refusals of dispatch://INFRA-4071 as far as the api
 // package reaches it: a missing issue's comments are 404 ISSUE_NOT_FOUND; the route tour's
-// missing-objects subtest covers every route whose path names an object Dispatch stores; a route
-// whose path names a session, and the app-installation read, answer as /api/v1 does; and a parent
-// loop and a dependency loop are declared with one code and answer it, each sent to PATCH
-// /api/v2/issues/{key}. The document's code list equalling the declared codes is
-// TestTheV2DocumentListsEveryCodeItCanAnswer (openapi_test.go), which leaves out every code only
-// /api/v1 answers; one condition with one code is TestOneConditionOneCode; the unknown path,
-// /auth/callback and the origin guard are TestAuthAndOriginRefusalsCarryACode in the routes
+// missing-objects subtest covers every route whose path names an object Dispatch stores; a raise
+// of a missing project's Legion fence, whose {key} that subtest leaves out, is 403 to every
+// caller and never 404; a route whose path names a session, and the app-installation read, answer
+// as /api/v1 does; and a parent loop and a dependency loop are declared with one code and answer
+// it, each sent to PATCH /api/v2/issues/{key}. The document's code list equalling the declared
+// codes is TestTheV2DocumentListsEveryCodeItCanAnswer (openapi_test.go), which leaves out every
+// code only /api/v1 answers; one condition with one code is TestOneConditionOneCode; the unknown
+// path, /auth/callback and the origin guard are TestAuthAndOriginRefusalsCarryACode in the routes
 // package.
 func TestV2Refusals(t *testing.T) {
 	t.Parallel()
@@ -50,6 +51,32 @@ func TestV2Refusals(t *testing.T) {
 				if !covered[name][wildcard] {
 					t.Errorf("%s names {%s}, an object Dispatch stores, and no step of the tour sends it missing", name, wildcard)
 				}
+			}
+		}
+	})
+
+	t.Run("a raise of a missing project's fence is 403 to every caller", func(t *testing.T) {
+		// The reason namesAStoredObject leaves the raise's {key} out: the project check answers
+		// the daemon's token, which names one project, 403 PROJECT_SCOPE for a target that
+		// resolves to nothing (withinProjectScope), and the raise's caller check answers every
+		// other caller 403 FENCE_WRITER before anything reads the project
+		// (refuseFenceRaiseByAnother), so no caller is answered a 404. The daemon's token here is
+		// the missing project's own, the one caller the raise of an existing project admits.
+		const missing = "NOPE"
+		route := tour.requireMounted(t, http.MethodPut, "/projects/{key}/legion/fence")
+		person := tourRequest{Path: map[string]string{"key": missing}, Body: map[string]any{"epoch": 1}, As: tourPerson("alice")}
+		for _, raise := range []struct {
+			caller  string
+			request tourRequest
+			code    apicode.Code
+		}{
+			{"the daemon of " + missing, tour.legionFenceRaise(t, missing, 1), apicode.ProjectScope},
+			{"a person", person, apicode.FenceWriter},
+		} {
+			response := tour.send(t, route, raise.request, "")
+			if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != raise.code.Name() {
+				t.Errorf("%s raising the fence of %s, a project Dispatch does not hold: answered %d %s, want 403 %s",
+					raise.caller, missing, response.Code, response.Body.String(), raise.code.Name())
 			}
 		}
 	})
@@ -130,9 +157,13 @@ func TestV2Refusals(t *testing.T) {
 // whose absence the route answers with that object's 404 (decision 11): every wildcard but a
 // {session_id} (ruling A), the {owner}/{repo} of the app-installation read (ruling A) and of a PUT
 // that creates the repository row, the {id} of a plan's PUT, which creates the plan whatever id it
-// names (a plan write names its whole identity, so no plan is missing to it), and a mark's {kind}.
-// The {id} of a deploy run names a run Dispatch mirrors from the deployment's deploy repository,
-// which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
+// names (a plan write names its whole identity, so no plan is missing to it), a mark's {kind}, and
+// the {key} of a raise of the Legion fence (routeRow.RaisesFence), which answers no caller a 404:
+// a missing project is the project check's 403 PROJECT_SCOPE to the daemon's token, which names
+// one project, and the raise's caller check's 403 FENCE_WRITER to every other caller (R2 of
+// dispatch://INFRA-7307), as the subtest "a raise of a missing project's fence is 403 to every
+// caller" holds. The {id} of a deploy run names a run Dispatch mirrors from the deployment's
+// deploy repository, which answers DEPLOY_RUN_NOT_FOUND where Dispatch holds none (R7).
 func namesAStoredObject(route apiRoute, wildcard string) bool {
 	switch {
 	case wildcard == "session_id":
@@ -142,6 +173,8 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 	case wildcard == "id" && route.Method == http.MethodPut && strings.HasSuffix(route.Pattern, "/plans/{id}"):
 		return false
 	case wildcard == "kind" && strings.Contains(route.Pattern, "/marks/{kind}/{id}"):
+		return false
+	case wildcard == "key" && route.RaisesFence:
 		return false
 	}
 	return true

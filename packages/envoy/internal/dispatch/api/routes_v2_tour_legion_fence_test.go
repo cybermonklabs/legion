@@ -40,7 +40,7 @@ func legionFenceTourSteps() []tourStep {
 		{
 			// A missing project is the project check's 403 PROJECT_SCOPE to the daemon's token, which
 			// names one project, and FENCE_WRITER to every other caller, so the step names no
-			// missing object.
+			// missing object (namesAStoredObject); TestV2Refusals holds both answers.
 			Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tour.legionFenceRaise(t, tour.project(t), 1)
