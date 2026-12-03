@@ -330,21 +330,35 @@ func TupleKinds() []string {
 	return kinds
 }
 
-// currentRelations is the newest tuple of each relation pointing at the node or nodes toIDIs keys,
-// of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
-// (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
-// one node, in one read of graph_tuples_as_of_in, which leads with the far end, and one sort of
-// what that read reaches. Its rows answer asserted, which the caller keeps them by, so a
-// relation whose newest tuple retracts it is absent rather than answered as ended. narrow tests
-// columns of the relation's key alone, so it keeps or drops whole relations and changes no newest
-// tuple. The sort is in byte order (`collate "C"`): the default collation is deterministic, so it
-// groups exactly the rows byte order groups, and a sort under it compares each pair of ids by
-// locale rules, 72 ms against 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks
-// on production.
-func currentRelations(toKind, toIDIs, narrow string) string {
+// currentRelations is the newest tuple of each relation out of a node of fromKind pointing at the
+// node or nodes toIDIs keys, of the kind toKind, among the tuples narrow keeps: the way the store
+// reads a current relation (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads
+// the tuples pointing at one node, in one read of graph_tuples_as_of_in, which leads with the far
+// end, and one sort of what that read reaches. Its rows answer asserted, which the caller keeps
+// them by, so a relation whose newest tuple retracts it is absent rather than answered as ended.
+// narrow tests columns of the relation's key alone, so it keeps or drops whole relations and
+// changes no newest tuple. The sort is in byte order (`collate "C"`): the default collation is
+// deterministic, so it groups exactly the rows byte order groups, and a sort under it compares
+// each pair of ids by locale rules, 72 ms against 24 ms for the 4,680 tuples pointing at one issue
+// of 5,083 backlinks on production.
+//
+// The test of fromKind is in byte order too, written on the literal (`from_kind = 'block' collate
+// "C"`), so that no index can take it as a key and the read stays keyed on the far end whatever
+// the statistics say: it answers what the default collation answers, which is deterministic, and
+// every index of graph_tuples that the near end could key leads with from_kind under the default
+// collation (graph_tuples_as_of_out, graph_tuples_current, graph_tuples_once). Keyable, it was
+// the key the planner took under statistics an analyze made before the database held a block,
+// which read `from_kind = 'block'` as about one row: graph_tuples_as_of_out on that kind alone,
+// every block tuple in the database read and sorted once for each current part an ask's count
+// reads (blockTupleArm), where the far end reaches the few tuples pointing at that part. With the
+// test of the source's node pulled up as well (liveVisibleNode), the count of an issue's asks on
+// a fresh database of 45,000 document blocks ran for 115 to 300 s. Written on the literal, the
+// collation leaves the block-tuples arm's `from_kind = 'block'` whole, the text
+// refstest.WithBlockTupleArmTwice finds that arm by.
+func currentRelations(toKind, toIDIs, fromKind, narrow string) string {
 	return graphstore.CurrentTupleRead(`t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C"`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.to_kind = '`+toKind+`' and t.to_id`+toIDIs+` and `+narrow)
+		`t.to_kind = '`+toKind+`' and t.to_id`+toIDIs+` and t.from_kind = '`+fromKind+`' collate "C" and `+narrow)
 }
 
 // liveVisibleNode is the two tests a tuple arm makes of the node an edge comes from, answered
@@ -368,10 +382,22 @@ func currentRelations(toKind, toIDIs, narrow string) string {
 //
 // It is keyed as the view's join is, over the node's own primary key, so the count and the
 // view cannot read one tuple differently.
+//
+// The `exists` ends in `offset 0`, which keeps the planner from pulling it up into a join of the
+// arm (simplify_EXISTS_query refuses a subquery with an offset), so it stays a subplan probed by
+// graph_nodes_pkey on (kind, id) once for each candidate tuple whatever the statistics say.
+// Pulled up, it is a semi-join the planner may drive from either side, and under statistics an
+// analyze made before the database held a block, which read `kind = 'block'` as about one row,
+// it drove a nested loop from graph_nodes, read by its primary key on the kind alone with the id
+// left to a join filter: the arm's other side ran once for each block node in the database. In an
+// ask's count over its current parts that multiplied with the read of every block tuple
+// currentRelations then made, and the count of six asks of two parts each over 45,000 document
+// blocks did not answer inside 60 s.
 func liveVisibleNode(kind, address string) string {
 	return `exists (select 1 from graph_nodes live
 		where live.kind = '` + kind + `' and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
-			and ` + VisibleKindRow(kind, "live", backlinkSeen) + `)`
+			and ` + VisibleKindRow(kind, "live", backlinkSeen) + `
+		offset 0)`
 }
 
 // backlinkArm is one arm of graph_edges whose edge kind is a SQL literal rather than a column:
@@ -459,7 +485,7 @@ func (a backlinkArm) tupleSQL(target backlinkTarget) string {
 	where += ` and ` + projectionCarries(a.projectedIn, a.fromKind, "r") +
 		` and ` + liveVisibleNode(a.fromKind, `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelations(target.kind, toIDIs, `t.kind = '`+a.tupleKind+`' and t.from_kind = '`+a.fromKind+`'`)
+		return currentRelations(target.kind, toIDIs, a.fromKind, `t.kind = '`+a.tupleKind+`'`)
 	}, where)
 }
 
@@ -684,7 +710,6 @@ func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 		and (r.kind = 'mentions' or block_ref_listed(block_pointer_targets(r.from_id, r.kind), r.to_id))
 		and ` + blockRefCarries("r") + ` and ` + liveVisibleNode("block", `r.from_id`)
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelations(target.kind, toIDIs, `t.from_kind = 'block'
-			and t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`+exclude)
+		return currentRelations(target.kind, toIDIs, "block", `t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`+exclude)
 	}, where)
 }
