@@ -84,8 +84,7 @@ const (
 	blobResponseLimit = 2 << 20
 )
 
-// The Accept values request sends: GitHub's JSON for every call but Ref, which asks for a
-// commit's SHA alone.
+// The media types request GitHub's JSON or, for Ref, the commit SHA alone.
 const (
 	mediaTypeJSON = "application/vnd.github+json"
 	mediaTypeSHA  = "application/vnd.github.sha"

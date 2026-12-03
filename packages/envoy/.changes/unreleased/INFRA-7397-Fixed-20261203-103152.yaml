@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch follows GitHub's pagination links, reads larger App token responses and honors
+  GitHub's rate-limit waits without cutting them to an hour. The dashboard's GitHub proxy
+  returns `404 GITHUB_APP_NOT_INSTALLED` for a repository without an installation. If GitHub
+  fails or rate-limits a read, the proxy can serve a cached answer validated within ten minutes.
+time: 2026-12-03T10:31:52Z
+custom:
+    Issue: INFRA-7397

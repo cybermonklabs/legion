@@ -71,7 +71,15 @@ Every GET in both versions has a class, which its own declaration states: a rout
 
 The results read, `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks`, uses the same GitHub reads as a writer at the same moment but writes no `pull_request_heads`, `branch_commits` or event row for the read-only caller. It reads the writer's claims and settles (`server.commitPulls`), unseen holds and default-branch cache, and overlays the request's own answers on the stored rows (`results_comparison.go`). The GitHub client's token caches fill, lapsed unseen holds are deleted, and GitHub rate limits are recorded in `github_rate_limits`.
 
-Each results poll can use the installation's GitHub rate limit. A read that makes R requests every N seconds uses R × 3600 / N per hour against the installation's limit, which `cmd/dispatch/README.md` gives as at least 5,000 REST requests an hour. While a rate limit is recorded under the installation's own scope and the client can read it, `githubapp.Client.send` sends no request with the installation's token except the rate reading's (`githubapp.Client.ReadPastHold`); a writer's claim, where it took one, then holds off the commit for five minutes (`delivery.CommitPullReadStaleAfter`), a CI-proved check answers `unread` where it has a head to read, the CI reconcile ends its pass, and the delivery reconcile's reads with the installation's token are refused. Stop polling or revoke the token or its source sign-in or machine login. For a read entry or a pod, workflow or Google identity's token, remove the broker entry and wait for expiry. Dispatch stops serving a read-only broker token at most ten seconds after the broker ends it (`ciphertoken.AffirmativeCacheTTL` after an introspection bounded by `introspectTimeout`; `cmd/dispatch/README.md`).
+Each results poll can use the installation's GitHub rate limit.
+A read that makes R requests every N seconds uses R × 3600 / N per hour against the installation's limit, which `cmd/dispatch/README.md` gives as at least 5,000 REST requests an hour.
+While a readable hold is in force for the installation, the REST transport (`githubapp.Client.buildREST`) refuses requests under its token.
+The rate reading alone can bypass that hold (`githubapp.Client.ReadPastHold`).
+A writer's claim, where it took one, then holds off the commit for five minutes (`delivery.CommitPullReadStaleAfter`).
+A CI-proved check with a head to read answers `unread`, the CI reconcile ends its pass, and the delivery reconcile's reads with the installation's token are refused.
+Stop polling or revoke the token or its source sign-in or machine login.
+For a read entry or a pod, workflow or Google identity's token, remove the broker entry and wait for expiry.
+Dispatch stops serving a read-only broker token at most ten seconds after the broker ends it (`ciphertoken.AffirmativeCacheTTL` after an introspection bounded by `introspectTimeout`; `cmd/dispatch/README.md`).
 
 The original reads—project architecture, issue steps and project plans—keep their class in `/api/v2`. `GET /api/v2/me`, the successor to `GET /api/v1/whoami`, accepts and reports a cut, as `whoami` does.
 

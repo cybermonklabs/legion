@@ -1,7 +1,11 @@
 GitHub response fixtures
 ========================
 
-access-tokens-216.json: Repository objects from `gh api --paginate '/installation/repositories?per_page=100'`, scrubbed by scrub_repos.py. The envelope comes from `gh api repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json -H 'Accept: application/vnd.github.raw' | jq '.components.examples["installation-token"]'`, with a placeholder token.
+access-tokens-216.json: The first 216 of the 238 repository objects from one installation, captured with `gh api --paginate '/installation/repositories?per_page=100'`.
+Owners were replaced with `acme`, names with `repo-NNN`, and IDs with counters.
+`node_id`, `description`, `homepage`, `topics` and `custom_properties` were replaced with placeholders of the same length.
+Each object was padded to within 1% of its captured size.
+The envelope comes from GitHub's OpenAPI `installation-token` example, with a placeholder token: `gh api repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json -H 'Accept: application/vnd.github.raw' | jq '.components.examples["installation-token"]'`.
 
 installations-active.json: Scrubbed `installation-paginated` item from GitHub's OpenAPI description at `repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json`.
 installations-suspended.json: Scrubbed `base-installation-items` item from the same description, with a suspension timestamp substituted for null.

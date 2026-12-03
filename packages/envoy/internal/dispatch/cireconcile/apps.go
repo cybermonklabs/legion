@@ -22,13 +22,12 @@ const AppCheckInterval = time.Hour
 // repository or changing the default.
 //
 // It reads every live installation of the App (githubapp.Client.ListInstallations) and each one's
-// repositories (ListInstallationRepositoriesByID), both from the client's cache where it is
-// fresh, so a check costs one call for the list and one for each installation at most. A
-// repository an issue names and no project defaults to is left out: it is any `owner/name` a person
-// or an agent wrote, and one the App is not on refuses that issue no work. A check that cannot
-// read the installations says so at WARN and is made again at the next pass. An installation
-// whose repositories it cannot read is named at WARN with its account and the repositories
-// projects default to on that account, which the check
+// repositories (ListInstallationRepositoriesByID). Both listings follow GitHub's page links and
+// use the client's cache when fresh. A repository that only an issue names is left out: it is any
+// owner/name a person or an agent wrote, and one the App is not on refuses that issue no work.
+// A check that cannot list the installations says so at WARN and is made again at the next pass.
+// An installation whose repositories it cannot read is named at WARN with its account and the
+// repositories projects default to on that account, which the check
 // cannot see, and the check goes on with the other installations: an installation is on one
 // account, so a default on any other account is still checked. The names are compared without
 // case, as GitHub compares them.

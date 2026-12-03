@@ -6,6 +6,53 @@ paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`). People sign in with Google through the shared sign-in pool: the authorization code flow is `internal/oidc` (`envoy-listener`) and the membership check that names a person by email is `identity` (`dispatch-model`). `githubapp` imports `auth` for the App's credentials, and `githubapi` imports `githubapp`, the API's JSON writer (`api`) and the access log (`accesslog`), so the three travel together as one identity concern. `githubapp` also calls the architecture notes package (`internal/dispatch/architecture/notes`, `dispatch-architecture`): its `Dir` lists only the entries of a notes directory that `notes.IsNote` keeps, and its `DirFiles` holds each note to the 1 MiB bound with `notes.CheckSize`.
 
-`githubreads` is the record of each GitHub read Dispatch makes under a lease, which `GET /healthz` names as `github`: the attempt one leased pass carries on its context, the failures noted on it, and each process's copy of the recorded attempts. `githubapp` imports it, because its `send`, the one function that sends anything to GitHub, marks each request on the attempt the request's context carries and notes the answers no caller takes as data. A pass's one `githubreads.Begin` names its read, which is both the read its attempt is recorded under and the caller kind its calls to GitHub are counted under (`githubrate.WithCaller`). `githubreads` imports only the standard library, `text` (`dispatch-text`), which makes a cause storable, and `githubrate`, which holds the standard library only, so that `githubapp` can import it.
+`githubreads` records the GitHub reads Dispatch makes under a lease, which `GET /healthz` reports as `github`.
+It records the attempt on the pass's context, the failures noted on it, and this process's copy of recorded attempts.
+A pass's `githubreads.Begin` names the attempt and tags its requests with the same caller kind (`githubrate.WithCaller`).
+`githubreads` uses the standard library, `text` (`dispatch-text`) to make a cause storable, and `githubrate` to tag the caller.
 
 A `githubapp` client built with `WithRateCounter` counts its calls to GitHub on a `githubrate.Counter` (`packages/envoy/githubrate`, outside `internal/` so the daemon reads the same package): its requests go through the counter's transport, and each installation token it mints is registered with its installation, so the calls made with that token count under that installation and the caller kind their context carries. Dispatch's two clients that call with installation tokens count on one Counter, which the rate reading in `cmd/dispatch` reports: the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no installation, and counts on none.
+
+`githubapp.Client` sends REST requests through go-github v93.
+The go-github clients for App JWTs and installation tokens share one `*http.Client` (`buildREST`).
+Each request carries its current bearer token, and the transport strips `Authorization` from any redirect that leaves the API origin.
+`Client.send` sends GraphQL queries only.
+`ArtifactZip` uses go-github to build the GitHub request and sends it as one round trip without following redirects.
+The separate storage request carries no GitHub token.
+
+From the outside in, the REST transport records the attempt (`githubreads`) and checks the shared hold in `github_rate_limits`.
+It then passes the request through the rate counter (`githubrate`), the limit classifier, and the response body bound for the endpoint.
+On the way back, the bound limits what the classifier reads.
+Dispatch disables go-github's local rate check so Postgres supplies the shared hold.
+Ordinary REST responses are limited to 1 MiB and blob responses to 2 MiB.
+Token mint responses, polled reads and pages of pull request commits have 16 MiB bounds.
+`ResponseTooLargeError` carries the bound and the endpoint.
+
+`githubrate.ClassifyLimit` treats a REST `429` as a limit.
+It treats a `403` as a limit only with `Retry-After`, an exhausted primary budget, or wording about a rate limit or abuse detection.
+`githubrate.LimitWait` uses `Retry-After` in seconds or as an HTTP date, then the reset time for a primary limit, then one minute.
+It does not cap the wait at one hour.
+The client and the counter use the same classifier.
+
+`walkPages` (`githubapp/pages.go`) follows the next page or webhook delivery cursor go-github reads from `Link`, even after a short page.
+It validates the next target and keeps the original path and filters.
+Each installation listing and each installation's repository listing can hold up to 100,000 entries, without extending its shared fetch deadline.
+A larger listing returns `ErrInstallationListingTooLarge`.
+`Installation.SuspendedAt` records GitHub's suspension timestamp.
+`Installation` and `Installed` return `ErrInstallationSuspended` for a suspended installation.
+The rate reading, linked pull request search and CI reconcile skip suspended installations.
+The check readers decode go-github's `CheckRun`, `CheckSuite` and `RepoStatus` types with `int64` IDs and reject missing required fields.
+
+The proxy checks the repository name with `refs.ParseGitHubRepo` before looking up its token.
+A refused name is `404 GITHUB_PATH_REFUSED`.
+No installation is `404 GITHUB_APP_NOT_INSTALLED`, which the proxy remembers for one minute without another lookup.
+No App key is `503 GITHUB_TOKEN_UNAVAILABLE`.
+The web app retries neither of these last two answers and stops polling them.
+A GitHub `404` for a missing pull request or issue still passes through.
+
+If GitHub returns a `5xx` or a rate limit holds the read, the proxy can serve a cached answer validated at most ten minutes ago.
+It sends `Age` in whole seconds without renewing the validation time.
+Without such an answer, an upstream `5xx` becomes `502 GITHUB_UPSTREAM` with `GitHub answered <status>`, and a rate limit remains `503 GITHUB_RATE_LIMITED` with `Retry-After`.
+Other non-`200` answers remove the entry, except `304`, which validates it again.
+A failed token mint never uses a cached answer.
+The proxy logs a warning for a kept answer or a proxy `5xx`, apart from canceled reads or mints classified as client closure.

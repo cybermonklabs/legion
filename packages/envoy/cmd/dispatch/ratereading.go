@@ -172,17 +172,13 @@ type repositoryName struct {
 	owner, name string
 }
 
-// pass reads every installation the App lists now and logs a line for each, and returns the
-// resets of the installations listed that are ahead and not yet tried in their last minute, for
-// githubrate.Next. It reads the installations with such a reset in its last minute first, so the
-// reading that must land before a reset is not kept behind the rest, and still reads every one. A
-// reading that fails logs its line with the error instead of the counters, so a pass logs as many
-// lines as the list held, and keeps the resets read before of every counter it did not read. A
-// list that fails logs one line for each installation it holds (refusedList), and one that holds
-// no installation logs one line saying so, so no pass is silent: a failed list keeps every known
-// reset, marking tried each in its last minute, and an empty one, which lists no installation,
-// forgets them all. A pass cut short by the end of ctx, the process stopping, logs nothing
-// further.
+// pass reads and logs each live installation the App lists. It returns future resets not yet
+// tried in their last minute, for githubrate.Next, and reads installations about to reset first.
+// It skips suspended installations and logs each suspension once per process.
+// A failed counter read logs an error and preserves the previous reset. A failed list
+// (refusedList) logs one line for each known installation and marks resets tried in their last
+// minute. If no installations are known, the error names none. An empty list logs one line
+// and forgets all resets. A pass cut short by the end of ctx logs nothing further.
 func (r *rateReading) pass(ctx context.Context) []time.Time {
 	installations, err := r.client.ReadInstallations(ctx)
 	if ctx.Err() != nil {
