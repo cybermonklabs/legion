@@ -489,7 +489,7 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // migration in version order, ends. Were one below a migration of main that writes
 // one of the same objects, the fresh database would end at main's text and the upgraded one at
 // that migration's, and the two lines are what this test prints. The database main migrates now
-// lacks the pull requests by task alone: migration_20261202072700_test.go builds that database,
+// lacks 20261202142038_phase_step_key alone: migration_20261202142038_test.go builds that database,
 // through the version below it, and migrates it.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
