@@ -94,8 +94,10 @@ type dispatchDatabase struct {
 	// that the name readers reach Dispatch at comes back only once the instance's in-place restart
 	// is over: the component's own DatabaseInstance, and none for an instance
 	// existingDatabaseInstance names, which the component neither makes nor changes.
-	waitFor  []pulumi.Resource
-	password *random.RandomPassword
+	waitFor []pulumi.Resource
+	// migrateWaitFor holds the database and login the migration Job needs on the first apply.
+	migrateWaitFor []pulumi.Resource
+	password       *random.RandomPassword
 	// signing is the signing-key set, one generated key per generation of
 	// signingKeyGenerations and in that order: the first signs every new cookie, every one
 	// verifies.
@@ -423,11 +425,16 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 	var (
 		connectionName pulumi.StringOutput
 		waitFor        []pulumi.Resource
+		migrateWaitFor []pulumi.Resource
 	)
 	if s.existingDatabaseInstance {
 		connectionName = dispatchDatabaseConnectionName(dispatch, args.ExistingDatabaseInstance)
-	} else if connectionName, waitFor, err = newDispatchOwnInstance(ctx, dispatch, args, s, child, network, connection, password); err != nil {
-		return nil, err
+	} else {
+		instance, prerequisites, err := newDispatchOwnInstance(ctx, dispatch, args, s, child, network, connection, password)
+		if err != nil {
+			return nil, err
+		}
+		connectionName, waitFor, migrateWaitFor = instance.ConnectionName, []pulumi.Resource{instance}, prerequisites
 	}
 	// One key per generation the list names, in its order. Generation 0 keeps the name and the
 	// arguments the single signing key always had, so the key a running deployment already has
@@ -517,7 +524,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		}
 	}
 	return &dispatchDatabase{
-		connectionName: connectionName, waitFor: waitFor, password: password, signing: signing,
+		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
 		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor,
@@ -573,10 +580,9 @@ func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string,
 // private IP on network through connection, the private services peering, and on it Database and
 // User <hostname>, the database dispatch and the login dispatch with password. connection is nil
 // with callerOwnsNetworkAdmissionAndSeedIam, where the consumer's other program owns the peering
-// and the instance waits for nothing of it. It answers with the instance's connection name and the
-// resources that must come before anything that waits out its in-place restart
-// (dispatchDatabase.waitFor): the DatabaseInstance alone.
-func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (pulumi.StringOutput, []pulumi.Resource, error) {
+// and the instance waits for nothing of it. It returns the instance, plus the database and
+// login when the migration Job needs to wait for them.
+func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network *compute.Network, connection *servicenetworking.Connection, password *random.RandomPassword) (*sql.DatabaseInstance, []pulumi.Resource, error) {
 	// databaseWaitsFor names a value of a resource the consumer wants the instance's update to
 	// follow, its own step before the restart (deleting the old tailnet device, say). The value
 	// itself reaches no resource here: only the dependencies it carries do, which is all
@@ -606,7 +612,7 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 		},
 	}, instanceOpts...)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, err
+		return nil, nil, err
 	}
 	// deletionProtection also keeps the database itself: PREVENT refuses its delete, which an
 	// instance replacement would otherwise make first.
@@ -614,15 +620,18 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	if s.deletionProtection {
 		databasePolicy = "PREVENT"
 	}
-	_, err = sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String("dispatch"), DeletionPolicy: pulumi.String(databasePolicy)}, child)
+	database, err := sql.NewDatabase(ctx, s.hostname, &sql.DatabaseArgs{Instance: instance.Name, Name: pulumi.String("dispatch"), DeletionPolicy: pulumi.String(databasePolicy)}, child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, err
+		return nil, nil, err
 	}
-	_, err = sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String("dispatch"), Password: password.Result}, child)
+	user, err := sql.NewUser(ctx, s.hostname, &sql.UserArgs{Instance: instance.Name, Name: pulumi.String("dispatch"), Password: password.Result}, child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, err
+		return nil, nil, err
 	}
-	return instance.ConnectionName, []pulumi.Resource{instance}, nil
+	if s.migrateStep {
+		return instance, []pulumi.Resource{database, user}, nil
+	}
+	return instance, nil, nil
 }
 
 // dispatchDatabaseConnectionName is existingDatabaseInstance, the connection name of a Cloud SQL

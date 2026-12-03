@@ -884,6 +884,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Secret `<hostname>-tailnet-tls` | The Tailscale Service's certificate, its key and the ACME account key (keys `tls.crt`, `tls.key` and `acme-account.key.pem`), which the front door's pods publish and seed from ([The front door](#the-front-door)). The component declares it with no data and ignores its contents, so a later preview never plans to undo what the pods wrote, and no pod template carries its checksum, so a renewed certificate rolls no pod. | Not built |
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
 | Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
+| With `migrateStep` only: one `batch/v1` Job and its NetworkPolicy | An auto-named `migrate-<hostname>` Job runs the app image's `envoy-dispatch migrate` before the app Deployment rolls. It uses the app's Cloud SQL Proxy sidecar, receives no Service traffic, and its NetworkPolicy admits no ingress from other pods. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (2 CPU, 4Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without the input none of this renders and the app gets no such setting; `clusterOnly` refuses the input. | Not built |
 
@@ -916,10 +917,10 @@ on ServiceAccount `<hostname>-tailnet` for its Google service account annotation
 because `envoy-listener` exits when its first bus connection fails
 (`packages/envoy/cmd/listener/main.go`). If a listener pod starts before the proxy exists, it
 never goes ready and the rollout waits it out. The app's Deployment does not wait for
-the front door: `envoy-dispatch` serves without the bus — its `/healthz` readiness reads Postgres
-alone, reporting `nats` false meanwhile, and its bus clients connect in the background once the
-proxy answers — and during a cutover the front door is deliberately away while the availability
-type changes, so the server must come back inside that stop rather than behind the front door. It
+the front door: `envoy-dispatch` serves without the bus, and its bus clients connect in the
+background once the proxy answers. During a cutover the front door is deliberately away while
+the database availability type changes, so the server must come back inside that stop rather
+than behind the front door. It
 still waits for the Cloud SQL instance the component makes, whose connection name is an argument
 of the `cloud-sql-proxy` sidecar on its own pod. With `existingDatabaseInstance` it waits only for
 the resources that input's value comes from.
@@ -1335,9 +1336,13 @@ an older image exits 1 when it is given no `DISPATCH_SIGNIN_*` setting, so the a
 start.
 
 `publicOrigin`, unset by default, is Dispatch's canonical address where the deployment serves it from an entrance of its own, such as a Google load balancer, which the deployment builds.
-It is an `https` origin written as a browser writes it, under the rule the `outsideOrigin` paragraph below states for that origin (a trailing slash is trimmed), and it is the `url` output and the app's `DISPATCH_SERVER_URL`.
-With the sign-in group its host must be one Google takes in a redirect URI, as `outsideOrigin`'s must, and the Google client lists `<publicOrigin>/auth/callback`.
-Without the tailnet group the component builds what the sandbox builds and requires `natsInCluster`, refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`, as the sandbox does, and takes the sign-in group, `signInWorkspaceDomains`, `signInOutside`, `outsideOrigin` and `signInPasskey` as it takes them beside the front door.
+It is an `https` origin written as a browser writes it: lowercase, no `:443`, no leading zero in
+the port, and no path, user, query or fragment (a trailing slash is trimmed). It is the `url` output
+and the app's `DISPATCH_SERVER_URL`. With Google sign-in its host must be one Google takes in a
+[redirect URI](https://developers.google.com/identity/protocols/oauth2/web-server), and the Google
+client lists `<publicOrigin>/auth/callback`.
+Without the tailnet group the component builds what the sandbox builds, requires `natsInCluster`,
+and refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`. It still takes the sign-in group.
 `allowedNamespaces` is optional there: the entrance forwards to the app's Service `<hostname>` on port 8766, or straight to the app's pods, labelled `app=<hostname>`, through a network endpoint group of that Service.
 
 Beside the tailnet group, `publicOrigin` is the canonical address too, and the front door's name, `https://<hostname>.<tailnetDnsName>`, is a served address, the first entry of `DISPATCH_SERVED_ORIGINS`.
@@ -1367,13 +1372,12 @@ So a former address passes no cookie check, no sign-in and no proof check, and t
 
 No two of the canonical address, the front door's name, `servedOrigins` and `formerOrigins` share a host, compared by name at any port, as Dispatch compares them when it starts.
 Dispatch refuses to start on each such pair, and on an entry spelt otherwise, so the component refuses each of them first, naming the input it resolves later, and renders no pod with a setting that stops it.
-`outsideOrigin` keeps the rule of its own that its paragraph below states.
 Each list is refused beside `clusterOnly`, as every input that configures Dispatch is, and an entry that holds an nkey seed is refused without echoing it.
 With both unset, and no `publicOrigin` beside the front door, the component renders exactly what it rendered before they existed.
 An `envoyImage` whose `envoy-dispatch` predates the two settings ignores them, and serves its canonical address alone.
 
 `trustedProxyRanges`, unset by default, lists the proxies whose `X-Forwarded-For` Dispatch trusts, such as an internal Application Load Balancer's proxy-only subnet.
-It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, in every mode that runs the app, after `DISPATCH_SERVER_URL`, the two address lists, `DISPATCH_OUTSIDE_ORIGIN` and `DISPATCH_SIGNIN_PASSKEY` where those render.
+It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, after `DISPATCH_SERVER_URL` and any served or former origin lists.
 For a request whose connection comes from inside a listed range, Dispatch takes the client address that the proxy appended, the second entry from the right of the one `X-Forwarded-For` line, and an IPv6 client by its /64.
 That address keys the broker token's introspection limit and is the `address` of the request's log line.
 A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_TRUSTED_PROXY_RANGES`).
@@ -1418,8 +1422,7 @@ is refused without echoing it. It needs `publicOrigin`, the origin that load bal
 `signInDomain`, the Workspace domain whose accounts may use Dispatch, which Dispatch holds the
 token's `hd` claim to.
 The component refuses it beside the tailnet inputs, since the front door would serve Dispatch at its tailnet name too, where no request carries IAP's signed header.
-It refuses `signInClientId`, `signInClientSecret`, `signInWorkspaceDomains`,
-`signInOutside`, `signInPasskey` and `outsideOrigin`, since IAP signs a person in and a browser
+It refuses `signInClientId` and `signInClientSecret`, since IAP signs a person in and a browser
 reaches Dispatch through it alone. It renders `DISPATCH_IDENTITY=iap`,
 `DISPATCH_IAP_AUDIENCE=<iapAudience>` and `DISPATCH_SIGNIN_DOMAIN=<signInDomain>` on the app's
 container, in the place the sign-in variables hold, right before `DISPATCH_SERVER_URL`, and no
@@ -1437,86 +1440,8 @@ without a header IAP signed for `iapAudience` is refused by that check, and noth
 app refuses it first. Keep `allowedNamespaces` to the namespaces whose pods call Dispatch, and
 `loadBalancerSourceRanges` to the load balancer's own ranges; a `/0` range is refused.
 
-`outsideOrigin` and `signInOutside`, both unset by default, are the component's part of sign-in
-for people from outside the company. Neither is in a group, and with both unset the component
-renders exactly what it rendered before they existed.
-`outsideOrigin` is another origin Dispatch
-is reached at: an `https` origin written as a browser writes it, with a lowercase scheme, no
-`:443`, a port (if any) of 1 to 65535 with no leading zero, and no path, user, query or fragment
-(a trailing slash is trimmed). Its host is not the front door's `<hostname>.<tailnetDnsName>`,
-ends in a number only if it is an IPv4 address in its canonical form, and has every label a
-lowercase DNS label that, where `--` is its third and fourth characters, is an `xn--` label the
-IDNA lookup profile takes: RFC 5890 section 2.3.1 reserves that form, public certificate
-authorities refuse to issue for its labels that do not begin with `xn--`, and an `xn--` label that
-profile refuses is a Fake A-label. Dispatch compares the `Origin` a
-browser sends with it as a string, so another spelling of the same origin is refused rather than
-rewritten. It renders `DISPATCH_OUTSIDE_ORIGIN=<outsideOrigin>` on the app's container, right
-after `DISPATCH_SERVER_URL` and the address lists that render after it, and nothing else.
-Whatever serves that origin and forwards it to the
-app's Service on port 8766 is the deployment's to build, whatever way the people it serves come
-in by; if it runs in this cluster, name its namespace in `allowedNamespaces`, which admits that
-namespace's pods to port 8766 and nothing else. With `outsideOrigin` and the sign-in inputs set,
-and `signInPasskey` unset, the Google client `signInClientId` names must list the rendered
-`DISPATCH_OUTSIDE_ORIGIN` followed by `/auth/callback` as an authorized redirect URI, beside
-`https://<hostname>.<tailnetDnsName>/auth/callback`. So with the sign-in inputs the component
-also refuses a host Google refuses there: a raw IP address, and one whose top-level domain is not
-on the public suffix list, a single label among them ([Redirect URI validation
-rules](https://developers.google.com/identity/protocols/oauth2/web-server)). With `signInPasskey`
-the client lists no callback at that origin, and the check stays for the reason the
-`signInPasskey` paragraph below gives.
-`signInOutside: true` renders `DISPATCH_SIGNIN_OUTSIDE=1` right after `DISPATCH_SIGNIN_DOMAIN`,
-which lets a verified Google account outside `signInDomain` sign in as a restricted member while
-some project's owner or access list names its email directly, never through a group; with it,
-that client's OAuth consent screen's audience must be External, since an Internal one admits no
-account outside the organization. Both inputs need the tailnet group or `publicOrigin`, so the
-sandbox refuses each by name, and `signInOutside` needs the sign-in group too, refused without it
-with the clause naming each sign-in input still unset.
-Without the tailnet group the outside origin's host is not `publicOrigin`'s, as beside the front door it is not the front door's.
-An `envoyImage` whose `envoy-dispatch` predates the two
-settings ignores both, as it ignores every variable its settings table
-(`packages/envoy/cmd/dispatch/settings.go`) does not list.
-
-`signInPasskey`, unset by default, renders `DISPATCH_SIGNIN_PASSKEY=1` on the app's container,
-right after `DISPATCH_OUTSIDE_ORIGIN`, which turns on Dispatch's passkey sign-in at `outsideOrigin`
-for people from outside the company: the passkey's relying party is that origin, and its relying
-party ID is that origin's host. It needs `outsideOrigin` and is refused without it, naming it. It
-needs the sign-in group too, though it is not in that group: a person from outside enrolls a
-passkey with an invitation a project owner makes while signed in through Google, so without that
-group nobody could invite anyone, and it is refused with the clause naming each sign-in input
-still unset. With it, Google signs in the Workspace's own people alone, and Dispatch answers
-`/auth/start` and `/auth/callback` at `outsideOrigin` with 404, so the Google client lists no
-`<outsideOrigin>/auth/callback`. Leave it out: Google refuses a redirect URI the client does not
-list, so an `envoyImage` that predates the setting cannot sign anyone in through Google at that
-origin either.
-The outside origin's host is still held to the rule the `outsideOrigin` paragraph
-states for a redirect URI's host, since the sign-in inputs are set, and that rule keeps it a
-domain name, never an IP address: a passkey's relying party ID must be a domain name. List every
-other domain the Workspace owns in `signInWorkspaceDomains` (below). Dispatch refuses an
-invitation to an address on `signInDomain`, on a listed domain or on a subdomain of either, and
-takes an address on a domain left out for an outside person's, so a Workspace account on that
-domain could hold a passkey, which Workspace offboarding does not end: suspending or deleting the
-account in the Workspace touches no passkey. It replaces the Google sign-in of people from
-outside that `signInOutside` turns on, so the two are refused together. The sandbox refuses it by
-name, as it refuses `outsideOrigin`, and so does `iapAudience`, since IAP signs a person in. With
-it unset the component renders exactly what it rendered before it existed. An `envoyImage` whose
-`envoy-dispatch` predates the setting ignores it, as it ignores every variable its settings table
-does not list.
-
-`signInWorkspaceDomains`, unset by default, lists the other domains the Google Workspace owns
-beside `signInDomain`. It renders `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` on the app's container, the
-entries comma-joined in the order given, right after `DISPATCH_SIGNIN_DOMAIN`, or after
-`DISPATCH_SIGNIN_OUTSIDE` when `signInOutside` is set. Dispatch treats an address on `signInDomain`,
-on one of these domains, or on a subdomain of either as a Workspace address, which no invitation
-or outside sign-in may use, so list every domain the Workspace owns. Dispatch reads the setting
-only with Google sign-in, so the input needs the sign-in group, though it is not in that group. It
-is refused without that group, with the clause naming each sign-in input still unset; the sandbox
-and `iapAudience` refuse it by name. Each entry must be one Dispatch takes once it trims the
-entry's surrounding whitespace, as it does: lowercase, taken by IDNA lookup, written in Unicode
-(`bücher.example`) or as its A-labels (`xn--bcher-kva.example`), and then a DNS name of two labels
-or more, each of at most 63 characters, at most 253 characters in all. The entries render trimmed.
-An empty entry, or any other, is refused naming its index. With it unset the component
-renders exactly what it rendered before it existed. An `envoyImage` whose `envoy-dispatch`
-predates the setting ignores it.
+Remove `outsideOrigin`, `signInOutside`, `signInPasskey` and `signInWorkspaceDomains` from existing
+stacks. The server never read these settings, and the component now refuses them.
 
 `databaseVersion` defaults to `POSTGRES_18`; envoy-infra v2.9.1 and every release before this
 change defaulted to `POSTGRES_16`. A stack that leaves `databaseVersion` unset is upgraded in place
@@ -1786,10 +1711,18 @@ does not name it.
 Setting, changing or unsetting it replaces the app's pods as any change to its pod
 template does.
 
+`migrateStep`, false by default, runs the image's `envoy-dispatch migrate` in a Kubernetes Job
+before updating the app Deployment and sets `DISPATCH_MIGRATE_STEP=on` on both workloads.
+Set it only with an `envoyImage` that contains the migrate command.
+The Job uses the app's database credentials and the Cloud SQL Proxy, not a transaction pooler.
+The Job can use up to one app pod's Postgres connections while the existing pods still serve:
+allow for that demand when sizing the instance. With `clusterOnly`, the component refuses
+`migrateStep: true`.
+
 `parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
 `DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
 Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
-`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges`.
+`DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges`.
 With it Dispatch refuses a write that leaves a parent's status out of line with
 its children's, and at boot it runs the one-time fix of the parents and children that break the
 rule. The fix runs once per database, so turning the input off and on again runs nothing: a
@@ -2022,15 +1955,14 @@ server starts and says so.
 Every image must be pinned by SHA-256 digest. Verify an `envoyImage` digest from
 `ghcr.io/cybermonklabs/legion/envoy` before pinning it, with the `gh attestation verify` command
 [Running Dispatch](https://cybermonklabs.github.io/legion/dispatch/running-dispatch/) gives. The
-component refuses invalid hostnames, and holds `hostname` to the rule the `outsideOrigin`
-paragraph above states for each label of that origin's host, since the front door puts
-`<hostname>.<tailnetDnsName>` on a certificate. It refuses a hostname that breaks that rule in
-every mode, so a stack in the cluster-only mode or the sandbox keeps a hostname a front door can
-later serve, and before any resource registers. The component also refuses invalid tailnet DNS
+component requires `hostname` to be a lowercase DNS label and refuses labels with `--` as their
+third and fourth characters unless they are valid Punycode. The front door puts
+`<hostname>.<tailnetDnsName>` on a certificate. The component checks the hostname before
+registering any resources, in every mode, so a sandbox or cluster-only stack can add a front
+door later. The component also refuses invalid tailnet DNS
 names, tags, image references, a `signInDomain` Dispatch would refuse at its boot (any whose text,
 trimmed of surrounding whitespace as Dispatch trims it, is not a lowercase DNS name in ASCII of two
-labels or more, each of at most 63 characters, at most 253 in all, the rule `signInWorkspaceDomains`
-entries are held to once IDNA lookup has made them ASCII; the domain renders trimmed), a
+labels or more, each of at most 63 characters, at most 253 in all; the domain renders trimmed), a
 `signInClientId` of whitespace alone, which Dispatch trims to nothing and refuses to boot without,
 namespaces, allowed namespaces, an `appCpu`, `appMemory`, `proxyCpu`, `proxyMemory`,
 `appEphemeralStorage` or `proxyEphemeralStorage` outside
@@ -2059,8 +1991,7 @@ listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cl
 `oidcAudience`, `oidcIssuer`, or the keyless Azure form's (`azureFederationAudience`, or
 `api://AzureADTokenExchange` while that is unset); it
 refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
-`oidcIssuer` with no `oidcAudience`, an `outsideOrigin` that breaks the rule the paragraph on it
-above states, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
+`oidcIssuer` with no `oidcAudience`, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
 tailnet inputs and `iapAudience`,
 a `servedOrigins` or `formerOrigins` entry that is not an origin written as a browser writes it or that shares a host name with another address of Dispatch's (the canonical address, the front door's name, or an entry before it in either list),
 a `servedOrigins` entry that is `http` or whose host Google refuses in a redirect URI while the sign-in inputs are set,
@@ -2068,11 +1999,8 @@ a `trustedProxyRanges` entry that is no CIDR written as its network, is an IPv4-
 a `preStopSeconds` below 1, a `terminationGracePeriodSeconds` under `preStopSeconds` plus 30,
 a `loadBalancerSourceRanges` or `networkEndpointGroupName` beside the tailnet inputs,
 an `iapAudience` without `publicOrigin` or `signInDomain` or beside
-`signInClientId`, `signInClientSecret`, `signInWorkspaceDomains`, `signInOutside`, `signInPasskey`
-or `outsideOrigin`, and, once it resolves, an `iapAudience` of another form than a backend
-service's, a `signInOutside` without the sign-in inputs, a `signInPasskey` without `outsideOrigin`
-or the sign-in inputs or beside `signInOutside`, a `signInWorkspaceDomains` without the sign-in
-inputs or with an entry Dispatch would refuse, an
+`signInClientId` or `signInClientSecret`, and, once it resolves, an `iapAudience` of another form
+than a backend service's, an
 `appClientId`, `appId`, `appPrivateKeySecretName` or `appPrivateKeySecretKey` set without the
 others (each missing input named), an `appId` that is not digits or is 0, an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
@@ -2278,7 +2206,7 @@ the front door, at its default of two, rolls. The one input that sets a strategy
 the strategy its count gives it
 ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 
-Every pod carries two rules over its own Deployment's pods, at any replica count. Required pod
+Every Deployment's pods carry two placement rules at any replica count. Required pod
 anti-affinity on `kubernetes.io/hostname` puts at most one of them on a node, so a node's loss
 takes one pod. A spread over `topology.kubernetes.io/zone` with `maxSkew: 1`, `whenUnsatisfiable:
 DoNotSchedule` and `minDomains: 2` leaves a pod Pending rather than stacking a zone; `minDomains`
@@ -2309,14 +2237,25 @@ unlike `/healthz`, which reads Postgres (`envoy-dispatch`) or NATS (`envoy-liste
 call, the probe neither fails during a
 dependency outage nor waits on a slow hub, so neither restarts every pod. Liveness asks every 10
 seconds, and three missed answers in a row restart the container.
-Startup asks the same question for longer before liveness takes over: 30 minutes for
-`envoy-dispatch` (180 tries 10 seconds apart), since it migrates the database before it listens
-and nothing bounds a migration's run time, and 5 minutes for `envoy-listener` (60 tries 5 seconds
-apart). The `cloud-sql-proxy` sidecar runs with `--health-check` and serves its health endpoints
+With `migrateStep` off, startup asks the same question for 30 minutes for `envoy-dispatch` (180
+tries 10 seconds apart), since the app migrates before it listens. With `migrateStep` on, the app
+starts listening without doing that work: startup checks `/livez` every 2 seconds with a 2-second
+timeout and 30 failures allowed (60 seconds); readiness checks `/readyz` after 2 seconds, then
+every 5 seconds with a 2-second timeout and three failures allowed. Liveness is unchanged.
+The listener's startup bound is 5 minutes (60 tries 5 seconds apart) in both modes.
+The `cloud-sql-proxy` sidecar runs with `--health-check` and serves its health endpoints
 on port 9801: its startup probe (`/startup`, once a second for up to a minute) gates
 `envoy-dispatch`'s start, and its liveness probe (`/liveness`, every 10 seconds, three failures)
 restarts a hung proxy rather than leaving the pod unready for ever. The kubelet probes from the
 pod's own node, which the app's NetworkPolicy does not fence, and no other pod reaches port 9801.
+
+With `migrateStep` on, the app Deployment waits for the Job to complete. The Job shares the
+app's environment, image, secret checksums, volumes and service account. It has no app probes or
+pre-stop hook, and the native proxy sidecar shuts down after `migrate` exits. A change to the
+image, environment or secret checksums replaces the Job; an unchanged apply does not run it
+again. The Job has a 30-minute deadline and a backoff limit of two. If it fails, Pulumi does not
+update the app Deployment and replaces the failed Job on the next apply.
+
 The front door's `tailscale` container's liveness probe runs
 `tailscale --socket=<socket> version --daemon`, which asks tailscaled's LocalAPI for its status,
 answered in every backend state: a node logged out, waiting for login or unapproved is alive, and
@@ -2466,6 +2405,7 @@ resources. Keep `deletionProtection` enabled outside deliberate teardown-and-reb
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
 `deletionProtection: false` before `destroy`.
 
+The `migrateStep` Job is part of `pulumi up`; the commands below are separate, read-only checks.
 Before an image update, run two of its subcommands against the database, neither of which writes:
 `envoy-dispatch census`, which reports what its pending migrations will touch, and
 `envoy-dispatch versions`, which says what its next boot would do with each recorded version and
@@ -2856,28 +2796,12 @@ JetStream numbers both containers carry; every other property above is unchanged
       streamMaxBytes: 1073741824
 ```
 
-A deployment that lets people from outside the company sign in names the second origin they reach
-it at and turns outside sign-in on; every other property above is unchanged:
+A deployment whose `envoyImage` supports the migrate command can move release work out of app
+startup:
 
 ```yaml
-      outsideOrigin: https://dispatch-outside.example.com
-      signInOutside: true
-      # Only where what serves that origin runs in this cluster: its namespace.
-      allowedNamespaces: [example-outside]
+      migrateStep: true
 ```
-
-Its app then carries `DISPATCH_OUTSIDE_ORIGIN=https://dispatch-outside.example.com` and
-`DISPATCH_SIGNIN_OUTSIDE=1` ([Inputs](#inputs-1)). A deployment that signs them in with a passkey
-instead sets `signInPasskey: true` in place of `signInOutside: true`; the component refuses the
-two together. Its app then carries `DISPATCH_SIGNIN_PASSKEY=1` right after
-`DISPATCH_OUTSIDE_ORIGIN`, and no `DISPATCH_SIGNIN_OUTSIDE`. Either deployment lists the other
-domains its Workspace owns, so that Dispatch treats an address on any of them as the Workspace's:
-
-```yaml
-      signInWorkspaceDomains: [example.net, example.org]
-```
-
-Its app then also carries `DISPATCH_SIGNIN_WORKSPACE_DOMAINS=example.net,example.org`.
 
 A sandbox stack sets neither the tailnet group nor the sign-in group, and sets the two inputs the
 mode then requires: `natsInCluster`, since no front door runs a proxy to a tailnet hub, and

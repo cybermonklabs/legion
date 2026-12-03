@@ -92,20 +92,6 @@ func TestDispatchPublicOriginIsRenderedAsABrowserWritesIt(t *testing.T) {
 	require.Equal(t, "https://dispatch.example.com:8443", settings.ServerURL)
 }
 
-// outsideOrigin and signInOutside, which a Dispatch without a front door used to refuse, are
-// taken beside publicOrigin as they are beside the front door: the second origin follows the
-// first in the app's environment, and outside sign-in follows the domain.
-func TestDispatchPublicOriginTakesOutsideSignIn(t *testing.T) {
-	args := dispatchPublicOriginArgs()
-	args.OutsideOrigin = dispatchOutsideOrigin
-	args.SignInOutside = true
-	m, err := runDispatchWithProviders(t, "example-dispatch", args, newGCPProvider, newRandomProvider)
-	require.NoError(t, err)
-	requireRightAfter(t, m, "DISPATCH_SERVER_URL", "DISPATCH_OUTSIDE_ORIGIN")
-	requireRightAfter(t, m, "DISPATCH_SIGNIN_DOMAIN", "DISPATCH_SIGNIN_OUTSIDE")
-	require.Equal(t, dispatchOutsideOrigin, appEnv(t, m)["DISPATCH_OUTSIDE_ORIGIN"])
-}
-
 // Each publicOrigin the component cannot serve is refused naming it before anything registers:
 // one weborigin.Parse refuses, one that is not https, one beside the tailnet inputs and
 // iapAudience, whose front door would serve Dispatch where no request carries IAP's signed header,
@@ -142,10 +128,6 @@ func TestDispatchRefusesAPublicOriginItCannotServe(t *testing.T) {
 			"publicOrigin's host 10.0.0.1 is an IP address, which Google refuses as the host of an OAuth redirect URI, so browser sign-in at it could not complete: name the origin by a DNS name"},
 		{"a single label with browser sign-in", "publicOrigin", with(func(a *gcp.DispatchArgs) { a.PublicOrigin = "https://dispatch" }),
 			"publicOrigin's host dispatch is a single label, with no top-level domain on the public suffix list, which Google requires of an OAuth redirect URI's host, so browser sign-in at it could not complete"},
-		{"outsideOrigin on publicOrigin's host", "outsideOrigin", with(func(a *gcp.DispatchArgs) { a.OutsideOrigin = "https://dispatch.example.com:8443" }),
-			"outsideOrigin's host dispatch.example.com is publicOrigin's: a second origin needs a host of its own"},
-		{"outsideOrigin over http", "outsideOrigin", with(func(a *gcp.DispatchArgs) { a.OutsideOrigin = "http://dispatch-outside.example.com" }),
-			"outsideOrigin must be an https origin: browser sign-in at it needs TLS, as publicOrigin's does"},
 		{"natsInCluster unset", "natsInCluster", with(func(a *gcp.DispatchArgs) { a.NatsInCluster = nil }),
 			"natsInCluster is required without the tailnet inputs: the pods reach a tailnet NATS hub only through the front door's SOCKS5 proxy, and no front door is built, so the hub must run in the cluster"},
 		{"frontDoorReplicas", "frontDoorReplicas", with(func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }),
@@ -243,10 +225,6 @@ func TestDispatchRefusesWhatTheIAPDoorCannotServe(t *testing.T) {
 		}, needsOrigin},
 		{"signInClientId", "signInClientId", with(func(a *gcp.DispatchArgs) { a.SignInClientId = "example-client-id" }), clientRefusal("signInClientId")},
 		{"signInClientSecret", "signInClientSecret", with(func(a *gcp.DispatchArgs) { a.SignInClientSecret = pulumi.String("example-client-secret") }), clientRefusal("signInClientSecret")},
-		{"signInOutside", "signInOutside", with(func(a *gcp.DispatchArgs) { a.SignInOutside = true }), clientRefusal("signInOutside")},
-		{"outsideOrigin", "outsideOrigin", with(func(a *gcp.DispatchArgs) { a.OutsideOrigin = dispatchOutsideOrigin }),
-			"outsideOrigin is refused beside iapAudience: a browser reaches Dispatch through IAP alone, at publicOrigin, and a second origin is for " +
-				"outside sign-in, which the IAP door does not run; unset outsideOrigin, or unset iapAudience"},
 		{"no signInDomain", "signInDomain", with(func(a *gcp.DispatchArgs) { a.SignInDomain = "" }),
 			`signInDomain "" must be a lowercase DNS name with iapAudience: the Workspace domain whose accounts may use Dispatch, ` +
 				"which Dispatch holds IAP's signed header's hd claim to and refuses to boot without"},
