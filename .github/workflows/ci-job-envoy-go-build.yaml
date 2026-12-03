@@ -27,10 +27,10 @@ on:
       migration-base:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
-          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the base the
-          edited-migrations check compares the run's tree with. A dispatch on main must name it;
-          a dispatch on another branch that names none compares with the branch's merge base
-          with main.
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The
+          edited-migrations check uses it as its base and passes that base to the pmdoc
+          differential. A dispatch on main must name it; a dispatch on another branch that
+          names none compares with the branch's merge base with main.
         type: string
         required: false
         default: ''
@@ -61,7 +61,8 @@ jobs:
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15.
+    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15. That
+    # still leaves room for the pmdoc differential's 3-minute limit after the longest run.
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -181,6 +182,10 @@ jobs:
       - name: Check pmdoc fixtures are up to date
         run: bun run check
         working-directory: packages/envoy/internal/dispatch/pmdoc/gen
+      # Check all generator scripts, including those the fixture check does not run.
+      - name: Typecheck pmdoc's generator scripts (bunx tsc --noEmit -p internal/dispatch/pmdoc/gen)
+        run: bunx tsc --noEmit -p internal/dispatch/pmdoc/gen
+        working-directory: packages/envoy
       # The fixture the web app's view tests draw (pmdoc/web_fixtures_test.go): a corpus text
       # whose display reading changed and a fixture nobody regenerated fails here rather than
       # leaving a view's test asserting against a stale tree. This is the one run of that test,
@@ -232,13 +237,30 @@ jobs:
       # The command is built and then run, not run through `go run`, which turns its exit 2, a
       # check that could not be taken, into an exit 1.
       - name: Check that no migration a database may have run is edited without its replaces line
+        id: edited-migrations
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(../../.github/scripts/edited-migrations-base.sh)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
           "$RUNNER_TEMP/edited-migrations" --base "$base"
         working-directory: packages/envoy
+      # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
+      # browser editor's, the base against the head, and the head's display reads against the
+      # editor's read-only engine. A nonzero GATE count fails the step.
+      # It runs in this job because Bun is installed here and the step above fetches the base
+      # and passes it as an output.
+      # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
+      # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
+      # 3 minutes leaves room for the two cold compiles on a slower runner.
+      - name: Compare pmdoc's reading with the browser editor's
+        timeout-minutes: 3
+        env:
+          BASE: ${{ steps.edited-migrations.outputs.base }}
+        run: |
+          bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
+        working-directory: packages/envoy/internal/dispatch/pmdoc
       # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
       # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no
       # build constraint that uses a symbol only a `//go:build linux` file defines compiles on this
