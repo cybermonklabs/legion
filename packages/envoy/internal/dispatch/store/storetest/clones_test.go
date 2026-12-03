@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -22,7 +23,7 @@ func TestRunReportsTheClonesItsTestsMade(t *testing.T) {
 		if err := timedAdminExec(t, cloneStatement(name, "template1"), &timing); err != nil {
 			t.Fatalf("create empty database: %v", err)
 		}
-		t.Cleanup(func() { dropDatabase(name) })
+		testcleanup.Add(t, func() { dropDatabase(name) })
 		if err := timedAdminExec(t, testdb.WithoutJIT(name), &timing); err != nil {
 			t.Fatalf("turn JIT off on %s: %v", name, err)
 		}
