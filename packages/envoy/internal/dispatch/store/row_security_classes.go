@@ -148,6 +148,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_term_totals":             {RowSecurityProject, reasonOwnProject},
 	"near_copy_checks":               {RowSecurityProject, reasonOwnProject},
 	"spec_check_results":             {RowSecurityProject, reasonOwnProject},
+	"spec_check_run_reads":           {RowSecurityProject, reasonOwnProject},
 	"project_access":                 {RowSecurityProject, reasonOwnProject},
 	"project_role_holder_marks":      {RowSecurityProject, reasonOwnProject},
 	"legion_settings":                {RowSecurityProject, reasonOwnProject},

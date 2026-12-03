@@ -2798,6 +2798,8 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   `search_opened_hits` (class SH) follows the record it names (`dispatch_search_record_id_visible`), so a hit opened on another viewer's record, while a project is private, answers as one on a record no search has.
   The read route reads both tables as the owner under its own rule (`searchRecordSeenSQL`), and the sweep deletes on the system pool.
 
+- `20261202101359_row_security_spec_check_run_reads` gives `spec_check_run_reads` (class P) the project policy of `spec_check_results`, with catalog-only statements as above.
+
 - `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, brought by the merge of `main` at `e95fb04f` (#5814), with catalog-only statements as above.
   `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.
 
