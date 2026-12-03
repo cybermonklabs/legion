@@ -856,13 +856,13 @@ export default function legionExtension(pi: PiApi): void {
       exitProcess(1);
     }
     // The `legion` tool is in the session's tools from its first request (C4 of
-    // `infra-6536-prefix-causes-omp.test.ts`). The claim's boot below can outlast Oh My Pi's
-    // 30-second budget for a `session_start` handler, since `register` has no deadline and `ready`
-    // is retried for about a minute, and the cards the session holds then start its first run: a
-    // tool turned on after the boot would join the tools and the Tool Inventory at a later request,
-    // and the provider would write the whole prompt cache again. Until the claim registers, the
-    // tool answers each call with its refusal (`registerLegionTool`), and a boot that fails takes
-    // it off again (`bootHoldingLegionTool`).
+    // `infra-6536-prefix-causes-omp.test.ts`), and it stays there. The claim's boot below can
+    // outlast Oh My Pi's 30-second budget for a `session_start` handler, since `register` has no
+    // deadline and `ready` is retried for about a minute, and the cards the session holds then
+    // start its first run: a tool turned on or off after that run would change the tools and the
+    // Tool Inventory at a later request, and the provider would write the whole prompt cache
+    // again. Until the claim registers, and after a boot that failed, the tool answers each call
+    // with its refusal (`registerLegionTool`).
     registerLegionTool();
     await activateLegionTool();
     // Every Legion session watches its own tool calls; a subagent's instance returned above. The
@@ -876,7 +876,7 @@ export default function legionExtension(pi: PiApi): void {
     // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
     // mints its own controller grant.
     if (session.kind === "controller") {
-      await bootHoldingLegionTool(() => controllerSession.handleSessionStart(context));
+      await controllerSession.handleSessionStart(context);
       // The controller reports no activity — the daemon releases no pod of its — so it has no
       // managed interval of its own beside the stall watch's sweep above.
     } else {
@@ -896,7 +896,7 @@ export default function legionExtension(pi: PiApi): void {
           triggerTurn: false,
         });
       }
-      await bootHoldingLegionTool(() => claimSession.bootstrap(context));
+      await claimSession.bootstrap(context);
       // The claim is registered. A phase worker relaunched owing work gets its reminder from a
       // timer, since nothing else would wake it; the daemon's answer when the timer is due says
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
@@ -1389,32 +1389,6 @@ export default function legionExtension(pi: PiApi): void {
     const activeTools = pi.getActiveTools();
     if (activeTools.includes("legion")) return;
     await pi.setActiveTools([...activeTools, "legion"]);
-  };
-
-  const deactivateLegionTool = async (): Promise<void> => {
-    const activeTools = pi.getActiveTools();
-    if (!activeTools.includes("legion")) return;
-    await pi.setActiveTools(activeTools.filter((tool) => tool !== "legion"));
-  };
-
-  /**
-   * A Legion session's claim boot at `session_start`, which runs with the `legion` tool already
-   * on. A boot that fails takes the tool off again before its error ends the handler, so no
-   * session whose boot failed holds the tool: an outage at the registration (a 5xx, a 408, a 429,
-   * or a request that never reached the daemon), which leaves the process to the daemon's
-   * registration deadline, and a boot token that cannot be read. A registration the daemon
-   * refuses, a failure after a registration, and a failed claim of the controller the daemon
-   * launched exit the process inside the boot (`exitAfterHostStop`); a test's stand-in for that
-   * exit throws, and ends here the same way. One that comes once the host's stop has begun
-   * settles the boot and leaves the tool on until that stop ends the process.
-   */
-  const bootHoldingLegionTool = async (boot: () => Promise<void>): Promise<void> => {
-    try {
-      await boot();
-    } catch (error) {
-      await deactivateLegionTool();
-      throw error;
-    }
   };
 
   // The session the tool answers for: a claim's (a root architect's, a sub-architect's or a phase
