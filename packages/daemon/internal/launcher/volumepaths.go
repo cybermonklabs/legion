@@ -117,8 +117,8 @@ var ProtectedPaths = []string{
 	// The reviewer's own clone of the issue, which its role-init makes beside the workspace and no
 	// other role sees (workspace.ReviewLocation): a partial clone the reviewer reads the change from.
 	VolumeRoot + "/reviews",
-	// XDG_STATE_HOME's parent: one state home per role (roleStateHome), holding Oh My Pi's
-	// profile, its logs and the browser broker's lock, none of it a cache.
+	// XDG_STATE_HOME's parent: one state home per slot (roleStateHome), holding the agent's
+	// Oh My Pi profile, its logs and the browser broker's lock, none of it a cache.
 	VolumeRoot + "/scratch/state",
 	// XDG_DATA_HOME, where a tool keeps what it is meant to keep rather than what it can fetch
 	// again.
