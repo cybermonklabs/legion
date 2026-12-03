@@ -24,7 +24,6 @@ type Deploy struct {
 	ConfigFingerprint *string   `json:"config_fingerprint,omitempty"`
 }
 
-// CheckDeploy is the current build a live check reads, beside its branch bases.
 type CheckDeploy struct {
 	Program    string    `json:"program"`
 	Commit     string    `json:"commit"`

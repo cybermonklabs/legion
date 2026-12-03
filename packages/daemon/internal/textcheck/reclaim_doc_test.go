@@ -106,8 +106,8 @@ func TestTheReclaimParagraphNeverDeletesWhatItExempts(t *testing.T) {
 // of its own: its markers are prose and its lists are bullets. Each case is a paragraph as the
 // guide writes one (reclaimParagraphText).
 func TestTheReclaimParagraphIsReadWhereAnOperatorSeesIt(t *testing.T) {
-	const deleteBullet, exemptBullet = "- `/legion/scratch/cache`", "- `/legion/scratch/state/<role>` — per-role, and small."
-	extractDeleted, extractExempt := map[string]bool{"/legion/scratch/cache": true}, map[string]bool{"/legion/scratch/state/<role>": true}
+	const deleteBullet, exemptBullet = "- `/legion/scratch/cache`", "- `/legion/scratch/state/<agent>` — per agent, and small."
+	extractDeleted, extractExempt := map[string]bool{"/legion/scratch/cache": true}, map[string]bool{"/legion/scratch/state/<agent>": true}
 	for _, guide := range []struct {
 		shape, text   string
 		isTheExtract  error
