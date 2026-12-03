@@ -49,13 +49,10 @@ an `if:` that names that workflow and holds the same terms, the dispatch-only on
 
 ## What the push checks
 
-The job validates everything it reads before a command uses it. The run's head commit must be a
-full sha, since it becomes the tag. The run must hand over as many archives as the image has legs
-(`legs`, two for both listener images: one per platform). Each archive's `index.json` must name one
-manifest with a sha256 digest, and skopeo pushes the archive to `<image>@<that digest>` with `--all
---preserve-digests`: by digest, with the platform manifest and the attestation manifest, and with no
-conversion, so skopeo refuses an archive whose manifest has another digest. The job reads each
-manifest back from the registry and hashes it, as docker_push does. `docker buildx imagetools
-create` then writes the legs' index under the tag `<image>:<full head sha>`, the form main's
-image_index writes and the load test reads, and the job checks the index's digest and writes
-`<image>:<sha> is <image>@<digest>` to the run's summary.
+The run's head commit must be a full SHA, since it becomes the tag.
+The run must supply one archive per platform, and each archive's `index.json` must name one manifest with a SHA-256 digest.
+The job copies each archive by that digest, retries the copy up to twice, and reads the manifest back with up to two retries.
+It refuses a digest that does not match the read-back bytes.
+The [main release push](release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main) uses the same copy and digest check.
+After both platform copies pass, `docker buildx imagetools create` writes their index under `<image>:<full head sha>`, the tag that the load test reads.
+The job checks the index's digest and writes `<image>:<sha> is <image>@<digest>` to the run summary.
