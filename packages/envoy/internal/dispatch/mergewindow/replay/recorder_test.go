@@ -1,0 +1,665 @@
+package replay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// recSHA is a commit SHA of one repeated digit.
+func recSHA(c byte) string { return strings.Repeat(string(c), 40) }
+
+// ts is at(d) as GitHub and Dispatch write it.
+func ts(d time.Duration) string { return stamp(at(d)) }
+
+// The recorder fixture's commits: the heads of #1 (h1, h2), #2 (h3, h4, h6; h5 is the before of
+// the push that breaks its chain) and #3 (h7), and the default branch's (m00, m0, m1).
+var (
+	h1, h2, h3, h4, h5, h6, h7 = recSHA('1'), recSHA('2'), recSHA('3'), recSHA('4'), recSHA('5'), recSHA('6'), recSHA('7')
+	m00, m0, m1                = recSHA('8'), recSHA('a'), recSHA('b')
+)
+
+// recorderReadAt is when the fixture's recorder reads, and recorderReset the rate limit's reset.
+var (
+	recorderReadAt = at(2 * time.Hour)
+	recorderReset  = at(3 * time.Hour)
+)
+
+// fakeNotFound is an answer of a fake reader that is Dispatch's 404.
+type fakeNotFound struct{}
+
+// restAnswer is a REST page and the path of the page after it.
+type restAnswer struct {
+	body any
+	next string
+}
+
+// recorderFake is GitHub and Dispatch as the recorder fixture holds them: each answer by its key
+// (fakeReads.key), each key failing fail[key] times before it answers, and every read counted.
+type recorderFake struct {
+	t        *testing.T
+	graphQL  map[string]any
+	limits   map[string]map[string]any
+	commits  map[string]any
+	rest     map[string]restAnswer
+	dispatch map[string]any
+	fail     map[string]int
+	sent     map[string]int
+}
+
+var operationName = regexp.MustCompile(`^query (\w+)\(`)
+
+// take counts a read of key and answers its failure, where one is left.
+func (f *recorderFake) take(key string) error {
+	f.sent[key]++
+	if f.fail[key] > 0 {
+		f.fail[key]--
+		return fmt.Errorf("the fake fails %s", key)
+	}
+	return nil
+}
+
+func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[string]any) (json.RawMessage, error) {
+	op := operationName.FindStringSubmatch(query)
+	if op == nil {
+		f.t.Errorf("a GraphQL query names no operation: %s", query)
+		return nil, errors.New("no operation")
+	}
+	if !strings.Contains(query, "rateLimit{cost limit remaining resetAt}") {
+		f.t.Errorf("the query %s selects no rateLimit", op[1])
+	}
+	var key string
+	switch op[1] {
+	case "RecorderPulls":
+		// A nil states is sent as null, which reads every state.
+		states, _ := json.Marshal(variables["states"])
+		key = fmt.Sprintf("pulls|%s|%v", states, variables["after"])
+	case "RecorderSearch":
+		key = fmt.Sprintf("search|%v|%v", variables["q"], variables["after"])
+	case "RecorderPull":
+		key = fmt.Sprintf("pull|%v", variables["number"])
+	case "RecorderWriters", "RecorderReviews", "RecorderTimeline":
+		key = fmt.Sprintf("%s|%v|%v", op[1], variables["number"], variables["after"])
+		if op[1] == "RecorderTimeline" && !strings.Contains(query, "itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT") {
+			f.t.Errorf("a page of the timeline does not send its itemTypes again: %s", query)
+		}
+		if op[1] == "RecorderWriters" && !strings.Contains(query, "writersOnly:true") {
+			f.t.Errorf("a page of the writers does not send writersOnly again: %s", query)
+		}
+	case "RecorderChecks":
+		key = "checks"
+	}
+	if err := f.take(key); err != nil {
+		return nil, err
+	}
+	limit := map[string]any{"cost": 1, "limit": 5000, "remaining": 4900, "resetAt": stamp(recorderReset)}
+	maps.Copy(limit, f.limits[key])
+	data := map[string]any{"rateLimit": limit}
+	if key == "checks" {
+		if !strings.Contains(query, `checkName:"ci"`) {
+			f.t.Errorf("the check runs query reads no run of the required check ci: %s", query)
+		}
+		repository := map[string]any{}
+		for _, m := range regexp.MustCompile(`c(\d+):object\(oid:"([0-9a-f]{40})"\)`).FindAllStringSubmatch(query, -1) {
+			repository["c"+m[1]] = f.commits[m[2]]
+		}
+		data["repository"] = repository
+		return json.Marshal(data)
+	}
+	answer, ok := f.graphQL[key]
+	if !ok {
+		f.t.Errorf("unexpected GitHub query %s", key)
+		return nil, fmt.Errorf("unexpected GitHub query %s", key)
+	}
+	maps.Copy(data, answer.(map[string]any))
+	return json.Marshal(data)
+}
+
+func (f *recorderFake) REST(_ context.Context, path string) (json.RawMessage, string, error) {
+	if err := f.take(path); err != nil {
+		return nil, "", err
+	}
+	answer, ok := f.rest[path]
+	if !ok {
+		f.t.Errorf("unexpected GitHub GET %s", path)
+		return nil, "", fmt.Errorf("unexpected GitHub GET %s", path)
+	}
+	body, err := json.Marshal(answer.body)
+	return body, answer.next, err
+}
+
+func (f *recorderFake) Get(_ context.Context, path string) (json.RawMessage, error) {
+	u, err := url.Parse(path)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	issue := strings.TrimPrefix(u.Path, "/api/v1/issues/")
+	var key string
+	switch {
+	case u.Path == "/api/v1/issues/resolve":
+		key = "resolve|" + q.Get("ref") + "|" + q.Get("as_of")
+	case u.Path == "/api/v1/projects":
+		key = "projects"
+	case strings.HasSuffix(issue, "/events"):
+		key = "events|" + strings.TrimSuffix(issue, "/events") + "|" + q.Get("after")
+		excluded := strings.Split(q.Get("exclude_types"), ",")
+		if q.Get("order") != "asc" || q.Get("limit") != "200" || len(excluded) > 50 {
+			f.t.Errorf("an event read %s is not ordered asc by 200 with at most 50 excluded types", path)
+		}
+		for _, kind := range excluded {
+			if _, known := slices.BinarySearch(contracts.DispatchEventTypes, kind); !known || slices.Contains(issueStateEvents, kind) || kind == attributionEventType {
+				f.t.Errorf("an event read excludes %q, which Dispatch refuses or the recorder reads", kind)
+			}
+		}
+	default:
+		key = "issue|" + issue + "|" + q.Get("as_of")
+	}
+	if err := f.take(key); err != nil {
+		return nil, err
+	}
+	answer, ok := f.dispatch[key]
+	switch {
+	case !ok:
+		f.t.Errorf("unexpected Dispatch GET %s (%s)", path, key)
+		return nil, fmt.Errorf("unexpected Dispatch GET %s", path)
+	case answer == fakeNotFound{}:
+		return nil, fmt.Errorf("dispatch answers 404 to %s: %w", path, ErrNotFound)
+	}
+	return json.Marshal(answer)
+}
+
+// pullNode is a pull request as the population walks answer it.
+func pullNode(n int, title, head, headSHA, headRepo string, created, updated time.Duration, closed, merged *time.Duration, merge string) map[string]any {
+	node := map[string]any{"number": n, "url": fmt.Sprintf("https://github.com/o/r/pull/%d", n), "title": title,
+		"createdAt": ts(created), "updatedAt": ts(updated), "closedAt": nil, "mergedAt": nil, "headRefName": head,
+		"headRefOid": headSHA, "baseRefName": "main", "isDraft": false, "isCrossRepository": headRepo != "o/r",
+		"headRepository": map[string]any{"nameWithOwner": headRepo}, "mergeCommit": nil}
+	if closed != nil {
+		node["closedAt"] = ts(*closed)
+	}
+	if merged != nil {
+		node["mergedAt"], node["mergeCommit"] = ts(*merged), map[string]any{"oid": merge}
+	}
+	return node
+}
+
+// detail is node with what the pull request's own query adds.
+func detail(node map[string]any, body string, writers []string, reviews, timeline map[string]any) map[string]any {
+	d := maps.Clone(node)
+	nodes := []any{}
+	for _, w := range writers {
+		nodes = append(nodes, map[string]any{"author": map[string]any{"login": w}})
+	}
+	d["body"], d["stack"] = body, nil
+	d["writers"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false, "endCursor": "w1"}, "nodes": nodes}
+	d["reviews"], d["timelineItems"] = reviews, timeline
+	return map[string]any{"repository": map[string]any{"pullRequest": d}}
+}
+
+// page is one page of a connection.
+func page(next string, nodes ...any) map[string]any {
+	return map[string]any{"pageInfo": map[string]any{"hasNextPage": next != "", "endCursor": cmpOr(next, "end")}, "nodes": append([]any{}, nodes...)}
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// item is a timeline item.
+func item(typename string, d time.Duration, fields map[string]any) map[string]any {
+	it := map[string]any{"__typename": typename, "createdAt": ts(d)}
+	maps.Copy(it, fields)
+	return it
+}
+
+// review is a review as GitHub answers it.
+func review(id int, author, state string, d time.Duration, commit string) map[string]any {
+	return map[string]any{"databaseId": id, "author": map[string]any{"login": author}, "state": state, "submittedAt": ts(d),
+		"commit": map[string]any{"oid": commit}}
+}
+
+// activity is an item of the repository activity.
+func activity(id int, kind, ref, before, after string, d time.Duration) map[string]any {
+	return map[string]any{"id": id, "activity_type": kind, "ref": "refs/heads/" + ref, "before": before, "after": after, "timestamp": ts(d)}
+}
+
+// issuePayload is a Dispatch issue as its whole-issue events and its reads carry it.
+func issuePayload(key string, priority int, rank, parent, status string, created time.Duration, links ...string) map[string]any {
+	project, number, _ := strings.Cut(key, "-")
+	external := []any{}
+	for _, link := range links {
+		external = append(external, map[string]any{"url": link, "kind": "url"})
+	}
+	var parentKey any
+	if parent != "" {
+		parentKey = parent
+	}
+	return map[string]any{"key": key, "project": project, "number": atoi(number), "status": status, "priority": priority, "rank": rank,
+		"parent": parentKey, "repo": nil, "external_links": external, "created_at": ts(created)}
+}
+
+// logEvent is an event of an issue's log.
+func logEvent(seq int, kind string, d time.Duration, payload any) map[string]any {
+	return map[string]any{"id": seq, "seq": seq, "type": kind, "created_at": ts(d), "payload": payload}
+}
+
+// move is an issue.pull_request_attribution_changed payload.
+func move(repo string, n int, from, to string) map[string]any {
+	var f, t any
+	if from != "" {
+		f = from
+	}
+	if to != "" {
+		t = to
+	}
+	return map[string]any{"repo": repo, "number": n, "url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, n), "from": f, "to": t, "source": "branch"}
+}
+
+// activityPage1 and activityPage2 are the paths of the repository activity's two pages.
+const (
+	activityPage1 = "repos/o/r/activity?per_page=100&time_period=month&direction=desc"
+	activityPage2 = "repositories/1/activity?per_page=100&time_period=month&direction=desc&after=c1"
+)
+
+// recorderFixture is one hour of o/r and its Dispatch issues:
+//
+//   - #1 (branch one) opens at -30m a draft at h1, is added to stack 7 at 2m, is ready at 5m, is
+//     approved by bob at 6m, force-pushed to h2 at 10m, which dismisses bob's approval, approved by
+//     alice at 12m, commented on by carol (no writer) at 15m, removed from stack 7 at 20m, queued
+//     at 30m, and merged at 40m (m1), which ends its stay. Its timeline is two pages. Its required
+//     check ci passes at h2. Dispatch's resolve finds no issue at its opening and RPL-1 after, and
+//     RPL-1's log moves it to RPL-1 at -29m.
+//   - #2 (branch two) opens at 5m at h3, is pushed to h4 at 15m and, after a push the activity
+//     does not hold (h4 to h5), to h6 at 35m; its base moves from one to main at 20m and its title
+//     changes at 25m; ci is in progress at h4. Its body's Dispatch: trailer names RPL-2, and
+//     RPL-2's log moves it to RPL-3 at 30m.
+//   - #3 (a fork's branch) opens at 50m at h7, its reviews' second page fails four times, and
+//     Dispatch resolves it to RPL-4, whose reads fail four times.
+//   - RPL-1's priority falls from 1 to 0 and its rank moves from b to c at 20m, and its parent
+//     moves from RPL-9 to RPL-8 (made at 44m) at 45m.
+//   - main moves from m0 to m1 at 40m by a merge queue merge.
+func recorderFixture(t *testing.T) *recorderFake {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	dur := func(n int) *time.Duration { return new(min(n)) }
+	one := pullNode(1, "one", "one", h2, "o/r", min(-30), min(41), dur(40), dur(40), m1)
+	two := pullNode(2, "second title", "two", h6, "o/r", min(5), min(36), nil, nil, "")
+	three := pullNode(3, "three", "feature", h7, "fork/r", min(50), min(55), nil, nil, "")
+	nine := pullNode(9, "nine", "nine", h1, "o/r", -3*time.Hour, -2*time.Hour, new(-2*time.Hour), nil, "")
+	url1 := "https://github.com/o/r/pull/1"
+
+	f := &recorderFake{t: t, sent: map[string]int{}, fail: map[string]int{}, commits: map[string]any{}}
+	f.graphQL = map[string]any{
+		"pulls|null|<nil>": map[string]any{"repository": map[string]any{"nameWithOwner": "o/r",
+			"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": m1}},
+			"pullRequests":     page("p1", three, one)}},
+		"pulls|null|p1": map[string]any{"repository": map[string]any{"nameWithOwner": "o/r",
+			"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": m1}},
+			"pullRequests":     page("p2", two, nine)}},
+		`pulls|["OPEN"]|<nil>`: map[string]any{"repository": map[string]any{"nameWithOwner": "o/r",
+			"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": m1}},
+			"pullRequests":     page("", three, two)}},
+		"search|repo:o/r is:pr created:2026-06-01|<nil>": map[string]any{"search": map[string]any{"issueCount": 2, "pageInfo": page("")["pageInfo"],
+			"nodes": []any{one, two}}},
+		"search|repo:o/r is:pr closed:2026-06-01|<nil>": map[string]any{"search": map[string]any{"issueCount": 2, "pageInfo": page("")["pageInfo"],
+			"nodes": []any{one, nine}}},
+		"pull|1": detail(one, "first body", []string{"alice", "bob"},
+			map[string]any{"totalCount": 3, "pageInfo": page("")["pageInfo"], "nodes": []any{
+				review(101, "alice", "APPROVED", min(12), h2), review(102, "bob", "DISMISSED", min(6), h1), review(103, "carol", "COMMENTED", min(15), h2)}},
+			page("t1",
+				map[string]any{"__typename": "PullRequestCommit", "commit": map[string]any{"oid": h1, "committedDate": ts(min(-31))}},
+				item("AddedToStackEvent", min(2), map[string]any{"stackId": "S_7", "stackNumber": 7}),
+				item("ReadyForReviewEvent", min(5), nil),
+				item("HeadRefForcePushedEvent", min(10), map[string]any{"beforeCommit": map[string]any{"oid": h1}, "afterCommit": map[string]any{"oid": h2}}),
+				item("ReviewDismissedEvent", min(10), map[string]any{"previousReviewState": "APPROVED", "review": map[string]any{"databaseId": 102}}))),
+		"RecorderTimeline|1|t1": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"timelineItems": page("",
+			item("RemovedFromStackEvent", min(20), map[string]any{"stackId": "S_7", "stackNumber": 7}),
+			item("AddedToMergeQueueEvent", min(30), nil),
+			item("MergedEvent", min(40), map[string]any{"commit": map[string]any{"oid": m1}}),
+			item("ClosedEvent", min(40), nil))}}},
+		"pull|2": detail(two, "Fixes the thing.\n\nDispatch: RPL-2\n", nil,
+			map[string]any{"totalCount": 0, "pageInfo": page("")["pageInfo"], "nodes": []any{}},
+			page("",
+				item("BaseRefChangedEvent", min(20), map[string]any{"previousRefName": "one", "currentRefName": "main"}),
+				item("RenamedTitleEvent", min(25), map[string]any{"previousTitle": "first title", "currentTitle": "second title"}))),
+		"pull|3": detail(three, "from a fork", nil,
+			map[string]any{"totalCount": 2, "pageInfo": page("r1")["pageInfo"], "nodes": []any{review(301, "dave", "APPROVED", min(52), h7)}},
+			page("", map[string]any{"__typename": "PullRequestCommit", "commit": map[string]any{"oid": h7, "committedDate": ts(min(45))}})),
+	}
+	f.limits = map[string]map[string]any{"pulls|null|<nil>": {"remaining": 100}}
+	f.fail["RecorderReviews|3|r1"] = 4
+
+	run := func(id int, status, conclusion string, started time.Duration, completed *time.Duration) map[string]any {
+		r := map[string]any{"databaseId": id, "name": "ci", "status": status, "conclusion": nil, "startedAt": ts(started), "completedAt": nil}
+		if conclusion != "" {
+			r["conclusion"] = conclusion
+		}
+		if completed != nil {
+			r["completedAt"] = ts(*completed)
+		}
+		return r
+	}
+	commit := func(runs ...any) map[string]any {
+		return map[string]any{"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+			"nodes": []any{map[string]any{"r0": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, runs...)}}}}}
+	}
+	for _, sha := range []string{h1, h3, h6, h7} {
+		f.commits[sha] = commit()
+	}
+	f.commits[h2] = commit(run(502, "COMPLETED", "SUCCESS", min(11), dur(14)))
+	f.commits[h4] = commit(run(503, "IN_PROGRESS", "", min(16), nil))
+
+	zero := strings.Repeat("0", 40)
+	f.rest = map[string]restAnswer{
+		"repos/o/r/rules/branches/main": {body: []any{
+			map[string]any{"type": "deletion"},
+			map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci", "integration_id": 1}}}},
+		}},
+		activityPage1: {next: activityPage2, body: []any{
+			activity(9, "branch_deletion", "one", h2, zero, min(41)),
+			activity(8, "merge_queue_merge", "main", m0, m1, min(40)),
+			activity(7, "push", "two", h5, h6, min(35)),
+			activity(6, "push", "two", h3, h4, min(15)),
+			activity(5, "force_push", "one", h1, h2, min(10)),
+			activity(4, "branch_creation", "two", zero, h3, min(4)),
+		}},
+		activityPage2: {next: "repositories/1/activity?after=c2", body: []any{
+			activity(3, "branch_creation", "one", zero, h1, min(-40)),
+			activity(2, "push", "main", m00, m0, min(-50)),
+		}},
+	}
+
+	from := ts(0)
+	f.dispatch = map[string]any{
+		"resolve|o/r#1|" + ts(min(-30)): fakeNotFound{},
+		"resolve|o/r#1|" + from:         map[string]any{"key": "RPL-1"},
+		"resolve|o/r#1|" + ts(min(10)):  map[string]any{"key": "RPL-1"},
+		"resolve|o/r#1|" + ts(min(40)):  map[string]any{"key": "RPL-1"},
+		"resolve|o/r#3|" + ts(min(50)):  map[string]any{"key": "RPL-4"},
+		"issue|RPL-2|":                  issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour),
+		"issue|RPL-1|" + from:           issuePayload("RPL-1", 1, "b", "RPL-9", "in_progress", -3*time.Hour, url1),
+		"events|RPL-1|0": []any{
+			logEvent(1, "issue.created", -3*time.Hour, issuePayload("RPL-1", 2, "a", "", "todo", -3*time.Hour)),
+			logEvent(2, "issue.updated", -time.Hour, issuePayload("RPL-1", 1, "b", "RPL-9", "in_progress", -3*time.Hour, url1)),
+			logEvent(3, attributionEventType, min(-29), move("o/r", 1, "", "RPL-1")),
+			logEvent(4, "deploy.recorded", min(1), map[string]any{"priority": 3}),
+			logEvent(5, "issue.updated", min(20), issuePayload("RPL-1", 0, "c", "RPL-9", "in_progress", -3*time.Hour, url1)),
+			logEvent(6, "issue.updated", min(45), issuePayload("RPL-1", 0, "c", "RPL-8", "in_progress", -3*time.Hour, url1)),
+		},
+		"issue|RPL-2|" + from: issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour),
+		"events|RPL-2|0": []any{
+			logEvent(1, "issue.created", -2*time.Hour, issuePayload("RPL-2", 2, "d", "", "todo", -2*time.Hour)),
+			logEvent(2, attributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
+			logEvent(3, attributionEventType, min(31), move("o/other", 2, "", "RPL-2")),
+		},
+		"issue|RPL-3|" + from: issuePayload("RPL-3", 1, "e", "", "todo", -4*time.Hour),
+		"events|RPL-3|0": []any{
+			logEvent(1, "issue.created", -4*time.Hour, issuePayload("RPL-3", 1, "e", "", "todo", -4*time.Hour)),
+			logEvent(7, attributionEventType, min(30), move("o/r", 2, "RPL-2", "RPL-3")),
+		},
+		"issue|RPL-8|" + from: fakeNotFound{},
+		"events|RPL-8|0":      []any{logEvent(1, "issue.created", min(44), issuePayload("RPL-8", 3, "f", "", "todo", min(44)))},
+		"issue|RPL-9|" + from: issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour),
+		"events|RPL-9|0":      []any{logEvent(1, "issue.created", -5*time.Hour, issuePayload("RPL-9", 1, "g", "", "in_progress", -5*time.Hour))},
+		"projects":            []any{map[string]any{"key": "OTH"}, map[string]any{"key": "RPL", "default_repo": "o/r"}},
+	}
+	for _, d := range []int{5, 15, 20, 25, 35} {
+		f.dispatch["resolve|o/r#2|"+ts(min(d))] = fakeNotFound{}
+	}
+	f.fail["issue|RPL-4|"+from] = 4
+	return f
+}
+
+// recordFixture records the fixture's window, each wait it asks for appended to waits.
+func recordFixture(f *recorderFake, opt RecordOptions) (*Record, []time.Time, error) {
+	var waits []time.Time
+	opt.Now = func() time.Time { return recorderReadAt }
+	opt.Wait = func(_ context.Context, until time.Time) error {
+		waits = append(waits, until)
+		return nil
+	}
+	rec, err := RecordWindow(context.Background(), f, f, "o/r", at(0), at(time.Hour), opt)
+	return rec, waits, err
+}
+
+// same fails the test where got and want differ as JSON.
+func same(t *testing.T, field string, got, want any) {
+	t.Helper()
+	g, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(g, w) {
+		t.Errorf("%s is\n%s\nwant\n%s", field, g, w)
+	}
+}
+
+// The recorder reads the window's pull requests, the default branch, the required checks' runs
+// and Dispatch's attribution and issues into a record the replay reads, each field as the fixture
+// holds it; a read that fails four times is an Unread over the span it covers, and an answer below
+// the rate-limit reserve makes it wait for the reset.
+func TestRecorderReadsThePullRequestsHistory(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	f := recorderFixture(t)
+	rec, waits, err := recordFixture(f, RecordOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	url1 := "https://github.com/o/r/pull/1"
+
+	same(t, "Version, Repo, From, To, ReadAt, DefaultBranch",
+		[]any{rec.Version, rec.Repo, rec.From, rec.To, rec.ReadAt, rec.DefaultBranch},
+		[]any{RecordVersion, "o/r", at(0), at(time.Hour), recorderReadAt, "main"})
+	same(t, "RequiredChecks", rec.RequiredChecks, []string{"ci"})
+	same(t, "Main", rec.Main, []MainAt{{At: at(0), SHA: m0}, {At: at(min(40)), SHA: m1}})
+	if len(rec.Pulls) != 3 {
+		t.Fatalf("the record holds %d pull requests, want #1, #2 and #3", len(rec.Pulls))
+	}
+	want := []Pull{{
+		Number: 1, HeadRef: "one", HeadRepo: "o/r", URL: url1, Opened: at(min(-30)),
+		States: []StateAt{{At: at(min(-30)), State: "open"}, {At: at(min(40)), State: "merged"}},
+		Heads:  []HeadAt{{At: at(min(-30)), SHA: h1}, {At: at(min(10)), SHA: h2}},
+		Bases:  []BaseAt{{At: at(min(-30)), Ref: "main"}},
+		Drafts: []DraftAt{{At: at(min(-30)), Draft: true}, {At: at(min(5)), Draft: false}},
+		Titles: []TextAt{{At: at(min(-30)), Text: "one"}},
+		Bodies: []TextAt{{At: at(min(-30)), Text: "first body"}},
+		Reviews: []Review{
+			{ID: 102, Author: "bob", State: "APPROVED", Commit: h1, SubmittedAt: at(min(6)), DismissedAt: atPtr(min(10)), WriteAccess: true},
+			{ID: 101, Author: "alice", State: "APPROVED", Commit: h2, SubmittedAt: at(min(12)), WriteAccess: true},
+			{ID: 103, Author: "carol", State: "COMMENTED", Commit: h2, SubmittedAt: at(min(15))},
+		},
+		Queue:       []QueueStay{{Entered: at(min(30)), Left: atPtr(min(40)), Reason: "merged"}},
+		Checks:      []CheckRun{{Head: h2, Name: "ci", ID: 502, Status: "completed", Conclusion: "success", StartedAt: at(min(11)), CompletedAt: atPtr(min(14))}},
+		Stacks:      []StackAt{{At: at(min(2)), Number: new(7)}, {At: at(min(20))}},
+		Attribution: []AttributionAt{{At: at(min(-30)), Issue: ""}, {At: at(min(-29)), Issue: "RPL-1"}},
+		MergeCommit: m1,
+	}, {
+		Number: 2, HeadRef: "two", HeadRepo: "o/r", URL: "https://github.com/o/r/pull/2", Opened: at(min(5)),
+		States:      []StateAt{{At: at(min(5)), State: "open"}},
+		Heads:       []HeadAt{{At: at(min(5)), SHA: h3}, {At: at(min(15)), SHA: h4}, {At: at(min(35)), SHA: h6}},
+		Bases:       []BaseAt{{At: at(min(5)), Ref: "one"}, {At: at(min(20)), Ref: "main"}},
+		Drafts:      []DraftAt{{At: at(min(5)), Draft: false}},
+		Titles:      []TextAt{{At: at(min(5)), Text: "first title"}, {At: at(min(25)), Text: "second title"}},
+		Bodies:      []TextAt{{At: at(min(5)), Text: "Fixes the thing.\n\nDispatch: RPL-2\n"}},
+		Checks:      []CheckRun{{Head: h4, Name: "ci", ID: 503, Status: "in_progress", StartedAt: at(min(16))}},
+		Attribution: []AttributionAt{{At: at(min(5)), Issue: "RPL-2"}, {At: at(min(30)), Issue: "RPL-3"}},
+	}, {
+		Number: 3, HeadRef: "feature", HeadRepo: "fork/r", URL: "https://github.com/o/r/pull/3", Opened: at(min(50)),
+		States:      []StateAt{{At: at(min(50)), State: "open"}},
+		Heads:       []HeadAt{{At: at(min(50)), SHA: h7}},
+		Bases:       []BaseAt{{At: at(min(50)), Ref: "main"}},
+		Drafts:      []DraftAt{{At: at(min(50)), Draft: false}},
+		Titles:      []TextAt{{At: at(min(50)), Text: "three"}},
+		Bodies:      []TextAt{{At: at(min(50)), Text: "from a fork"}},
+		Attribution: []AttributionAt{{At: at(min(50)), Issue: "RPL-4"}},
+	}}
+	for i, w := range want {
+		got := rec.Pulls[i]
+		field := fmt.Sprintf("#%d's ", w.Number)
+		same(t, field+"Number, HeadRef, HeadRepo, URL, Opened", []any{got.Number, got.HeadRef, got.HeadRepo, got.URL, got.Opened},
+			[]any{w.Number, w.HeadRef, w.HeadRepo, w.URL, w.Opened})
+		same(t, field+"States", got.States, w.States)
+		same(t, field+"Heads", got.Heads, w.Heads)
+		same(t, field+"Bases", got.Bases, w.Bases)
+		same(t, field+"Drafts", got.Drafts, w.Drafts)
+		same(t, field+"Titles", got.Titles, w.Titles)
+		same(t, field+"Bodies", got.Bodies, w.Bodies)
+		same(t, field+"Reviews", got.Reviews, w.Reviews)
+		same(t, field+"Queue", got.Queue, w.Queue)
+		same(t, field+"Checks", got.Checks, w.Checks)
+		same(t, field+"Stacks", got.Stacks, w.Stacks)
+		same(t, field+"Attribution", got.Attribution, w.Attribution)
+		same(t, field+"MergeCommit", got.MergeCommit, w.MergeCommit)
+	}
+
+	state := func(d time.Duration, priority *int, rank, parent, status string, links ...string) IssueAt {
+		s := IssueAt{At: at(d), Priority: priority, Rank: rank, Parent: parent, Status: status}
+		if len(links) > 0 {
+			s.ExternalLinks = links
+		}
+		return s
+	}
+	same(t, "Issues", rec.Issues, []Issue{
+		{Key: "RPL-1", Project: "RPL", Number: 1, States: []IssueAt{
+			state(-3*time.Hour, new(2), "a", "", "todo"),
+			state(-time.Hour, new(1), "b", "RPL-9", "in_progress", url1),
+			state(min(20), new(0), "c", "RPL-9", "in_progress", url1),
+			state(min(45), new(0), "c", "RPL-8", "in_progress", url1),
+		}},
+		{Key: "RPL-2", Project: "RPL", Number: 2, States: []IssueAt{state(-2*time.Hour, new(2), "d", "", "todo")}},
+		{Key: "RPL-3", Project: "RPL", Number: 3, States: []IssueAt{state(-4*time.Hour, new(1), "e", "", "todo")}},
+		{Key: "RPL-4", Project: "RPL", Number: 4, States: []IssueAt{{At: at(0)}}},
+		{Key: "RPL-8", Project: "RPL", Number: 8, States: []IssueAt{state(min(44), new(3), "f", "", "todo")}},
+		{Key: "RPL-9", Project: "RPL", Number: 9, States: []IssueAt{state(-5*time.Hour, new(1), "g", "", "in_progress")}},
+	})
+	same(t, "Projects", rec.Projects, []Project{{Key: "RPL", DefaultRepo: "o/r"}})
+	same(t, "Commits, Paths, Answers, ForwardMerges", []any{rec.Commits, rec.Paths, rec.Answers, rec.ForwardMerges}, []any{nil, nil, nil, nil})
+
+	// A read that fails four times is an Unread over its span: #3's reviews (their second page)
+	// and the issue RPL-4, whose pull request's attribution is unread with it. The activity's
+	// break in #2's branch, #1's stack it left, and #3's fork head are unread too.
+	same(t, "Unread", rec.Unread, []Unread{
+		{Fact: "the Dispatch issue RPL-4", Issue: "RPL-4", Kind: UnreadIssue, From: at(0), To: at(time.Hour)},
+		{Fact: "the stack of #1", Pull: 1, Kind: UnreadStack, From: at(min(2)), To: at(min(20))},
+		{Fact: "the head of #2", Pull: 2, Kind: UnreadState, From: at(min(15)), To: at(min(35))},
+		{Fact: "the Dispatch issue of #3", Pull: 3, Kind: UnreadAttribution, From: at(min(50)), To: at(time.Hour)},
+		{Fact: "the reviews of #3", Pull: 3, Kind: UnreadReviews, From: at(min(50)), To: at(time.Hour)},
+		{Fact: "the push time of #3", Pull: 3, Kind: UnreadState, From: at(min(50)), To: at(time.Hour)},
+	})
+	for key, want := range map[string]int{"RecorderReviews|3|r1": 4, "issue|RPL-4|" + ts(0): 4, "RecorderTimeline|1|t1": 1} {
+		if f.sent[key] != want {
+			t.Errorf("the recorder sent %s %d times, want %d", key, f.sent[key], want)
+		}
+	}
+	// The first page of the population left 100 of the 5,000 points, below the 2,000 of the
+	// default reserve: the recorder waited for the reset. Each failed read waited 1s, 2s and 4s.
+	backoffs := []time.Time{recorderReadAt.Add(time.Second), recorderReadAt.Add(2 * time.Second), recorderReadAt.Add(4 * time.Second)}
+	same(t, "the waits", waits, slices.Concat([]time.Time{recorderReset}, backoffs, backoffs))
+
+	for _, note := range []string{
+		"#3: the population walks found it, and GitHub's search of the day it was created or closed did not",
+		`#2 at 2026-06-01T09:35:00Z: Dispatch's event log attributes it to "RPL-3" where its resolve answered "RPL-2"`,
+		"#3: a fork's branch is no part of the repository activity",
+		"WriteAccess is whether its author is among the writers",
+	} {
+		if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, note) }) {
+			t.Errorf("the notes say nothing of %q:\n%s", note, strings.Join(rec.Notes, "\n"))
+		}
+	}
+
+	// The replay reads the record as it was recorded.
+	var encoded bytes.Buffer
+	if err := EncodeRecord(&encoded, rec); err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeRecord(&encoded)
+	if err != nil {
+		t.Fatalf("the record does not read back: %v", err)
+	}
+	if s, ok := back.PullAt(1, at(min(13))); !ok || s.Head != h2 || s.Draft || len(s.Reviews) != 2 || s.Reviews[1].State != "DISMISSED" || s.Stack == nil || s.Stack.Number == nil {
+		t.Errorf("#1 at 13m is %+v (%v), want h2, ready, alice's approval standing and bob's dismissed, in stack 7", s, ok)
+	}
+	if s, ok := back.PullAt(1, at(min(35))); !ok || !s.Queued || s.State != "open" {
+		t.Errorf("#1 at 35m is %+v (%v), want open and queued", s, ok)
+	}
+	if s, ok := back.PullAt(2, at(min(26))); !ok || s.Head != h4 || s.Base != "main" || s.Title != "second title" {
+		t.Errorf("#2 at 26m is %+v (%v), want h4 on main titled second title", s, ok)
+	}
+	if issue, ok := back.AttributionAt(2, at(min(31))); !ok || issue != "RPL-3" {
+		t.Errorf("#2's attribution at 31m is %q (%v), want RPL-3", issue, ok)
+	}
+	if issue, ok := back.AttributionAt(1, at(0)); !ok || issue != "RPL-1" {
+		t.Errorf("#1's attribution at From is %q (%v), want RPL-1", issue, ok)
+	}
+	if s, ok := back.IssueAt("RPL-1", at(min(30))); !ok || s.Priority == nil || *s.Priority != 0 || s.Rank != "c" || s.Parent != "RPL-9" {
+		t.Errorf("RPL-1 at 30m is %+v (%v), want P0, rank c, under RPL-9", s, ok)
+	}
+	if p := back.ResolvedPriority("RPL-2", at(0)); p == nil || *p != 2 {
+		t.Errorf("RPL-2's resolved priority at From is %v, want 2", p)
+	}
+	if back.MainAt(at(min(39))) != m0 || back.MainAt(at(min(45))) != m1 {
+		t.Errorf("main at 39m and 45m is %s and %s, want m0 and m1", back.MainAt(at(min(39))), back.MainAt(at(min(45))))
+	}
+
+	// A reserve of 50 points is above what the first page left: the recorder does not wait.
+	_, waits, err = recordFixture(recorderFixture(t), RecordOptions{Reserve: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	same(t, "the waits with a reserve of 50", waits, slices.Concat(backoffs, backoffs))
+}
+
+// The recorder refuses a page of the repository activity that is not in descending order, a page
+// it read before, and a GraphQL cursor that does not advance: no retry mends them, and a record
+// read past them would hold a history GitHub did not give.
+func TestRecorderRefusesAnAnswerOutOfOrder(t *testing.T) {
+	for _, row := range []struct {
+		name, refusal string
+		spoil         func(*recorderFake)
+	}{
+		{"an activity page out of order", "is not in descending order", func(f *recorderFake) {
+			page2 := f.rest[activityPage2]
+			page2.body = append([]any{activity(10, "push", "two", h3, h4, 5*time.Minute)}, page2.body.([]any)...)
+			f.rest[activityPage2] = page2
+		}},
+		{"a repeated activity page", "repeats the page " + activityPage2, func(f *recorderFake) {
+			page2 := f.rest[activityPage2]
+			page2.body, page2.next = []any{activity(3, "branch_creation", "one", strings.Repeat("0", 40), h1, time.Minute)}, activityPage2
+			f.rest[activityPage2] = page2
+		}},
+		{"a stalled timeline cursor", `GitHub's cursor of the timelineItems of #1 did not advance past "t1"`, func(f *recorderFake) {
+			timeline := f.graphQL["RecorderTimeline|1|t1"].(map[string]any)["repository"].(map[string]any)["pullRequest"].(map[string]any)
+			timeline["timelineItems"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "t1"}
+		}},
+		{"a stalled population cursor", `GitHub's cursor of the pull requests of o/r did not advance past "p1"`, func(f *recorderFake) {
+			f.graphQL["pulls|null|p1"].(map[string]any)["repository"].(map[string]any)["pullRequests"] = page("p1", pullNode(2, "second title", "two", h6, "o/r", 5*time.Minute, 36*time.Minute, nil, nil, ""))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			row.spoil(f)
+			_, _, err := recordFixture(f, RecordOptions{})
+			if err == nil || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("RecordWindow answered %v, want a refusal naming %q", err, row.refusal)
+			}
+		})
+	}
+}

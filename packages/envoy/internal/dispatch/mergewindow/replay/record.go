@@ -69,6 +69,10 @@ type Record struct {
 	Answers        []BaseAnswers  // conflict answers, one entry per base, in the order the replay meets the bases
 	ForwardMerges  []ForwardMerge // the worker's forward-merge answers
 	Unread         []Unread       // facts the recorder could not read
+	// Notes are what the recorder found and holds as no fact (RecordWindow): a pull request one
+	// population walk found and another missed, Dispatch's event log overriding a resolve, a value
+	// read only at ReadAt. The replay reads none of them.
+	Notes []string
 
 	// index is the answers decoded once (AnswerAt, ForwardMergeAt).
 	indexOnce sync.Once
