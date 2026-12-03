@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -59,26 +58,8 @@ type specCheckResultsQuery struct {
 // where Dispatch recorded no read, and never null, as its schema says (nullable false). A client
 // that reads results alone reads the answer it read before RunReads.
 type specCheckResults struct {
-	Results  []model.SpecCheckResult `json:"results"`
-	RunReads []specCheckRunRead      `json:"run_reads" nullable:"false"`
-}
-
-// specCheckRunRead is one read Dispatch recorded of an attempt of a CI-results run
-// (spec_check_run_reads): the run's repository (owner/name, lowercased), its id and the attempt
-// read, spelled as the recorder.read of a result that read wrote spells them; the path of the
-// run's own workflow file and its event as GitHub names them; the outcome, recorded (the read
-// wrote the run's results) or refused (the run failed a condition of the read and it wrote
-// none); a refusal's code and words, each the empty string on a recorded read; how many results
-// the read wrote, 0 on a refusal; and when its row was written, in UTC.
-type specCheckRunRead struct {
-	model.SpecCheckRead
-	WorkflowPath string    `json:"workflow_path"`
-	Event        string    `json:"event"`
-	Outcome      string    `json:"outcome" enum:"recorded,refused"`
-	ReasonCode   string    `json:"reason_code"`
-	Reason       string    `json:"reason"`
-	Results      int       `json:"results"`
-	ReadAt       time.Time `json:"read_at"`
+	Results  []model.SpecCheckResult  `json:"results"`
+	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The checks run in this order,
@@ -349,13 +330,6 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 	if err != nil {
 		return specCheckResults{}, err
 	}
-	answer.RunReads = make([]specCheckRunRead, 0, len(reads))
-	for _, read := range reads {
-		answer.RunReads = append(answer.RunReads, specCheckRunRead{
-			SpecCheckRead: read.SpecCheckRead(),
-			WorkflowPath:  read.WorkflowPath, Event: read.Event, Outcome: read.Outcome,
-			ReasonCode: read.Code, Reason: read.Words, Results: read.Results, ReadAt: read.ReadAt.UTC(),
-		})
-	}
+	answer.RunReads = reads
 	return answer, tx.Commit(ctx)
 }

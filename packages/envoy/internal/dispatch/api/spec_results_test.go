@@ -1536,8 +1536,8 @@ func (r *specResultsRig) readWhole(t *testing.T, project, commit, check string) 
 // with the count of the results it wrote and no reason, and a refused read with its code and its
 // words, each under the repository in lower case and with read_at as the record holds it, in UTC.
 // They come newest first by read_at, then the higher run, then the higher attempt: the three
-// refusals share one transaction's read_at and were written in another order, and the recorded
-// read, of the highest run, is the oldest. A read of the project at another commit and one of
+// refusals share one later read_at and were written in another order, and the recorded read, of
+// the highest run, has an earlier read_at. A read of the project at another commit and one of
 // another project at the commit are not answered; ?check= narrows the results and never the
 // reads; and a commit with no read answers run_reads []. The read at the other commit, and the
 // other project's read at this one, each answering its own read alone, are the control: the
@@ -1600,30 +1600,39 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		}
 	})
 
-	readAt := func(read specresults.RunRead) time.Time {
+	setReadAt := func(read specresults.RunRead, at time.Time) {
 		t.Helper()
-		stored, found, err := specresults.ReadOf(ctx, rig.database.Pool, read.RunKey)
-		if err != nil || !found {
-			t.Fatalf("ReadOf(%+v) = %v, %v: want the recorded read", read.RunKey, found, err)
+		tag, err := rig.database.Pool.Exec(ctx,
+			`update spec_check_run_reads set read_at = $1 where repository = $2 and run_id = $3 and attempt = $4`,
+			at, strings.ToLower(read.Repository), read.RunID, read.Attempt)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set read_at of %+v: rows=%d err=%v, want 1 row updated", read.RunKey, tag.RowsAffected(), err)
 		}
-		return stored.ReadAt
 	}
-	if first, later := readAt(recorded), readAt(refused[0]); !later.After(first) {
-		t.Fatalf("the refusals' read_at %s is not after the recorded read's %s, so the read's order by read_at goes untested", later, first)
+	recordedAt := time.Date(2026, 12, 3, 10, 0, 0, 500_000_000, time.UTC)
+	refusedAt := time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC)
+	elsewhereAt := time.Date(2026, 12, 3, 10, 10, 0, 0, time.UTC)
+	otherProjectsAt := time.Date(2026, 12, 3, 10, 15, 0, 0, time.UTC)
+	setReadAt(recorded, recordedAt)
+	for _, read := range refused {
+		setReadAt(read, refusedAt)
 	}
-	entry := func(read specresults.RunRead, outcome, reasonCode, reason string, results int) wireRunRead {
+	setReadAt(elsewhere, elsewhereAt)
+	setReadAt(otherProjects, otherProjectsAt)
+
+	entry := func(read specresults.RunRead, outcome, reasonCode, reason string, results int, at time.Time) wireRunRead {
 		return wireRunRead{
 			Repository: specResultsRepository, RunID: strconv.FormatInt(read.RunID, 10), Attempt: int(read.Attempt),
 			WorkflowPath: pushWorkflow, Event: "push", Outcome: outcome, ReasonCode: reasonCode, Reason: reason, Results: results,
-			ReadAt: readAt(read).UTC().Format(time.RFC3339Nano),
+			ReadAt: at.UTC().Format(time.RFC3339Nano),
 		}
 	}
-	refusal := func(read specresults.RunRead) wireRunRead {
-		return entry(read, specresults.ReadRefused, code, words(read.RunID, read.Attempt), 0)
+	refusal := func(read specresults.RunRead, at time.Time) wireRunRead {
+		return entry(read, specresults.ReadRefused, code, words(read.RunID, read.Attempt), 0, at)
 	}
 	want := []wireRunRead{
-		refusal(refused[2]), refusal(refused[1]), refusal(refused[0]),
-		entry(recorded, specresults.ReadRecorded, "", "", 1),
+		refusal(refused[2], refusedAt), refusal(refused[1], refusedAt), refusal(refused[0], refusedAt),
+		entry(recorded, specresults.ReadRecorded, "", "", 1, recordedAt),
 	}
 
 	_, results, reads := rig.readWhole(t, specResultsProject, specResultsCommit, "")
@@ -1644,10 +1653,10 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		}
 	}
 
-	if _, _, others := rig.readWhole(t, specResultsProject, specResultsOtherCommit, ""); !slices.Equal(others, []wireRunRead{refusal(elsewhere)}) {
+	if _, _, others := rig.readWhole(t, specResultsProject, specResultsOtherCommit, ""); !slices.Equal(others, []wireRunRead{refusal(elsewhere, elsewhereAt)}) {
 		t.Fatalf("run_reads at the other commit is %+v, want its one read, run %d", others, elsewhere.RunID)
 	}
-	if _, _, others := rig.readWhole(t, "OTHER", specResultsCommit, ""); !slices.Equal(others, []wireRunRead{refusal(otherProjects)}) {
+	if _, _, others := rig.readWhole(t, "OTHER", specResultsCommit, ""); !slices.Equal(others, []wireRunRead{refusal(otherProjects, otherProjectsAt)}) {
 		t.Fatalf("run_reads of OTHER at the commit is %+v, want its one read, run %d", others, otherProjects.RunID)
 	}
 

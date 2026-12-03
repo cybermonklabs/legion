@@ -104,12 +104,13 @@ type Queryer interface {
 }
 
 // ReadsAt answers every read recorded of a run of project at commit, the commit the run ran at,
-// whatever its repository, run, attempt or outcome, and none where there is none: newest first by
-// the time its row was written, then the higher run first, then the higher attempt first, and by
-// repository where two reads share all three. GET /api/v1/projects/{key}/results answers them as
-// its run_reads, so a refusal is read with its code and words through Dispatch itself. The index
+// whatever its repository, run, attempt or outcome, in the wire shape model.SpecCheckRunRead
+// (ReadAt in UTC), and a non-nil empty slice where there is none: newest first by the time its
+// row was written, then the higher run first, then the higher attempt first, and by repository
+// where two reads share all three. GET /api/v1/projects/{key}/results answers them as its
+// run_reads, so a refusal is read with its code and words through Dispatch itself. The index
 // spec_check_run_reads_project_commit (20261203134531) serves the read.
-func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]StoredRead, error) {
+func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]model.SpecCheckRunRead, error) {
 	rows, err := q.Query(ctx,
 		`select `+storedReadColumns+`
 		from spec_check_run_reads where project_key = $1 and head_sha = $2
@@ -118,14 +119,27 @@ func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]StoredRe
 	if err != nil {
 		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
 	}
-	reads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (StoredRead, error) {
-		return scanStoredRead(row)
+	reads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SpecCheckRunRead, error) {
+		read, err := scanStoredRead(row)
+		if err != nil {
+			return model.SpecCheckRunRead{}, err
+		}
+		return model.SpecCheckRunRead{
+			SpecCheckRead: read.SpecCheckRead(),
+			WorkflowPath:  read.WorkflowPath,
+			Event:         read.Event,
+			Outcome:       read.Outcome,
+			ReasonCode:    read.Code,
+			Reason:        read.Words,
+			Results:       read.Results,
+			ReadAt:        read.ReadAt.UTC(),
+		}, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
 	}
 	if reads == nil {
-		return []StoredRead{}, nil
+		return []model.SpecCheckRunRead{}, nil
 	}
 	return reads, nil
 }
