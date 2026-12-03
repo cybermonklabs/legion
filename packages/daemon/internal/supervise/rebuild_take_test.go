@@ -1,6 +1,11 @@
 package supervise
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+)
 
 func TestARebuildKeepsAFailedTakeOnlyForTheSameUntakenRevision(t *testing.T) {
 	for _, tc := range []struct {
@@ -45,4 +50,45 @@ func TestARebuildKeepsAFailedTakeOnlyForTheSameUntakenRevision(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARefusedWriteKeepsTheLiveTakeConnectionThroughItsNextTurn(t *testing.T) {
+	c := fixture(StateIdle)
+	c.PluginContract = testTakeContract
+	base, store := refusingHarness(t, c, func(h *harness) {
+		h.deps.PluginContract, h.deps.TaskTakeContract = testTakeContract, testTakeContract
+		h.deps.TaskValues = newMemTaskValues()
+		withWaits(&h.deps)
+	})
+	h := &takeHarness{harness: base}
+	h.manualTakes()
+	if err := h.store.PutDelivery(h.ctx, h.token, *c.Pending); err != nil {
+		t.Fatal(err)
+	}
+	// The hello establishes the live view before its offer tries to number the push row.
+	store.refuseCalls("PutClaimAndDelivery")
+	h.conns.Register(h.token, h.conn)
+	if err := h.handle(StreamHello{Claim: h.token, Generation: c.Generation, BacklogWhole: true}); !errors.Is(err, store.err) {
+		t.Fatalf("hello returned %v, want the store's refusal", err)
+	}
+	if p := h.pending(); p.ID != c.Pending.ID || p.Number != 0 {
+		t.Fatalf("after rebuild, pending = %q number=%d, want the original push row", p.ID, p.Number)
+	}
+	store.refuseWhere(nil)
+	h.advance(h.deps.Timeouts.Probe)
+
+	// No second hello arrives on the same connection.
+	h.observe(runtime.Alive)
+	h.take()
+	h.mustQuiet(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.advance(h.m.reconnectBound())
+
+	got := h.claim()
+	if got.State != StateWorking || got.Budgets.LaunchFailures != 0 || got.PendingCause != "" {
+		t.Fatalf("after the reconnect bound: state=%s LaunchFailures:%d cause=%q, want the live turn still working without a launch failure",
+			got.State, got.Budgets.LaunchFailures, got.PendingCause)
+	}
+	h.wantCalls("Suspend", 0)
+	h.wantCharges()
 }
