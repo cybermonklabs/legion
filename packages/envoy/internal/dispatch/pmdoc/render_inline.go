@@ -112,14 +112,28 @@ func opensBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 }
 
 // opensLabel reports whether a `[` is written right after a text written under marks, the node
-// after it, after, written under following: a footnote reference's after a text no mark closes
-// after, or a link's opened before any other mark of following with none of marks closed.
+// after it, after, written under following: a footnote reference's or a linked image's after a
+// text no mark closes after, or a link's opened before any other mark of following with none of
+// marks closed.
 func opensLabel(marks, following []Mark, after *Node) bool {
-	if after.Type == "footnote_reference" {
+	if _, _, linked := imageLink(after); linked || after.Type == "footnote_reference" {
 		return len(marks) == 0
 	}
 	shared := sharedMarks(marks, following)
 	return shared == len(marks) && shared < len(following) && following[shared].Type == "link"
+}
+
+// imageLink is the address and the title of the link node, a linked image (linkedImage), is
+// written inside, and whether node is one: an image whose `link` is not empty. An image with no
+// link holds no `link` key (a parse sets none), a null one (the live document's "", liveNulls,
+// read back) or the browser editor's "".
+func imageLink(node *Node) (link, linkTitle string, linked bool) {
+	if node.Type != "image" {
+		return "", "", false
+	}
+	link, _ = node.Attrs["link"].(string)
+	linkTitle, _ = node.Attrs["linkTitle"].(string)
+	return link, linkTitle, link != ""
 }
 
 // wwwMayFollow reports whether the markdown written so far ends where the browser editor's engine,
@@ -454,7 +468,17 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			src, _ := n.Attrs["src"].(string)
 			alt, _ := n.Attrs["alt"].(string)
 			title, _ := n.Attrs["title"].(string)
+			// A linked image is written inside its link, whose closer escapes its address and
+			// title as a text link's does (closeMark), but for a line ending in the title
+			// (linkTitleSuffix).
+			link, linkTitle, linked := imageLink(n)
+			if linked {
+				r.writeSyntax("[")
+			}
 			r.writeSyntax("![" + imageAlt(alt, context) + "](" + escapeImageSource(src, escapePipes) + titleSuffix(title, escapePipes) + ")")
+			if linked {
+				r.writeSyntax("](" + escapeLinkDestination(link, escapePipes) + linkTitleSuffix(linkTitle, escapePipes) + ")")
+			}
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
 			r.closeMarks(active, escapePipes)

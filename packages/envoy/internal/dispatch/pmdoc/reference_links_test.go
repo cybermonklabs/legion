@@ -134,7 +134,7 @@ func TestAReferenceStyleLinkIsSpelledInline(t *testing.T) {
 		{
 			name:          "reference image inside reference link",
 			markdown:      "[![badge][pic]][full].\n\n[pic]: https://example.com/pic.png \"Picture\"\n[full]: https://example.com/full\n",
-			want:          "![badge](https://example.com/pic.png \"Picture\").\n",
+			want:          "[![badge](https://example.com/pic.png \"Picture\")](https://example.com/full).\n",
 			hasDefinition: true,
 		},
 		{

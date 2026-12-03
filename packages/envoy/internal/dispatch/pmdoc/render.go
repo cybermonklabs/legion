@@ -955,6 +955,20 @@ func asciiControl(char rune) bool {
 // escaped, an ampersand only where it would open a character reference (characterReferenceAt),
 // and in a table a pipe as well.
 func titleSuffix(title string, escapePipes bool) string {
+	return quotedTitle(title, escapePipes, false)
+}
+
+// linkTitleSuffix is titleSuffix for a linked image's link title, with each line feed and carriage
+// return written as its numeric character reference, `&#10;` or `&#13;`, which both readers decode
+// back to the character. A raw line ending in the title ends a heading or a table row, and two
+// make a blank line that ends a paragraph, so a title holding one would not read back in every
+// block a linked image stands in. A text link's title and an image's own title keep the bytes
+// titleSuffix has always written for them.
+func linkTitleSuffix(title string, escapePipes bool) string {
+	return quotedTitle(title, escapePipes, true)
+}
+
+func quotedTitle(title string, escapePipes, lineEndReferences bool) string {
 	if title == "" {
 		return ""
 	}
@@ -964,6 +978,9 @@ func titleSuffix(title string, escapePipes bool) string {
 	for index := range len(title) {
 		char := title[index]
 		switch {
+		case lineEndReferences && (char == '\n' || char == '\r'):
+			written.WriteString(numericEntity(rune(char)))
+			continue
 		case char == '\\' || char == '"' || char == '|' && escapePipes:
 			written.WriteByte('\\')
 		case char == '&':

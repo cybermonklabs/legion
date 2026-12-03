@@ -148,10 +148,12 @@ const (
 	// request may hold.
 	rawHTMLWeight = 2
 	// imageWeight is an image: the Proof tree makes it a node of its own carrying its source, its
-	// alt text and its title as attributes, and the live document an element with all three,
-	// splitting its textblock's text, so it costs what a block does. Weighed as one inline node, the
-	// heaviest document of `![](u)` the limit admitted held 327 to 383 MiB to store, and four cold
-	// reads of it at once up to 1,044 MiB.
+	// alt text and its title as attributes, and the live document an element with all three and
+	// with its `link` and `linkTitle` (linkedImage, liveNulls), splitting its textblock's text, so
+	// it costs what a block does. A linked image weighs what it weighed before it kept its link:
+	// this and its link's inlineWeight, one for each of the two nodes goldmark makes of it.
+	// Weighed as one inline node, the heaviest document of `![](u)` the limit admitted held 327 to
+	// 383 MiB to store, and four cold reads of it at once up to 1,044 MiB.
 	imageWeight = 3
 	// footnoteReferenceWeight is a footnote reference: a node of its own carrying its label as an
 	// attribute, and an element with it in the live document. Weighed as one inline node, the

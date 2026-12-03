@@ -373,6 +373,51 @@ func assertTreeHasLink(t *testing.T, label string, raw json.RawMessage, text, wa
 	}
 }
 
+// TestUploadArtifactJSONKeepsALinkedImagesLink holds INFRA-7437 R2: an upload of a link around one
+// whole image reads back from /text unchanged, and the document's markdown_tree draws the image
+// with the link's address and title as its `link` and `linkTitle`. The control, a link around text
+// and an image, reads back as the base (18e1543c) reads it back, the image without the link; that
+// text was captured by running this row there. At the base the first upload reads back
+// `![x](i.png)`.
+func TestUploadArtifactJSONKeepsALinkedImagesLink(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createArtifactIssue(t, handler)
+	for _, test := range []struct{ name, content, stored string }{
+		{"linked-image.md", "[![x](i.png)](https://u.com \"t\")\n", "[![x](i.png)](https://u.com \"t\")\n"},
+		{"linked-text-and-image.md", "[a ![x](i.png) b](https://u.com)\n", "[a ](https://u.com)![x](i.png)[ b](https://u.com)\n"},
+	} {
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			"name": test.name, "content": test.content,
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload %s: status=%d body=%s, want 201", test.name, response.Code, response.Body.String())
+		}
+		upload := decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, response)
+		text := treesRequest(t, handler, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", true)
+		if text.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", test.name, text.Code, text.Body.String())
+		}
+		if got := decodeBody[struct {
+			Markdown string `json:"markdown"`
+		}](t, text).Markdown; got != test.stored {
+			t.Errorf("%s: stored Markdown = %q, want %q", test.name, got, test.stored)
+		}
+		if test.name != "linked-image.md" {
+			continue
+		}
+		tree, ok := valueAt(t, text, "markdown_tree")
+		if !ok {
+			t.Fatalf("GET /text with Dispatch-Trees: 1 carries no markdown_tree: %s", text.Body.String())
+		}
+		if !strings.Contains(string(tree), `"link":"https://u.com"`) || !strings.Contains(string(tree), `"linkTitle":"t"`) {
+			t.Errorf("markdown_tree %s draws no image with link https://u.com and linkTitle t", tree)
+		}
+	}
+}
+
 func TestUploadRejectsMarkdownOutsideProofSchema(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

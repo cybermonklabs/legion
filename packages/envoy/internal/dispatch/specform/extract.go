@@ -527,8 +527,10 @@ func (e *extraction) read(nodes []*pmdoc.Node) reading {
 // space in the tree), and code in code font, as ste-lint reads code. Its shown words are the same
 // with code as its characters alone, as the page shows them. A footnote reference is no word: the
 // footnote is part of the text (Text.Notes). It holds the address and the title of each link and
-// image (linkHeld). These are the three readings of a text that the reference rules judge
-// (breaks): the shown words, each title as words, and each address as an address.
+// image (linkHeld), and those of the link a linked image stands inside, which the tree holds as
+// the image's `link` and `linkTitle` rather than as a link mark. These are the three readings of
+// a text that the reference rules judge (breaks): the shown words, each title as words, and each
+// address as an address.
 func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 	var out reading
 	var words, shown strings.Builder
@@ -554,7 +556,9 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 		case "image":
 			src, _ := node.Attrs["src"].(string)
 			title, _ := node.Attrs["title"].(string)
-			out.held = out.held.withAddress(src).withTitle(title)
+			link, _ := node.Attrs["link"].(string)
+			linkTitle, _ := node.Attrs["linkTitle"].(string)
+			out.held = out.held.withAddress(src).withTitle(title).withAddress(link).withTitle(linkTitle)
 		case "footnote_reference":
 			label, _ := node.Attrs["label"].(string)
 			out.notes = append(out.notes, label)

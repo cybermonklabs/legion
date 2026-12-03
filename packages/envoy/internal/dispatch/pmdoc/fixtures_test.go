@@ -146,7 +146,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"item-opening-with-an-empty-definition-line", "item-unclosed-callout-code-ending-in-a-short-whitespace-line",
 		"item-unclosed-callout-paragraph-ending-in-a-blank-line", "items-spaced-around-callouts-holding-an-unclosed-fence",
 		"lazy-lines-holding-only-an-html-tag", "leaf-marks-in-one-document",
-		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters",
+		"link-addresses-after-a-bracket-no-link-opens", "link-delimiters", "linked-images",
 		"links-after-an-address-written-in-full", "links-followed-by-a-word-or-an-email", "links-holding-an-autolink",
 		"links", "list-item-code-blank-lines",
 		"list-item-with-lazy-lines-and-brackets",

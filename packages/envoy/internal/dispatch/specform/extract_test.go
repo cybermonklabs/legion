@@ -180,6 +180,36 @@ func TestExtractSkipsCodeFences(t *testing.T) {
 	}
 }
 
+// TestExtractHoldsALinkedImagesAddressAndTitles holds INFRA-7437 decision 15: the link a picture
+// stands inside, which pmdoc reads as the image's own `link` and `linkTitle`, is held where a text
+// link's address and title are (Held), beside the image's own source and title, each of the four
+// once. So the reference rules that judge a text link's address and title judge that link's too.
+func TestExtractHoldsALinkedImagesAddressAndTitles(t *testing.T) {
+	markdown := requirement("badge", "Dispatch shows [![the badge](https://example.com/badge.png \"Image title\")](https://example.com/page \"Link title\").")
+	got, err := ExtractDocument("spec.md", 1, markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Held{
+		Addresses: []string{"https://example.com/badge.png", "https://example.com/page"},
+		Titles:    []string{"Image title", "Link title"},
+		Shown:     "Dispatch shows the badge.",
+	}
+	if len(got.Texts) != 1 || !reflect.DeepEqual(got.Texts[0].Held, want) {
+		t.Fatalf("Texts = %#v, want one text holding %#v", got.Texts, want)
+	}
+	requireJudged(t, []judgedRow{
+		{"a linked image's link to an issue", requirement("badge-issue", "Dispatch shows [![the badge](https://example.com/badge.png)](dispatch://ACME-12)."),
+			[]string{"statement badge-issue dispatch-link"}, "badge-issue", KindStatement, "Dispatch shows the badge."},
+		{"the title of a linked image's link", requirement("badge-title", "Dispatch shows [![the badge](https://example.com/badge.png)](https://example.com/page \"Ada Lovelace\")."),
+			[]string{"statement badge-title person"}, "badge-title", KindStatement, "Dispatch shows the badge."},
+		{"the control: a text link with the same address and title", requirement("text-link", "Dispatch shows [the badge](dispatch://ACME-12 \"Ada Lovelace\")."),
+			[]string{"statement text-link person", "statement text-link dispatch-link"}, "text-link", KindStatement, "Dispatch shows the badge."},
+		{"a linked image with the same address and title", requirement("badge-both", "Dispatch shows [![the badge](https://example.com/badge.png)](dispatch://ACME-12 \"Ada Lovelace\")."),
+			[]string{"statement badge-both person", "statement badge-both dispatch-link"}, "badge-both", KindStatement, "Dispatch shows the badge."},
+	})
+}
+
 // TestAHeadingClosesTermsByTheLevelPmdocReads holds the extractor to the level of a heading as
 // pmdoc reads it, whatever number type the tree holds it in: a heading of level 3 stays in a part
 // of Terms of level 2, and a heading of level 2 closes it.

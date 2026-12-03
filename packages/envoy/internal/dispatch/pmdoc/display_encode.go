@@ -20,9 +20,14 @@ import (
 // declares them: milkdown's commonmark and gfm presets, which proof-editor builds its schema
 // from, with `blockId` added to every block node (proof-editor's editor/schema/block-ids.ts,
 // `{ default: null }`). An attribute this table does not name is one the encoding always
-// writes: a link's `href`, which the schema declares with no default at all, and a table cell's
+// writes: a link's `href`, which the schema declares with no default at all, a table cell's
 // `alignment`, whose default is "left" where both readers write null for a column the markdown
-// does not align.
+// does not align, and an image's `link` and `linkTitle`
+// (packages/proof-editor/src/editor/schema/linked-image.ts). Those two default to "", but the
+// display read sets them only on a linked image, each to a value that is not empty
+// (linkedImage), so no value it makes stands at that default: an image with no link carries
+// neither key, its bytes those of a picture read before the two attributes, and a linked image
+// carries its `link` and the `linkTitle` it has.
 //
 // A typed block is not in this table, and the encoding writes every attribute such a block holds.
 // Its defaults are its own schema's, which the store can install over the built one while the

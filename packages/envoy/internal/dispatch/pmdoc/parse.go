@@ -1278,6 +1278,37 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 	}}, nil
 }
 
+// linkedImage reads link as a linked image, a README badge, where it is a link around one whole
+// image: its label holds that image and nothing else, and its destination, decoded as a text link's
+// href is, is not empty. The image takes that destination as its `link` and the link's title, where
+// it has one, as its `linkTitle`, and carries no link mark, as the browser editor's reader reads the
+// same markdown (remarkLinkedImages, packages/proof-editor/src/editor/schema/linked-image.ts). It
+// answers nil for every other link, which keeps the base's reading, the image without the link and
+// the link on the text around it: text or white space beside the image (`[a ![x](i.png) b](u)`,
+// `[ ![x](i.png) ](u)`), a mark between the link and the image (`[**![x](i.png)**](u)`), an
+// autolink beside it (`[![x](i.png)<https://u.test>](u)`, which that reader's nested-link hoist
+// splits only after it reads this rule) and an empty destination (`[![x](i.png)]()`). A mark around
+// the link (`**[![x](i.png)](u)**`) keeps the link, and the image drops the mark as it drops every
+// mark. The rule reads goldmark's link before its children are converted, so it holds in every
+// parse, a write's or not; a linked image inside another image's label reaches that label's alt as
+// its own alt alone, as every image there does. Only a linked image holds the two keys, so the tree
+// of every image no link holds whole is the one the base stored.
+func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]string) (*Node, error) {
+	image, whole := link.FirstChild().(*ast.Image)
+	if !whole || link.ChildCount() != 1 || href == "" {
+		return nil, nil
+	}
+	node, err := parseImage(image, source, footnotes)
+	if err != nil {
+		return nil, err
+	}
+	node.Attrs["link"] = href
+	if title := titleOrNil(link.Title); title != nil {
+		node.Attrs["linkTitle"] = title
+	}
+	return node, nil
+}
+
 func parseInline(parent ast.Node, source []byte, initial []Mark, footnotes map[int]string) ([]*Node, error) {
 	children, _, err := parseInlineMarks(parent, source, initial, footnotes)
 	return children, err
@@ -1379,6 +1410,14 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// A destination's escapes and character references are decoded, as the browser editor's
 			// parser decodes them (escapeLinkDestination writes it back).
 			href := decodeMarkdownText(current.Destination)
+			image, err := linkedImage(current, href, source, footnotes)
+			if err != nil {
+				return nil, nil, err
+			}
+			if image != nil {
+				children = append(children, image)
+				continue
+			}
 			content, err := within(current, Mark{Type: "link", Attrs: Attrs{"href": href, "title": titleOrNil(current.Title)}})
 			if err != nil {
 				return nil, nil, err
@@ -1406,9 +1445,10 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *extensionast.TaskCheckBox:
 			continue
 		case *ast.Image:
-			// An image is read without the marks around it, a link among them: the browser
-			// editor's store (y-prosemirror) keeps a mark on text alone, so the editor stores a
-			// linked image without its link as well (LEGION-365).
+			// An image is read without the marks around it, as the browser editor reads it: its store
+			// (y-prosemirror) keeps a mark on text alone, so the editor drops every mark on an image,
+			// a link's among them. A link around one whole image is no mark: linkedImage reads it as
+			// the image's own `link` and `linkTitle` before its label reaches here.
 			image, err := parseImage(current, source, footnotes)
 			if err != nil {
 				return nil, nil, err

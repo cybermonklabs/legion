@@ -256,6 +256,10 @@ func isLineWhitespace(value byte) bool {
 	return value == ' ' || value == '\t' || value == '\n'
 }
 
+// inlineSignature is what a run's read back is held to: each text's characters under its marks,
+// a link's address and title among them, and each other node's type, its value, source and label,
+// and a linked image's link and link title (imageLink), so a writing that loses or moves either
+// does not read back.
 func inlineSignature(nodes []*Node) []string {
 	var signature []string
 	lastMarks := ""
@@ -264,7 +268,8 @@ func inlineSignature(nodes []*Node) []string {
 			value, _ := node.Attrs["value"].(string)
 			src, _ := node.Attrs["src"].(string)
 			label, _ := node.Attrs["label"].(string)
-			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
+			link, linkTitle, _ := imageLink(node)
+			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label+"|"+link+"|"+linkTitle)
 			lastMarks = "\x00"
 			continue
 		}

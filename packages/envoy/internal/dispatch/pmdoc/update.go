@@ -247,13 +247,16 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node)
 // no alignment holds "none": the default, left, would turn an unaligned column left-aligned at its
 // first edit, while "none" it keeps and writes unaligned, as the tree's null is written. A code
 // block with no language and an image with no title hold "", that editor's default and its value
-// for none.
+// for none, and so does an image with no link and one with no link title (`link` and `linkTitle`,
+// packages/proof-editor/src/editor/schema/linked-image.ts), which the tree holds only on a linked
+// image (linkedImage). An image element written before those two attributes holds neither key,
+// which reads as none too.
 // readElement reads each back as null (treeAttrs).
 var liveNulls = map[string]map[string]any{
 	"table_cell":   {"alignment": "none"},
 	"table_header": {"alignment": "none"},
 	"code_block":   {"language": ""},
-	"image":        {"title": ""},
+	"image":        {"title": "", "link": "", "linkTitle": ""},
 }
 
 func liveAttrs(node *Node) Attrs {
