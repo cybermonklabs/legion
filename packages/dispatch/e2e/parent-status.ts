@@ -1,13 +1,16 @@
 /** What the rows of the rule's question read: the tree a question is asked of, alone or behind a
  *  lone card it is placed before, the question itself and what each choice says, the chosen change
  *  held at the route, the board's opening, the drops on the board, with its lanes and without,
- *  that leave a question closed with its change still out, and the writes the tab keeps as a
- *  copy of the tab, an older build of the page and a reload long after their press take them up.
+ *  that leave a question closed with its change still out, the writes the tab keeps as a copy of
+ *  the tab, an older build of the page and a reload long after their press take them up, and a
+ *  second tab whose silent sign-out holds the first tab's writes.
  *  `parent-status-choice.e2e.ts` drives the moves the question stops and
  *  `parent-status-focus.e2e.ts` the focus every way out of it gives back, so each takes this one
  *  body; this module holds no row. */
 
-import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { type AddressInfo, createServer, type Socket } from "node:net";
+
+import { type BrowserContext, expect, type Locator, type Page, type Route } from "@playwright/test";
 
 import type { Issue, StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
@@ -561,4 +564,58 @@ export async function copyTab(page: Page): Promise<Page> {
     { copied: COPIED_TAB, kept: entries }
   );
   return copy;
+}
+
+/** A second tab of the same browser whose sign-out goes to a local server that takes
+ *  `POST /auth/logout` and never answers, as `keyed-writes.e2e.ts` does: `start` presses Sign out
+ *  there and confirms the discard, so the first tab holds its writes for the sign-out; `close`
+ *  closes the tab without its sign-out reaching Dispatch, so the person stays signed in and the
+ *  hold lifts; `cleanup` closes the tab if it is still open and tears down the local server. */
+export interface SilentSignOutTab {
+  readonly cleanup: () => Promise<void>;
+  readonly close: () => Promise<void>;
+  readonly start: () => Promise<void>;
+}
+
+/** Opens a second page of `context` on `/` whose `POST /auth/logout` is routed to a local server
+ *  that accepts the connection and never answers: a route left unanswered is not enough, since
+ *  Chromium sends a paused request on to Dispatch once its page closes. */
+export async function openSilentSignOutTab(context: BrowserContext): Promise<SilentSignOutTab> {
+  const held: Socket[] = [];
+  const silent = createServer((socket) => held.push(socket));
+  const listening = Promise.withResolvers<void>();
+  silent.listen(0, "127.0.0.1", listening.resolve);
+  await listening.promise;
+  const { port } = silent.address() as AddressInfo;
+  const tab = await context.newPage();
+  const sent = Promise.withResolvers<void>();
+  try {
+    tab.on("dialog", (dialog) => void dialog.accept());
+    await tab.route("**/auth/logout", async (route) => {
+      sent.resolve();
+      await route.continue({ url: `http://127.0.0.1:${port}/auth/logout` });
+    });
+    await tab.goto("/");
+  } catch (error) {
+    if (!tab.isClosed()) await tab.close();
+    for (const socket of held) socket.destroy();
+    silent.close();
+    throw error;
+  }
+  const closeTab = async () => {
+    if (!tab.isClosed()) await tab.close();
+  };
+  return {
+    cleanup: async () => {
+      await closeTab();
+      for (const socket of held) socket.destroy();
+      silent.close();
+    },
+    close: closeTab,
+    start: async () => {
+      await tab.bringToFront();
+      await tab.getByRole("button", { name: "Sign out" }).click();
+      await sent.promise;
+    },
+  };
 }

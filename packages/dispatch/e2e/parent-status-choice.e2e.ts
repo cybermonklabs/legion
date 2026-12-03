@@ -25,6 +25,7 @@ import {
   leaveBoardForInbox,
   madeChanges,
   openBoard,
+  openSilentSignOutTab,
   parentRanksFirst,
   placeBodies,
   question,
@@ -1064,7 +1065,7 @@ interface TakenUpAfterReload {
 }
 
 /**
- * The steps the four rows below share, which differ in what the reader does with the question
+ * The steps the five rows below share, which differ in what the reader does with the question
  * once its chosen change is out (`atReload`), in the reload (`reload`) and in what the row then
  * proves (`check`). Seeds the tree `name`, holds the parent's chosen change at the route
  * (`holdChosenChange`) and opens the board without its lanes; drags the parent's card from In
@@ -1630,4 +1631,90 @@ test("parent-status-choice: a drop's chosen change discarded unsent after a relo
   } finally {
     await context.close();
   }
+});
+
+// After a reload, the mark of a drop's given-up place (`boardPlaceWrite`, board-place.ts) waits
+// behind the drop's chosen change on the card's line and listens for what becomes of it
+// (`Writes.onOutcome`). Another tab's sign-out of the same person holds this tab's writes
+// (`Writes.holdFor`), delaying the mark's turn after Dispatch refuses the change; if the reader
+// retries the change while that hold stands, the Retry rejoins the card's line behind the mark,
+// so at the mark's turn the store no longer holds the change refused, yet the mark heard the
+// refusal and never reads a refused change as landed. Here the reader drops a parent's card into
+// Backlog on the flat board, chooses Move them with it and presses Escape while the change is held
+// at the route, which makes the mark; reloads, so the store takes up the change, held at the route
+// again, with the mark behind it; opens a second tab of the same context whose `POST /auth/logout`
+// goes to a silent local server and presses Sign out there, holding this tab's writes; refuses the
+// held change with a 403, takes the hold off the route and presses Retry on the change's line;
+// then closes the signing-out tab without its sign-out reaching Dispatch, so alice stays signed in,
+// the hold lifts, the mark takes its turn and the retried change lands. The landed-words assertion
+// follows that landing, which the store sends only once the mark's turn has come and gone: it fails
+// where a resumed mark reads a refused, then retried, change that the store no longer holds
+// refused as one that landed (`placeNotKeptMessage`'s "landed").
+// SLOW(>=2s): a seeded tree of four issues, two loads of the board, a whole-card drag, the
+// question's dry runs, a second tab's sign-out and the `SIGN_OUT_SETTLE_MS` wait for the gone
+// tab's hold to lift.
+test("parent-status-choice: a drop's chosen change refused after a reload and retried while another tab's sign-out holds this tab's writes says no landed words for the card's place", async ({
+  browser,
+}) => {
+  await landTakenUpAfterReload(
+    browser,
+    "Refused and retried",
+    "closed",
+    (page) => page.reload(),
+    async ({ change, page, parent, posts }) => {
+      await expect.poll(() => madeChanges(posts).length).toBe(2);
+
+      const signOut = await openSilentSignOutTab(page.context());
+      try {
+        await signOut.start();
+        const label = `${parent} set to ${statusText("backlog")}`;
+        const changeLine = pendingWrites(page).getByRole("listitem").filter({ hasText: label });
+        await expect(
+          changeLine,
+          "the first tab did not hold its chosen change for the other tab's sign-out"
+        ).toContainText(`${label} — Waiting for a sign-out in another tab`);
+
+        // Refuse the held change with no conflict while the other tab's sign-out holds this tab's
+        // writes, so the mark's turn is delayed and Pending changes offers Retry on the change.
+        const refusal = "The status change was refused.";
+        change.refuse(refusal);
+        await expect(
+          changeLine,
+          "the shell's Pending changes did not show the change refused after the reload"
+        ).toContainText(`Not saved: ${label} — ${refusal}`);
+        const retry = changeLine.getByRole("button", { exact: true, name: "Retry" });
+        await expect(retry).toBeVisible();
+        await change.release();
+        await page.bringToFront();
+        await retry.click();
+        await expect(
+          changeLine,
+          "the retried change was not held behind the other tab's sign-out"
+        ).toContainText(`${label} — Waiting for a sign-out in another tab`);
+
+        // Close the signing-out tab without its sign-out reaching Dispatch, so alice stays signed
+        // in, the hold lifts, the mark takes its turn, and the retried change behind it lands.
+        await signOut.close();
+        await expect
+          .poll(async () => (await getIssue(parent)).status, {
+            message:
+              "the retried change behind the mark did not land once the sign-out hold lifted",
+            timeout: 15_000,
+          })
+          .toBe("backlog");
+        await expect(
+          changeLine,
+          "the retried change's line stayed in Pending changes after it landed"
+        ).toHaveCount(0);
+        await expect(
+          pendingWrites(page)
+            .getByRole("listitem")
+            .filter({ hasText: placeNotKeptMessage(parent, "landed") }),
+          "the mark said the drop's change landed after the question closed although it was refused and retried"
+        ).toHaveCount(0);
+      } finally {
+        await signOut.cleanup();
+      }
+    }
+  );
 });
