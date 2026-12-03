@@ -5647,8 +5647,9 @@ Each item below names a field of the line, then what it holds.
   A request that its client closed before the answer (a page that navigated away, a search the bar replaced) and that failed for that reason is logged as `499`, nginx's status for it, and no `ERROR` line calls it a server fault; it is still answered the error it met, which reaches the client only where the client half-closed and still reads.
   A client that gave up waiting closes the same way, so a `499` also covers a request the web page abandoned at its 30-second deadline, one a proxy timed out, and one whose commit the close interrupted with its outcome unknown: its `elapsed_ms` tells a slow request (about `30000` for the page) from a page that moved on.
   A cancel that Dispatch made itself (a handler's own deadline or context) is still a `500` with its `msg="dispatch: API handler failed"` line.
-  A keyed write (`Idempotency-Key`, Keyed writes above) runs each attempt to its end whatever its client does, so its line keeps the status the write answered.
-  A write, keyed or not, whose attempt met a conflict after its client left starts no new attempt: it is logged as `499` and still answered `503 WRITE_CONFLICT`.
+  A keyed write (`Idempotency-Key`, Keyed writes above) runs each attempt to its end whatever its client does, so its line keeps the status the write answered, except in the case the next sentence names.
+  When an attempt ends in a conflict that PostgreSQL returned to it, with nothing durable made and none of its answer sent, and its client has left by then (before the conflict or during the wait after it), no new attempt starts: the write, keyed or not, is logged as `499` and still answered `503 WRITE_CONFLICT`.
+  An attempt that ends in such a conflict after it made something durable, or started sending its answer, keeps the handler's own answer and status whatever its client did.
 
 - `elapsed_ms`
 

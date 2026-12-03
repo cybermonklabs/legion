@@ -58,8 +58,12 @@ type keyedAttemptsKey struct{}
 
 // keyedAttempts borrows the spool and run deadline from the holder of the key.
 // Client cancellation stops retries but does not interrupt a running handler.
-// If a retryable conflict ends the run after the client closes, clientClosed tells the
-// keyed layer to log 499 while it still settles the key and delivers WRITE_CONFLICT.
+// When an attempt ends in its own conflict with nothing durable made and none of its answer sent,
+// and the client has left by then (before the conflict or during the wait after it), no new
+// attempt starts: clientClosed tells the keyed layer to log 499 while it still settles the key and
+// delivers WRITE_CONFLICT. An attempt that ends in such a conflict after it made something durable,
+// or started sending its answer, keeps the handler's own answer whatever the client did, and leaves
+// clientClosed false.
 type keyedAttempts struct {
 	body         *keyedBody
 	client       context.Context
