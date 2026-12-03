@@ -27,6 +27,10 @@ const (
 	RecoveryMaxBackoff   = recoveryMaxBackoff
 )
 
+// PublishAcknowledgementTimeout is the window's wait for a stream acknowledgement. A test can
+// use it to wait for the deadline to arm before moving the client's acknowledgement clock.
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
+
 // RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
 // expression so a rename updates every test outside the package that matches it in a goroutine
 // dump's "created by" line.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -47,6 +48,17 @@ type TokenReader interface {
 	Read() (string, error)
 }
 
+// ServiceOption configures the keeper returned by Service.
+type ServiceOption func(*serviceCredential)
+
+// WithClock sets the clock the keeper waits and reads its moments on: its sleep until the token it
+// presented is due (ServiceRenewBefore ahead of its expiry), its servicePoll waits, and its cutoff
+// (serviceProbeCutoff). Without it, or with a nil clock, the keeper uses clock.Real().
+// It is a test's seam.
+func WithClock(c clock.Clock) ServiceOption {
+	return func(credential *serviceCredential) { credential.clock = c }
+}
+
 // Service is the credential of a service: user ServiceUser and, as the password, the platform
 // identity token reader answers at each CONNECT, the auth service verifying it and answering the
 // grant BROKER_NATS_SERVICES lists its account for. The option sets IgnoreAuthErrorAbort: a
@@ -63,8 +75,8 @@ type TokenReader interface {
 // presented token lapses; past that, the connection is left as it is until the server drops it
 // at expiry. Once it has reconnected, the Keeper waits for that reconnect to present a token
 // before it reads the next expiry.
-func Service(reader TokenReader) (nats.Option, Keeper) {
-	return serviceCredentialOf(reader, ServiceUser)
+func Service(reader TokenReader, options ...ServiceOption) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, ServiceUser, options...)
 }
 
 // StepDown is the credential of the leader step-down service: Service's, its option and its
@@ -77,16 +89,23 @@ func StepDown(reader TokenReader) (nats.Option, Keeper) {
 
 // serviceCredentialOf is the option and the Keeper of a service's credential that presents user
 // and the token reader answers.
-func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
+func serviceCredentialOf(reader TokenReader, user string, options ...ServiceOption) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader}
+	for _, option := range options {
+		option(credential)
+	}
+	if credential.clock == nil {
+		credential.clock = clock.Real()
+	}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
-// serviceCredential is Service's and StepDown's state: the CONNECT user it presents, the reader
-// and the token the last CONNECT presented.
+// serviceCredential is Service's and StepDown's state: the CONNECT user it presents, the reader,
+// the keeper's clock, and the token the last CONNECT presented.
 type serviceCredential struct {
 	user   string
 	reader TokenReader
+	clock  clock.Clock
 
 	mu        sync.Mutex
 	presented string
@@ -123,9 +142,9 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		expiry, err := expiryOf(presented)
 		wait := servicePoll
 		if err == nil {
-			wait = time.Until(expiry.Add(-ServiceRenewBefore))
+			wait = expiry.Add(-ServiceRenewBefore).Sub(c.clock.Now())
 		}
-		if !sleep(ctx, wait) || nc.IsClosed() {
+		if !c.sleep(ctx, wait) || nc.IsClosed() {
 			return
 		}
 		if err != nil || c.token() != presented {
@@ -143,7 +162,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		// Wait for the connection to present another token: the reconnect just made, or, past
 		// the cutoff, the one nats.go makes once the server drops the connection at expiry.
 		for c.token() == presented {
-			if !sleep(ctx, servicePoll) || nc.IsClosed() {
+			if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
 				return
 			}
 		}
@@ -156,13 +175,13 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 // presented on a reconnect of nats.go's own. live is false when ctx ended or nc closed first.
 func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, presented string, expiry time.Time) (admitted, live bool) {
 	cutoff := expiry.Add(-serviceProbeCutoff)
-	for time.Now().Before(cutoff) && c.token() == presented {
+	for c.clock.Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
 			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}
-		if !sleep(ctx, servicePoll) || nc.IsClosed() {
+		if !c.sleep(ctx, servicePoll) || nc.IsClosed() {
 			return false, false
 		}
 	}
@@ -209,19 +228,13 @@ func probe(nc *nats.Conn, user, token string) error {
 	return nil
 }
 
-// sleep waits d, reporting false when ctx ended first.
-func sleep(ctx context.Context, d time.Duration) bool {
+// sleep waits d on the keeper's clock, reporting false when ctx ended first.
+// If no wait is due, it reports whether ctx is still live.
+func (c *serviceCredential) sleep(ctx context.Context, d time.Duration) bool {
 	if d <= 0 {
 		return ctx.Err() == nil
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
-	}
+	return c.clock.Sleep(ctx, d) == nil
 }
 
 // ServiceFile is the token in the file at path, read afresh at every Read: a projected Kubernetes

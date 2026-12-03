@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,15 +50,12 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 	t.Parallel()
 	const count = 500
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reader, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
+	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 
 	window := client.WindowUntil(nil)
@@ -70,7 +69,7 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 		}
 	}
 
-	js, err := reader.JetStream()
+	js, err := reader.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -99,21 +98,18 @@ func TestPublishAsyncKeepsSendOrder(t *testing.T) {
 func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	reader, err := natsgo.Connect(url)
-	if err != nil {
-		t.Fatalf("connect the reader: %v", err)
-	}
+	reader := testnats.Connect(t, url)
 	t.Cleanup(reader.Close)
 	received, err := reader.SubscribeSync(uncapturedTopic)
 	if err != nil {
 		t.Fatalf("subscribe to the uncaptured topic: %v", err)
 	}
-	if err := reader.Flush(); err != nil {
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subscription: %v", err)
 	}
 
@@ -130,10 +126,10 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 	// sent, into the reader's connection ahead of anything later; once the reader's own flush is
 	// answered, that message is in the subscription's queue. A window of 300 ms (before) could pass
 	// with a wrongly sent message still on its way on a loaded machine.
-	if err := client.Conn.Flush(); err != nil {
+	if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the client: %v", err)
 	}
-	if err := reader.Flush(); err != nil {
+	if err := reader.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reader: %v", err)
 	}
 	if queued, _, err := received.Pending(); err != nil || queued != 0 {
@@ -147,13 +143,13 @@ func TestAWindowAnswersATopicTheStreamDoesNotCaptureAsNotCaptured(t *testing.T) 
 func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	window := client.WindowUntil(nil)
-	if err := <-window.PublishAsync(numberedEnvelope(orderedStreamTopic, 0)); err != nil {
+	if err := testwait.Receive(t, "the first publish to be acknowledged", window.PublishAsync(numberedEnvelope(orderedStreamTopic, 0))); err != nil {
 		t.Fatalf("first publish answered %v", err)
 	}
 	server.Stop(t)
@@ -180,12 +176,12 @@ func TestAWindowWhoseConnectionIsLostAnswersUnavailableBeforeSending(t *testing.
 func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	if err := client.JS().DeleteStream(bus.Stream); err != nil {
+	if err := client.JS().DeleteStream(bus.Stream, natsgo.Context(testnats.Context(t))); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
 
@@ -198,25 +194,28 @@ func TestAWindowAnswersNoRespondersOnACurrentConnectionAsNotAcknowledged(t *test
 	}
 }
 
-// A JetStream publish NATS never acknowledges while the window's connection stays connected, as a
-// server that has gone silent leaves it, is ErrNotAcknowledged once the acknowledgement's 5 s run
-// out, not ErrUnavailable: the connection never read as lost.
+// With its connection still current, a window answers an unacknowledged publish with
+// ErrNotAcknowledged, not ErrUnavailable.
 func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowledged(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url})
+	start := time.Unix(0, 0)
+	fake := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.Answered(t, bus.WithPublishAcknowledgementClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
 	window := client.WindowUntil(nil)
-	if err := <-window.PublishAsync(numberedEnvelope(orderedStreamTopic, 0)); err != nil {
+	if err := testwait.Receive(t, "the first publish to be acknowledged", window.PublishAsync(numberedEnvelope(orderedStreamTopic, 0))); err != nil {
 		t.Fatalf("first publish answered %v", err)
 	}
 
 	thaw := server.Freeze(t)
 	defer thaw()
 	answered := window.PublishAsync(numberedEnvelope(orderedStreamTopic, 1))
+	fake.AwaitArmedAt(t, "the second publish's acknowledgement timeout", start.Add(bus.PublishAcknowledgementTimeout))
+	fake.Advance(bus.PublishAcknowledgementTimeout)
 	if err := testwait.Receive(t, "the publish to be answered", answered); !errors.Is(err, bus.ErrNotAcknowledged) || !errors.Is(err, natsgo.ErrAsyncPublishTimeout) || errors.Is(err, bus.ErrUnavailable) {
 		t.Fatalf("a publish never acknowledged on a current connection answered %v, want ErrNotAcknowledged wrapping nats.ErrAsyncPublishTimeout, not ErrUnavailable", err)
 	}

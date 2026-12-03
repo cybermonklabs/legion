@@ -480,7 +480,7 @@ func TestAnAddConsumerTakesOnlyTheRefusalOfTheRequestItIsOn(t *testing.T) {
 // a raise of the same bucket would, while the start's info request, or its stream's create, has
 // lost its answer. The start sends its create again, as it sends any request the server left
 // unanswered, and goes on. The start's waits run on a clock of the row's own (WithClock,
-// fakeWaitJetStream), which the row moves to the end of the lost request's wait once the
+// resentWriteWait), which the row moves to the end of the lost request's wait once the
 // refusals are in the record.
 func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 	t.Parallel()
@@ -497,7 +497,7 @@ func TestABucketCreateTakesOnlyTheRefusalOfTheStepItIsOn(t *testing.T) {
 			start := time.Now()
 			fake := clocktest.New(start)
 			_, client, relay := deniedRelayedClientWith(t, []ConnectOption{WithClock(fake)}, row.lost(row.bucket), update)
-			js := fakeWaitJetStreamOn(t, client.Conn, fake)
+			js := client.JS()
 
 			relay.arm(1)
 			requireLeft, err := besideRefusal(t, relay, client, update, lostWaitEnds(t, fake, start.Add(RequestTimeout)), func() error {

@@ -12,21 +12,26 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// catchupBucket is the bucket the rows below create on a cluster, one per row.
+// catchupBucket is the base name for each row's bucket.
 const catchupBucket = "envoy_catchup_test"
 
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
-// member, so a member that has not applied a create answers for it.
+// member, so a member that has not applied a create answers for it. Its requests wait until the
+// test's own waits give up (testnats.MaxWait): every request a row sends through it is one the row
+// needs answered, a start's own reads keep the bounds of their read limits and hang guard, and a
+// write the start sends again after a send with no answer waits the bus's own RequestTimeout
+// (resentWriteWait), whatever this context's wait is.
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)
 	}
@@ -44,7 +49,8 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 //
 // Each such answer takes one of misses, which is atomic because a read a start abandons at its
 // read limit runs on beside the read sent after it. A create of the stream (AddStream) goes to the
-// cluster's metadata leader, as it does from any member, and its answer is recorded in creates.
+// cluster's metadata leader, as it does from any member. creates records the error from each
+// try. The bus sends a create again if it gets no answer, so the test does not count that try.
 //
 // A clustered create is answered once the metadata group has committed it, not once every member
 // has applied it: a probe over 25 fresh three-member clusters asked every member for a bucket's
@@ -92,11 +98,38 @@ func (b *behindMember) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*n
 	return info, err
 }
 
-// created is the answer each create of the stream got, in order.
-func (b *behindMember) created() []error {
+// answeredCreates returns the errors from creates that got an answer, in order.
+// The bus sends a create again if it gets no answer, so that try does not count.
+func (b *behindMember) answeredCreates() []error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.Clone(b.creates)
+	return slices.DeleteFunc(slices.Clone(b.creates), unanswered)
+}
+
+// TestABucketStartOnAClusterOfThreeMembers shares one cluster across the rows in this file.
+// Each cluster start can wait for nats-server's metadata election, so the file starts it once.
+func TestABucketStartOnAClusterOfThreeMembers(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	for _, row := range []struct {
+		name  string
+		check func(*testing.T, *testnats.Cluster)
+	}{
+		{"a second start opens a bucket a member has not applied yet", checkSecondStartOpensBucketNotAppliedYet},
+		{"a refused create fails at once rather than waiting out the deadline", checkRefusedCreateFailsAtOnce},
+		{"a dropped create is sent again after its own wait", checkDroppedCreateIsSentAgain},
+		{"a dropped raise is sent again after its own wait", checkDroppedRaiseIsSentAgain},
+		{"a raise answers only once the copies are current", checkRaiseAnswersOnceCopiesAreCurrent},
+		{"a raised bucket serves its keys at once", checkRaisedBucketServesKeysAtOnce},
+		{"a start that raises nothing waits for nothing", checkStartThatRaisesNothingWaitsForNothing},
+		{"a raise whose copies never catch up fails the start", checkRaiseWhoseCopiesNeverCatchUpFailsTheStart},
+		{"a raise that never settles ends at the hang guard", checkRaiseThatNeverSettlesEndsAtHangGuard},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			row.check(t, cluster)
+		})
+	}
 }
 
 // A second program that ensures a bucket the first has just created on a three-member cluster
@@ -118,34 +151,46 @@ func (b *behindMember) created() []error {
 // Everything but the member's misses is the cluster's own: each program's create, the leader's
 // answers and the handle each program opens. A row whose misses were not all taken would hold
 // nothing: the start never met the member behind.
-func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	first, firstJS := memberJetStream(t, cluster, 0)
-	second, secondJS := memberJetStream(t, cluster, 1)
+//
+// Each row requires one answered create with the row's answer. The bus sends a create again
+// if it gets no answer, so the row does not count that try.
+func checkSecondStartOpensBucketNotAppliedYet(t *testing.T, cluster *testnats.Cluster) {
 	for _, row := range []struct {
 		name, bucket string
 		history      uint8
 		misses       int32
 		answer       error
+		// firstCreateUnanswered has the second start's first create draw no answer, as a member in
+		// one of the states sentAgain lists leaves one, so the start sends it again. The resend is
+		// a try, and no verdict reads how many tries a request took.
+		firstCreateUnanswered bool
 	}{
 		// The lookup and the lookup after the create.
-		{"a second create equal to the first", catchupBucket + "_same", 1, 2, nil},
+		{"a second create equal to the first", catchupBucket + "_same", 1, 2, nil, false},
 		// The lookup, the create's read of the stream and the lookup after the create.
-		{"a second create of another configuration", catchupBucket + "_other", 2, 3, nats.ErrStreamNameAlreadyInUse},
+		{"a second create of another configuration", catchupBucket + "_other", 2, 3, nats.ErrStreamNameAlreadyInUse, false},
+		// As the first row, with the second start's first create unanswered and sent again.
+		{"a second create whose first send draws no answer", catchupBucket + "_resent", 1, 2, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			first, firstJS := memberJetStream(t, cluster, 0)
+			second, secondJS := memberJetStream(t, cluster, 1)
 			if _, err := EnsureKeyValue(t.Context(), first, firstJS, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3}); err != nil {
 				t.Fatalf("the first start could not create the bucket: %v", err)
 			}
-			behind := &behindMember{JetStreamContext: secondJS}
+			var startJS nats.JetStreamContext = secondJS
+			if row.firstCreateUnanswered {
+				startJS = &firstCreateUnanswered{JetStreamContext: secondJS}
+			}
+			behind := &behindMember{JetStreamContext: startJS}
 			behind.misses.Store(row.misses)
 			kv, err := EnsureKeyValue(t.Context(), second, behind, &nats.KeyValueConfig{Bucket: row.bucket, Storage: nats.FileStorage, Replicas: 3, History: row.history})
 			if err != nil {
 				t.Fatalf("the second start could not open the bucket its member had not applied yet: %v", err)
 			}
-			if creates := behind.created(); len(creates) != 1 || !errors.Is(creates[0], row.answer) {
-				t.Fatalf("the second start's creates were answered %v, want one answered %v", creates, row.answer)
+			if answered := behind.answeredCreates(); len(answered) != 1 || !errors.Is(answered[0], row.answer) {
+				t.Fatalf("the second start's answered creates were %v, want one answered %v", answered, row.answer)
 			}
 			if left := behind.misses.Load(); left != 0 {
 				t.Fatalf("the member was behind for %d reads the start never made, so this row holds nothing", left)
@@ -160,34 +205,172 @@ func TestASecondStartOpensABucketAMemberHasNotAppliedYet(t *testing.T) {
 	}
 }
 
-// refusalWait is how long a refused create may take before this row calls it a wait rather than an
-// answer: a server's refusal is one round trip, so a refusal that took this long waited for
-// something.
-const refusalWait = 2 * time.Second
+// firstCreateUnanswered is js whose first stream create draws no answer: it is never sent, and the
+// start reads its nats.ErrTimeout as a send whose wait ended with no answer, as it reads a create
+// that a member in one of the states sentAgain lists leaves unanswered, and sends it again.
+type firstCreateUnanswered struct {
+	nats.JetStreamContext
+	dropped atomic.Bool
+}
 
-// A create the server refuses is an answer, not a member that has not caught up, so it comes back
-// at once and nothing waits it out: a bucket asking for more copies than the cluster has members
+func (j *firstCreateUnanswered) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	if j.dropped.CompareAndSwap(false, true) {
+		return nil, nats.ErrTimeout
+	}
+	return j.JetStreamContext.AddStream(cfg, opts...)
+}
+
+// A create the server refuses is an answer, not a member that has not caught up, so the start
+// returns it and waits nothing out: a bucket asking for more copies than the cluster has members
 // is refused ("replicas > clusters size"), named with the setting that asked for them
-// (refusedSettings).
-func TestARefusedCreateFailsAtOnceRatherThanWaitingOutTheDeadline(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
-	start := time.Now()
-	_, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{
-		Bucket:   catchupBucket,
-		Storage:  nats.FileStorage,
-		Replicas: 5,
+// (refusedSettings). The start's hang guard and read limits run on the client's clock, a fake the
+// row never moves, so a start that waited the refusal out as a member not caught up would never
+// return, and the row's wait for its answer (testwait) fails. The row also requires one answered
+// create, and that answer must be a refusal. No verdict reads how long the answer took.
+func checkRefusedCreateFailsAtOnce(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_refused"
+	fake := clocktest.New(time.Unix(0, 0))
+	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
+	member := &behindMember{JetStreamContext: js}
+	ended := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), conn, member, &nats.KeyValueConfig{
+			Bucket:   bucket,
+			Storage:  nats.FileStorage,
+			Replicas: 5,
+		})
 	})
-	waited := time.Since(start)
+	_, err := ended.await(t, "the start to return the create refusal")
 	if err == nil {
 		t.Fatalf("ensure a bucket with 5 copies on a 3-member cluster succeeded, want a refusal")
 	}
 	if !strings.Contains(err.Error(), ReplicasEnvVar) {
 		t.Fatalf("the refusal = %v, want it to name %s", err, ReplicasEnvVar)
 	}
-	if waited >= refusalWait {
-		t.Fatalf("the refusal took %s, want it answered within %s rather than waited out", waited.Round(time.Millisecond), refusalWait)
+	if errors.Is(err, errHangGuard) || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the error = %v, want a create refusal, not a deadline", err)
+	}
+	if answered := member.answeredCreates(); len(answered) != 1 || answered[0] == nil {
+		t.Fatalf("the start's answered creates were %v, want one answered with a refusal", answered)
+	}
+}
+
+// The start resends a dropped create when its own RequestTimeout ends and returns a usable bucket.
+// The relay drops the first create, so the server never sees it. The client is one a row needs
+// answered (answered): a create on its request wait would wait to the test's give-up.
+// After the relay drops the create, the row moves the start's fake clock to the earliest pending
+// deadline, the create's own RequestTimeout. If the create waits on the JetStream context instead,
+// the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
+// It advances fake once before the guard to retry any pending reads the group may have left
+// unanswered during its election (retryReadsOnceServing). No verdict reads how long anything took.
+// The move fires every wait pending before the guard, including the second create's wait if
+// it is still pending when the stream first serves. Firing it makes a third create, which is
+// allowed by the verdict below. If a later change of leader loses a read, the start does not
+// resend it and the row fails at the test's give-up.
+//
+// The relay must see the dropped create and at least one more. It cannot tell which sends got an
+// answer.
+func checkDroppedCreateIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_dropped"
+	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), createSubject(bucket))
+	fake := clocktest.New(time.Unix(0, 0))
+	client := relayedClient(t, relay, WithClock(fake))
+	relay.arm(1)
+
+	cfg := &nats.KeyValueConfig{
+		Bucket:   bucket,
+		Storage:  nats.FileStorage,
+		Replicas: 3,
+	}
+	ensured := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+	})
+	relay.awaitSent(t, 1, "the start's first create, which the relay drops")
+	moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first create")
+	guard := time.Unix(0, 0).Add(startHangGuard)
+	retryReadsOnceServing(t, fake, guard, ensured.ended, cluster, "KV_"+bucket, cfg.Replicas)
+
+	kv, err := ensured.await(t, "the start to return after the dropped create")
+	if err != nil {
+		t.Fatalf("the start whose first create was dropped could not create the bucket: %v", err)
+	}
+	if sends := relay.sent(); sends < 2 {
+		t.Fatalf("creates sent = %d, want the dropped create and at least one more", sends)
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("put after the resend: %v", err)
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("get after the resend = %v, %v; want value", entry, err)
+	}
+}
+
+// The start resends a dropped raise when its own RequestTimeout ends and returns a usable bucket.
+// The relay drops the first update, so the server never sees it. The client uses answered, so an
+// update on the client's request wait would wait to the test's give-up.
+// After the relay drops the update, the row moves the start's fake clock to the earliest pending
+// deadline, the update's own RequestTimeout. If the update waits on the JetStream context instead,
+// the earliest deadline is the start's hang guard. Then the row waits for the stream to serve.
+// It advances fake once before the guard to retry any pending reads the group may have left
+// unanswered during its election (retryReadsOnceServing).
+// The move fires every wait pending before the guard, including any resent write's wait.
+// If a later change of leader loses a read, the start does not resend it and the row fails at the
+// test's give-up.
+//
+// The relay must see the dropped update and at least one more. It cannot tell which sends got an
+// answer. No verdict depends on how long anything took or on an exact count of update tries.
+func checkDroppedRaiseIsSentAgain(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_dropped_raise"
+	conn, js := memberJetStream(t, cluster, 0)
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{
+		Bucket:   bucket,
+		Storage:  nats.FileStorage,
+		Replicas: 1,
+	}); err != nil {
+		t.Fatalf("create the one-copy bucket: %v", err)
+	}
+
+	relay := startUnansweredRelayOn(t, cluster.Servers[0].URL(), updateSubject(bucket))
+	fake := clocktest.New(time.Unix(0, 0))
+	client := relayedClient(t, relay, WithClock(fake))
+	relay.arm(1)
+
+	cfg := &nats.KeyValueConfig{
+		Bucket:   bucket,
+		Storage:  nats.FileStorage,
+		Replicas: 3,
+	}
+	raised := runCall(func() (KeyValue, error) {
+		return EnsureKeyValue(t.Context(), client.Conn, client.JS(), cfg)
+	})
+	relay.awaitSent(t, 1, "the start's first raise, which the relay drops")
+	deadline := moveToEarliest(t, fake, "the start's fake clock has no pending deadline after the relay dropped the first raise")
+	guard := time.Unix(0, 0).Add(startHangGuard)
+	retryReadsOnceServing(t, fake, guard, raised.ended, cluster, "KV_"+bucket, cfg.Replicas)
+
+	kv, err := raised.await(t, "the start to return after the dropped raise")
+	if err != nil {
+		t.Fatalf("the start whose first raise was dropped could not raise the bucket: %v", err)
+	}
+	if want := time.Unix(0, 0).Add(RequestTimeout); !deadline.Equal(want) {
+		t.Fatalf("the earliest pending deadline was %v, want the update's own wait at %v", deadline, want)
+	}
+	if sends := relay.sent(); sends < 2 {
+		t.Fatalf("raises sent = %d, want the dropped raise and at least one more", sends)
+	}
+	info, err := js.StreamInfo("KV_" + bucket)
+	if err != nil {
+		t.Fatalf("read the raised stream: %v", err)
+	}
+	if info.Config.Replicas != 3 {
+		t.Fatalf("the raised stream has %d copies, want 3", info.Config.Replicas)
+	}
+	if _, err := kv.Put("key", []byte("value")); err != nil {
+		t.Fatalf("put after the resend: %v", err)
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("get after the resend = %v, %v; want value", entry, err)
 	}
 }
 
@@ -252,15 +435,14 @@ func (r *raiseWatcher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Stre
 // the raise; the stream reads answer as a cluster with a copy still catching up does, for the
 // first two reads after the raise. Without the wait the start answers while they are outstanding,
 // which is what this row fails on; with it, every one is read and the start answers after them.
-func TestARaiseAnswersOnlyOnceTheCopiesAreCurrent(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+func checkRaiseAnswersOnceCopiesAreCurrent(t *testing.T, cluster *testnats.Cluster) {
+	bucket := catchupBucket + "_current"
 	conn, js := memberJetStream(t, cluster, 0)
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	watcher := newRaiseWatcher(js, 3, 2, nil)
-	kv, err := EnsureKeyValue(t.Context(), conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := EnsureKeyValue(t.Context(), conn, watcher, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
@@ -272,6 +454,29 @@ func TestARaiseAnswersOnlyOnceTheCopiesAreCurrent(t *testing.T) {
 	}
 }
 
+// The value a raise kept is readable through the handle the raise answered with, on a real
+// three-member cluster: checkRaiseAnswersOnceCopiesAreCurrent makes the wait happen, this one
+// shows the bucket the wait hands over is the one the caller reads keys from.
+func checkRaisedBucketServesKeysAtOnce(t *testing.T, cluster *testnats.Cluster) {
+	bucket := catchupBucket + "_keys"
+	conn, js := memberJetStream(t, cluster, 0)
+	created, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	if err != nil {
+		t.Fatalf("create the one-copy bucket: %v", err)
+	}
+	if _, err := created.Put("key", []byte("value")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	if err != nil {
+		t.Fatalf("raise the bucket to three copies: %v", err)
+	}
+	entry, err := kv.Get("key")
+	if err != nil || string(entry.Value()) != "value" {
+		t.Fatalf("get after the raise = %v, %v; want value", entry, err)
+	}
+}
+
 // A start that raises nothing waits for nothing: the common start, every start after the first,
 // comes up at the speed of the bucket it found. The copies here are already the deployment's, so
 // the raise leaves the bucket alone, and the stream reads answer as a cluster with a copy that
@@ -280,11 +485,10 @@ func TestARaiseAnswersOnlyOnceTheCopiesAreCurrent(t *testing.T) {
 // again and again, until the context below ended, and this row counts the reads, under a first
 // read limit of the caller's whole wait (countedReads), so a read a loaded machine answers late is
 // not counted twice.
-func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+func checkStartThatRaisesNothingWaitsForNothing(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_unraised"
 	conn, js := memberJetStream(t, cluster, 0)
-	config := &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3}
+	config := &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3}
 	if _, err := EnsureKeyValue(t.Context(), conn, js, config); err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -301,30 +505,6 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 	}
 }
 
-// The value a raise kept is readable through the handle the raise answered with, on a real
-// three-member cluster: the row above makes the wait happen, this one shows the bucket the wait
-// hands over is the one the caller reads keys from.
-func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
-	created, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
-	if err != nil {
-		t.Fatalf("create the one-copy bucket: %v", err)
-	}
-	if _, err := created.Put("key", []byte("value")); err != nil {
-		t.Fatalf("put: %v", err)
-	}
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
-	if err != nil {
-		t.Fatalf("raise the bucket to three copies: %v", err)
-	}
-	entry, err := kv.Get("key")
-	if err != nil || string(entry.Value()) != "value" {
-		t.Fatalf("get after the raise = %v, %v; want value", entry, err)
-	}
-}
-
 // A raise whose copies never report current fails the start when the caller's context ends,
 // naming the bucket's stream, the copies it asked for and what the copy that was not current
 // reported, with the context's error. It never hands the caller the bucket anyway: a start that
@@ -332,49 +512,56 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 // catching up and asks GitHub for a redelivery it made. The caller's context ends, with
 // context.DeadlineExceeded as its cause, once the start has read a copy as behind, so the row reads
 // no clock and no load can end the context before the raise.
-func TestARaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+func checkRaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_never"
 	conn, js := memberJetStream(t, cluster, 0)
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	ctx, end := context.WithCancelCause(t.Context())
 	defer end(nil)
 	watcher := newRaiseWatcher(js, 3, 1<<30, func() { end(context.DeadlineExceeded) })
-	_, err := EnsureKeyValue(ctx, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	_, err := EnsureKeyValue(ctx, conn, watcher, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err == nil {
 		t.Fatal("the raise answered with a copy that never caught up, want it to fail the start")
 	}
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errHangGuard) {
 		t.Fatalf("the error = %v, want the caller's context.DeadlineExceeded in it, not the start's hang guard", err)
 	}
-	for _, want := range []string{"KV_" + catchupBucket, "3 copies", "lag 7"} {
+	for _, want := range []string{"KV_" + bucket, "3 copies", "lag 7"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the error = %v, want it to name %q", err, want)
 		}
 	}
 }
 
-// A raise whose copies never report current, under a caller whose context never ends, fails the
-// start at the start's hang guard rather than hanging it, and the error says so: the bucket's
-// stream and the guard. The guard is shortened here (ensureKeyValue); EnsureKeyValue's is
-// startHangGuard. It is long against a raise's answer (2.7 s at the slowest measured under load),
-// so the guard passes in the wait for the copies, and the error that names them is held with the
-// real guard by the held-election run of the issue's verification.
-func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
-	conn, js := memberJetStream(t, cluster, 0)
-	if _, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
+// A raise whose copies never report current fails at the start's hang guard when the caller's
+// context does not end. The error names the bucket's stream and the guard. The start's guard runs
+// on the clock its context carries (withWaitClock), the row's fake, which the row moves to the
+// guard's deadline only after the start reads a copy as behind.
+func checkRaiseThatNeverSettlesEndsAtHangGuard(t *testing.T, cluster *testnats.Cluster) {
+	const bucket = catchupBucket + "_guard"
+	setUp, setUpJS := memberJetStream(t, cluster, 0)
+	if _, err := EnsureKeyValue(t.Context(), setUp, setUpJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1}); err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	watcher := newRaiseWatcher(js, 3, 1<<30, nil)
-	_, err := ensureKeyValue(context.Background(), slog.Default(), 5*time.Second, conn, watcher, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	fake := clocktest.New(time.Unix(0, 0))
+	conn, js := clockedJetStream(t, cluster.Servers[0].URL(), fake)
+	lagged := make(chan struct{})
+	signalLagged := sync.OnceFunc(func() { close(lagged) })
+	watcher := newRaiseWatcher(js, 3, 1<<30, signalLagged)
+	const guard = 5 * time.Second
+	start := fake.Now()
+	ended := runCall(func() (KeyValue, error) {
+		return ensureKeyValue(withWaitClock(context.Background(), fake), slog.Default(), guard, conn, watcher, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	})
+	testwait.Receive(t, "the start to read a copy as behind", lagged)
+	moveTo(t, fake, start.Add(guard), "the start's hang guard")
+	_, err := ended.await(t, "the raise to end at the hang guard")
 	if !errors.Is(err, errHangGuard) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the error = %v, want the start's hang guard, with context.DeadlineExceeded", err)
 	}
-	for _, want := range []string{"raise KV_" + catchupBucket, "hang guard passed after 5s"} {
+	for _, want := range []string{"raise KV_" + bucket, "hang guard passed after 5s"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the error = %v, want it to name %q", err, want)
 		}
@@ -383,15 +570,17 @@ func TestARaiseThatNeverSettlesEndsAtTheHangGuard(t *testing.T) {
 
 // A member that never applies a create is waited for until the caller's context ends, and the
 // error carries both that end and the member's own answer, "bucket not found".
+// The second read ends the caller's context so the test proves the member was read again.
 func TestAMemberThatNeverAppliesACreateEndsAtTheCallersContext(t *testing.T) {
 	t.Parallel()
-	// A window, not a wait: the member never applies the create, and the context must end for the
-	// wait to answer context.DeadlineExceeded with the member's own answer.
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(testwait.Context(t))
+	defer cancel(nil)
 	reads := 0
 	_, err := awaitBucketApplied(ctx, slog.Default(), catchupBucket, BucketMissing, func() (struct{}, error) {
 		reads++
+		if reads == 2 {
+			cancel(context.DeadlineExceeded)
+		}
 		return struct{}{}, nats.ErrBucketNotFound
 	})
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, nats.ErrBucketNotFound) {
