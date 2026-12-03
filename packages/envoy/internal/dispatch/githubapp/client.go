@@ -76,6 +76,12 @@ var (
 	// followed, and the error wraps ErrNoInstallation too, so every caller answers it as it answers
 	// a repository the App is not installed on.
 	ErrRedirectedOffRepository = errors.New("GitHub redirected the request away from the repository it named")
+	// ErrHeldArtifactDownload is ArtifactZip called on a context held to a repository
+	// (HoldToRepository). Its download is not a request through the client's http, whose redirect
+	// policy keeps the hold: it is one round trip (oneTrip), and it follows GitHub's redirect to
+	// storage itself, so it could not keep the hold. It is refused before anything is sent, and the
+	// error wraps no other, since it is a caller's mistake and not a repository the App cannot read.
+	ErrHeldArtifactDownload = errors.New("ArtifactZip refuses a context held to a repository")
 )
 
 // heldRepositoryKey keys the repository HoldToRepository holds a context's requests to.
@@ -85,13 +91,15 @@ type heldRepositoryKey struct{}
 type heldRepository struct{ owner, repo string }
 
 // HoldToRepository is ctx with every request the client sends on it held to the repository
-// owner/repo: a redirect GitHub answers one with is followed only to that same repository, owner
-// and name compared without case under the request's own API origin and prefix (sameRepository),
-// and any other redirect fails the request with ErrRedirectedOffRepository before the redirected
-// request is sent. The GitHub proxy holds a read to the repository its gate passed
-// (githubapi.ProxyREST), so an old name the gate shows never reads the repository GitHub moved it
-// to. A request on a context that is not held follows GitHub's redirects as the HTTP client's own
-// policy does (heldRedirects).
+// owner/repo, or refused: a redirect GitHub answers one with is followed only to that same
+// repository, owner and name compared without case under the request's own API origin and prefix
+// (sameRepository), and any other redirect fails the request with ErrRedirectedOffRepository
+// before the redirected request is sent. ArtifactZip, whose download follows GitHub's redirect
+// itself and so cannot keep the hold, refuses a held context with ErrHeldArtifactDownload and sends
+// nothing. The GitHub proxy holds a read to the repository its gate passed (githubapi.ProxyREST),
+// so an old name the gate shows never reads the repository GitHub moved it to. A request on a
+// context that is not held follows GitHub's redirects as the HTTP client's own policy does
+// (heldRedirects).
 func HoldToRepository(ctx context.Context, owner, repo string) context.Context {
 	return context.WithValue(ctx, heldRepositoryKey{}, heldRepository{owner: owner, repo: repo})
 }

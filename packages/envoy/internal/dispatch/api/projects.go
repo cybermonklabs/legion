@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -189,8 +190,16 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
-	if err != nil {
+	// The project's created event is the create's own record of its own write, of the project this
+	// request made: the viewer's list, read before the project existed, does not name it, so
+	// events' policy refused a limited member, whose viewer is never open, the event of her own
+	// project. It is appended as the owner (store.AsOwner); the project's row passed its policy's
+	// arm of a project its writer owns (20261202234015_limited_member_own_writes).
+	var event model.Event
+	if err := store.AsOwner(r.Context(), tx, store.OwnerProjectCreatedEvent, func(tx pgx.Tx) (err error) {
+		event, err = s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+		return err
+	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}

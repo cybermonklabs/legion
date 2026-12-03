@@ -11,7 +11,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodPatch,
 	Pattern:     "/api/v1/delivery/session-groups/{id}",
 	Caller:      callerRule{Kind: callerSignedIn},
-	OwnerRules:  []store.OwnerRule{store.OwnerGroupMembership, store.OwnerGroupMembershipRead},
+	OwnerRules:  []store.OwnerRule{store.OwnerActorSessionTitle, store.OwnerGroupMembership, store.OwnerGroupMembershipRead},
 	Description: "Rename a Delivery session group, add sessions to it and remove sessions from it {name?, add?, remove?}, with the create route's refusals; 400 SESSION_GROUP_INPUT for an edit that would leave it empty.",
 	Handler:     (*server).updateDeliverySessionGroup,
 	Successor:   successorIs(http.MethodPatch, "/session-groups/{id}"),

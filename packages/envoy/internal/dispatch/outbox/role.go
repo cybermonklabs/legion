@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/deliverymask"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -1060,7 +1061,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	// kept lane (forwardReader answers them all for a keep), which hides at least what any holder
 	// may not see; a mask restores nothing an earlier one hid. The handover masks it again for the
 	// holder it reaches, as a guard (delivery_subjects.go).
-	masked, skip, err := newCopyMasks(deps).envelopeFor(ctx, item, sessionReader(handover.holder))
+	masked, skip, err := newCopyMasks(deps).envelopeFor(ctx, item, deliverymask.SessionReader(handover.holder))
 	if err != nil {
 		return fmt.Errorf("judge what role %s's kept copy of %s carries to %s: %w", role, item.EventID, handover.holder, err)
 	}

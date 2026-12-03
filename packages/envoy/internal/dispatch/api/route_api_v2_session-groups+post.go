@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/session-groups", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerGroupMembership, store.OwnerGroupMembershipRead},
+		OwnerRules: []store.OwnerRule{store.OwnerActorSessionTitle, store.OwnerGroupMembership, store.OwnerGroupMembershipRead},
 		Description: "Create a Delivery session group, answering 201 the group. " +
 			sessionGroupText + " A blank name, no " +
 			"session, or a blank session id is 400 SESSION_GROUP_INPUT; a session another group holds is 409 " +

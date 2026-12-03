@@ -148,8 +148,10 @@ func (g *eventGapReread) due() <-chan time.Time {
 }
 
 // relayedEvent is one committed event as the relay publishes it: the event and its own JSON
-// encoding, made once for every subscriber (encodeLiveEvent). Every subscriber receives the same
-// event and the same bytes, so none of them modifies either.
+// encoding, made once (encodeLiveEvent). A subscriber who sees every project is sent that
+// encoding; for any other subscriber maskRelayedEvents encodes each comment, suggestion and
+// message event again, as its viewer reads it, from a copy of the event. No subscriber modifies
+// the shared event or its bytes.
 type relayedEvent struct {
 	Event   model.Event
 	Encoded []byte

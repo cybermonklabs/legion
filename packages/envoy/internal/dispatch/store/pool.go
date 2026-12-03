@@ -327,9 +327,8 @@ const (
 // but a hedged search (api's runHedgedMeaningSearch) holds two at once: its meaning read, and the
 // keyword read the hedge starts beside it at DISPATCH_SEARCH_HEDGE_AFTER. On a pool with no idle
 // connection, that keyword read first opens one and sets its role (runAsRequestRole) out of the
-// bound it shares with the meaning statement, where the one shared pool before the request pool
-// usually had an idle connection for it. Two open connections serve both reads of a hedged search
-// on a quiet process; a busy process holds more than two open anyway.
+// bound it shares with the meaning statement. Two open connections serve both reads of a hedged
+// search on a quiet process; a busy process holds more than two open anyway.
 //
 // The floor takes nothing more of the database's connection budget per process: it is inside
 // requestPoolSize, which ConnectionsPerProcess counts whole, so a process at its ceiling holds

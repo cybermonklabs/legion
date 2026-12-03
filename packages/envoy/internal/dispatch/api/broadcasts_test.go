@@ -26,7 +26,14 @@ import (
 // sessions and records every send it is asked to make.
 type broadcastListener struct {
 	sync.Mutex
-	sends []struct{ target, key, body string }
+	sends []listenerSend
+}
+
+// listenerSend is one send the stand-in listener took: its target session, key and body, the
+// role it was marked with ("" for none), and its frame.
+type listenerSend struct {
+	target, key, body, role string
+	frame                   json.RawMessage
 }
 
 // newBroadcastListener's intercepts run first on every request, in order; one that answers the
@@ -50,16 +57,19 @@ func newBroadcastListener(
 			_, _ = w.Write([]byte(sessionsJSON))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-				Message        string `json:"message"`
+				TargetSession  string          `json:"target_session"`
+				IdempotencyKey string          `json:"idempotency_key"`
+				Message        string          `json:"message"`
+				Role           string          `json:"role"`
+				Payload        json.RawMessage `json:"payload"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Errorf("decode broadcast send: %v", err)
 			}
 			state.Lock()
-			state.sends = append(state.sends, struct{ target, key, body string }{
-				request.TargetSession, request.IdempotencyKey, request.Message,
+			state.sends = append(state.sends, listenerSend{
+				target: request.TargetSession, key: request.IdempotencyKey, body: request.Message,
+				role: request.Role, frame: request.Payload,
 			})
 			state.Unlock()
 			_, _ = w.Write([]byte(`{"event_id":"envelope-` + request.TargetSession + `","recipient":"` + request.TargetSession + `"}`))

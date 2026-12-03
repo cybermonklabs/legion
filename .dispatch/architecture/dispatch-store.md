@@ -116,7 +116,7 @@ The index stays with the table `repo_projects`, which this release still holds: 
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261202101401_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261202234111_dispatch_app_role` makes `NOLOGIN`.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
@@ -133,6 +133,9 @@ Each owner operation names its rule (`store.OwnerRule`): `AsOwner(ctx, tx, rule,
 A request's context carries the rules its route declares (`store.WithOwnerRules`), and each operation whose rule they do not name fails with `store.ErrOwnerRuleNotNamed` before it sends anything: `AsOwner` and every arm of `AsOwnerIn` check the rule before they decide on the switch to the owner, so a deployment in which every project is public checks it too, `WriteBatch.Send` checks each owner section's rule before it sends the batch, and the request pool checks the text of each statement it sends, in a transaction, a savepoint, a batch or a pipeline, and each statement `asof.Bind` binds under a cut, for the lookups it calls (`checkOwnerLookups`, one pass with no allocation).
 A context that carries no rules is the server's own work and checks nothing, and the system pool checks nothing.
 Every `security definer` function of schema `public` is in exactly one of three lists, each entry with its reason (`owner_lookups.go`, `TestEverySecurityDefinerFunctionIsClassed`): `RowSecurityRules`, the functions the policies call; `OwnerLookups`, the functions a request statement calls by name, which a route names; and `OwnerMachinery`, the trigger functions and the functions only triggers and the server's own work call.
+A session group write reads its actor session's own title as the owner where the title rule decides on it, and a project's create appends its `project.created` event as the owner.
+The delivery change log's function (`delivery_change_log`) runs as its owner and writes only the log row of the write that fired its trigger.
+`projects`' policy also admits a project whose owner is the viewer's person where it is public or met through the person's browser, as the list formula does, so the create's `INSERT … RETURNING` reads the row it made.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.

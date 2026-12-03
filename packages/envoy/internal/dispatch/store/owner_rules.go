@@ -167,6 +167,24 @@ const (
 	// member is read under the request role, and the group the write answers is read under the
 	// request role.
 	OwnerGroupMembershipRead OwnerRule = "group-membership-read"
+	// OwnerActorSessionTitle is the title of the session the route's actor check accepted, where a
+	// group write's title rule decides on it (delivery's actorTitle): the rule refuses a group name
+	// that is the title of a session the population names outside the group, and session_titles'
+	// policy hides that session's own title from its own request while a project is private
+	// (access.SessionClause), so without the read the session could take itself out of a group named
+	// its title, or name a group it is not in by its title, and answer 2xx where every project
+	// public answers 409 SESSION_GROUP_NAME_IS_SESSION_TITLE; it reads that one session's row, keyed
+	// by the actor's id alone, and the population and every other session's title are read under
+	// the request role.
+	OwnerActorSessionTitle OwnerRule = "actor-session-title"
+	// OwnerProjectCreatedEvent is the project.created event of the project a create makes (api's
+	// createProjectFrom): the create's own record of its own write, whose project the request made,
+	// which the viewer's list, read before the project existed, does not name, so events' policy
+	// refused a limited member, whose viewer is never open, the event of her own new project and her
+	// create answered 404; it appends that one event as the owner, the project's row having passed
+	// projects' arm of a project its writer owns, and every other statement of the create runs under
+	// the request role.
+	OwnerProjectCreatedEvent OwnerRule = "project-created-event"
 	// OwnerSearchRecords is the search records route's reader rule (searchRecordSeenSQL, main's
 	// #6508): the page of search_records, the check of its after and the opened hits of the page's
 	// records, whose rule reads the projects the reader does not see - a private project a record's

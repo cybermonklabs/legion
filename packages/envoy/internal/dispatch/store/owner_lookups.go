@@ -129,7 +129,7 @@ var OwnerLookups = []OwnerLookup{
 
 // OwnerMachinery are the functions no request statement calls by name, so no route names them and
 // the request pool's check of a statement's text cannot see them: the trigger functions, and the
-// two functions only triggers and the server's own work call.
+// functions only triggers and the server's own work call.
 var OwnerMachinery = []SecurityDefiner{
 	{"events_session_title", "a trigger function of events: the title of the session an event names, a row of another scope"},
 	{"projects_session_projects_swept", "a trigger function of projects: sweeps every session's pairs of a deleted project"},
@@ -140,4 +140,5 @@ var OwnerMachinery = []SecurityDefiner{
 	{"sync_route_roster_session_projects", "a trigger function of route_roster: records reached projects of sessions the writer does not see"},
 	{"user_threads_record", "called by triggers alone: a reply moves every other participant's row of user_threads"},
 	{"search_coverage_issue_refresh", "called by the search coverage triggers and by the embed queue on the system pool, the server's own work"},
+	{"delivery_change_log", "called by the delivery tables' triggers alone (20261202234015_limited_member_own_writes): writes the change log's one row of the write that fired it, and reads no row"},
 }

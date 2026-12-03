@@ -58,9 +58,10 @@ import (
 // project, so nothing depends on a list, nothing is refreshed, and nothing is refused or withheld.
 
 // sightUnreadPrefix begins the failure a delivery records when Dispatch could not read whether its
-// session sees the delivery's project (withheldFromSession), as when its database failed for a
-// moment: nothing was sent, and the next try reads the sight again, so retryableDeliveryFailure
-// retries it.
+// session sees the delivery's project (withheldFromSession), or could not judge what the session
+// may learn of from its frame (frameUnreadFailure), as when its database failed for a moment:
+// nothing was sent, and the next try reads the sight again, so retryableDeliveryFailure retries
+// it.
 const sightUnreadPrefix = "sight unread: "
 
 // sessionOutsideProjectRefusal is the refusal a /api/v2 row declares where its write judges a

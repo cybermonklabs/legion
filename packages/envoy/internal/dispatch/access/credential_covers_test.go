@@ -350,8 +350,8 @@ var matrixClassesNamingNoProject = map[store.RowSecurityClass]string{
 // are not open, so every viewer meets the clause's open-or-sender arm, a run of the project's
 // default repository, and a search record whose filters name {K} alone, made by a service's broker
 // token, which matches every viewer (dispatch_search_record_made_by_viewer).
-// search_coverage_project_counts also holds a row of no project (''), which only an open viewer
-// reads.
+// search_coverage_project_counts also holds a row of no project (an empty key), which only an open
+// viewer reads.
 const matrixSeed = `
 	update projects set default_repo = 'matrix/{k}' where key = '{K}';
 	insert into issues (key, project_key, number, title, created_by, rank) values
@@ -410,7 +410,7 @@ const matrixSeed = `
 // ResolveCaller answers it (store.WithViewer), in one table of each row-security class whose rule
 // names a project, are the projects Resolve gives it - Sees, and each public project where the
 // viewer is open, the policies' project rule (dispatch_sees_project) - and the projects the formula
-// gives it (listRuleWorld.sees). The row of no project of the search coverage counts adds '' to
+// gives it (listRuleWorld.sees). The row of no project of the search coverage counts adds the empty key to
 // both for an open viewer, and the formula reads a caller as open when its person is no limited
 // member. The test reads the classes off store.RowSecurityClasses and fails for a class it neither
 // reads a table of nor says why its rule names no project.

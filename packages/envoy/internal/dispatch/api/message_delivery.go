@@ -327,7 +327,9 @@ type pendingMessageDelivery struct {
 	// which changes no model. Every other message - an issue message, a broadcast copy, a BTW, a
 	// session's message - is queued for a stopped session.
 	connectedOnly bool
-	frame         []byte
+	// frame is the frame each send of this attempt encodes as its reader may read it
+	// (outboundFrame, encodeFrame).
+	frame outboundFrame
 	// message is the message this attempt is sent with, carrying the text its row held under the
 	// claim's lock (recordPendingMessageDelivery): the body and edited_at an edit moves. The
 	// frame is built from it and the send carries its body, so neither carries text an edit or a
@@ -643,10 +645,11 @@ func (s *server) openFirstMessageDeliveryAttempt(
 	return pending, nil
 }
 
-// finishPendingMessageDelivery builds the frame this claimed attempt will be sent with and
-// commits the claim transaction. Both claim paths end here, so a bound sender's frame says
-// exactly what an ordinary one's does. message is the message as the claim read it under its
-// lock, which the attempt's send carries too (pendingMessageDelivery.message).
+// finishPendingMessageDelivery builds the frame this claimed attempt will be sent with, which each
+// send encodes as its reader may read it (encodeFrame), and commits the claim transaction. Both
+// claim paths end here, so a bound sender's frame says exactly what an ordinary one's does.
+// message is the message as the claim read it under its lock, which the attempt's send carries too
+// (pendingMessageDelivery.message).
 func finishPendingMessageDelivery(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -669,21 +672,15 @@ func finishPendingMessageDelivery(
 		}
 		thread = &derived
 	}
-	frame, err := json.Marshal(struct {
-		Event    model.Event `json:"event"`
-		Delivery any         `json:"delivery"`
-	}{
+	pending.frame = outboundFrame{
 		// A delivery frame replays the message to one session; the reference changes belong to
 		// the appended event, which the stream already carried.
 		Event: messageEvent(
 			message, "message.created", message.Author, thread.payload(message, model.ReferenceChanges{}),
 		),
 		Delivery: map[string]any{"attempt": pending.attempt, "mode": pending.resolved.Delivery},
-	})
-	if err != nil {
-		return fmt.Errorf("encode target delivery frame: %w", err)
 	}
-	pending.frame, pending.message = frame, message
+	pending.message = message
 	return tx.Commit(ctx)
 }
 

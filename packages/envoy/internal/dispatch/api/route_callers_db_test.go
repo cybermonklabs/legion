@@ -56,7 +56,7 @@ var captureCallerAnswers = flag.Bool("capture-caller-answers", false,
 const (
 	// callerAnswersBaseCommit is the commit whose product code the table was captured from, which
 	// the table names. Whoever captures it again at another base writes that base here first.
-	callerAnswersBaseCommit = "83898b67448b5986bb193548eca1a473a2fda594"
+	callerAnswersBaseCommit = "213dfc9d69ab17c93486226ec6c579457b8e9d65"
 	// callerAnswersCommand is the command that captures the table, from packages/envoy.
 	callerAnswersCommand = "DISPATCH_TEST_DATABASE_URL=<a database of your own> go test -count=1 -json " +
 		"-run '^TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit$' ./internal/dispatch/api/ -args -capture-caller-answers"
@@ -106,7 +106,7 @@ type capturedCaller struct {
 	// Deps.LegionStatusScope on too.
 	daemon bool
 	// present is send, a request of mount, as the kind presents it on w.
-	present func(t *testing.T, w *callerWorld, mount callerMount, send sweepSend) *http.Request
+	present func(t *testing.T, w *callerRigWorld, mount callerMount, send sweepSend) *http.Request
 }
 
 // capturedCallers is every kind of caller, in the order each mount is sent them. The project's own
@@ -115,78 +115,78 @@ type capturedCaller struct {
 // the other project's is refused most writes and leaves the target to the project's own.
 var capturedCallers = []capturedCaller{
 	{id: "none", what: "no credential",
-		present: func(t *testing.T, _ *callerWorld, _ callerMount, send sweepSend) *http.Request {
+		present: func(t *testing.T, _ *callerRigWorld, _ callerMount, send sweepSend) *http.Request {
 			return send.request(t, "", "")
 		}},
 	{id: "cookie", what: rlsOwner + "'s sign-in cookie", person: true,
-		present: func(t *testing.T, w *callerWorld, _ callerMount, send sweepSend) *http.Request {
+		present: func(t *testing.T, w *callerRigWorld, _ callerMount, send sweepSend) *http.Request {
 			request := send.request(t, "", "")
 			request.AddCookie(w.cookie)
 			return request
 		}},
 	{id: "iap", what: "an Identity-Aware Proxy assertion that names " + rlsOwner, person: true,
-		present: func(t *testing.T, w *callerWorld, _ callerMount, send sweepSend) *http.Request {
+		present: func(t *testing.T, w *callerRigWorld, _ callerMount, send sweepSend) *http.Request {
 			request := send.request(t, "", "")
 			request.Header.Set(identity.IAPAssertionHeader, w.rig.assertion)
 			return request
 		}},
 	{id: "shared", what: "the deployment's shared token", bearer: true,
-		present: capturedBearer(func(*callerWorld) string { return "agent-token" })},
+		present: capturedBearer(func(*callerRigWorld) string { return "agent-token" })},
 	{id: "personal-person", what: rlsOwner + "'s personal token that holds person and lists " + sweepTarget, bearer: true, person: true,
-		present: capturedBearer(func(w *callerWorld) string { return w.hidden.aliceToken })},
+		present: capturedBearer(func(w *callerRigWorld) string { return w.hidden.aliceToken })},
 	{id: "personal-noscope", what: rlsOwner + "'s personal token that holds no scope and lists " + sweepTarget, bearer: true,
-		present: capturedBearer(func(w *callerWorld) string { return w.scopeless })},
+		present: capturedBearer(func(w *callerRigWorld) string { return w.scopeless })},
 	{id: "personal-person-approve", what: rlsOwner + "'s personal token that holds person and approve and lists " + sweepTarget, bearer: true, person: true,
-		present: capturedBearer(func(w *callerWorld) string { return w.approving })},
+		present: capturedBearer(func(w *callerRigWorld) string { return w.approving })},
 	{id: "session-own", bearer: true,
 		what: "the broker token of the session the request names: the {session_id} of its path, or, where its path names none, " +
 			sweepTargetSession + ", the session every request of the sweep is made for; acting for " + rlsOwner + ", named scope [" + sweepTarget + "]",
-		present: capturedBrokered(func(w *callerWorld, mount callerMount, send sweepSend) string {
+		present: capturedBrokered(func(w *callerRigWorld, mount callerMount, send sweepSend) string {
 			session := cmp.Or(mount.sessionOf(send), sweepTargetSession)
 			return w.sessionToken(callerOwnSessionToken+session, session, rlsOwner, "dispatch.write", sweepTarget)
 		})},
 	{id: "session-other", bearer: true,
 		what:    "the broker token of " + callerOtherSession + ", a session no request names; acting for " + rlsOwner + ", named scope [" + sweepTarget + "]",
-		present: capturedBrokered(func(*callerWorld, callerMount, sweepSend) string { return callerOtherSessionToken })},
+		present: capturedBrokered(func(*callerRigWorld, callerMount, sweepSend) string { return callerOtherSessionToken })},
 	{id: "session-none", what: "a live broker token that names no session: a machine login's own access token", bearer: true,
-		present: capturedBrokered(func(*callerWorld, callerMount, sweepSend) string { return callerNoSessionToken })},
+		present: capturedBrokered(func(*callerRigWorld, callerMount, sweepSend) string { return callerNoSessionToken })},
 	{id: "read-only", bearer: true, person: true,
 		what: "a read-only broker token with no cut: a machine login's token narrowed to reading (read-person), acting for " + rlsOwner +
 			" and listing " + sweepTarget,
-		present: capturedBrokered(func(*callerWorld, callerMount, sweepSend) string { return callerReadOnlyToken })},
+		present: capturedBrokered(func(*callerRigWorld, callerMount, sweepSend) string { return callerReadOnlyToken })},
 	{id: "read-only-cut", bearer: true, person: true,
 		what:    "the same read-only broker token with a cut: the database's clock when the token's world was made, after every seeded row",
-		present: capturedBrokered(func(*callerWorld, callerMount, sweepSend) string { return callerCutToken })},
+		present: capturedBrokered(func(*callerRigWorld, callerMount, sweepSend) string { return callerCutToken })},
 	{id: "results", what: "a CI job's results token for " + sweepTarget + " on " + sweepTargetRepo, bearer: true,
-		present: func(t *testing.T, w *callerWorld, _ callerMount, send sweepSend) *http.Request {
+		present: func(t *testing.T, w *callerRigWorld, _ callerMount, send sweepSend) *http.Request {
 			return w.targetResults.present(t, send)
 		}},
 	{id: "approve-only", what: rlsOwner + "'s approve-only broker token", bearer: true, person: true,
-		present: capturedBrokered(func(*callerWorld, callerMount, sweepSend) string { return callerApproveOnlyToken })},
+		present: capturedBrokered(func(*callerRigWorld, callerMount, sweepSend) string { return callerApproveOnlyToken })},
 	{id: "daemon-other", bearer: true, daemon: true,
 		what:    "the broker token of another project's Legion daemon: session " + callerOtherDaemon + ", legion-status, named scope [" + sweepListed + "]",
-		present: capturedBrokered(func(*callerWorld, callerMount, sweepSend) string { return callerOtherDaemonToken })},
+		present: capturedBrokered(func(*callerRigWorld, callerMount, sweepSend) string { return callerOtherDaemonToken })},
 	{id: "service-account", what: "a workload's service-account token, which names a service and no person", bearer: true,
-		present: capturedBearer(func(w *callerWorld) string { return w.rig.serviceToken })},
+		present: capturedBearer(func(w *callerRigWorld) string { return w.rig.serviceToken })},
 	{id: "daemon", bearer: true, daemon: true,
 		what: "the broker token of " + sweepTarget + "'s own Legion daemon: session " + sweepTargetDaemon + ", legion-status, named scope [" + sweepTarget + "]",
-		present: func(t *testing.T, w *callerWorld, _ callerMount, send sweepSend) *http.Request {
+		present: func(t *testing.T, w *callerRigWorld, _ callerMount, send sweepSend) *http.Request {
 			return w.targetDaemon.present(t, send)
 		}},
 }
 
 // capturedBearer presents the token as a bearer: a personal token, the shared token or a
 // service-account token.
-func capturedBearer(token func(w *callerWorld) string) func(*testing.T, *callerWorld, callerMount, sweepSend) *http.Request {
-	return func(t *testing.T, w *callerWorld, _ callerMount, send sweepSend) *http.Request {
+func capturedBearer(token func(w *callerRigWorld) string) func(*testing.T, *callerRigWorld, callerMount, sweepSend) *http.Request {
+	return func(t *testing.T, w *callerRigWorld, _ callerMount, send sweepSend) *http.Request {
 		return send.request(t, "Bearer "+token(w), "")
 	}
 }
 
 // capturedBrokered presents the broker token under DPoP, with a fresh proof of the world's caller
 // key.
-func capturedBrokered(token func(w *callerWorld, mount callerMount, send sweepSend) string) func(*testing.T, *callerWorld, callerMount, sweepSend) *http.Request {
-	return func(t *testing.T, w *callerWorld, mount callerMount, send sweepSend) *http.Request {
+func capturedBrokered(token func(w *callerRigWorld, mount callerMount, send sweepSend) string) func(*testing.T, *callerRigWorld, callerMount, sweepSend) *http.Request {
+	return func(t *testing.T, w *callerRigWorld, mount callerMount, send sweepSend) *http.Request {
 		return w.brokered("", token(w, mount, send)).present(t, send)
 	}
 }
@@ -287,9 +287,9 @@ func (s callerServer) String() string {
 	return "test hooks " + callerSetting(s.hooks) + ", LegionStatusScope " + callerSetting(s.legionStatusScope)
 }
 
-// callerWorld is a world of the sweep whose server takes every kind of caller, with the
+// callerRigWorld is a world of the sweep whose server takes every kind of caller, with the
 // credentials of the kinds the sweep's own world does not hold.
-type callerWorld struct {
+type callerRigWorld struct {
 	*sweepWorld
 	rig *callerRig
 	// cookie is rlsOwner's session cookie, and scopeless and approving her personal tokens that
@@ -300,10 +300,10 @@ type callerWorld struct {
 
 // world is a world of its own on a clone of sweep-full, served as server names, holding every
 // kind's credential, its server telling the rig's probe each layer a request passes (chainProbe).
-func (rig *callerRig) world(t *testing.T, server callerServer) *callerWorld {
+func (rig *callerRig) world(t *testing.T, server callerServer) *callerRigWorld {
 	t.Helper()
 	began := time.Now()
-	world := &callerWorld{rig: rig}
+	world := &callerRigWorld{rig: rig}
 	var sessions *store.PgSessionStore
 	world.sweepWorld = newSweepWorldOn(t, sweepWorldOptions{
 		full: true, testHooks: server.hooks, legionStatusScope: server.legionStatusScope, oidc: rig.service,
@@ -472,7 +472,7 @@ func (reply callerReply) leavesItsTarget() bool {
 // sends; the live socket's is its upgrade, and the document socket's the upgrade to the room of
 // the private project's document. A socket is dialed on a listener of the world's handler, since
 // an upgrade takes the connection over.
-func (mount callerMount) on(t *testing.T, world *callerWorld) (request func(t *testing.T) sweepSend, send func(t *testing.T, request *http.Request) callerReply, daemon bool) {
+func (mount callerMount) on(t *testing.T, world *callerRigWorld) (request func(t *testing.T) sweepSend, send func(t *testing.T, request *http.Request) callerReply, daemon bool) {
 	t.Helper()
 	if !mount.socket {
 		build, ok := sweepRequests()[mount.name()]
@@ -809,7 +809,7 @@ func (run *callerRun) count(pass, label string) {
 // chain then finds what the probe chain found; and on a server with Deps.LegionStatusScope on, a
 // Legion daemon's route is sent the person's token and the shared token through the probe chain
 // alone, since the table holds no row of them there (pass (d)).
-func (run *callerRun) answers(t *testing.T, world *callerWorld, server callerServer, mount callerMount) {
+func (run *callerRun) answers(t *testing.T, world *callerRigWorld, server callerServer, mount callerMount) {
 	t.Helper()
 	request, send, daemon := mount.on(t, world)
 	var chain http.Handler
@@ -988,7 +988,7 @@ func (p *callerProbe) take(id string) callerSeen {
 // liveSocketHandler, docSocketHandler), with the handler, or the socket's upgrade, replaced by the
 // probe's handler, as read_only_token_test.go replaces it, on a mux of its own so the path's values
 // reach every layer.
-func (mount callerMount) probed(world *callerWorld, probe *callerProbe) http.Handler {
+func (mount callerMount) probed(world *callerRigWorld, probe *callerProbe) http.Handler {
 	mux := http.NewServeMux()
 	switch {
 	case !mount.socket:
@@ -1035,7 +1035,7 @@ func (mount callerMount) ownersSend(server callerServer, kind capturedCaller) bo
 // probe sends send as kind through the mount's probe chain, under an Idempotency-Key of its own
 // where it carries one, so no key the real chain is sent next is claimed, and under an id of its
 // own, and answers what the chain answered and what the request passed.
-func (run *callerRun) probe(t *testing.T, world *callerWorld, chain http.Handler, mount callerMount, kind capturedCaller, send sweepSend) (callerReply, callerSeen) {
+func (run *callerRun) probe(t *testing.T, world *callerRigWorld, chain http.Handler, mount callerMount, kind capturedCaller, send sweepSend) (callerReply, callerSeen) {
 	t.Helper()
 	id := strconv.FormatInt(run.rig.probe.ids.Add(1), 10)
 	send = callerRekeyed(send)
@@ -1059,7 +1059,7 @@ func (run *callerRun) probe(t *testing.T, world *callerWorld, chain http.Handler
 // (b) against the row of the table the real chain's answer is held to, pass (c) with the request
 // made malformed where that row is a refusal of the caller rule, and pass (d) where the mount's
 // rule and the kind are ones it sends (ownersSend).
-func (run *callerRun) probeKind(t *testing.T, world *callerWorld, chain http.Handler, server callerServer, mount callerMount, kind capturedCaller, built sweepSend, captured bool, row callerRow) {
+func (run *callerRun) probeKind(t *testing.T, world *callerRigWorld, chain http.Handler, server callerServer, mount callerMount, kind capturedCaller, built sweepSend, captured bool, row callerRow) {
 	t.Helper()
 	reply, seen := run.probe(t, world, chain, mount, kind, built)
 	where := callerAnswer{Method: row.method, Pattern: row.pattern, Hooks: row.hooks, Caller: row.caller, LegionStatusScope: row.legionStatusScope}.where()
@@ -1171,7 +1171,7 @@ func (mount callerMount) malformed(send sweepSend) []callerMalformed {
 // answered 400 by that decoder, as R1 allows. The results token's rule is late and reads no body
 // (gateCallerRuleLate): a caller it refuses was refused with no body decoder run, and its request
 // with a malformed body is answered the same refusal.
-func (run *callerRun) judgeMalformed(t *testing.T, world *callerWorld, chain http.Handler, where string, mount callerMount, kind capturedCaller, built sweepSend, want callerAnswer, seen callerSeen) {
+func (run *callerRun) judgeMalformed(t *testing.T, world *callerRigWorld, chain http.Handler, where string, mount callerMount, kind capturedCaller, built sweepSend, want callerAnswer, seen callerSeen) {
 	t.Helper()
 	switch want.Refusal {
 	case refusalEarly:
