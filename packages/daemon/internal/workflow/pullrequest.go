@@ -314,12 +314,14 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
-	if err != nil || !row.Completed() {
-		return intake.Result{}, err
-	}
+	// The implementer's row is read on the scope of the task whose branch the pull request is on
+	// (pullRequestScope), as every fact of a pull request reads it.
 	s, err := e.pullRequestScope(ctx, tx, *issue, pr)
 	if err != nil {
+		return intake.Result{}, err
+	}
+	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
+	if err != nil || !row.Completed() {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.implementationReady(ctx, tx, s, row, &pr)

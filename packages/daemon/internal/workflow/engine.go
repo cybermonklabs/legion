@@ -1262,9 +1262,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// rule's (record.EntriesDiffer), and goes on as before.
 	//
 	// Its refusal is left unspent, as the route's writes nothing under the completion's key, so a
-	// later call under that key is judged by the fence again. The walk and the row read here are
-	// the ones the reads of the completion's run below read (pastCompletion, returnToOf), since
-	// nothing is written before them.
+	// later call under that key is judged by the fence again. The row read here, on the walk of the
+	// completion's scope (completionScope), is the one pastCompletion reads below, and that scope is
+	// the one pastCompletion and returnToOf read, since nothing is written before them.
 	row, err := e.phaseRowOn(ctx, tx, *issue, s.walk, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
