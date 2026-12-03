@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  Each role claim now carries a holder epoch, a clock reading in microseconds that only a change of
+  holder raises: a claim by another session, by another process of the holder's session, a claim
+  that names no process, and the adoption of such a claim. A renewal, a read and a hand-back mark
+  leave it as it is, and a claim by the holding process keeps it. This build writes it in the
+  claim's `grant_id` as `<epoch>-<random id>`, and binds one in `holder_epoch` to a claim the
+  previous build granted at its next renewal. It never goes down or repeats for its role: a release
+  and a reap leave a delete marker whose `Envoy-Holder-Epoch` header keeps the deleted claim's
+  epoch, a grant waits until its clock passes the epoch of the record it replaces, and
+  `envoy-listener raise-holder-epochs` raises each standing claim after a restore of the role
+  bucket (it prints `raised <n>; left <m> that a write changed first; left <k> unreadable;
+  failed <f>` and exits 1 unless the last three are 0). `GET /v1/roles/<role>` reads the claim
+  from the role bucket stream's leader and names `holder_epoch` on its 200 and on its lapsed-holder
+  404; `POST /v1/roles/set` names it on its 200 and on each 409 that names the holder; each role
+  message stored for a holder on its own agent subject carries it in the envelope; a copy on a
+  role's kept lane carries none. `POST /v1/interests/subscribe` and `/unsubscribe` take an
+  optional `holder_epochs` map and answer `role_refusals` with the reason `superseded` for a
+  renewal, release, hand-back mark or deregistration that states an older epoch than the claim's,
+  writing nothing for that role; a request that states none gets the checks it got before. A grant
+  whose wait for the clock outlasts its budget is answered 503 with `Retry-After: 1`.
+time: 2026-12-03T19:48:53Z
+custom:
+    Issue: INFRA-7348
