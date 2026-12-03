@@ -118,7 +118,10 @@ export async function forwardIssues(
     await createComment(issue, { body: input.body }, personComment);
   }
   for (const item of captured.issues) {
-    const labels = item.key === world.issue || item.key === world.parent ? ["legion"] : undefined;
+    const labels =
+      item.key === world.issue || item.key === world.parent || item.key === world.rootIssue
+        ? ["legion"]
+        : undefined;
     let status = item.status;
     if (world.moment === "child-status" && item.key === world.child?.issue) status = "backlog";
     if (world.moment === "retro-closed" && item.key === world.issue) status = "in_progress";

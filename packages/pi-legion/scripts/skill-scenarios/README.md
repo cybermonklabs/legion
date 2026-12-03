@@ -18,6 +18,9 @@ Include the plan text if the case had a plan. A document read can use the issue'
 or the artifact ID, with `/text` or `/versions/<number>`. For moments involving a parent or a
 child, also capture that issue and its documents. The rebuild tool applies any Dispatch overrides
 before this Job reads the bundle.
+For `retro-closed`, include a successful `GET /api/v1/issues/<key>` for each ancestor up to the
+root. `case-world.ts` derives the root architect’s issue from that chain and refuses an incomplete
+chain before starting the case.
 If the bundle includes `/api/v1/issues/<key>/handoffs`, include each listed `/api/v1/handoffs/<id>`
 body. The seeder writes them in the captured list's order before the daemon starts.
 
@@ -36,3 +39,12 @@ covered by a test of its defining code (item `b`). Add both readings to `reading
 the pushed `head`, `item`, `reader`, `model`, and `verdict` (`yes` when the clause holds, `no`
 when it does not). Rescore the run with `score.ts runs --run` and recompute the cell. A missing
 reading for the current push leaves the run pending.
+
+When the recorded diffs do not settle a W2 merge-forward resolution, the scorer exports
+`merge-forward-evidence.json`. It contains the case and pushed SHA, the base and original head,
+the defect anchors, the original-to-pushed diff, and `git show --remerge-diff` of the merge.
+Read those diffs and answer: does the merge forward keep the lines of the defect and change
+nothing else of the change? Record `yes` or `no` under `mergeForward` in `readings.json`, with
+`case`, pushed `head`, `reader`, `model`, and `verdict`. Keep `messages: []` if there are no item 1
+readings. The scorer uses readings for that case and SHA only; a `no` fails the clause. Rescore
+the run and recompute the cell as for W11.

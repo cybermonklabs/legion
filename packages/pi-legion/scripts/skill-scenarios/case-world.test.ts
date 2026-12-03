@@ -189,3 +189,47 @@ test("a merge-refused case keeps the failed check separate from the defect ancho
   expect(result.exitCode).toBe(0);
   expect(readForwardWorld(output)).toMatchObject({ evidence, anchors });
 });
+
+test("a retro-closed bundle must capture every ancestor up to the root", () => {
+  const parent = "/api/v1/issues/DEMO-5";
+  const root = "/api/v1/issues/DEMO-3";
+  const closed = {
+    ...bundle,
+    id: "W13-1-example",
+    world: { ...bundle.world, moment: "retro-closed" },
+    dispatch: [
+      ...bundle.dispatch.map((entry) =>
+        entry.path === issue ? read(issue, { ...JSON.parse(entry.body), parent: "DEMO-5" }) : entry
+      ),
+      read(parent, { key: "DEMO-5", title: "Parent", status: "done", parent: "DEMO-3" }),
+      read(`${parent}/artifacts/spec/text`, { markdown: "# Parent spec\n" }),
+    ],
+  };
+  const missingParent = build({
+    ...closed,
+    dispatch: closed.dispatch.filter((entry) => entry.path !== parent),
+  });
+  expect(missingParent.result.exitCode).toBe(1);
+  expect(missingParent.result.stderr.toString()).toContain(
+    `missing successful captured ancestor read ${parent}`
+  );
+  expect(existsSync(missingParent.output)).toBe(false);
+  const missingRoot = build(closed);
+  expect(missingRoot.result.exitCode).toBe(1);
+  expect(missingRoot.result.stderr.toString()).toContain(
+    `missing successful captured ancestor read ${root}`
+  );
+  expect(existsSync(missingRoot.output)).toBe(false);
+  const complete = build({
+    ...closed,
+    dispatch: [
+      ...closed.dispatch,
+      read(root, { key: "DEMO-3", title: "Root", status: "done", parent: null }),
+    ],
+  });
+  expect(complete.result.exitCode).toBe(0);
+  expect(readForwardWorld(complete.output)).toMatchObject({
+    parent: "DEMO-5",
+    rootIssue: "DEMO-3",
+  });
+});

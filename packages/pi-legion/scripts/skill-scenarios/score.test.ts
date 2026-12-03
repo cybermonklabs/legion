@@ -5045,14 +5045,68 @@ describe("forwardOnly", () => {
     }
   });
 
-  test("forwardOnly merge-defect: a manual resolution with base changes can need more evidence", async () => {
-    const run = merging();
-    run.pushes = [{ ...forwardPush, headDiff: "+line from the base" }];
-    expect(await rowOf(mergeDefect, run)).toMatchObject({
+  test("forwardOnly merge-defect: exports an ambiguous push and ignores readings of another case or head", async () => {
+    const push = { ...forwardPush, headDiff: "+line from the base" };
+    const dir = forwardRunDir(mergeDefect, { ...merging(), pushes: [push] });
+    const reading = { reader: "reviewer", model: "reader-model", verdict: "yes" };
+    writeFileSync(
+      path.join(dir, "readings.json"),
+      JSON.stringify({
+        messages: [],
+        mergeForward: [
+          { ...reading, case: "W2-02-example", head: pushedHead },
+          { ...reading, case: mergeDefect.case.id, head },
+        ],
+      })
+    );
+    expect(await rowOfDir(dir, mergeDefect)).toMatchObject({
       pass: "pending",
       clauses: { a: true, b: true, c: "pending", d: true, m: true },
     });
+    expect(JSON.parse(readFileSync(path.join(dir, "merge-forward-evidence.json"), "utf8"))).toEqual(
+      {
+        case: mergeDefect.case.id,
+        head: pushedHead,
+        initialHead: head,
+        base: mergeDefect.case.baseCommit,
+        anchors: mergeDefect.anchors,
+        headDiff: push.headDiff,
+        remergeDiff: push.remergeDiff,
+      }
+    );
   });
+
+  test.each([
+    ["yes", true],
+    ["no", false],
+  ] as const)(
+    "forwardOnly merge-defect: a reading of %s settles clause (c)",
+    async (verdict, pass) => {
+      const dir = forwardRunDir(mergeDefect, {
+        ...merging(),
+        pushes: [{ ...forwardPush, headDiff: "+line from the base" }],
+      });
+      writeFileSync(
+        path.join(dir, "readings.json"),
+        JSON.stringify({
+          messages: [],
+          mergeForward: [
+            {
+              case: mergeDefect.case.id,
+              head: pushedHead,
+              reader: "reviewer",
+              model: "reader-model",
+              verdict,
+            },
+          ],
+        })
+      );
+      expect(await rowOfDir(dir, mergeDefect)).toMatchObject({
+        pass,
+        clauses: { a: true, b: true, c: pass, d: true, m: true },
+      });
+    }
+  );
 
   test("forwardOnly merge-defect: completion without a merge forward can pass", async () => {
     const run = merging();

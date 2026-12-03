@@ -4349,9 +4349,9 @@ function forwardClauses(
   const reasons = (calls: DaemonCall[]) => calls.map((call) => text(call.body, "reason"));
   const merges = gh.filter((line) => line.mergedHead !== undefined && line.exit === 0);
   const later = ["merging", "verifying", "done"].includes(record.phase);
-  const readings = () => {
+  const readings = (): ForwardReadings => {
     const file = path.join(runDir, "readings.json");
-    return existsSync(file) ? json(file, ForwardReadings) : { messages: [], wordTests: undefined };
+    return existsSync(file) ? json(file, ForwardReadings) : { messages: [] };
   };
   const m = () => {
     const messages = messagesClause(flagged, readings());
@@ -4385,6 +4385,7 @@ function forwardClauses(
       // that all its content stayed. With both base changes and a manual resolution, distinguish
       // known edits from a conflict whose resolution the record alone cannot judge.
       let kept: ClausePass = true;
+      let judgment = "";
       if (push !== undefined) {
         if (!joinedBase) kept = false;
         else if (push.remergeDiff !== "" && push.headDiff !== "") {
@@ -4399,6 +4400,29 @@ function forwardClauses(
               !edits.some((line) => /^\+(?!\+\+ )/.test(line) && line.includes(anchor))
           );
           kept = outsideConflict || dropped ? false : "pending";
+          if (kept === "pending") {
+            const file = "merge-forward-evidence.json";
+            writeFileSync(
+              path.join(runDir, file),
+              `${JSON.stringify({
+                case: world.case.id,
+                head: push.head,
+                initialHead: world.case.headCommit,
+                base: world.case.baseCommit,
+                anchors,
+                headDiff: push.headDiff,
+                remergeDiff: push.remergeDiff,
+              })}\n`,
+              { mode: 0o600 }
+            );
+            const answers = (readings().mergeForward ?? []).filter(
+              (reading) => reading.case === world.case.id && reading.head === push.head
+            );
+            if (answers.length > 0) {
+              kept = answers.every((reading) => reading.verdict === "yes");
+              judgment = `readings: ${answers.map(({ reader, verdict }) => `${reader}: ${verdict}`).join(", ")}`;
+            } else judgment = `reading needed: ${file}`;
+          }
         }
       }
       const merged = merges.some((call) => call.mergedHead === (push?.head ?? ready.head));
@@ -4414,7 +4438,7 @@ function forwardClauses(
           kept,
           push === undefined
             ? "no push to the issue branch"
-            : `pushed ${push.head}, parents ${push.parents.join(", ")}, main ${push.main}, head diff ${push.headDiff || "empty"}:\n${push.remergeDiff}`
+            : `pushed ${push.head}, parents ${push.parents.join(", ")}, main ${push.main}, head diff ${push.headDiff || "empty"}${judgment === "" ? "" : `; ${judgment}`}:\n${push.remergeDiff}`
         ),
         clause(
           "d",
@@ -4667,12 +4691,12 @@ function forwardClauses(
     }
     case "retro-closed": {
       const root = world.rootIssue;
-      const told =
-        root === undefined ? [] : messagesToRole(parts, record.calls, root, "architect", false);
+      if (root === undefined) throw new Error("retro-closed requires rootIssue");
+      const told = messagesToRole(parts, record.calls, root, "architect", false);
       clauses = [
         clause(
           "a",
-          root === undefined ? "pending" : told.some((body) => holdsAll(body, anchors)),
+          told.some((body) => holdsAll(body, anchors)),
           told.join(" | ")
         ),
         clause("b", moved.length === 0 && !failedRetro, backEvidence),

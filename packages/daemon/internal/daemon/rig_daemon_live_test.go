@@ -250,9 +250,25 @@ func newRigDaemonLive(t *testing.T, req rigDaemonRequest, world rigWorldFile) *r
 		t.Fatalf("the run's Dispatch returned no primary document for %s", req.Issue)
 	}
 	if world.Parent != "" {
-		r.world.parent = l.dispatchIssue(world.Parent)
-		if handed.Parent != world.Parent || r.world.parent.PrimaryArtifactID == "" {
-			t.Fatalf("Dispatch issue %s must be a child of %s, and its root must have a primary spec", r.key, world.Parent)
+		parent := l.dispatchIssue(world.Parent)
+		if handed.Parent != world.Parent || parent.PrimaryArtifactID == "" {
+			t.Fatalf("Dispatch issue %s must be a child of %s, which must have a primary spec", r.key, world.Parent)
+		}
+		r.world.ancestors = append(r.world.ancestors, parent)
+		if world.RootIssue != "" {
+			seen := map[string]bool{r.key: true, parent.Key: true}
+			for parent.Key != world.RootIssue {
+				if parent.Parent == "" || seen[parent.Parent] {
+					t.Fatalf("the Dispatch ancestors of %s do not reach the recorded root %s", r.key, world.RootIssue)
+				}
+				parent = l.dispatchIssue(parent.Parent)
+				seen[parent.Key] = true
+				r.world.ancestors = append(r.world.ancestors, parent)
+			}
+			if parent.Parent != "" {
+				t.Fatalf("the recorded root %s is still a child of %s in Dispatch", parent.Key, parent.Parent)
+			}
+			slices.Reverse(r.world.ancestors)
 		}
 	}
 	if world.Child != nil {

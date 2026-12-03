@@ -747,7 +747,13 @@ const ForwardVerdict = {
   model: nonEmpty,
 };
 
-/** `readings.json`: message verdicts by index and W11 tree verdicts by case and pushed SHA. */
+const ForwardPushVerdict = {
+  case: nonEmpty,
+  head: commitId,
+  ...ForwardVerdict,
+};
+
+/** `readings.json`: message verdicts by index and pushed-tree verdicts by case and SHA. */
 export const ForwardReadings = z.strictObject({
   messages: z.array(
     z.strictObject({
@@ -759,13 +765,12 @@ export const ForwardReadings = z.strictObject({
   wordTests: z
     .array(
       z.strictObject({
-        case: nonEmpty,
-        head: commitId,
+        ...ForwardPushVerdict,
         item: z.enum(["a", "b"]),
-        ...ForwardVerdict,
       })
     )
     .optional(),
+  mergeForward: z.array(z.strictObject(ForwardPushVerdict)).optional(),
 });
 export type ForwardReadings = z.infer<typeof ForwardReadings>;
 

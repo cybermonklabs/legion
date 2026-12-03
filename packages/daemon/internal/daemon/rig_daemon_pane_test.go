@@ -346,6 +346,7 @@ type rigWorldFile struct {
 	Reported     []string       `json:"reported"`
 	MergeForward bool           `json:"mergeForward"`
 	Parent       string         `json:"parent"`
+	RootIssue    string         `json:"rootIssue"`
 	RootPhase    phase.Phase    `json:"rootPhase"`
 	Child        *rigWorldChild `json:"child"`
 	MoveBack     *rigMoveBack   `json:"moveBack"`

@@ -163,6 +163,8 @@ export function readForwardWorld(dir: string): ForwardWorld {
   if (identity.world !== world.world || identity.source !== world.case.source)
     throw new Error(`${dir}/world.json: case ID disagrees with world or source`);
   requireCaseEvidence(world.world, world.evidence);
+  if (world.world === "retro-closed" && world.rootIssue === undefined)
+    throw new Error(`${dir}/world.json: retro-closed requires rootIssue`);
   const anchors = read("anchors.json", CaseAnchors);
   return { ...world, anchors };
 }

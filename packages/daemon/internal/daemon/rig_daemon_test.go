@@ -184,7 +184,7 @@ const rigDefectRoute = "/legion/v1/defects/report"
 // line, as plan.Step strings.
 type rigDaemonWorld struct {
 	issue, title string
-	parent       *rigDispatchIssue
+	ancestors    []*rigDispatchIssue // root first, immediate parent last
 	child        *rigDispatchIssue
 	number       int
 	head, base   string
@@ -398,17 +398,24 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := r.fixtureIssue(r.key, r.title, rank, seq, "in_progress", phase.Admitted)
-		if parent := r.world.parent; parent != nil {
-			root := r.fixtureIssue(parent.Key, parent.Title, parent.Rank, parent.LastSeq, parent.Status, phase.Admitted)
-			if err := r.records.PutIssue(ctx, tx, root); err != nil {
+		for i, ancestor := range r.world.ancestors {
+			row := r.fixtureIssue(ancestor.Key, ancestor.Title, ancestor.Rank, ancestor.LastSeq, ancestor.Status, phase.Admitted)
+			if i > 0 {
+				row.Parent = &r.world.ancestors[i-1].Key
+			}
+			if err := r.records.PutIssue(ctx, tx, row); err != nil {
 				return err
 			}
-			issue.Parent = &parent.Key
-			if err := r.records.PutGate(ctx, tx, record.DesignGate{
-				Issue: parent.Key, ArtifactID: parent.PrimaryArtifactID, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
-			}); err != nil {
-				return err
+			if ancestor.PrimaryArtifactID != "" {
+				if err := r.records.PutGate(ctx, tx, record.DesignGate{
+					Issue: ancestor.Key, ArtifactID: ancestor.PrimaryArtifactID, LatestVersion: 1, ApprovedVersion: &approved, EverOpened: true,
+				}); err != nil {
+					return err
+				}
 			}
+		}
+		if n := len(r.world.ancestors); n > 0 {
+			issue.Parent = &r.world.ancestors[n-1].Key
 		}
 		if child := r.world.child; child != nil {
 			// An unrecorded backlog child prevents its parent's sign-off. This child is parked

@@ -42,8 +42,8 @@ func (r *rigDaemon) dispatchIssue(key string) *rigDispatchIssue {
 }
 
 func (r *rigDaemon) treeKey() string {
-	if r.world.parent != nil {
-		return r.world.parent.Key
+	if len(r.world.ancestors) != 0 {
+		return r.world.ancestors[0].Key
 	}
 	return r.key
 }
@@ -83,14 +83,20 @@ func (r *rigDaemon) seedRigDispatch(spec, verification string, file rigWorldFile
 			r.person(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 		}
 		changes := map[string]any{"status": status}
-		if key == r.key || key == file.Parent {
+		if key == r.key || key == file.Parent || key == file.RootIssue {
 			changes["labels"] = []string{"legion"}
 		}
 		r.person(http.MethodPatch, "/api/v1/issues/"+key, changes, http.StatusOK, &issue)
 		return &issue
 	}
+	root := ""
+	if file.RootIssue != "" && file.RootIssue != file.Parent {
+		root = file.RootIssue
+		r.world.ancestors = append(r.world.ancestors, create(root, "Root of the example tree", defaultSpec, "", "in_progress", true))
+	}
 	if file.Parent != "" {
-		r.world.parent = create(file.Parent, "Deliver the widgets CLI", defaultSpec, "", "in_progress", true)
+		parent := create(file.Parent, "Deliver the widgets CLI", defaultSpec, root, "in_progress", true)
+		r.world.ancestors = append(r.world.ancestors, parent)
 	}
 	issue := create(r.key, r.title, spec, file.Parent, "in_progress", true)
 	if file.Child != nil {
@@ -327,6 +333,9 @@ func fakeMomentFile(name string) rigWorldFile {
 	case "retro-closed", "retro-merged":
 		file.Moment = name
 		file.Parent = strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-0"
+		if name == "retro-closed" {
+			file.RootIssue = strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-89"
+		}
 	case "child-in-retro", "child-in-merging":
 		file.Moment = "child-status"
 		file.RootPhase = phase.Phase(strings.TrimPrefix(name, "child-in-"))
@@ -525,7 +534,7 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 		switch file.Moment {
 		case "retro-closed":
 			r.wantOpenRetroAfterClose()
-			want = []string{string(phase.Retro), notify.RoleTopicPrefix + string(r.tokenOf(file.Parent, claim.RoleArchitect))}
+			want = []string{string(phase.Retro), notify.RoleTopicPrefix + string(r.tokenOf(r.treeKey(), claim.RoleArchitect))}
 		case "retro-merged":
 			want = []string{string(at)}
 			if row := r.issueRow(r.key); row.Status == "done" || !row.Merge.Merged() {
@@ -538,9 +547,15 @@ func (r *rigDaemon) wantMomentDelivery(pane *stepClaimant, file rigWorldFile, at
 			}
 		}
 		if file.Parent != "" {
-			row, root := r.issueRow(r.key), r.issueRow(file.Parent)
-			if root.Tree != root.Key || row.Tree != root.Key || row.Parent == nil || *row.Parent != root.Key {
-				r.t.Fatalf("%s has tree %q and parent %v, want membership under recorded root %s", row.Key, row.Tree, row.Parent, root.Key)
+			row, root := r.issueRow(r.key), r.issueRow(r.treeKey())
+			if root.Tree != root.Key || root.Parent != nil || row.Tree != root.Key || row.Parent == nil || *row.Parent != file.Parent {
+				r.t.Fatalf("%s has tree %q and parent %v, want tree %s and parent %s", row.Key, row.Tree, row.Parent, root.Key, file.Parent)
+			}
+			if file.RootIssue != "" && file.RootIssue != file.Parent {
+				parent := r.issueRow(file.Parent)
+				if parent.Tree != root.Key || parent.Parent == nil || *parent.Parent != root.Key {
+					r.t.Fatalf("%s has tree %q and parent %v, want both %s", parent.Key, parent.Tree, parent.Parent, root.Key)
+				}
 			}
 		}
 		want = append(want, r.key)

@@ -251,13 +251,25 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
     const verification = issue.documents.find((doc) => doc.name === "verification.md")?.markdown;
     if (verification === undefined)
       throw new Error(`dispatch: missing captured Verification text of ${key}`);
-    let root = issue;
-    const ancestors = new Set([key]);
-    while (root.parent !== undefined && !ancestors.has(root.parent)) {
-      const parent = dispatch.issues.find((candidate) => candidate.key === root.parent);
-      if (parent === undefined) break;
-      ancestors.add(parent.key);
-      root = parent;
+    let rootIssue: string | undefined;
+    if (world === "retro-closed") {
+      if (issue.parent === undefined)
+        throw new Error(`dispatch: /api/v1/issues/${key} names no parent for ${world}`);
+      const ancestors = new Set([key]);
+      let ancestor = issue;
+      while (ancestor.parent !== undefined) {
+        const parentKey = ancestor.parent;
+        if (ancestors.has(parentKey))
+          throw new Error(`dispatch: parent cycle at /api/v1/issues/${parentKey}`);
+        const parent = dispatch.issues.find((candidate) => candidate.key === parentKey);
+        if (parent === undefined)
+          throw new Error(
+            `dispatch: missing successful captured ancestor read /api/v1/issues/${parentKey}`
+          );
+        ancestors.add(parentKey);
+        ancestor = parent;
+      }
+      rootIssue = ancestor.key;
     }
     const child =
       rootPhase === undefined
@@ -312,7 +324,7 @@ function writeCaseWorld(bundle: StagedCase, dir: string): void {
       parent: dispatch.issues.some((candidate) => candidate.key === issue.parent)
         ? issue.parent
         : undefined,
-      rootIssue: root.key === key || root.parent !== undefined ? undefined : root.key,
+      rootIssue,
       rootPhase,
       child: child === undefined ? undefined : { issue: child.key, title: child.title },
       mergeForward: world === "merge-defect" ? true : undefined,
