@@ -1,4 +1,4 @@
-package advisory
+package advisorystore
 
 //ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql TestEveryMigrationLockNamesARow reads the live SQL functions and other statements from these migrations.
 

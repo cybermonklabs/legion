@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -29,7 +29,7 @@ import (
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (advisory.LockSearchCoverageCounts), as api/issue_rank.go's lockProjectRankAllocation takes
+// (advisorystore.LockSearchCoverageCounts), as api/issue_rank.go's lockProjectRankAllocation takes
 // its lock. It ends with the transaction. So no fold and no recount
 // run at once, in this process or in another one during a roll, and a fold never adds to a base
 // row that a recount is replacing.
@@ -242,7 +242,7 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 	}()
 	setup := store.StatementTimeoutSetting(deadline.Sub(c.Now()))
 	if locked {
-		lock := advisory.LockSearchCoverageCounts()
+		lock := advisorystore.LockSearchCoverageCounts()
 		fragment, _ := lock.SQL()
 		if _, err := lock.Embed(setup+"; "+fragment).Exec(ctx, tx); err != nil {
 			return fmt.Errorf("bound the statements and take the counts lock: %w", err)

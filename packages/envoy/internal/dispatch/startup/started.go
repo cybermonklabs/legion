@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Subject is the one subject Dispatch publishes its fleet's build on, mirrored by
@@ -187,7 +187,7 @@ func (a *Announcer) announce(ctx context.Context) (bool, error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	locked, err := advisory.TryBuildAnnounce().Try(ctx, tx)
+	locked, err := advisorystore.TryBuildAnnounce().Try(ctx, tx)
 	if err != nil {
 		return false, err
 	}
@@ -271,7 +271,7 @@ func (a *Announcer) publish(ctx context.Context) error {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	locked, err := advisory.TryBuildAnnounce().Try(ctx, tx)
+	locked, err := advisorystore.TryBuildAnnounce().Try(ctx, tx)
 	if err != nil {
 		return err
 	}

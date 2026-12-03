@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -117,7 +117,7 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 		return Published{}, fmt.Errorf("begin the dashboard publish: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := advisory.LockDashboardAssets(advisory.Shared).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
 		return Published{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	rows, err := tx.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
@@ -287,7 +287,7 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 		return Pruned{}, fmt.Errorf("begin the dashboard prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := advisory.LockDashboardAssets(advisory.Exclusive).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
 		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	builds, err := tx.Exec(ctx, `

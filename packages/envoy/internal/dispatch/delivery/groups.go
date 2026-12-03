@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // SessionGroup is one of the Delivery page's session groups (LEGION-682, migration 0093): a
@@ -145,7 +145,7 @@ func getSessionGroup(ctx context.Context, q Querier, id string) (SessionGroup, e
 // It also puts a group's updated_at in commit order, since UpdateSessionGroup stamps it under the
 // lock.
 func lockSessionGroups(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisory.LockDeliverySessionGroups().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockDeliverySessionGroups().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock session groups: %w", err)
 	}
 	return nil

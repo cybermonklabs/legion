@@ -1,6 +1,6 @@
 -- Dispatch advisory locks at a304f0d2cfb3d7dc86955283c1de62c4102db891.
 -- On a fresh database migrated at that commit, run from packages/envoy:
--- psql "$DB" -X -q -A -F '|' -v ON_ERROR_STOP=1 -f internal/dispatch/store/advisory/testdata/keys_at_base.sql > internal/dispatch/store/advisory/testdata/keys_at_base.txt
+-- psql "$DB" -X -q -A -F '|' -v ON_ERROR_STOP=1 -f internal/dispatch/store/advisorystore/testdata/keys_at_base.sql > internal/dispatch/store/advisorystore/testdata/keys_at_base.txt
 -- Line format: row|take mode|scope|inputs|locktype|classid|objid|objsubid|pg_locks.mode
 -- Inputs are semicolon-separated name=value pairs (empty for a constant key).
 -- A tried take can grant either ExclusiveLock or ShareLock; the last column records which.

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/principal"
 )
 
@@ -99,7 +99,7 @@ func MemberKind(ctx context.Context, q Querier, login string) (model.MemberKind,
 
 // LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
-	if _, err := advisory.LockAccessGroupName(name).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockAccessGroupName(name).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
 	}
 	return nil
@@ -397,7 +397,7 @@ func SetSlackChannels(ctx context.Context, tx pgx.Tx, ev *events.Broker, key str
 // project's owner lock (lockProject, which LockForAccessWrite also takes) in the order every access
 // write takes its locks, and a project's row is written only under that project's owner lock.
 func lockSlackChannels(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisory.LockSlackChannels().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockSlackChannels().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the Slack channels: %w", err)
 	}
 	return nil
@@ -702,7 +702,7 @@ end
 // (store.RecordReachedProjects).
 func TieSession(ctx context.Context, q Querier, session, login string) error {
 	var written int
-	lock := advisory.TieSession(session, login)
+	lock := advisorystore.TieSession(session, login)
 	fragment, args := lock.SQL()
 	if err := lock.Embed(`
 		with locked as (
@@ -952,7 +952,7 @@ func PutGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name, owner str
 // lock, so no two writes wait on each other in a cycle. Its errors name no person: an error can
 // reach a log line (TestNoAccessErrorNamesAPerson).
 func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
-	if _, err := advisory.LockGroupOwner(owner).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockGroupOwner(owner).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the groups of the owner: %w", err)
 	}
 	var held int

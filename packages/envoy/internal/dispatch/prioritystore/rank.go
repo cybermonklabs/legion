@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The order a priority holds is a fractional key, written as the issue board's rank is
@@ -97,7 +97,7 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 // project's board. There is one lock and not one per project, because a priority is in no
 // project: every move reads the same neighbourhood.
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisory.LockPriorityRank().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockPriorityRank().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock priority rank allocation: %w", err)
 	}
 	return nil

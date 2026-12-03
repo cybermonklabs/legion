@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Leases is the slice of a connection pool a lease needs, named here so this package depends on no
@@ -24,11 +24,11 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
-// See advisory for the namespaces and session statements of loop leases.
-const leaseNamespace = advisory.LeaseNamespace
+// See advisorystore for the namespaces and session statements of loop leases.
+const leaseNamespace = advisorystore.LeaseNamespace
 const (
-	takeLease = advisory.DutyLeaseSQL
-	freeLease = advisory.DutyLeaseUnlock
+	takeLease = advisorystore.DutyLeaseSQL
+	freeLease = advisorystore.DutyLeaseUnlock
 )
 
 // LeaseReader is what LeaseHeld reads through: the shared pool, or a transaction its caller
@@ -39,7 +39,7 @@ type LeaseReader interface {
 }
 
 // leaseHeld answers whether any session of this database holds the lease named $1, this process's
-// own session included. A lease is a session-level two-key advisory lock (advisory.LockDutyLease), and
+// own session included. A lease is a session-level two-key advisory lock (advisorystore.LockDutyLease), and
 // Postgres shows the two keys of such a lock as classid and objid with objsubid 2, where a
 // single-key lock's one key spans both and reads objsubid 1. hashtext answers an int4, which can
 // be negative, while objid is an oid: the cast is the same reinterpretation Postgres makes of the
@@ -296,7 +296,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		return false
 	}
 	takeCtx, cancelTake := LeaseCallOn(c)
-	held, err := advisory.LockDutyLease(name).Try(takeCtx, conn)
+	held, err := advisorystore.LockDutyLease(name).Try(takeCtx, conn)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -502,7 +502,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 // included: a lease connection is closed before its unlock only by a statement under LeaseCallOn
 // that failed, so the line says the lease went with its session rather than by its unlock.
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, advisory.LockDutyLease(name).Unlock()); err != nil {
+	if err := FreeSessionLockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }

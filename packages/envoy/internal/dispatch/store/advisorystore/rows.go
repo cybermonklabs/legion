@@ -1,5 +1,5 @@
-// Package advisory names and takes Dispatch's PostgreSQL advisory locks.
-package advisory
+// Package advisorystore names and takes Dispatch's PostgreSQL advisory locks.
+package advisorystore
 
 // Mode is a bit (or set of bits) in a row's Modes. Tried describes a conditional take,
 // not a PostgreSQL lock mode. The statement determines whether that try is shared or exclusive.

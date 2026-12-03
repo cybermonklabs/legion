@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
@@ -53,7 +53,7 @@ import (
 // key. Where two rows under the old name meet, the row whose repository sorts first stays and is
 // then written.
 
-// Each line of the pass takes the repo-rename lock in advisory. Two processes that boot at once
+// Each line of the pass takes the repo-rename lock in advisorystore. Two processes that boot at once
 // take turns on each line, and the second finds nothing left to write.
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
@@ -186,7 +186,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	if _, err := tx.Exec(ctx, repoRenameLockTimeout); err != nil {
 		return 0, 0, fmt.Errorf("set the lock timeout: %w", err)
 	}
-	if _, err := advisory.LockRepoRename().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockRepoRename().Exec(ctx, tx); err != nil {
 		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
 	}
 	type written struct {

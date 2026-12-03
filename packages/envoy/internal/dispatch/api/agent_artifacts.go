@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -80,7 +80,7 @@ func (target artifactTarget) ownerLookup(ownerQuery, agentQuery string) (query, 
 // numbers one after another under this transaction-scoped advisory lock instead, as an issue's do
 // under the issue's owner lock.
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
-	if _, err := advisory.LockAgentArtifacts(session).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockAgentArtifacts(session).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)
 	}
 	return nil

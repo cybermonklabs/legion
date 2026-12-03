@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The conditional-edit queue: how many conditional edits of one document may be admitted and not
@@ -20,8 +20,8 @@ import (
 // on each process and those waiting behind it.
 const maxQueuedConditionalEdits = 32
 
-// See advisory for the conditional edit queue's two-key namespace.
-const conditionalEditQueueLockNamespace = advisory.ConditionalEditQueueNamespace
+// See advisorystore for the conditional edit queue's two-key namespace.
+const conditionalEditQueueLockNamespace = advisorystore.ConditionalEditQueueNamespace
 
 // conditionalEditReleaseTimeout bounds the write of a process's count when one of its conditional
 // edits leaves the queue. It runs on a context of its own, as the request's may be cancelled by
@@ -36,7 +36,7 @@ const conditionalEditReleaseTimeout = 5 * time.Second
 // died, or whose room-sync connection is down, counts for nothing until it is a member again, and
 // writes its row back with its next admission.
 const (
-	conditionalEditQueueLock   = advisory.ConditionalEditQueueSQL
+	conditionalEditQueueLock   = advisorystore.ConditionalEditQueueSQL
 	conditionalEditQueueOthers = `
 		with gone as (
 			delete from doc_conditional_edit_queue
@@ -165,7 +165,7 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 		return fmt.Errorf("begin the conditional edit queue's admission: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := advisory.LockConditionalEditQueue(artifactID).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockConditionalEditQueue(artifactID).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the document's conditional edit queue: %w", err)
 	}
 	// write is taken before the sum, whose deletion takes this process's own row when it is no

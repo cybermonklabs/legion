@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -149,7 +149,7 @@ func PoolConfig(databaseURL string) (*pgxpool.Config, error) {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	config.AfterConnect = scanTimestampsInUTC
-	config.ConnConfig.Tracer = advisory.Tracer()
+	config.ConnConfig.Tracer = advisorystore.Tracer()
 	applySessionSettings(config.ConnConfig)
 	return config, nil
 }
@@ -162,7 +162,7 @@ func ConnConfig(databaseURL string) (*pgx.ConnConfig, error) {
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	config.Tracer = advisory.Tracer()
+	config.Tracer = advisorystore.Tracer()
 	applySessionSettings(config)
 	return config, nil
 }
@@ -314,7 +314,7 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // read behind a held key. A change of key must change both:
 // TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and fails when
 // only one of the two moves.
-const migrationLockKey = advisory.MigrationKey
+const migrationLockKey = advisorystore.MigrationKey
 
 // migrationLockFirstPause and migrationLockMaxPause bound the sleep lockMigrations takes between
 // two tries for the key. The first is short enough that a boot queued behind a migration of a few
@@ -343,7 +343,7 @@ const (
 // holder's build sees it out at once.
 func lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	started := time.Now()
-	lock := advisory.LockMigration()
+	lock := advisorystore.LockMigration()
 	pause := migrationLockFirstPause
 	waited := false
 	for {
@@ -425,7 +425,7 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 // because the key may still be held by a session the unlock could not reach, or the reset left the
 // session's state unknown.
 func unlockMigrations(conn *pgxpool.Conn) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, advisory.LockMigration().Unlock())
+	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, advisorystore.LockMigration().Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -445,7 +445,7 @@ func closeBounded(ctx context.Context, conn *pgx.Conn) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
 	defer cancel()
 	_ = conn.Close(cleanup)
-	advisory.ReportClosed(conn)
+	advisorystore.ReportClosed(conn)
 }
 
 // prepareVersionTable readies schema_migrations before the runner applies anything, in one

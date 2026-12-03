@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MachineLoginRevocations is the revocations of restricted members' machine logins Dispatch owes
@@ -56,7 +56,7 @@ type OwedMachineLoginRevocation struct {
 // for an approve the broker has not answered holds up no other write of the project; the runbook's
 // block for a broker restored alone takes it too. Taking it again in tx returns at once.
 func LockMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	if _, err := advisory.LockMachineLoginApprovals(email, advisory.Exclusive).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockMachineLoginApprovals(email, advisorystore.Exclusive).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("wait for a person's machine-login approvals in flight: %w", err)
 	}
 	return nil
@@ -100,7 +100,7 @@ var ErrMachineLoginApprovalInFlight = errors.New("store: another holder has the 
 // waiting for it: at once where tx holds it already, and ErrMachineLoginApprovalInFlight while
 // another transaction holds it.
 func tryMachineLoginApprovals(ctx context.Context, tx pgx.Tx, email string) error {
-	held, err := advisory.LockMachineLoginApprovals(email, advisory.Tried).Try(ctx, tx)
+	held, err := advisorystore.LockMachineLoginApprovals(email, advisorystore.Tried).Try(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("take a person's machine-login approval lock: %w", err)
 	}

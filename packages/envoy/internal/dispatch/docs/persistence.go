@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // misreadWarning is the shared prefix a compaction (compactRoom) and a load (stateThrough,
@@ -329,7 +329,7 @@ func isUnowedAppend(ctx context.Context) bool {
 // against a settlement if it takes them the other way round: two exclusive holds of one owner's
 // advisory lock conflict with each other.
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := advisory.LockDocumentRoom(room, advisory.Exclusive, advisory.Transaction).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil
@@ -942,11 +942,11 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if _, err := advisory.LockDocumentRoom(room, advisory.Exclusive, advisory.Session).Exec(ctx, conn); err != nil {
+		if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Exec(ctx, conn); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {
-		locked, err := advisory.LockDocumentRoom(room, advisory.Tried, advisory.Session).Try(ctx, conn)
+		locked, err := advisorystore.LockDocumentRoom(room, advisorystore.Tried, advisorystore.Session).Try(ctx, conn)
 		if err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
@@ -971,7 +971,7 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 // Postgres drops its locks when the session ends, which is why ErrSessionClosed says nothing here
 // - that statement's caller has its error. A failure goes to logger, the store's (logTo).
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
-	if err := duty.FreeSessionLock(conn, advisory.LockDocumentRoom(room, advisory.Exclusive, advisory.Session).Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+	if err := duty.FreeSessionLock(conn, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session).Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}
 }

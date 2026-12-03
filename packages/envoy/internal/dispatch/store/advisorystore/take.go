@@ -1,4 +1,4 @@
-package advisory
+package advisorystore
 
 import (
 	"context"
@@ -40,7 +40,7 @@ func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
 			return Take{row: row, statement: statement, key: key, args: args}
 		}
 	}
-	panic("advisory: unsupported take of " + row.Name)
+	panic("advisorystore: unsupported take of " + row.Name)
 }
 
 // Embed times a statement that uses the take's SQL as a fragment. Bind the full statement's args
@@ -74,7 +74,7 @@ func ownerOf(key string) *Row {
 	case "project":
 		return &OwnerProject
 	default:
-		panic("advisory: unknown owner kind: " + kind)
+		panic("advisorystore: unknown owner kind: " + kind)
 	}
 }
 
@@ -241,7 +241,7 @@ type Unlock struct {
 
 func (t Take) Unlock() Unlock {
 	if t.statement.Scope != Session || t.row.UnlockSQL == "" {
-		panic("advisory: no session unlock for " + t.row.Name)
+		panic("advisorystore: no session unlock for " + t.row.Name)
 	}
 	return Unlock{row: t.row, key: t.key, args: t.args}
 }

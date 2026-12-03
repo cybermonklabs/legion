@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ErrSessionClosed is FreeSessionLock's answer for a connection that was closed before its unlock
@@ -23,7 +23,7 @@ var ErrSessionClosed = errors.New("the connection was closed before the unlock; 
 var errLockNotHeld = errors.New("the unlock reports this session did not hold the lock")
 
 // FreeSessionLock gives back a session-level advisory lock taken on conn, and then conn itself.
-// The session keys and unlock statements are in advisory. conn goes back to its pool
+// The session keys and unlock statements are in advisorystore. conn goes back to its pool
 // once Postgres answers true. The migration runner uses
 // FreeSessionLockThenReset, which resets the connection's session between the unlock and the
 // release so a migration's leftover setting does not reach the pool's next caller.
@@ -54,7 +54,7 @@ func FreeSessionLockOn[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, unloc
 
 // Dispatch uses registered unlocks. Tests can still supply their own SQL and keys.
 type sessionUnlock interface {
-	advisory.Unlock | string
+	advisorystore.Unlock | string
 }
 
 // FreeSessionLockThenReset is FreeSessionLock with a reset step. reset runs on conn after the
@@ -71,7 +71,7 @@ type sessionUnlock interface {
 // out of the pool and closed rather than returned, and the error comes back for the caller to log.
 //
 // reset is nil for a caller that needs no reset.
-func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisory.Unlock) error {
+func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock advisorystore.Unlock) error {
 	return freeSessionLock(clock.Real(), conn, reset, unlock)
 }
 
@@ -79,7 +79,7 @@ func FreeSessionLockThenReset(conn *pgxpool.Conn, reset func(context.Context, *p
 // close on c.
 func freeSessionLock[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, reset func(context.Context, *pgx.Conn) error, unlock U, args ...any) error {
 	if conn.Conn().IsClosed() {
-		advisory.ReportClosed(conn.Conn())
+		advisorystore.ReportClosed(conn.Conn())
 		conn.Release()
 		return ErrSessionClosed
 	}
@@ -88,7 +88,7 @@ func freeSessionLock[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, reset f
 	var freed bool
 	var err error
 	switch unlock := any(unlock).(type) {
-	case advisory.Unlock:
+	case advisorystore.Unlock:
 		freed, err = unlock.Try(ctx, conn)
 	case string:
 		err = conn.QueryRow(ctx, unlock, args...).Scan(&freed)
@@ -109,7 +109,7 @@ func freeSessionLock[U sessionUnlock](c clock.Clock, conn *pgxpool.Conn, reset f
 	closeCtx, closeCancel := LeaseCallOn(c)
 	defer closeCancel()
 	closeErr := dead.Close(closeCtx)
-	advisory.ReportClosed(dead)
+	advisorystore.ReportClosed(dead)
 	if closeErr != nil {
 		return fmt.Errorf("%w; close its connection: %v", err, closeErr)
 	}

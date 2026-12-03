@@ -40,7 +40,7 @@ var advisoryLockSpelling = regexp.MustCompile(`(?i)pg_(?:try_)?advisory|(?:publi
 func advisoryLockOffences(path string, source moduleSource) []string {
 	if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") ||
 		(!strings.HasPrefix(path, "internal/dispatch/") && !strings.HasPrefix(path, "cmd/dispatch/")) ||
-		strings.HasPrefix(path, "internal/dispatch/store/advisory/") {
+		strings.HasPrefix(path, "internal/dispatch/store/advisorystore/") {
 		return nil
 	}
 
@@ -124,7 +124,7 @@ func TestTheAdvisoryLockGuardSeesWhatItGuards(t *testing.T) {
 		{"case insensitive builtin", handler, `const lock = "select PG_Try_Advisory_Lock(42)"`, 2, "lock", "select PG_Try_Advisory_Lock(42)"},
 		{"comment", handler, `// exec("select pg_advisory_xact_lock(42)")`, 0, "", ""},
 		{"test source", "internal/dispatch/api/handler_test.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
-		{"registry source", "internal/dispatch/store/advisory/rows.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
+		{"registry source", "internal/dispatch/store/advisorystore/rows.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
 		{"unrelated source", "cmd/dispatch-seed/main.go", `const lock = "select pg_advisory_xact_lock(42)"`, 0, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

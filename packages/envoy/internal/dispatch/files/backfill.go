@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Querier is the slice of a database pool the backfill runs on: what *store.Pool offers, named
@@ -43,7 +43,7 @@ func acquire(ctx context.Context, pool Querier) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("take a connection for the backfill lock: %w", err)
 	}
-	lock := advisory.LockFilesBackfill()
+	lock := advisorystore.LockFilesBackfill()
 	held, err := lock.Try(ctx, conn)
 	if err != nil {
 		conn.Release()

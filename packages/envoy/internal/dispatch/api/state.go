@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type userIssueState struct {
@@ -648,7 +648,7 @@ const (
 	marksBesideTheInbox
 )
 
-const personMarksLockNamespace = advisory.PersonMarksNamespace
+const personMarksLockNamespace = advisorystore.PersonMarksNamespace
 
 // lockPersonMarks takes, in tx, the advisory lock of the marks of the person login names, the
 // canonical login, as the first lock of a transaction that writes more than one of one
@@ -663,11 +663,11 @@ const personMarksLockNamespace = advisory.PersonMarksNamespace
 // holding nothing; two people's never share such a row. It is held to the commit, as every
 // transaction-scoped advisory lock is.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	lockMode := advisory.Exclusive
+	lockMode := advisorystore.Exclusive
 	if mode == marksBesideTheInbox {
-		lockMode = advisory.Shared
+		lockMode = advisorystore.Shared
 	}
-	if _, err := advisory.LockPersonMarks(login, lockMode).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockPersonMarks(login, lockMode).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
 	}
 	return nil

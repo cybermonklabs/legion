@@ -63,7 +63,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -517,7 +517,7 @@ func main() {
 
 	// Register the lock timers before opening Postgres so /metrics includes the boot's locks.
 	met := metrics.New()
-	advisory.Instrument(met)
+	advisorystore.Instrument(met)
 
 	database, err := store.Open(ctx, boot.DatabaseURL)
 	if err != nil {

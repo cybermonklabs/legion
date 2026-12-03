@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -233,8 +233,8 @@ type copiedSource struct {
 	document string
 }
 
-// See advisory for the project copy lock's statement and two-key namespace.
-const projectCopiesLock = advisory.ProjectCopiesSQL
+// See advisorystore for the project copy lock's statement and two-key namespace.
+const projectCopiesLock = advisorystore.ProjectCopiesSQL
 
 // lockProjectCopies serialises, for a project document, its project's copy bookkeeping: a
 // settlement's copy-source read (copiedAskSources), and the owed copies a settlement's retraction
@@ -253,7 +253,7 @@ const projectCopiesLock = advisory.ProjectCopiesSQL
 // It takes the two-key form, whose key space Postgres keeps apart from the single-key one, so a
 // copy lock never waits on a single-key advisory lock - a document's room (lockDocumentRoom), a
 // project's rank allocation, an agent's artifacts, the migration runner's - whatever the project's
-// name hashes to. See advisory for the two-key namespaces. hashtext is 32 bits wide, so two
+// name hashes to. See advisorystore for the two-key namespaces. hashtext is 32 bits wide, so two
 // projects can still share the second key.
 // They then take turns on their copy bookkeeping and on nothing else, and
 // cannot deadlock: a holder takes the copy lock before any doc_settlements_pending row and before
@@ -270,7 +270,7 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := advisory.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockProjectCopies(owner.Project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil

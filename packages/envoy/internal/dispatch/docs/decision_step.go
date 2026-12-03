@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // DecisionStep is the step of this release's boot and of a tick of its own that brings what the
@@ -119,9 +119,9 @@ func (s *DecisionStep) log() *slog.Logger {
 	return logTo(s.logger)
 }
 
-// decisionStepLock is the session key the step's first two phases take, defined in advisory.
+// decisionStepLock is the session key the step's first two phases take, defined in advisorystore.
 // kept for one release: decisions-step
-const decisionStepLock = advisory.DecisionStepKey
+const decisionStepLock = advisorystore.DecisionStepKey
 
 // stepConn is the connection the step holds its session locks on, one of the shared pool's, so it
 // is one store.ConnectionsPerProcess already counts, and held says whether the lock may be held.
@@ -154,12 +154,12 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 func (c *stepConn) lock(ctx context.Context, wait bool) (bool, error) {
 	c.held = true
 	if wait {
-		if _, err := advisory.LockDecisionStep(advisory.Exclusive).Exec(ctx, c.conn); err != nil {
+		if _, err := advisorystore.LockDecisionStep(advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	locked, err := advisory.LockDecisionStep(advisory.Tried).Try(ctx, c.conn)
+	locked, err := advisorystore.LockDecisionStep(advisorystore.Tried).Try(ctx, c.conn)
 	if err != nil {
 		return false, err
 	}
@@ -179,7 +179,7 @@ func (c *stepConn) release(logger *slog.Logger) {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionLock(c.conn, advisory.LockDecisionStep(advisory.Exclusive).Unlock())
+	err := duty.FreeSessionLock(c.conn, advisorystore.LockDecisionStep(advisorystore.Exclusive).Unlock())
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):

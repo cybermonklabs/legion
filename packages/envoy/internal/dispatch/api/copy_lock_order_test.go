@@ -92,7 +92,7 @@ var afterFuncPackages = []string{
 //
 // It type-checks the Dispatch server's packages of this module from source, the packages they
 // import from their export data (go list -export). It finds the copy lock at
-// advisory.LockProjectCopies and reads SQL as TestNoForUpdateOnOwnerTables does: a pending row
+// advisorystore.LockProjectCopies and reads SQL as TestNoForUpdateOnOwnerTables does: a pending row
 // from an insert into, update of or delete from doc_settlements_pending, and an event append
 // from an insert into events. A function takes a lock when its own statements do or a function it
 // calls takes it. Each function body, a function literal's included, is then read in statement
@@ -343,9 +343,9 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		return nil, err
 	}
 	graph := newLockGraph(root, modules, constants)
-	copyLock := graph.named["advisory.LockProjectCopies"]
+	copyLock := graph.named["advisorystore.LockProjectCopies"]
 	if copyLock == nil {
-		return nil, errors.New("advisory.LockProjectCopies is gone: point the guard at its replacement")
+		return nil, errors.New("advisorystore.LockProjectCopies is gone: point the guard at its replacement")
 	}
 	for _, name := range ownTransactionFunctions {
 		fn := graph.named[name]

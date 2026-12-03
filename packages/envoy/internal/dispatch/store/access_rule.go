@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PersonSeesProjectSQL is the rule for one person over one project row: true when the person,
@@ -49,7 +49,7 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
 // change reads, and a tie written after waits for the change to commit, so the request it was
 // written for reads what the person sees after the change. The switch to private's trigger takes
 // no such lock.
-const SessionOwnerLock = advisory.SessionOwnerName
+const SessionOwnerLock = advisorystore.SessionOwnerName
 
 // RecordReachedProjects writes, in tx, a pair (session, project) in session_reached_projects for
 // every session tied to one of people (session_owners) and every project of keys that person does
@@ -65,14 +65,14 @@ const SessionOwnerLock = advisory.SessionOwnerName
 // (access.SessionContentClause); nothing removes one.
 //
 // It first takes each person's SessionOwnerLock, exclusive, in login order
-// (advisory.LockSessionOwners), so two changes that lock the same people never wait on each other
+// (advisorystore.LockSessionOwners), so two changes that lock the same people never wait on each other
 // in a cycle; it is the last advisory lock its callers take. A pair is written only where no row
 // holds it, as session_projects' are.
 func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string) error {
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	if _, err := advisory.LockSessionOwners(people).Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockSessionOwners(people).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 	}
 	lost := lostProjectSQL(`

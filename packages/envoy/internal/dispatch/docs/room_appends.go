@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // This file stores a room's browser updates in batches on the room-appends pool
@@ -208,8 +208,8 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 
 	opening := &pgx.Batch{}
-	var locks advisory.Batch
-	locks.Queue(opening, advisory.LockDocumentRoom(room, advisory.Exclusive, advisory.Session))
+	var locks advisorystore.Batch
+	locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Session))
 	opening.Queue(`begin`)
 	gate := queueAppendGate(opening, room, nil)
 	// finish is deferred only once the opening pipeline, which takes the session lock, has

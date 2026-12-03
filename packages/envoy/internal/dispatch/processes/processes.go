@@ -42,7 +42,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
@@ -76,8 +76,8 @@ const heartbeatTimeout = 2 * time.Second
 // two processes booting at once are serialised and the second one's read sees the first one's row.
 // Every heartbeat takes it too, so a process whose heartbeat lapsed and a process registering
 // meanwhile are serialised the same way (Registration.renew).
-// See advisory for the key.
-const registryLock = advisory.ProcessRegistryKey
+// See advisorystore for the key.
+const registryLock = advisorystore.ProcessRegistryKey
 
 // pruneLease is the duty.Exclusive lease the prune loop runs under, so one process prunes per
 // PruneInterval however many serve the database.
@@ -356,7 +356,7 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := advisory.LockProcessRegistry().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
@@ -499,7 +499,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 	}
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := advisory.LockProcessRegistry().Exec(ctx, tx); err != nil {
+	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
 		return nil, err
 	}
 	var live bool

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by`
@@ -67,7 +67,7 @@ func (e *DeployNotNewest) Error() string {
 }
 
 func lockDeployRepository(ctx context.Context, tx pgx.Tx, repo string) error {
-	_, err := advisory.LockDeployRepository(repo).Exec(ctx, tx)
+	_, err := advisorystore.LockDeployRepository(repo).Exec(ctx, tx)
 	return err
 }
 

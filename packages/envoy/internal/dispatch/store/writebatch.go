@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // WriteBatch is a transaction's write phase as its writers queue it: every write statement, in
@@ -30,7 +30,7 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds   []func() ([]any, error)
-	advisory advisory.Batch
+	advisory advisorystore.Batch
 }
 
 // LatestEventID is the SQL expression for the id of the event this session appended last: the
@@ -68,7 +68,7 @@ func (b *WriteBatch) Queue(what, sql string, args ...any) Queued {
 }
 
 // queueAdvisory preserves Queue's error context while tracking the lock's result in Send.
-func (b *WriteBatch) queueAdvisory(what string, take advisory.Take) {
+func (b *WriteBatch) queueAdvisory(what string, take advisorystore.Take) {
 	sql, args := take.SQL()
 	queued := b.Queue(what, sql, args...)
 	b.advisory.Track(queued.query, take)
@@ -186,7 +186,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	queued, builds, locks := b.batch.QueuedQueries, b.builds, b.advisory
-	b.batch, b.builds, b.advisory = pgx.Batch{}, nil, advisory.Batch{}
+	b.batch, b.builds, b.advisory = pgx.Batch{}, nil, advisorystore.Batch{}
 	// measured is each statement's argument bytes once its arguments are built, -1 before: partEnd
 	// asks the size of the statement that starts the next part as well.
 	measured := make([]int, len(queued))

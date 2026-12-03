@@ -1,7 +1,7 @@
-package advisory
+package advisorystore
 
 //ci:reads packages/envoy/internal/dispatch/store/migrations/*.up.sql testPool applies the migrations needed by the lock key and hold tests.
-//ci:reads packages/envoy/internal/dispatch/store/advisory/testdata/keys_at_base.txt TestEveryRowTakesItsKeyAtTheBase compares pg_locks with this fixture.
+//ci:reads packages/envoy/internal/dispatch/store/advisorystore/testdata/keys_at_base.txt TestEveryRowTakesItsKeyAtTheBase compares pg_locks with this fixture.
 
 import (
 	"bufio"

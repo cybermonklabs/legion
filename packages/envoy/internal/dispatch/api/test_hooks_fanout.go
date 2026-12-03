@@ -21,7 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisory"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -43,8 +43,8 @@ import (
 const (
 	testHooksChannel    = "dispatch_test_hooks"
 	testHookAcksChannel = "dispatch_test_hook_acks"
-	// See advisory for the test-hook lock's namespace and backend PID key.
-	testHookLockNamespace = advisory.TestHookNamespace
+	// See advisorystore for the test-hook lock's namespace and backend PID key.
+	testHookLockNamespace = advisorystore.TestHookNamespace
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
 	// other process's acknowledgement. A hook's own work - closing streams, or quiesce's flush of
 	// each live document - takes milliseconds in a test; ten seconds is a process that is not
@@ -172,7 +172,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	key := int32(conn.PgConn().PID())
 	var held bool
 	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
-		held, err = advisory.LockTestHook(conn).Try(ctx, conn)
+		held, err = advisorystore.LockTestHook(conn).Try(ctx, conn)
 	}
 	if err == nil && !held {
 		err = fmt.Errorf("test-hook lock %d is held by another connection", key)
