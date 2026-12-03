@@ -2047,13 +2047,17 @@ These arrive as messages on the Dispatch issue:
   reviewer had not completed. The daemon ends no turn, so the turn reporting the completion is of
   an entry behind the one the role's phases row names, and nothing is recorded. The refusal
   names the issue, the role and the phase, the entry the completion is of and the entry the
-  role's phases row is on, and then what decided it, which is one of four readings: the
+  role's phases row is on, and then what decided it, which is one or more of five readings: the
   completion is at another commit than the head the record holds, or the record holds no pull
   request for the issue; it names no commit at all, so it says nothing about any head; the phase
   ends with no handoff record this role writes — retro and merging — so nothing the completion
-  names says which entry's work it is, and no head it reports on answers for it; or the move
+  names says which entry's work it is, and no head it reports on answers for it; the move
   that handed the phase out again moved the issue back, which asks for this phase's work to be
-  done again whatever head the completion names. When the task of that entry already waits on
+  done again whatever head the completion names; or the entry the completion serves is of another
+  of the role's steps or its retro, or of a run of this step the task left for one of them, whose
+  work is not the work the task stands at now. A completion can read more than one way at once — an
+  implementer moved back out of its retro, whose retro turn then completes, reads as a move back and
+  as another step. When the task of that entry already waits on
   the claim, the refusal says the turn began before it reached the session. It then tells the
   worker what to do in the same words the `legion` tool's description gives for the code
   (`packages/contracts/fixtures/daemon-api/stale-entry.json` holds the two equal): end the turn

@@ -467,7 +467,7 @@ const (
 // that run.
 // A left phase is reported only if its row holds this run's started task (ranUnreported), not
 // merely a claim that may have been created to look at a production check. w is the walk of
-// issue's run and row the role's row where its task stands, as the caller read them.
+// issue's run and row the role's row of the run the completion reports, as the caller read them.
 func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase) (pastReport, error) {
 	left, err := e.leftItsPhase(ctx, tx, issue, w, row, fact.Role, fact.Claim, reported)
 	if err != nil {
@@ -495,15 +495,15 @@ func (e *Engine) pastReportOf(ctx context.Context, tx pgx.Tx, issue record.Issue
 // gone; one of the retro or the merge; one of a task whose issue left the workflow
 // (HANDOFF_NOT_CURRENT_PHASE); and one of a step other than the one the stop ended. The refusal
 // writes nothing itself: the caller answers it after the lingering tree's and keeps the report's
-// handoff record (spendLateHandoff). w is the walk of issue's run and row the role's row where its
-// task stands, as the caller read them.
+// handoff record (spendLateHandoff). w is the walk of issue's run and row the role's row of the run
+// the completion reports, as the caller read them.
 func (e *Engine) lateReport(issue record.Issue, w Walk, row record.PhaseRow, fact intake.HandoffComplete, reported phase.Phase, past pastReport) *intake.Refusal {
 	if past != stoppedStepReported || !w.Stored {
 		return nil
 	}
-	// The report is of the role's own step, so of two steps that run as step, only the one the stop
-	// ended (the task keeps its place at its stop) is late.
-	at, ok := w.placeOfRole(fact.Role)
+	// The report is of the run row names, the one the stop ended: the task keeps its place at its
+	// stop, so of a role at two steps only the report of the step the task stands at is late.
+	at, ok := w.runPlace(row, reported)
 	if !ok || at != w.Place || at.Kind != record.PlaceStep || !e.ranUnreported(issue, row, fact.Claim) {
 		return nil
 	}

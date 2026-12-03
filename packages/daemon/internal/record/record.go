@@ -1074,6 +1074,14 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
 }
 
+// Works says whether role works the phase the issue stands in: role's phase is the issue's
+// (phase.Of), and at step the running step there is role's (StepIsOf). The completion route's fence
+// and the workflow's judge one rule by it — whether a completion is of the run where the task
+// stands or of one the role has left — so both read the same answer.
+func (i Issue) Works(role claim.Role) bool {
+	return phase.Of(role, i.Phase) == i.Phase && i.StepIsOf(role)
+}
+
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
 // Dispatch's time of it (At), each zero when unknown. Dispatch appends an issue's events under the
 // issue's row lock, so their sequence is the order they commit in. The time is the start of the

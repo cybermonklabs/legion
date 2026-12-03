@@ -18,13 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A role that stands at two steps of a task completes each, and the two completions are two facts
-// even where they report the same thing in one pass: the key names the place of the step when the
-// task names the role at two places. In `implementer tester:a reviewer tester:a`, the tester's
-// completions of steps 2 and 4 name one handoff record and the verdict pass in pass 0, with no
-// return between; both are applied, and neither is answered HANDOFF_ALREADY_RECORDED, so the
-// workflow judges the second (which refuses a record named again, HANDOFF_NOT_NEW). A role at one
-// place keeps the key it had.
+// A role that stands at two steps of a task completes each, and the key names the place of the step
+// where the task names the role at two places. In `implementer tester:a reviewer tester:a`, the
+// tester's completions of steps 2 and 4 name one handoff record and the verdict pass in pass 0,
+// with no return between, yet take distinct keys, `:p2` and `:p4`, so each is a fact of its own and
+// the second is not answered HANDOFF_ALREADY_RECORDED. The harness records facts and runs no
+// workflow (newHandoffHarness), so this checks the keys; the workflow judges the second on its own
+// (HANDOFF_NOT_NEW). A role at one place keys its completion with no place.
 func TestTwoCompletionsOfOneRoleInOnePassAreTwoFacts(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-208"
@@ -95,10 +95,9 @@ func seedStepsAt(t *testing.T, h *harness, key string, words []string, place int
 // and the agent's turn of step 2, still open on step 2's entry, completes at the pull request's head
 // with a record of its own: its entry is at or below step 2's row, another step of the role, so the
 // route refuses it HANDOFF_STALE_ENTRY, saying so, and applies no fact. The control is a role at one
-// step, `implementer tester:a reviewer`, whose step a forward move handed again at the same head: the
-// same completion is taken, as it was before a role stood at two steps. Without the route's read of
-// the other step (record.OtherStepsEntry) the first completion was applied, and only the
-// workflow's own fence, behind this route, refused it.
+// step, `implementer tester:a reviewer`, whose step a forward move handed again at the same head:
+// the same completion is taken. The route reads the other step (record.OtherStepsEntry) to refuse
+// before the fact, and the workflow's own fence behind it refuses the same.
 func TestTheRouteRefusesATurnOfARolesOtherStep(t *testing.T) {
 	const key = "LEGION-208"
 	for _, tc := range []struct {

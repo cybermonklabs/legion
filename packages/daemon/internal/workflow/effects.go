@@ -1265,23 +1265,25 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
 // run and now the role's row now (record.PhaseRowOf): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) takes the record the role named last from now, since a return to an
+// runs (record.RowOfTheStep) takes from now the record the role named last, since a return to an
 // earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW). The role's row of no step
-// (record.RowOfNoStep), which stands for the step's row until the step's own row stands, is moved
-// to the step (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
+// completion must name one written anew (HANDOFF_NOT_NEW), and the commit the role's reviews read
+// (record.PhaseRow.ReviewedHead), so a role at two review steps reads across both the newest commit
+// it read, which the task of its entry names. The role's row of no step (record.RowOfNoStep), which
+// stands for the step's row until the step's own row stands, is moved to the step
+// (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
 // (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
-// new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. The role's row now (record.RowNow) is raised as it stands,
-// on the step it names.
+// new row carries that record, that commit and the counts of its rounds, and the row of the role's
+// other step keeps its report. The carry of the commit holds while a role has one agent: now is the
+// role's highest-entry row, its newest, with no agent to tell its commit from another's. The role's
+// row now (record.RowNow) is raised as it stands, on the step it names.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
 	role claim.Role,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
 	switch found {
 	case record.RowOfTheStep:
-		row.LastHandoff = now.LastHandoff
+		row.LastHandoff, row.ReviewedHead = now.LastHandoff, now.ReviewedHead
 	case record.RowOfNoStep:
 		row.StepTask, row.StepPlace = w.Task, place
 		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place)
