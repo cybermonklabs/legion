@@ -33,17 +33,23 @@
 # applies the item rule: the listings and the event logs read by owner or id alone.
 #
 # The file holds the project's text: it is written with mode 600, and nothing of it is committed.
-# Only GET requests are made, one at a time. stdout gets counts, bytes and the sha256 only. The run
-# fails, naming the record and the field, on any field it cannot read: it drops nothing.
+# Only GET requests are made. The default sends one at a time. With --parts 4, four issue workers
+# share a request limit: one until the first 500 requests establish a latency baseline, then at
+# most four. The guard logs its baseline, drops, returns and final request median to stderr.
+# HTTP 429, HTTP 5xx or a median above twice the baseline drops the limit to one for ten minutes.
+# Three drops in a rolling hour keep it at one. Capture stderr to keep the guard log.
+# stdout gets counts, bytes and the sha256 only. The run fails, naming the record and the field,
+# on any field it cannot read: it drops nothing.
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
 usage: DISPATCH_URL=<url> DISPATCH_TOKEN_FILE=<file> ask-repeat-replay.sh <project> <output.jsonl>
-         [--from <RFC3339>] [--to <RFC3339>]
+         [--from <RFC3339>] [--to <RFC3339>] [--parts 1|4]
 
   --from  the window's start, inclusive: the asks the replay tries (default 1970-01-01T00:00:00Z)
   --to    the window's end, exclusive (default the time the export starts)
+  --parts  number of issue workers (default 1); 4 uses the load guard and logs to stderr
 EOF
   exit 2
 }
@@ -52,6 +58,7 @@ from=1970-01-01T00:00:00Z
 to="$(date -u +%Y-%m-%dT%H:%M:%S.%6NZ)"
 project=""
 output=""
+parts=1
 while (($# > 0)); do
   case "$1" in
     --from)
@@ -60,6 +67,10 @@ while (($# > 0)); do
       ;;
     --to)
       to="${2:?--to needs a time}"
+      shift 2
+      ;;
+    --parts)
+      parts="${2:?--parts needs 1 or 4}"
       shift 2
       ;;
     -*) usage ;;
@@ -76,7 +87,8 @@ while (($# > 0)); do
   esac
 done
 [[ -n "$project" && -n "$output" ]] || usage
-readonly project output from to
+[[ "$parts" == 1 || "$parts" == 4 ]] || usage
+readonly project output from to parts
 for tool in python3 sha256sum; do
   command -v "$tool" >/dev/null || { printf '%s is required\n' "$tool" >&2; exit 1; }
 done
@@ -91,7 +103,7 @@ readonly scripts_dir
 # every file below, the output among them, is mode 600), base and workdir, takes the EXIT trap that
 # removes workdir, and writes the token header curl reads.
 dispatch_export_open ask-repeat-replay
-readonly base workdir
+readonly base
 fail() {
   printf 'ask-repeat-replay: %s\n' "$*" >&2
   exit 1
@@ -121,13 +133,13 @@ write_record() {
   if ! jq -c "$times$need$program" "$@" >"$workdir/record.jsonl" 2>"$workdir/jq.err"; then
     fail "record $label: cannot read $(sed -n 's/^jq: error[^:]*: //p' "$workdir/jq.err" | head -n 1)"
   fi
-  cat "$workdir/record.jsonl" >>"$workdir/output.jsonl"
+  cat "$workdir/record.jsonl" >>"$records_file"
 }
 
 # hidden KIND REF AT: an item a listing or an event names whose node the token may not read.
 hidden() {
   jq -nc --arg kind "$1" --arg ref "$2" --arg at "$3" "$times"'{record: "hidden", kind: $kind, ref: $ref,
-    created_at: (if $at == "" then null else ($at | t) end)}' >>"$workdir/output.jsonl"
+    created_at: (if $at == "" then null else ($at | t) end)}' >>"$records_file"
   hidden_count=$((hidden_count + 1))
 }
 
@@ -336,7 +348,7 @@ export_document() {
         markdown: (if $form == "markdown" then $markdown else null end),
         cut: ($how == "cut"),
         withheld: {hidden: $hidden, unverified: $unverified, unestablished: $none},
-        refused: (if $refused == "" then null else $refused end)}' >>"$workdir/output.jsonl"
+        refused: (if $refused == "" then null else $refused end)}' >>"$records_file"
     version_count=$((version_count + 1))
   done < <(jq -r '"\(.number)\t\(.at)\t\(if .tied then "tied" elif .mime != null then "file" else "markdown" end)"' "$workdir/versions.jsonl")
   # Each block the item rule hides counts once among the hidden items, whichever versions hold it.
@@ -346,28 +358,48 @@ export_document() {
 }
 
 # ---- the export ------------------------------------------------------------------------------------
-: >"$workdir/output.jsonl"
+readonly -a counters=(issue_count ask_count ask_event_count post_count document_count version_count
+                     hidden_count versions_cut versions_refused withheld_unverified withheld_unestablished)
+for counter in "${counters[@]}"; do printf -v "$counter" '%d' 0; done
+records_file="$workdir/output.jsonl"
 : >"$workdir/parents.tsv"
-hidden_count=0
-ask_count=0
-ask_event_count=0
-post_count=0
-document_count=0
-version_count=0
-versions_cut=0
-versions_refused=0
-withheld_unverified=0
-withheld_unestablished=0
-issue_count=0
 jq -nc --arg project "$project" --arg from "$window_from" --arg to "$window_to" \
   '{record: "corpus", format: "packages/envoy/internal/dispatch/askreplay/records.go",
-    project: $project, from: $from, to: $to}' >>"$workdir/output.jsonl"
+    project: $project, from: $from, to: $to}' >"$records_file"
 
-list_issues
-while IFS=$'\t' read -r key made; do
+worker_pids=()
+guard_finished=0
+stop_workers() {
+  local pid
+  for pid in "${worker_pids[@]}"; do
+    # Each worker and its children run in their own process group.
+    [[ -z "$pid" ]] || kill -TERM -- "-$pid" 2>/dev/null || true
+  done
+  for pid in "${worker_pids[@]}"; do
+    [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
+  done
+}
+
+cleanup_parts() {
+  stop_workers
+  if ((guard_finished == 0)); then
+    dispatch_guard_finish || true
+  fi
+  rm -rf "$workdir"
+}
+
+if ((parts == 4)); then
+  dispatch_guard_open
+  trap cleanup_parts EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
+
+export_issue() {
+  local key="$1" made="$2" parent separator document
   if ! node_visible "dispatch://$key"; then
     hidden issue "dispatch://$key" "$made"
-    continue
+    return
   fi
   get "/issues/$(uri "$key")" >"$workdir/issue.json"
   list_owner_events "/issues/$(uri "$key")" "$workdir/events.jsonl"
@@ -407,7 +439,62 @@ while IFS=$'\t' read -r key made; do
     printf '%s\n' "$document" >"$workdir/document.json"
     export_document "dispatch://$key"
   done <"$workdir/documents.jsonl"
-done <"$workdir/issues.tsv"
+}
+
+export_part() {
+  local part="$1" run_dir="$workdir"
+  local workdir="$run_dir/part-$part"
+  local key made counter index=0 records_file
+  mkdir "$workdir"
+  : >"$workdir/parents.tsv"
+  while IFS=$'\t' read -r key made; do
+    if ((index % parts == part)); then
+      records_file="$run_dir/issue-$index.jsonl"
+      : >"$records_file"
+      export_issue "$key" "$made"
+    fi
+    index=$((index + 1))
+  done <"$run_dir/issues.tsv"
+  for counter in "${counters[@]}"; do printf '%d\n' "${!counter}"; done >"$workdir/counts"
+}
+
+export_parts() {
+  local part status i counter index
+  local -a counts
+  # Group each worker with its children so an interrupted or failed run can stop them together.
+  set -m
+  for ((part = 0; part < parts; part++)); do
+    (set +m; export_part "$part") &
+    worker_pids+=("$!")
+  done
+  set +m
+  for ((part = 0; part < parts; part++)); do
+    status=0
+    wait "${worker_pids[part]}" || status=$?
+    ((status == 0)) || fail "issue part $((part + 1)) exited $status"
+    worker_pids[part]=""
+    mapfile -t counts <"$workdir/part-$part/counts"
+    for i in "${!counters[@]}"; do
+      counter="${counters[i]}"
+      printf -v "$counter" '%d' "$((${!counter} + counts[i]))"
+    done
+  done
+  # The file number is the listing position, not the worker's completion order.
+  index=0
+  while IFS= read -r _; do
+    printf '%s\0' "$workdir/issue-$index.jsonl"
+    index=$((index + 1))
+  done <"$workdir/issues.tsv" | xargs -0 cat >>"$records_file"
+}
+
+list_issues
+if ((parts == 1)); then
+  while IFS=$'\t' read -r key made; do
+    export_issue "$key" "$made"
+  done <"$workdir/issues.tsv"
+else
+  export_parts
+fi
 
 # The project's own documents, each with its own event log, asks and comments.
 get "/projects/$(uri "$project")/artifacts" | jq -c '.[] | select(.issue_key == null)' >"$workdir/project-documents.jsonl"
@@ -422,6 +509,11 @@ while IFS= read -r document; do
   export_posts comment "$document_ref"
 done <"$workdir/project-documents.jsonl"
 
+if ((parts == 4)); then
+  guard_finished=1
+  dispatch_guard_finish
+fi
+
 # shellcheck disable=SC2016 # the $ names are jq's
 jq -nc --argjson issues "$issue_count" --argjson asks "$ask_count" --argjson ask_events "$ask_event_count" \
   --argjson documents "$document_count" --argjson versions "$version_count" --argjson posts "$post_count" \
@@ -429,8 +521,8 @@ jq -nc --argjson issues "$issue_count" --argjson asks "$ask_count" --argjson ask
   --argjson unestablished "$withheld_unestablished" --argjson refused "$versions_refused" \
   '{record: "end", issues: $issues, asks: $asks, ask_events: $ask_events, documents: $documents,
     versions: $versions, posts: $posts, hidden: $hidden, blocks_unverified: $unverified,
-    blocks_unestablished: $unestablished, versions_refused: $refused}' >>"$workdir/output.jsonl"
-mv "$workdir/output.jsonl" "$output"
+    blocks_unestablished: $unestablished, versions_refused: $refused}' >>"$records_file"
+mv "$records_file" "$output"
 chmod 600 "$output"
 
 printf 'project: %s\n' "$project"

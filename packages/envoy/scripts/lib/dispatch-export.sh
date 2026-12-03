@@ -8,7 +8,7 @@
 # dispatch_export_open once before anything else; after that it has `base`, the API root, and
 # `workdir`, its own directory, which the open removes on exit.
 #
-# Only GET requests are made here, one at a time.
+# Only GET requests are made here. Callers without the replay load guard send one at a time.
 
 # dispatch_export_open checks what both exports need, makes a private work directory named after
 # NAME, and writes the token into a header file curl reads, so it never sits on a command line.
@@ -34,13 +34,29 @@ dispatch_export_open() {
   umask 077
   base="${DISPATCH_URL%/}/api/v1"
   workdir="$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX")"
+  _dispatch_export_auth="$workdir/auth"
+  _dispatch_guard_dir=""
   trap 'rm -rf "$workdir"' EXIT
-  printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$workdir/auth"
+  printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DISPATCH_TOKEN_FILE")" >"$_dispatch_export_auth"
+}
+
+# The split replay keeps curl's response body in the caller's workdir, but all parts share this
+# guard and the token header. The guard logs to the export's stderr even when a caller captures
+# get's stderr to inspect an HTTP refusal.
+dispatch_guard_open() {
+  _dispatch_guard_dir="$workdir/guard"
+  _dispatch_guard_helper="$(dirname "${BASH_SOURCE[0]}")/dispatch_replay_guard.py"
+  exec {_dispatch_guard_log_fd}>&2
+  python3 "$_dispatch_guard_helper" init "$_dispatch_guard_dir" 3>&"$_dispatch_guard_log_fd"
+}
+
+dispatch_guard_finish() {
+  python3 "$_dispatch_guard_helper" finish "$_dispatch_guard_dir" 3>&"$_dispatch_guard_log_fd"
 }
 
 # get prints the JSON body of GET <path> under /api/v1, or fails naming the status. An export is
-# thousands of reads over several minutes, so a Dispatch that restarts in the middle of one must
-# not end it: curl retries a refused connection for about two minutes before the read fails.
+# thousands of reads, so a Dispatch that restarts in the middle of one must not end it. For
+# sequential callers curl retries; for the split replay each retry passes through the load guard.
 #
 # Every non-2xx is named on stderr. A 404 returns 4 and every other status returns 1, because a
 # caller reading an issue to find out whether it exists expects a 404 and counts it itself, while
@@ -48,9 +64,15 @@ dispatch_export_open() {
 # `pipefail`.
 get() {
   local _get_status
-  _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
-    --retry-connrefused --max-time 120 \
-    -H "@$workdir/auth" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+  if [[ -n "$_dispatch_guard_dir" ]]; then
+    _get_status="$(python3 "$_dispatch_guard_helper" get "$_dispatch_guard_dir" "$1" \
+      -H "@$_dispatch_export_auth" -o "$workdir/body" "${base}$1" \
+      3>&"$_dispatch_guard_log_fd")" || return 1
+  else
+    _get_status="$(curl --silent --show-error --retry 12 --retry-delay 10 --retry-all-errors \
+      --retry-connrefused --max-time 120 \
+      -H "@$_dispatch_export_auth" -o "$workdir/body" -w '%{http_code}' "${base}$1")"
+  fi
   case "$_get_status" in
     2??) cat "$workdir/body" ;;
     404)
@@ -70,6 +92,7 @@ uri() { jq -rn --arg value "$1" '$value | @uri'; }
 # times is the jq prelude both exports read every time with. Dispatch writes times with as many
 # fraction digits as they need; padded to six, two times compare as text, which every comparison
 # in either script relies on.
+# shellcheck disable=SC2034 # The callers interpolate the prelude into their jq programs.
 readonly times='def t: if . == null then . else sub("Z$"; "") | split(".") | .[0] + "." + ((.[1] // "") + "000000")[0:6] + "Z" end;'
 
 # list_issue_keys writes every issue key of PROJECT, whatever its status, to FILE, one key per
