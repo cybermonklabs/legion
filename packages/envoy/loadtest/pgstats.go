@@ -476,7 +476,7 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 }
 
 func runPGStatements(args []string) error {
-	fs := newCommandFlagSet("pg-statements", "")
+	fs := newCommandFlagSet("pg-statements", "", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgStatementsFileName+")")
 	top := fs.Int("top", pgTopStatements, "how many statements to keep, ranked by the increase of their total execution time")
@@ -487,7 +487,7 @@ func runPGStatements(args []string) error {
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the step's database, with no password in it (required, or -pg-file)")
 	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top 50] [-interval 2s] [-window 0]")
+		fmt.Fprintln(fs.Output(), "usage: loadgen pg-statements -step <step dir> (-pg <postgres url> | -pg-file <path>) [-top <n>] [-interval <duration>] [-window <duration>]")
 		fmt.Fprintln(fs.Output(), "Reads every row of "+pgStatementsExtension+" at the window's start, samples the lock waits of")
 		fmt.Fprintln(fs.Output(), "pg_locks, and on SIGTERM reads every row again and writes the ranked increases and those waits as "+pgStatementsFileName+".")
 		fs.PrintDefaults()
@@ -553,7 +553,7 @@ const (
 )
 
 func runPGSize(args []string) error {
-	fs := newCommandFlagSet("pg-size", "")
+	fs := newCommandFlagSet("pg-size", "", "")
 	step := fs.String("step", "", "the step directory the file is written in (required)")
 	out := fs.String("out", "", "where the JSON is written (default <step>/"+pgSizeFileName+")")
 	phase := fs.String("phase", "", "start, before the load, or end, after it (required)")

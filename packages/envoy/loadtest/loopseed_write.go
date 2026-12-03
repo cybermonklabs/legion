@@ -971,7 +971,7 @@ func workerPool(ctx context.Context, pgURL string, workers int) (*pgxpool.Pool, 
 // check the stack (guard.go checkStack): the seed goes to a Dispatch, which need not run an Envoy
 // listener, and its first write proves the endpoint answers.
 func runLoopSeedWrite(args []string) error {
-	fs := newCommandFlagSet("loop-seed-write", "-plan <file> [flags]\n\nWrites a spec loop seed through the Dispatch API and resumes from public.loadtest_loop_ids.\nWrites loopseed.meta.json. The stack and output defaults are under $LOADTEST_ROOT.")
+	fs := newCommandFlagSet("loop-seed-write", "-plan <file> [flags]", "Writes a spec loop seed through the Dispatch API and resumes from public.loadtest_loop_ids.\nWrites loopseed.meta.json. The stack and output defaults are under $LOADTEST_ROOT.")
 	var ef endpointFlags
 	ef.register(fs)
 	plan := fs.String("plan", "", "the plan loop-seed-plan wrote (loopseed.plan.json)")

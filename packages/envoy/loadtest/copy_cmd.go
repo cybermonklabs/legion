@@ -402,9 +402,7 @@ type copyCLIConfig struct {
 
 // newCopyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
-	fs := newCommandFlagSet("copy", `-dsn-file <file> -target cloudsql|incluster [flags]
-
-Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
+	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
   -check-complete  Check the progress records for -copy-id without writing.
   Default          Multiply the corpus by -multiple and replace text in -private-projects.

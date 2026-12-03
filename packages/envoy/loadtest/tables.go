@@ -29,7 +29,7 @@ type stepData struct {
 }
 
 func runTables(args []string) error {
-	fs := newCommandFlagSet("tables", "")
+	fs := newCommandFlagSet("tables", "", "")
 	fs.Usage = func() {
 		w := fs.Output()
 		fmt.Fprint(w, `usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...

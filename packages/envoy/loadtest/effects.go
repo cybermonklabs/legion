@@ -251,7 +251,7 @@ func missedFrames(subs []effectsSubscriber) int {
 }
 
 func runEffects(args []string) error {
-	fs := newCommandFlagSet("effects", "")
+	fs := newCommandFlagSet("effects", "", "")
 	step := fs.String("step", "", "the step directory whose "+effectsInputFile+" the run wrote (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen effects -step <step dir>")

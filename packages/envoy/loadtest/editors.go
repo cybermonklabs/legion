@@ -1,6 +1,6 @@
 package main
 
-// The browser-editor workload (README "Editors"): N Yjs peers on the document websocket of the
+// The browser-editor workload (loadgen run -h): N Yjs peers on the document websocket of the
 // first D seeded specs, each typing into a paragraph at R updates a second, open-loop Poisson. It
 // measures the relay latency (one editor's send to another editor's receipt on the same document)
 // and the durable latency (send to the marker's row in doc_updates), and counts what the rooms

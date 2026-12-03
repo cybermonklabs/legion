@@ -70,7 +70,7 @@ const (
 )
 
 func runReplaySeed(args []string) error {
-	fs := newCommandFlagSet("replay-seed", "-bundle <dir> -db <name> [flags]\n\nRecreates a replay bundle's initial state through the Dispatch API. Resumes using public.loadtest_replay_ids.\nThe stack defaults to $LOADTEST_ROOT/stack.json. Use -ops-log for a CSV of writes.")
+	fs := newCommandFlagSet("replay-seed", "-bundle <dir> -db <name> [flags]", "Recreates a replay bundle's initial state through the Dispatch API. Resumes using public.loadtest_replay_ids.\nThe stack defaults to $LOADTEST_ROOT/stack.json. Use -ops-log for a CSV of writes.")
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")

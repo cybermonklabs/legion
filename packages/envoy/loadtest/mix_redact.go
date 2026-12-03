@@ -413,7 +413,7 @@ func writeJSONString(out *bytes.Buffer, s string) {
 
 // runMixRedact is loadgen mix-redact.
 func runMixRedact(args []string) error {
-	fs := newCommandFlagSet("mix-redact", "")
+	fs := newCommandFlagSet("mix-redact", "", "")
 	in := fs.String("in", "", "the captured file: a page of `gcloud logging read --format=json`, or with -answer a `curl -sS -i` answer (required)")
 	out := fs.String("out", "", "where the redacted fixture is written (required)")
 	entry := fs.Int("entry", 0, "the index of the page's entry the fixture keeps")

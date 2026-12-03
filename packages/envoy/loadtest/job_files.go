@@ -35,7 +35,7 @@ const loadtestFilePrefix = "loadtest-file"
 const jobFileChunkBytes = 48 * 1024
 
 func runJobFiles(args []string) error {
-	fs := newCommandFlagSet("job-files", "")
+	fs := newCommandFlagSet("job-files", "", "")
 	step := fs.String("step", "", "the step directory holding the files (required)")
 	run := fs.String("run", "", "the run id every framed line carries (required)")
 	fs.Usage = func() {
@@ -121,7 +121,7 @@ func runJobFilesFetch(args []string) error {
 // far apart its Logging reads go: the command reads with googleTokenSource at loggingQuota, a test
 // with a static source and no wait.
 func jobFilesFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := newCommandFlagSet("job-files-fetch", "")
+	fs := newCommandFlagSet("job-files-fetch", "", "")
 	project := fs.String("project", "", "the Google project whose Cloud Logging holds the Job's log (required)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (required)")
 	job := fs.String("job", "", "the Job's name, which labels.\"k8s-pod/job-name\" carries (required)")

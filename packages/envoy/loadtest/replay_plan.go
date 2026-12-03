@@ -86,6 +86,16 @@ const (
 
 var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 
+const (
+	replayReadEventLimit = 10
+	replaySearchLimit   = 20
+)
+
+var (
+	replayReadEventPath = fmt.Sprintf("/api/v1/issues/{key}/events?after={after}&limit=%d", replayReadEventLimit)
+	replaySearchPath    = fmt.Sprintf("/api/v1/search?q={q}&project={project}&limit=%d&offset=0", replaySearchLimit)
+)
+
 // replayDerived are the event types the server derives from another write: never sent.
 var replayDerived = map[string]bool{
 	evChildStatus: true, evCommentAnchorRefreshed: true, evCommentReopened: true,
@@ -1379,7 +1389,7 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	case rkSearch:
 		h := replayHash(pl.o.rngSeed, "search", eid, strconv.Itoa(j))
 		q := words[h%uint64(len(words))] + "+" + words[(h>>20)%uint64(len(words))]
-		act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v1/search?q={q}&project={project}&limit=20&offset=0",
+		act.Stages = [][]*replayReq{{{Method: "GET", Path: replaySearchPath,
 			Params: map[string]replayArg{"q": {Lit: q}, "project": {Lit: url.QueryEscape(pl.p.Project)}}}}}
 		return act
 	}
@@ -1391,7 +1401,7 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	}
 	act.Stages = [][]*replayReq{
 		{getIssue(key), {Method: "GET", Path: "/api/v1/issues/{key}/references", Params: params}},
-		{{Method: "GET", Path: "/api/v1/issues/{key}/events?after={after}&limit=10", Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
+		{{Method: "GET", Path: replayReadEventPath, Params: map[string]replayArg{"key": params["key"], "after": {After: true}}}},
 		last,
 	}
 	return act
@@ -1407,9 +1417,7 @@ type replayPlanOutput struct {
 
 func runReplayPlan(args []string) error {
 	fs := newCommandFlagSet("replay-plan", `-replay-inputs <bundle dir> [flags]
-       loadgen replay-plan -source mix -mix <file> -copy <file> [flags]
-
-Prints JSON counts of the actions and requests a replay would send without
+       loadgen replay-plan -source mix -mix <file> -copy <file> [flags]`, `Prints JSON counts of the actions and requests a replay would send without
 connecting to a stack or downloading a bundle. Use the same -replay-* flags
 and -rng-seed as loadgen run.
 

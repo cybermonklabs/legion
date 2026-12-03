@@ -459,7 +459,7 @@ type stepFailedReason struct {
 }
 
 func runCgroupMerge(args []string) error {
-	fs := newCommandFlagSet("cgroup-merge", "")
+	fs := newCommandFlagSet("cgroup-merge", "", "")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen cgroup-merge <step dir> <cgroup.jsonl>")
 		fmt.Fprintln(fs.Output(), "writes <step dir>/cgroup.json from the samples in the window of <step dir>/meta.json, and fills")

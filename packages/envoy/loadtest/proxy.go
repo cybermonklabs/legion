@@ -19,7 +19,7 @@ import (
 )
 
 func runProxy(args []string) error {
-	fs := newCommandFlagSet("proxy", "[flags]\n\nAdds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.")
+	fs := newCommandFlagSet("proxy", "[flags]", "Adds round-trip latency to TCP connections to Postgres or the listener.\nWith -stats, serves Postgres wire counts as JSON at /stats.")
 	listen := fs.String("listen", "127.0.0.1:15433", "listen address")
 	target := fs.String("target", "127.0.0.1:15432", "target address")
 	rtt := fs.Duration("rtt", time.Millisecond, "added round trip")

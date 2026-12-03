@@ -85,7 +85,7 @@ type podRestartsFileJSON struct {
 }
 
 func runJudgeInput(args []string) error {
-	fs := newCommandFlagSet("judge-input", "")
+	fs := newCommandFlagSet("judge-input", "", "")
 	step := fs.String("step", "", "the step directory holding the run's files (required)")
 	mix := fs.String("mix", "", "the mix document the run drove (default the step's mix-<day>.json)")
 	out := fs.String("out", "", "where judge-input.json is written (default <step>)")

@@ -106,7 +106,7 @@ func backlogMsgID(p backlogPlan) string {
 }
 
 func runBacklog(args []string) error {
-	fs := newCommandFlagSet("backlog", "-sessions <n> -per <n> [flags]\n\nPublishes envelopes to the sessions' NATS agent subjects. Writes a JSON summary of the sends and acknowledgements.")
+	fs := newCommandFlagSet("backlog", "-sessions <n> -per <n> [flags]", "Publishes envelopes to the sessions' NATS agent subjects. Writes a JSON summary of the sends and acknowledgements.")
 	stack := fs.String("stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
 	natsURL := fs.String("nats", "", "NATS URL (default: the stack's)")
 	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...)")

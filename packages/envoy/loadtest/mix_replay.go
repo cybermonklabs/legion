@@ -1934,7 +1934,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 
 // runMixReplayPlan is loadgen replay-plan -source mix: the run's flags, and -duration, counted dry.
 func runMixReplayPlan(args []string) error {
-	fs := newCommandFlagSet("replay-plan", "-source mix -mix <file> -copy <file> [flags]\n\nPrints JSON counts of the requests, sessions, polls and live sockets a saved-mix run would send over -duration.\nReads the mix and copy records without connecting to a stack.")
+	fs := newCommandFlagSet("replay-plan", "-source mix -mix <file> -copy <file> [flags]", "Prints JSON counts of the requests, sessions, polls and live sockets a saved-mix run would send over -duration.\nReads the mix and copy records without connecting to a stack.")
 	mf := registerMixFlags(fs)
 	fs.String("source", sourceMix, "the request source: "+sourceMix)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")

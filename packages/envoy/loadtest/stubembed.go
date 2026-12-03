@@ -370,7 +370,7 @@ func (h *stubEmbedHosts) Set(value string) error {
 // caller sets lg. It is a function of its own so a test reads the options a command line resolves
 // to without serving on them.
 func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
-	fs := newCommandFlagSet("stub-embed", "")
+	fs := newCommandFlagSet("stub-embed", "", "")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to serve https on")
 	var key string
 	var keyGiven removedFlag

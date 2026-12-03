@@ -120,7 +120,7 @@ func runProdLatency(args []string) error { return prodLatencyCommand(args, googl
 
 // prodLatencyCommand is loadgen prod-latency with where its Google access tokens come from.
 func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
-	fs := newCommandFlagSet("prod-latency", "")
+	fs := newCommandFlagSet("prod-latency", "", "")
 	familyFlag := fs.String("family", "", "the route family to read, one of the baseline's families (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC3339 (required)")
 	toFlag := fs.String("to", "", "the window's end, RFC3339 (required)")

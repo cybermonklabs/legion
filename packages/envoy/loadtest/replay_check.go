@@ -60,7 +60,15 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 // --- replay-check-seed ---------------------------------------------------------------------------
 
 func runReplayCheckSeed(args []string) error {
-	fs := newCommandFlagSet("replay-check-seed", "-db <name> -bundle <dir> [flags]\n\nCompares a replay seed's documents with the bundle. Prints the check and exits 1 on a difference.\nWith -out, also writes the results as JSON. The stack defaults to $LOADTEST_ROOT/stack.json.")
+	fs := newCommandFlagSet("replay-check-seed", "-db <name> -bundle <dir> [flags]", `Compares a replay seed's documents with the bundle. Prints the check and exits 1 on failure.
+With -out, writes the results as JSON (seed-check.json in stack.sh replay-seed).
+The stack defaults to $LOADTEST_ROOT/stack.json.
+
+differences counts missing documents, different versions, and different counts
+of open anchored items. It also counts text differences (except server-owned
+ask-block attributes) and differences in the stored answers of answered or
+resolved typed asks. passed is true only when differences,
+version_size_mismatches and anchors_outside_logged_block are all zero.`)
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")
@@ -513,7 +521,7 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, b *replayBundle, plans []see
 // --- replay-checksum -----------------------------------------------------------------------------
 
 func runReplayChecksum(args []string) error {
-	fs := newCommandFlagSet("replay-checksum", "-db <name> [flags]\n\nPrints JSON row counts and MD5 checksums of stored version Markdown and comment bodies.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
+	fs := newCommandFlagSet("replay-checksum", "-db <name> [flags]", "Prints JSON row counts and MD5 checksums of stored version Markdown and comment bodies.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -598,7 +606,7 @@ func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 // --- replay-logical-dump -------------------------------------------------------------------------
 
 func runReplayLogicalDump(args []string) error {
-	fs := newCommandFlagSet("replay-logical-dump", "-db <name> -out <file> [flags]\n\nWrites a replay seed's documents and comments with UUIDs and timestamps masked.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
+	fs := newCommandFlagSet("replay-logical-dump", "-db <name> -out <file> [flags]", "Writes a replay seed's documents and comments with UUIDs and timestamps masked.\nThe stack defaults to $LOADTEST_ROOT/stack.json.")
 	var df dbFlags
 	df.register(fs)
 	out := fs.String("out", "", "output file")

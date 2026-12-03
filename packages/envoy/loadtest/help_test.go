@@ -60,11 +60,7 @@ func checkCommandHelp(t *testing.T, fs *flag.FlagSet, stdout string) {
 	header := strings.TrimSuffix(stdout, defaults.String())
 	synopsis, rest, _ := strings.Cut(header, "\n")
 	usage := "usage: loadgen " + fs.Name()
-	validSynopsis := strings.HasPrefix(synopsis, usage+" ")
-	if name := fs.Name(); name == "trigger-sql" || name == "box-busy" {
-		validSynopsis = synopsis == usage
-	}
-	if !validSynopsis || strings.TrimSpace(rest) == "" {
+	if (synopsis != usage && !strings.HasPrefix(synopsis, usage+" ")) || strings.TrimSpace(rest) == "" {
 		t.Errorf("loadgen %s has no descriptive usage header: %q", fs.Name(), header)
 	}
 
@@ -98,19 +94,29 @@ func TestLoadgenUsageErrors(t *testing.T) {
 
 	const secret = "not-for-stderr"
 	for _, tc := range []struct {
-		args []string
-		want string
+		args   []string
+		want   string
+		status int
 	}{
-		{[]string{"run", "-token=" + secret}, "-token-file"},
-		{[]string{"run", "-pg=postgres://user:" + secret + "@localhost/dispatch"}, "-pg-file"},
-		{[]string{"run", "-events=" + secret}, "-events"},
-		{[]string{"run", "-heap-samples=" + secret}, "-heap-samples"},
-		{[]string{"run", "-" + secret}, "flag provided but not defined"},
+		{[]string{"run", "-token=" + secret}, "-token-file", 1},
+		{[]string{"run", "-pg=postgres://user:" + secret + "@localhost/dispatch"}, "-pg-file", 1},
+		{[]string{"run", "-events=" + secret}, "invalid value for -events (value not printed): parse error", 2},
+		{[]string{"run", "-heap-samples=" + secret}, "invalid value for -heap-samples (value not printed): parse error", 2},
+		{[]string{"run", "-" + secret}, "flag provided but not defined", 2},
+		{[]string{"run", "-events"}, "flag needs an argument: -events", 2},
+		{[]string{"run", "---" + secret}, "invalid flag syntax", 2},
+		{[]string{"vm-sample", "-vm", secret + "@h:dispatch", "-vm", secret + "@h:dispatch", "-out", "/dev/null"}, "names host h twice", 2},
+		{[]string{"vm-sample", "-vm", secret}, "names no role", 2},
+		{[]string{"vm-sample", "-vm", "a@h?" + secret + ":dispatch", "-vm", "a@h?" + secret + ":dispatch"}, "names the same host twice", 2},
+		{[]string{"oidc-mint", "-sub", "notasubject"}, "is not <subject>=<file>", 2},
+		{[]string{"oidc-mint", "-sub", secret}, "is not <subject>=<file>", 2},
+		{[]string{"oidc-mint", "-sub", secret + "=/dev/null"}, "subject is not system:serviceaccount:<namespace>:<name>", 2},
+		{[]string{"oidc-mint", "-sub", "system:serviceaccount:test:a=/" + secret, "-sub", "system:serviceaccount:test:b=/" + secret}, "the same file is given twice", 2},
 	} {
 		var stdout, stderr bytes.Buffer
 		code, _ := runLoadgen(tc.args, &stdout, &stderr)
-		if code == 0 || stdout.Len() != 0 || strings.Contains(stderr.String(), secret) || !strings.Contains(stderr.String(), tc.want) {
-			t.Errorf("%v: exit %d, stdout %q, stderr %q; want a refusal naming %s without the value", tc.args, code, &stdout, &stderr, tc.want)
+		if code != tc.status || stdout.Len() != 0 || strings.Contains(stderr.String(), secret) || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit %d and a refusal naming %s without the value", tc.args, code, &stdout, &stderr, tc.status, tc.want)
 		}
 	}
 }

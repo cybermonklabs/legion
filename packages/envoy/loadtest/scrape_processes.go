@@ -36,7 +36,7 @@ type podEntry struct {
 }
 
 func runScrapeProcesses(args []string) error {
-	fs := newCommandFlagSet("scrape-processes", "")
+	fs := newCommandFlagSet("scrape-processes", "", "")
 	targets := fs.String("targets", "", "the headless Service host:port of the Dispatch pods, dispatch-pods.<ns>.svc:<metrics port> (required)")
 	interval := fs.Duration("interval", judgeScrapeInterval, "how often each address is scraped")
 	pods := fs.String("pods", "", "cluster.sh's JSON record of each Dispatch pod it saw (an array of {address, start_time, ended, final_log, unstamped})")

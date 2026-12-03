@@ -56,12 +56,12 @@ var loadgenCommands = []struct {
 	{"pg-size", "Record the database size before or after a step", runPGSize},
 	{"curves", "Judge steps, plot load curves and find where the series stops passing", runCurves},
 	{"step-check", "Check one step against the spec loop's acceptance criteria", runStepCheck},
-	{"codepaths", "Break down replay CPU and memory by code path", runCodepaths},
+	{"codepaths", "Break down a step's CPU and memory by code path", runCodepaths},
 	{"backlog", "Publish a backlog to the sessions' agent subjects", runBacklog},
 	{"restart-report", "Report backlog delivery and duplicates after a restart", runRestartReport},
 	{"series-sessions", "Print the session count for a load factor", runSeriesSessions},
 	{"trigger-sql", "Print the commit-time trigger SQL", runTriggerSQL},
-	{"box-busy", "Print the box's busy CPU fraction over five seconds", runBoxBusy},
+	{"box-busy", "Print the box's busy CPU fraction over " + boxBusyBeforeWindow.String(), runBoxBusy},
 	{"replay-fetch", "Capture a project's state and writes as a replay bundle", runReplayFetch},
 	{"replay-pack", "Pack a replay bundle as deterministic zstd tar parts", runReplayPack},
 	{"replay-unpack", "Unpack replay bundle parts into a directory", runReplayUnpack},
@@ -111,33 +111,33 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 			help.flags.Usage()
 			return 0, help.flags
 		}
-		message := err.Error()
+		status, message := 1, err.Error()
 		var badFlags commandFlagError
 		if errors.As(err, &badFlags) {
 			message = safeFlagDiagnostic(message)
+			status = 2
 		}
 		fmt.Fprintf(stderr, "loadgen %s: %s\n", cmd.name, message)
-		return 1, nil
+		return status, nil
 	}
 	fmt.Fprintf(stderr, "loadgen: unknown command %q\n\n", args[0])
 	printLoadgenUsage(stderr)
 	return 2, nil
 }
 
-// newCommandFlagSet installs usage from the synopsis and description in help.
-// A leading newline means the command takes no arguments.
-// Commands that format their own usage pass an empty string and set fs.Usage.
-func newCommandFlagSet(name, help string) *flag.FlagSet {
+// newCommandFlagSet installs usage from a synopsis and description.
+// An empty synopsis prints only the command name on the usage line.
+// Commands that set their own fs.Usage can pass empty strings for both.
+func newCommandFlagSet(name, synopsis, description string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	if help != "" {
-		fs.Usage = func() {
-			sep := " "
-			if help[0] == '\n' {
-				sep = ""
-			}
-			fmt.Fprintf(fs.Output(), "usage: loadgen %s%s%s\n", name, sep, help)
-			fs.PrintDefaults()
+	fs.Usage = func() {
+		w := fs.Output()
+		fmt.Fprintf(w, "usage: loadgen %s", name)
+		if synopsis != "" {
+			fmt.Fprintf(w, " %s", synopsis)
 		}
+		fmt.Fprintf(w, "\n\n%s\n", description)
+		fs.PrintDefaults()
 	}
 	return fs
 }
@@ -172,10 +172,11 @@ func safeFlagDiagnostic(text string) string {
 		if err != nil {
 			break
 		}
-		// The quoted value ends before the registered flag's name.
+		// The quoted value ends before the registered flag's name. The
+		// setters must not include raw argument values in their reasons.
 		tail, ok := strings.CutPrefix(value[len(quoted):], form.before)
-		if name, _, found := strings.Cut(tail, ": "); ok && found {
-			return "invalid value for -" + name + " (value not printed); see -h"
+		if name, reason, found := strings.Cut(tail, ": "); ok && found {
+			return "invalid value for -" + name + " (value not printed): " + reason + "; see -h"
 		}
 	}
 	return "invalid flag syntax (argument not printed); see -h"
@@ -222,7 +223,7 @@ func seriesSessions(f float64) int {
 }
 
 func runSeriesSessions(args []string) error {
-	fs := newCommandFlagSet("series-sessions", "<factor>\n\nPrints the number of sessions for the given positive load factor.")
+	fs := newCommandFlagSet("series-sessions", "<factor>", "Prints the number of sessions for the given positive load factor.")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -238,7 +239,7 @@ func runSeriesSessions(args []string) error {
 }
 
 func runTriggerSQL(args []string) error {
-	fs := newCommandFlagSet("trigger-sql", "\n\nPrints the SQL that installs the commit-time trigger used by loadgen run.")
+	fs := newCommandFlagSet("trigger-sql", "", "Prints the SQL that installs the commit-time trigger used by loadgen run.")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
@@ -250,7 +251,7 @@ func runTriggerSQL(args []string) error {
 }
 
 func runBoxBusy(args []string) error {
-	fs := newCommandFlagSet("box-busy", "\n\nReads /proc/stat for five seconds and prints the box's busy fraction (0 to 1).")
+	fs := newCommandFlagSet("box-busy", "", fmt.Sprintf("Reads /proc/stat for %s and prints the box's busy fraction (0 to 1).", boxBusyBeforeWindow))
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}

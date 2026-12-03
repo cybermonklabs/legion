@@ -37,7 +37,23 @@ type packPart struct {
 }
 
 func runReplayPack(args []string) error {
-	fl := newCommandFlagSet("replay-pack", "-in <bundle dir> -out <part prefix> [flags]\n\nPacks a replay bundle as deterministic zstd tar parts. Writes numbered part files\nand prints the byte counts and SHA-256 checksums as JSON.")
+	fl := newCommandFlagSet("replay-pack", "-in <bundle dir> -out <part prefix> [flags]", `Packs a replay bundle as deterministic zstd tar parts. Writes numbered part files
+and prints the byte counts and SHA-256 checksums as JSON.
+
+To publish a rebuilt bundle and seed:
+  1. Save replay-pack's JSON to pack.json. On the started stack, run
+     stack.sh replay-seed-patch-check BUNDLE, then
+     stack.sh replay-seed --bundle BUNDLE --out SEED_OUT.
+  2. Upload each bundle part (PARTS/*.part*) and seed dump part
+     (SEED_OUT/*.dump.part*) to the replay's issue as a file artifact:
+     dispatch artifact --issue ISSUE --name PART_NAME --path PART_PATH --force
+     Use each part's filename as PART_NAME. --force writes a new version when
+     the issue already has an artifact of the same name.
+  3. Write and commit the new manifest. Use the version the upload made for
+     --part-version (default 1, or --part-version 2 for the 2026-10-26 bundle):
+     stack.sh replay-manifest --bundle-pack pack.json --bundle BUNDLE \
+       --seed-dir SEED_OUT --part-version N > MANIFEST
+     Without --seed-dir, the manifest has no seed.`)
 	in := fl.String("in", "", "bundle directory")
 	out := fl.String("out", "", "part prefix: parts are <prefix>.part00, .part01, ...")
 	partSize := fl.String("part-size", "24MiB", "largest part, in bytes or with a KiB, MiB or GiB suffix")
@@ -184,7 +200,7 @@ func (s *splitWriter) abort() {
 }
 
 func runReplayUnpack(args []string) error {
-	fl := newCommandFlagSet("replay-unpack", "-out <dir> <part file>...\n\nUnpacks the numbered parts from loadgen replay-pack into -out. Pass the parts in order.")
+	fl := newCommandFlagSet("replay-unpack", "-out <dir> <part file>...", "Unpacks the numbered parts from loadgen replay-pack into -out. Pass the parts in order.")
 	out := fl.String("out", "", "directory to unpack into")
 	if err := parseCommandFlags(fl, args); err != nil {
 		return err

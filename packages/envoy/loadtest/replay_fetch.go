@@ -39,12 +39,19 @@ const (
 )
 
 func runReplayFetch(args []string) error {
-	fl := newCommandFlagSet("replay-fetch", "-project <key> -at <time> -until <time> -out <dir> [flags]\n\nReads a Dispatch project's state at -at and its writes through the exclusive -until time.\nSets no state on the server. Reads DISPATCH_URL and DISPATCH_TOKEN_FILE.\nWrites a replay bundle, caches responses in its raw/ directory, and prints JSON counts.")
+	fl := newCommandFlagSet("replay-fetch", "-project <key> -at <time> -until <time> -out <dir> [flags]", `Reads a Dispatch project's state at -at and its writes through the exclusive -until time.
+Sets no state on the server. Writes a replay bundle, caches responses in its raw/
+directory and prints JSON counts.
+
+Reads DISPATCH_URL and DISPATCH_TOKEN_FILE from its own environment. Run
+"$LOADTEST_ROOT/bin/loadgen" replay-fetch ... directly. stack.sh loadgen uses
+env -i and does not pass these variables. See loadgen replay-pack -h for how to
+pack and publish the bundle.`)
 	project := fl.String("project", "", "project key, e.g. LINUX")
 	atFlag := fl.String("at", "", "the state instant (RFC 3339)")
 	untilFlag := fl.String("until", "", "the window's end, exclusive (RFC 3339)")
 	out := fl.String("out", "", "bundle directory; its raw/ is the response cache")
-	conc := fl.Int("concurrency", replayMaxConc, "requests in flight, 1 to 4")
+	conc := fl.Int("concurrency", replayMaxConc, fmt.Sprintf("requests in flight, 1 to %d", replayMaxConc))
 	keys := fl.String("keys", "", "comma-separated issue keys: a debug subset, with no placeholders")
 	if err := parseCommandFlags(fl, args); err != nil {
 		return err

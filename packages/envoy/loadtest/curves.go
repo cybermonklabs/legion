@@ -106,12 +106,23 @@ const (
 	critCloudSQLCPU
 )
 
+const (
+	curveMinCommits     = 0.95
+	curveMinRequestOK   = 0.99
+	curveMinRequestRate = 0.95
+	curveDeliveryP99Ms  = 1000
+	clusterBaselineRPS  = 60
+	clusterBaselineEPS  = 4
+	curveRefineStep     = 0.5
+	curveRefineLimit    = 2
+)
+
 // passCriteria are the pass rule, one per column of the Pass table: a step passes when none
 // is FAIL. when says when a criterion is n/a, or FAIL for want of a number.
 var passCriteria = []struct{ id, csv, text, when string }{
-	{"a", "pass_a_commits", "committed events/s ≥ 0.95 × offered", "n/a when offered is 0; FAIL when the commit rows were not read"},
-	{"b", "pass_b_requests", "requests 2xx ≥ 0.99 × sent, and sent/s ≥ 0.95 × target", "n/a when the target is 0"},
-	{"c", "pass_c_delivery", "delivery p99 from arrival ≤ 1,000 ms", "n/a with no events; FAIL when it was not measured"},
+	{"a", "pass_a_commits", fmt.Sprintf("committed events/s ≥ %g × offered", curveMinCommits), "n/a when offered is 0; FAIL when the commit rows were not read"},
+	{"b", "pass_b_requests", fmt.Sprintf("requests 2xx ≥ %g × sent, and sent/s ≥ %g × target", curveMinRequestOK, curveMinRequestRate), "n/a when the target is 0"},
+	{"c", "pass_c_delivery", fmt.Sprintf("delivery p99 from arrival ≤ %s ms", num(curveDeliveryP99Ms, 0)), "n/a with no events; FAIL when it was not measured"},
 	{"d", "pass_d_cpu_limit", "no container's cores mean ≥ " + fmtFloat(cpuLimitShare) + " × its CPU limit, from cgroup.json, Dispatch's own container among them", "n/a without cgroup.json, which fails (f); FAIL when cgroup.json holds no dispatch role"},
 	{"e", "pass_e_pool", "Dispatch's pool acquire waiters p50 = 0", "FAIL when the sampler measured none"},
 	{"f", "pass_f_no_failure", "no failed row: no step-failed.json, and cgroup.json present, not failed and holding the dispatch role", ""},
@@ -239,9 +250,9 @@ func configFactor(c summaryConfig) float64 {
 		return c.LoopFactor
 	}
 	if c.RequestsPerS > 0 {
-		return c.RequestsPerS / 60
+		return c.RequestsPerS / clusterBaselineRPS
 	}
-	return c.EventsPerS / 4
+	return c.EventsPerS / clusterBaselineEPS
 }
 
 // stepFactor is the load factor this series reads a step's configuration at. The loop factor its
@@ -381,14 +392,14 @@ func (s *curveStep) judge() {
 	}
 	e, q, c := s.sum.Events, s.sum.Requests, s.sum.Config
 	if e.OfferedPerS > 0 {
-		v[critCommits] = check(!e.commitsUnread() && e.CommittedPerS >= 0.95*e.OfferedPerS)
+		v[critCommits] = check(!e.commitsUnread() && e.CommittedPerS >= curveMinCommits*e.OfferedPerS)
 	}
 	if q.TargetPerS > 0 {
-		v[critRequests] = check(q.Sent > 0 && float64(q.OK2xx) >= 0.99*float64(q.Sent) && q.SentPerS >= 0.95*q.TargetPerS)
+		v[critRequests] = check(q.Sent > 0 && float64(q.OK2xx) >= curveMinRequestOK*float64(q.Sent) && q.SentPerS >= curveMinRequestRate*q.TargetPerS)
 	}
 	if c.EventsPerS > 0 || e.Offered > 0 {
 		d := e.DeliveryMsFromArrival
-		v[critDelivery] = check(!e.commitsUnread() && d.N > 0 && d.P99 <= 1000)
+		v[critDelivery] = check(!e.commitsUnread() && d.N > 0 && d.P99 <= curveDeliveryP99Ms)
 	}
 	// (d) is judged on the roles cgroup.json holds and not on the file's being there. A file
 	// with no role at all sampled nothing, and one without the dispatch role sampled every
@@ -807,7 +818,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:   "Memory",
-		about:   "Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples, and its Go heap over the 5 s sampler's heap reads (every 15 s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.",
+		about:   fmt.Sprintf("Dispatch's working set (memory.current less inactive_file) over the window's cgroup samples, and its Go heap over the heap reads (every %s). Heap live is the in-use bytes of the heap profile (`/debug/pprof/heap`), a sampled estimate of the live heap. MemStats HeapInuse is an older run's heap read, runtime.MemStats HeapInuse from `/debug/pprof/heap?debug=1`: a different metric, in its own columns, so a step shows one pair or the other and the two are never one series.", heapReadEvery),
 		cgroup:  true,
 		sampler: true,
 		cols: []curveCol{
@@ -831,7 +842,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:   "Database connections",
-		about:   "Connections to database dispatch in pg_stat_activity, every 5 s. Active is the sum, over the states whose name starts with `active` (`active|<wait event type>`), of each state's p50 and of each state's max: a bound on the p50 and max of their total, which summary.json does not hold.",
+		about:   fmt.Sprintf("Connections to database dispatch in pg_stat_activity, every %s. Active is the sum, over the states whose name starts with `active` (`active|<wait event type>`), of each state's p50 and of each state's max: a bound on the p50 and max of their total, which summary.json does not hold.", resourceSampleInterval),
 		sampler: true,
 		cols: []curveCol{
 			{"postgres_connections_max", "Postgres connections max", 0, false,
@@ -848,7 +859,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title:   "Pool acquire waiters",
-		about:   "Dispatch's goroutines waiting in pgx's pool Acquire, every 5 s.",
+		about:   fmt.Sprintf("Dispatch's goroutines waiting in pgx's pool Acquire, every %s.", resourceSampleInterval),
 		sampler: true,
 		cols: []curveCol{
 			colPoolP50,
@@ -858,7 +869,7 @@ var curveTables = []curveTable{
 	},
 	{
 		title: "Commit-order lock",
-		about: "The commit-order lock probe (summary.json `commit_order_lock`), every 20 ms from 20 s into the window.",
+		about: fmt.Sprintf("The commit-order lock probe (summary.json `commit_order_lock`) samples every %s from %s into the window. If the window is shorter, it samples from the start.", lockProbeInterval, lockProbeDelay),
 		cols: []curveCol{
 			{"commit_order_lock_waiters_p50", "lock waiters p50", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.P50 })},
 			{"commit_order_lock_waiters_max", "lock waiters max", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.Max })},
@@ -949,12 +960,11 @@ func refineFactors(se *curveSeries, knees []knee, steps []*curveStep) []float64 
 				inside++
 			}
 		}
-		if inside >= 2 {
+		if inside >= curveRefineLimit {
 			continue
 		}
-		// The midpoint (lo+hi)/2 rounded to 0.5 is round(lo+hi)/2.
-		mid := math.Round(lo+hi) / 2
-		for d := 0.0; mid-d > lo || mid+d < hi; d += 0.5 {
+		mid := math.Round((lo+hi)/(2*curveRefineStep)) * curveRefineStep
+		for d := 0.0; mid-d > lo || mid+d < hi; d += curveRefineStep {
 			if f := mid + d; f < hi && !taken(f) {
 				out = append(out, f)
 				break
@@ -975,7 +985,7 @@ func fmtFloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 // --- the command ----------------------------------------------------------------------------
 
 func runCurves(args []string) error {
-	fs := newCommandFlagSet("curves", "")
+	fs := newCommandFlagSet("curves", "", "")
 	fs.Usage = func() {
 		w := fs.Output()
 		fmt.Fprintf(w, "usage: loadgen curves -out <dir> [-series %s] <step dir>...\n", strings.ReplaceAll(curveSeriesNames(), " or ", "|"))
@@ -985,8 +995,17 @@ results), KNEES.md (where the series stops passing), and refine.txt (one next fa
 per line). With an hour step it also writes TREND.md (measurements over time).
 
 Pass rule: a step passes when no criterion for its series is FAIL.
-The cluster series uses (a) through (f); the loop series uses all criteria.
 `)
+		for _, series := range []*curveSeries{clusterSeries, loopSeries} {
+			fmt.Fprintf(w, "The %s series uses", series.name)
+			for i, c := range series.crits {
+				if i > 0 {
+					fmt.Fprint(w, ",")
+				}
+				fmt.Fprintf(w, " (%s)", passCriteria[c].id)
+			}
+			fmt.Fprintln(w, ".")
+		}
 		for _, c := range passCriteria {
 			if c.when == "" {
 				fmt.Fprintf(w, "  (%s) %s\n", c.id, c.text)
@@ -994,6 +1013,7 @@ The cluster series uses (a) through (f); the loop series uses all criteria.
 				fmt.Fprintf(w, "  (%s) %s (%s)\n", c.id, c.text, c.when)
 			}
 		}
+		fmt.Fprintf(w, "\nCommit-order lock samples in CURVES.md: every %s.\n", lockProbeInterval)
 		fmt.Fprintf(w, `
 A loop step with generator CPU at least %s of capacity or missing generator
 measurements is void. Neither a void nor a set-aside step counts as a pass
@@ -1001,11 +1021,11 @@ or a failure.
 
 Knee rule: in factor order, a judged failure after a pass is a knee. So is a
 failure at the first judged factor. Control, hour, small-Postgres and failed runs
-do not enter the knee series. For each pass/fail bracket wider than 1x (cluster)
-or 0.5x (loop), refine.txt proposes an untried factor near the midpoint in 0.5x
-increments, with at most two refinements per grid bracket.
+do not enter the knee series. For each pass/fail bracket wider than %gx (%s)
+or %gx (%s), refine.txt proposes an untried factor near the midpoint in %gx
+increments, with at most %d refinements per grid bracket.
 
-`, percent(generatorStarved))
+`, percent(generatorStarved), clusterSeries.bracket, clusterSeries.name, loopSeries.bracket, loopSeries.name, curveRefineStep, curveRefineLimit)
 		fs.PrintDefaults()
 	}
 	out := fs.String("out", "", "the directory that receives CURVES.md, curves.csv, KNEES.md, refine.txt and, with an hour step, TREND.md (required)")

@@ -405,9 +405,9 @@ func runMixFetch(args []string) error {
 // its Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
 // static source and no wait.
 func mixFetchCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := newCommandFlagSet("mix-fetch", "")
+	fs := newCommandFlagSet("mix-fetch", "", "")
 	fromFlag := fs.String("from", "", "the day's start, RFC3339 at a whole UTC hour (required)")
-	toFlag := fs.String("to", "", "the day's end, RFC3339, 24 hours after -from (required)")
+	toFlag := fs.String("to", "", fmt.Sprintf("the day's end, RFC3339, %s after -from (required)", mixDay))
 	out := fs.String("out", "", "the directory mix-<day>.json and MIX-<day>.md are written to (required)")
 	view := fs.String("view", "", "the request-log view's resource name, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	project := fs.String("project", "", "the Google project whose Cloud Monitoring holds the container's log_entry_count and the listener's live sessions (required)")
@@ -416,9 +416,9 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+24h> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
-		_, _ = fmt.Fprintln(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: 96 windows")
-		_, _ = fmt.Fprintln(fs.Output(), "of 60 s, one in each 15-minute slot, every page of each, and an exact count of each mounted workload")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+span> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
+		_, _ = fmt.Fprintf(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: %d windows\n", mixSampleWindows)
+		_, _ = fmt.Fprintf(fs.Output(), "of %s, one in each %s slot, every page of each, and an exact count of each mounted workload\n", mixSampleWindow, mixSampleSlot)
 		_, _ = fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
 		_, _ = fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
 		fs.PrintDefaults()

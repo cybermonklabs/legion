@@ -67,7 +67,7 @@ func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 // runPlanDocs prints the documents a step's in-window edits and uploads write the most versions
 // to, without a stack: the choice cluster.sh's browser typing needs before the step starts.
 func runPlanDocs(args []string) error {
-	fs := newCommandFlagSet("plan-docs", "-events <rate> -sessions <n> [flags]\n\nPlans a step's in-window edits and uploads without connecting to a stack.\nPrints the busiest documents by version count, or JSON with -json.\nThe seed defaults to $LOADTEST_ROOT/seed.json.")
+	fs := newCommandFlagSet("plan-docs", "-events <rate> -sessions <n> [flags]", "Plans a step's in-window edits and uploads without connecting to a stack.\nPrints the busiest documents by version count, or JSON with -json.\nThe seed defaults to $LOADTEST_ROOT/seed.json.")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	events := fs.Float64("events", -1, "the step's events per second (required)")
 	sessions := fs.Int("sessions", -1, "the step's sessions (required)")

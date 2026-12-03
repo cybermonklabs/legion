@@ -46,7 +46,7 @@ func runRouteCensus(args []string) error {
 // routeCensusCommand is loadgen route-census with where its access tokens come from, how far apart
 // its Logging reads go, and its clock, which the default end is today's start by.
 func routeCensusCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing, now func() time.Time) error {
-	fs := newCommandFlagSet("route-census", "")
+	fs := newCommandFlagSet("route-census", "", "")
 	days := fs.Int("days", 30, "how many whole UTC days before -to the census reads")
 	out := fs.String("out", "", "the directory ROUTE-CENSUS-<date>.md is written to (required)")
 	var views []string
@@ -58,7 +58,7 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 	toFlag := fs.String("to", "", "the census's end, RFC3339 at a UTC midnight (default today's 00:00 UTC)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen route-census -days 30 -out <dir> -view <view> [-view <older view>] -mix <mix.json>")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen route-census -days <n> -out <dir> -view <view> [-view <older view>] -mix <mix.json>")
 		_, _ = fmt.Fprintln(fs.Output(), "For each mounted workload route, reads whether the request-log view holds a line of it in the days, with")
 		_, _ = fmt.Fprintf(fs.Output(), "pages of one line, at most %d Logging requests a minute, and writes ROUTE-CENSUS-<date>.md: the days the\n", loggingPerMinute)
 		_, _ = fmt.Fprintln(fs.Output(), "log held, the routes with no call, and every route with the mix's requests a day.")

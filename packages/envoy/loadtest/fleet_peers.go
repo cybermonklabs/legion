@@ -32,7 +32,7 @@ const selectFleetProcesses = `
 	order by started_at, instance`
 
 func runFleetPeers(args []string) error {
-	fs := newCommandFlagSet("fleet-peers", "")
+	fs := newCommandFlagSet("fleet-peers", "", "")
 	var pg, pgFile string
 	var pgGiven argvFlag
 	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")

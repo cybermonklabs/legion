@@ -1,6 +1,6 @@
 package main
 
-// The document rooms' measurements (README "Document rooms"): the round trips Dispatch's
+// The document rooms' measurements cover the round trips Dispatch's
 // connections made and how many were room work (the proxy's wire counts, proxy.go), the
 // connections the rooms held (a 100 ms sampler of pg_locks and pg_stat_activity), the append
 // batches Dispatch reports on /debug/vars (dispatch_rooms), and what whole-markdown versions cost

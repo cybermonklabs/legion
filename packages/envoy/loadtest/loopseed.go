@@ -982,7 +982,7 @@ func loopRehearsal(p *loopPlan, n int) *loopPlan {
 // record a Dispatch deployment must hold to carry the loop, from the embedded source file and the
 // seed alone.
 func runLoopSeedPlan(args []string) error {
-	fs := newCommandFlagSet("loop-seed-plan", "[flags]\n\nPlans the Verified Linux spec loop's seed without a stack. Writes loopseed.plan.json with\nproposals, documents and threads. The default path is under $LOADTEST_ROOT.")
+	fs := newCommandFlagSet("loop-seed-plan", "[flags]", "Plans the Verified Linux spec loop's seed without a stack. Writes loopseed.plan.json with\nproposals, documents and threads. The default path is under $LOADTEST_ROOT.")
 	seed := fs.Uint64("seed", 1, "the seed of every size the plan draws")
 	out := fs.String("out", "", "the plan's path (default $LOADTEST_ROOT/loopseed.plan.json)")
 	rehearsal := fs.Int("rehearsal", 0, "plan the first n proposals alone, for a rehearsal on a stack too small for the whole seed (0: the whole seed)")

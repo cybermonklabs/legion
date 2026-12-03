@@ -365,7 +365,7 @@ func readJSONFile(path string, v any) error {
 }
 
 func runRestartReport(args []string) error {
-	fs := newCommandFlagSet("restart-report", "-run <step dir> [flags]\n\nReads the relay frames, restart timings and backlog summary from a listener restart step.\nPrints the backlog and duplicate report as JSON and writes restart-report.json.")
+	fs := newCommandFlagSet("restart-report", "-run <step dir> [flags]", "Reads the relay frames, restart timings and backlog summary from a listener restart step.\nPrints the backlog and duplicate report as JSON and writes restart-report.json.")
 	run := fs.String("run", "", "the run directory (relay-frames.csv, restart.json, backlog.json)")
 	framesPath := fs.String("frames", "", "relay-frames.csv path (default <run>/relay-frames.csv)")
 	restartPath := fs.String("restart", "", "restart.json path (default <run>/restart.json)")
