@@ -48,6 +48,7 @@ import {
   type IdempotencyLandedCode,
   IssueDeployedEventPayloadSchema,
   IssueEventPayloadSchema,
+  IssuePullRequestClosedEventPayloadSchema,
   IssueSchema,
   type ItemBlocks,
   inboxThreadRow,
@@ -434,6 +435,45 @@ test("models the deployed event exactly as the delivery timeline writes it", () 
     IssueDeployedEventPayloadSchema.safeParse({ ...payload, completed_at: "yesterday" }).success
   ).toBe(false);
   expect(IssueDeployedEventPayloadSchema.safeParse({ ...payload, number: 0 }).success).toBe(false);
+});
+
+test("models the pull request close, its reason and its GitHub comment", () => {
+  const payload = {
+    repo: "acme/widgets",
+    number: 42,
+    url: "https://github.com/acme/widgets/pull/42",
+    rule: "done",
+    status: "done",
+    since: "2026-09-10T12:00:00Z",
+    comment_id: 123,
+    comment_url: "https://github.com/acme/widgets/pull/42#issuecomment-123",
+  } as const;
+  const event: DispatchEvent = {
+    actor: { id: "pull-request-close", kind: "system" },
+    created_at: "2026-09-11T00:00:00Z",
+    id: 91,
+    issue_key: "CORE-1",
+    notify: false,
+    payload,
+    seq: 4,
+    type: "issue.pull_request_closed",
+  };
+  expect(IssuePullRequestClosedEventPayloadSchema.parse(event.payload)).toEqual(payload);
+  for (const rule of ["backlog", "idle"] as const) {
+    expect(IssuePullRequestClosedEventPayloadSchema.parse({ ...payload, rule }).rule).toBe(rule);
+  }
+  for (const invalid of [
+    { rule: "stale" },
+    { since: "yesterday" },
+    { number: 4.2 },
+    { comment_id: 12.3 },
+    { comment_url: undefined },
+    { extra: true },
+  ]) {
+    expect(
+      IssuePullRequestClosedEventPayloadSchema.safeParse({ ...payload, ...invalid }).success
+    ).toBe(false);
+  }
 });
 
 test("models a handoff record and its event, which never carries the body", () => {
