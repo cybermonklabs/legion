@@ -191,7 +191,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			id, queued := r.start(claim.RoleImplementer, nil)
 			ran := r.lease(id, r.now, time.Minute)
 			r.in("the refused try of the start", func(ctx context.Context, tx pgx.Tx) error {
-				return r.records.RetryOutbox(ctx, tx, ran.ID, ran.LeaseToken, r.now.Add(5*time.Minute), "the runtime refuses this launch")
+				return r.records.RetryOutbox(ctx, tx, ran.ID, ran.LeaseToken, r.now.Add(5*time.Minute), "the runtime refuses this launch", nil)
 			})
 			return "working", queued
 		}},
