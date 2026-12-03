@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
 // probeSwitch is a paneuser.Switch that answers what a row planted: who the helper turned out to
@@ -399,13 +400,12 @@ func TestRealBootProbeThroughTheSudoRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LEGION_TEST_PANE_USER names %s: %v", name, err)
 	}
-	dir := t.TempDir()
-	// The way down to the files the rows below name: a test's temporary tree belongs to the test
-	// user alone, and the pane user is another user.
-	for at, root := dir, os.TempDir(); strings.HasPrefix(at, root) && at != root; at = filepath.Dir(at) {
-		if err := os.Chmod(at, 0o711); err != nil {
-			t.Fatalf("open %s to the pane user: %v", at, err)
-		}
+	// The way down to the files the rows below name: testtmp.Dir makes the directory the test
+	// user's alone, and the pane user is another user. Nothing under it is a socket, so it asks
+	// for no room.
+	dir := testtmp.Dir(t, "")
+	if err := os.Chmod(dir, 0o711); err != nil {
+		t.Fatalf("open %s to the pane user: %v", dir, err)
 	}
 	environ := []string{"PATH=" + os.Getenv("PATH"), "LEDGER_ENDPOINT=https://ledger.example"}
 	paneEnv := tmux.PaneUserEnvironment(environ, account)

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -491,14 +492,12 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Parallel()
 	account, sudo, legion := paneUserForTheSwitch(t)
 	// One directory for everything the rows write, which the helper must be able to walk into:
-	// Go's t.TempDir makes its tree the test user's own, and under the Job's sudo the helper is
+	// testtmp.Dir makes it 0700, the test user's own, and under the Job's sudo the helper is
 	// another user. In CI and in this pod it is the same user and this gives away nothing it did
-	// not already reach.
-	under := t.TempDir()
-	for at := under; strings.HasPrefix(at, os.TempDir()) && at != os.TempDir(); at = filepath.Dir(at) {
-		if err := os.Chmod(at, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	// not already reach. Nothing under it is a socket, so it asks for no room.
+	under := testtmp.Dir(t, "")
+	if err := os.Chmod(under, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	stateDir := paneDir(t, under, "state", 0o755)
 	tools := paneDir(t, under, "tools", 0o755)
@@ -540,7 +539,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		t.Fatalf("the switch: %v", err)
 	}
 	// Under the Job's sudo the rows leave clones, workspaces and indexes of the pane user's own
-	// in this test's directory, which t.TempDir's removal, run as this test's user, cannot take
+	// in this test's directory, which testtmp.Dir's removal, run as this test's user, cannot take
 	// apart. This runs after every row and before that removal (cleanups run last first).
 	if sudo != "" {
 		t.Cleanup(func() { openThePaneUsersTrees(t, host, account, under) })
@@ -1316,7 +1315,7 @@ func thePaneUserFinds(t *testing.T, host paneuser.Switch, path string) bool {
 }
 
 // openThePaneUsersTrees gives every user every file the pane user made under root, so that
-// t.TempDir's removal, which runs as this test's user, takes root apart. It walks root as this
+// testtmp.Dir's removal, which runs as this test's user, takes root apart. It walks root as this
 // test's user, which owns root and the state directories the rows make, and hands the pane user
 // each directory of its own that it meets, which that user opens whole whatever modes it made its
 // files with. The pane user cannot walk root itself: a state directory is 0710 to its group

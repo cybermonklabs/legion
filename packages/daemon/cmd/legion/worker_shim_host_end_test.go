@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -31,11 +32,12 @@ import (
 func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 	// Not parallel: each row gives the run op a bound of its own (paneusertest.Bound).
 	account, sudo, legion := paneUserForTheSwitch(t)
-	under := t.TempDir()
-	for at := under; strings.HasPrefix(at, os.TempDir()) && at != os.TempDir(); at = filepath.Dir(at) {
-		if err := os.Chmod(at, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	// One directory for the rows' files, which the helper must be able to walk into: testtmp.Dir
+	// makes it 0700, the test user's own, and under the Job's sudo the helper is another user.
+	// Nothing under it is a socket, so it asks for no room.
+	under := testtmp.Dir(t, "")
+	if err := os.Chmod(under, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	var environ []string
 	for name, value := range tmux.PaneUserEnvironment([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}, account) {

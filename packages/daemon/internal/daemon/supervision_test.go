@@ -132,9 +132,17 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 		}, "omp_invocation is not set"},
 		{"a provider key that cannot be resolved", func(c *config.Config, o *overrides) {
 			c.ProviderKeys = []config.ProviderKey{{Env: "ABSENT_ENV", Secret: "ABSENT_KEY"}}
-			// The launcher directory first, as every daemon PATH has it, and nothing else on it:
-			// the refusal under test is the one a PATH with no `secrets` command makes.
-			o.environ = []string{"PATH=" + workerbin.LauncherDir(c.StateDir) + string(filepath.ListSeparator) + t.TempDir()}
+			// The launcher directory first, as every daemon PATH has it, and then a directory of
+			// the row's own holding a tmux and no `secrets` command: the refusal under test is the
+			// one a PATH with no `secrets` command makes. The boot resolves tmux on this PATH
+			// before it reaches the provider keys (readTmux), and this configuration names no
+			// project, so tmux is the one tool it resolves. The tmux is a stand-in, not the
+			// machine's named by LEGION_TMUX_PATH: the boot only finds it and nothing before the
+			// refusal runs it, so the row needs no tmux of the machine's and runs wherever the
+			// other rows do.
+			bin := t.TempDir()
+			executable(t, bin, "tmux")
+			o.environ = []string{"PATH=" + workerbin.LauncherDir(c.StateDir) + string(filepath.ListSeparator) + bin}
 		}, "provider_keys.ABSENT_ENV: the secrets command is not on PATH, so the secretsd key it names cannot be read"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

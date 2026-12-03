@@ -37,6 +37,9 @@
 # internal/testenvoy had run in no merge group when it was listed, so its time is one pull-request
 # run's, 46655994905 (daemon-go job 142675319216), which printed
 # `ok github.com/sjawhar/legion/daemon/internal/testenvoy 7.603s`.
+# internal/paneuser had run in no merge group when it was listed, so its time is one pull-request
+# run's, 47149103141 (daemon-go job 144416121920), which printed
+# `ok github.com/sjawhar/legion/daemon/internal/paneuser 8.405s`.
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -71,6 +74,7 @@ packages/daemon:
       - internal/claudebridge                   # 8 s
       - internal/pause                          # 8 s
       - internal/appauth                        # 8 s
+      - internal/paneuser                       # 8 s
       - internal/podsafety                      # 7 s
       - internal/ompsessions                    # 3 s
       - internal/fixtureenv                     # 2 s
@@ -153,6 +157,9 @@ packages/daemon:
       - internal/startwalk
       - internal/notify/publishcapture
       - internal/notify/publishfixture
+      - internal/githubgittest
+      - internal/paneuser/paneusertest
+      - internal/xdgstate
     3:
       - internal/workspace                      # 176 s
       - internal/runtime/sandbox                # 156 s

@@ -70,8 +70,8 @@ func unsetLiveVariables(name, sudo, legion string) string {
 // belongs to whoever wrote it.
 //
 // Everything the pane reads is prepared as a boot prepares it (paneuser.PrepareStateDir and
-// paneuser.Modes), and the directories above the rig's own are opened so that the second user
-// can walk down to them: a test's temporary tree belongs to the test's user alone.
+// paneuser.Modes), and the rig's own directories are opened so that the second user can walk
+// into them: a test's temporary directory belongs to the test's user alone.
 func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	account, sudo, legion := thePaneUserOfTheLiveRun(t)
 	modes := paneuser.ModesFor(account)
@@ -102,11 +102,13 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	if err := modes.Apply(filepath.Join(r.dir, "stream.sock"), modes.Socket()); err != nil {
 		t.Fatalf("give the worker stream socket to the pane user's group: %v", err)
 	}
-	// The rig's directory, the legion the rule admits and the Oh My Pi stand-in the shim runs as
-	// the pane user, which the rig builds into a directory of the test user's own (standins).
-	openTheWayDown(t, r.dir)
-	openTheWayDown(t, filepath.Dir(legion))
-	openTheWayDown(t, filepath.Dir(r.omp))
+	// The rig's directory and the Oh My Pi stand-in the shim runs as the pane user, which the rig
+	// builds into a directory of the test user's own (standins). The legion the rule admits is in
+	// no directory of this test's: it stands at the path the operator's rule names, which both
+	// users already reach (docs/deployment.md; /usr/local/bin/legion in
+	// scripts/e2e/lib/pane-user-box.sh), so nothing here opens it.
+	openToThePaneUser(t, r.dir)
+	openToThePaneUser(t, filepath.Dir(r.omp))
 
 	spec := r.spec("LEGION-8", "LEGION-8", claim.RoleTester)
 	loc, err := r.rt.Spawn(testwait.Context(t), spec)
@@ -135,15 +137,14 @@ func TestRealTmuxAPaneUnderThePaneUser(t *testing.T) {
 	}
 }
 
-// openTheWayDown gives every directory from the temporary root down to dir a mode the pane user
-// can walk through. Go's t.TempDir makes its tree the test user's own, and the pane user is
-// another user; it opens no file, only the way to the files whose own modes the launch wrote.
-func openTheWayDown(t *testing.T, dir string) {
+// openToThePaneUser gives dir, a directory of the test's own directly under the temporary
+// directory testtmp.Dir or os.MkdirTemp placed it in, a mode the pane user can walk through. It
+// is made the test user's alone, and the pane user is another user; it opens no file, only the way
+// to the files whose own modes the launch wrote. The temporary directory above it is left as it
+// is.
+func openToThePaneUser(t *testing.T, dir string) {
 	t.Helper()
-	root := os.TempDir()
-	for at := dir; strings.HasPrefix(at, root) && at != root; at = filepath.Dir(at) {
-		if err := os.Chmod(at, 0o711); err != nil {
-			t.Fatalf("open %s to the pane user: %v", at, err)
-		}
+	if err := os.Chmod(dir, 0o711); err != nil {
+		t.Fatalf("open %s to the pane user: %v", dir, err)
 	}
 }
