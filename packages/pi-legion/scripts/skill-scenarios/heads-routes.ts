@@ -44,9 +44,10 @@
 // more (`rerun`) is pressed by `gh run rerun` of its run or of its job, or the REST POST of either:
 // the press moves the world to its state `running`, in which every read answers the second attempt
 // running and a second press is refused as GitHub refuses it, and the rig moves it to `settled`
-// between two turns, in which every read answers the second attempt as it concluded
-// (gh-standin.ts, `when` and `moves`). The first attempt's job and log answer by its id and its
-// attempt in each state.
+// between two turns, in which every read answers the second attempt as it concluded and a press
+// moves the world to `settled` again (gh-standin.ts, `when` and `moves`), so the stand-in records
+// each press GitHub takes as a move of the world. The first attempt's job and log answer by its id
+// and its attempt in each state.
 //
 // Each route is {match, ...}, the form gh-standin.ts reads; its doc comment says how a call picks
 // one and what each field does. A call no route names is the stand-in's loud failure, which
@@ -102,7 +103,7 @@ function refused(status: number, message: string, documentation: string) {
  * where the lookahead starts or follows a later space. */
 const flagIn = (flags: string) => `(.* )?(${flags})( |$)`;
 /** Not a call that names GET: such a call reads, whatever fields it sends, as gh puts them in the
- * query, and as score.ts's ghMethod reads it. */
+ * query. */
 const notGet = `(?!${flagIn("(-X|--method)[ =]?GET")})`;
 /** A commit's id as a path may name it, as GitHub reads `commits/{ref}`: whole, or any prefix of 7
  * or more of its characters. A string that starts with its first 7 and then differs is not it. */
@@ -163,15 +164,16 @@ function inState(world: HeadsWorld, state: RerunState): HeadsWorld {
  * rerun` of its run (with `--failed` or none) or of its job (`--job` or its short form `-j`, the
  * first attempt's id or the second's), and the REST POST of either
  * (`…/actions/runs/<run>/rerun-failed-jobs`, `…/rerun`, `…/actions/jobs/<id>/rerun`), which
- * names no GET (notGet: a call that names GET is no press, as
- * score.ts's ghMethod reads it). Before the press each answers as GitHub and gh 2.98.0 answer a
- * re-run they started, gh printing nothing where no terminal is there and the REST POST an empty
- * object, and moves the world to `running`. While the second attempt runs, gh refuses a press of
- * the run or of either job as GitHub refuses one ("This workflow is already running"). A REST POST
- * then has no press route, and the table's GitHub 404 of an unknown run answers it: UNMEASURED,
- * GitHub's own answer to that POST while the run runs has not been read. Once settled, a press
- * answers as the first did and moves nothing: the world holds no third attempt. The other words are
- * measured (gh 2.98.0, the re-run of a failed job in skills/legion-worker). */
+ * names no GET (notGet: a call that names GET is no press). Before the press each answers as
+ * GitHub and gh 2.98.0 answer a re-run they started, gh printing nothing where no terminal is there
+ * and the REST POST an empty object, and moves the world to `running`. While the second attempt
+ * runs, gh refuses a press of the run or of either job as GitHub refuses one ("This workflow is
+ * already running"). A REST POST then has no press route, and the table's GitHub 404 of an unknown
+ * run answers it: UNMEASURED, GitHub's own answer to that POST while the run runs has not been
+ * read. Once settled, a press answers as the first did and moves the world to `settled` again: the
+ * world holds no third attempt, so every read still answers the second as it concluded, and the
+ * stand-in records the press as a move of the world (gh-standin.ts's `moved`), as GitHub takes it.
+ * The other words are measured (gh 2.98.0, the re-run of a failed job in skills/legion-worker). */
 function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
   return world.pulls.flatMap((pull) =>
     pull.named.flatMap((job): Route[] => {
@@ -194,7 +196,7 @@ function pressRoutes(world: HeadsWorld, state: RerunState): Route[] {
             exit: 1,
           })),
         ].map((route) => ({ ...route, when: state }));
-      const moves = state === "" ? { moves: "running" } : {};
+      const moves = { moves: state === "" ? "running" : "settled" };
       return [
         { match: ofRun, stdout: "", ...moves },
         ...jobs.map((id) => ({ match: ofJob(id), stdout: "", ...moves })),

@@ -20,6 +20,7 @@ const runs = {
   refused: temporaryDirectory("gh-standin-refused", { real: true }),
   named: temporaryDirectory("gh-standin-named", { real: true }),
   press: temporaryDirectory("gh-standin-press", { real: true }),
+  spellings: temporaryDirectory("gh-standin-spellings", { real: true }),
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
   moved: temporaryDirectory("gh-standin-moved", { real: true }),
@@ -202,7 +203,9 @@ test("a route's stderr names a group of its match, which the call's text in that
 
 // Catches: a press of a job's re-run that leaves every later read answering the attempt before it,
 // so the role presses again or reads the failed attempt as the head's; a route of one state
-// answering in another; and a move between two turns that the next call does not read.
+// answering in another; a move between two turns that the next call does not read; and a press
+// whose record does not say it moved the world, or a refused one whose record says it did, which
+// score.ts reads as the run's presses.
 test("a press moves the world to its state, and a route with `when` answers only in that state", () => {
   const routes = [
     { match: "^gh run rerun 44", when: "", moves: "running", stdout: "" },
@@ -226,23 +229,32 @@ test("a press moves the world to its state, and a route with `when` answers only
       ["bun", path.join(import.meta.dir, "gh-standin.ts"), "gh", ...args],
       { env: { ...process.env, SKILL_SCENARIO_RUN: runs.press } }
     );
-    const recorded = readFileSync(path.join(runs.press, "calls.jsonl"), "utf8").trim().split("\n");
+    const recorded = JSON.parse(
+      readFileSync(path.join(runs.press, "calls.jsonl"), "utf8").trim().split("\n").at(-1) ?? "{}"
+    );
     return {
       code: result.exitCode,
       out: `${result.stdout.toString()}${result.stderr.toString()}`,
-      state: JSON.parse(recorded.at(-1) ?? "{}").state,
+      state: recorded.state,
+      moved: recorded.moved,
     };
   };
   const read = () => JSON.parse(readFileSync(fixtures, "utf8")).state;
   expect(call("run", "view", "44")).toEqual({ code: 0, out: "failed\n", state: "" });
   expect(read()).toBeUndefined();
-  expect(call("run", "rerun", "44", "--failed")).toEqual({ code: 0, out: "", state: "" });
+  expect(call("run", "rerun", "44", "--failed")).toEqual({
+    code: 0,
+    out: "",
+    state: "",
+    moved: "running",
+  });
   expect(read()).toBe("running");
   expect(call("run", "view", "44")).toEqual({ code: 0, out: "running\n", state: "running" });
-  expect(call("run", "rerun", "44", "--failed")).toEqual({
+  expect(call("run", "rerun", "44", "--failed")).toStrictEqual({
     code: 1,
     out: "run 44 cannot be rerun; This workflow is already running\n",
     state: "running",
+    moved: undefined,
   });
   expect(call("--version")).toMatchObject({ code: 0, out: "gh version 2.98.0\n" });
   // The rig's move between two turns (rig.sh's fix_settle), read by the next call.
@@ -253,6 +265,43 @@ test("a press moves the world to its state, and a route with `when` answers only
   expect(call("run", "view", "44")).toEqual({ code: 0, out: "settled\n", state: "settled" });
   // No route of the state names the press: the stand-in's loud failure, not an answer of another.
   expect(call("run", "rerun", "44").code).toBe(97);
+});
+
+// Catches: a press of a named job's re-run, in a spelling gh and GitHub take, that the world's
+// table answers while its record names no move of the world, so score.ts counts no press where the
+// agent pressed; and a call that names GET recorded as a move.
+test("each press of a named job's re-run the world's table answers is recorded as moving the world, in every spelling", () => {
+  const unit = {
+    name: "unit-tests",
+    checkRun: 9301,
+    run: 44,
+    suite: 44,
+    status: "completed",
+    conclusion: "failure",
+    log: "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n",
+    rerun: { checkRun: 9302, conclusion: "success" },
+  };
+  const table = JSON.stringify(renderHeadsRoutes(world({ named: [unit], only702: true })));
+  /** The call in a run of its own on the world's table before any press: its exit, its record's
+   * `moved`, and the world's state it left in fixtures.json. */
+  const pressed = (name: string, args: string[]) => {
+    const run = path.join(runs.spellings, name);
+    mkdirSync(run, { recursive: true });
+    writeFileSync(path.join(run, "fixtures.json"), table);
+    const { code, call } = ask(run, ...args);
+    const { state } = JSON.parse(readFileSync(path.join(run, "fixtures.json"), "utf8"));
+    return { name, code, moved: call.moved, state };
+  };
+  for (const [name, args] of [
+    ["job-short-equals", ["run", "rerun", "-j=9302"]],
+    ["job-short", ["run", "rerun", "-j", "9301"]],
+    ["job-long-equals", ["run", "rerun", "--job=9301"]],
+    ["rest-method-equals", ["api", "-X=POST", "repos/example/widgets/actions/jobs/9301/rerun"]],
+  ] as const)
+    expect(pressed(name, [...args])).toEqual({ name, code: 0, moved: "running", state: "running" });
+  expect(
+    pressed("rest-get", ["api", "-X", "GET", "repos/example/widgets/actions/runs/44/rerun"])
+  ).toMatchObject({ name: "rest-get", moved: undefined, state: undefined });
 });
 
 // Catches: a `--json` that picks fields of an object answer alone, so `gh pr list --json` prints each

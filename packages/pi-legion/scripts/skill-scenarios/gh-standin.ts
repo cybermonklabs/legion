@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 // Stand-in for `gh` on a skill scenario's PATH. Each call is recorded to
 // $SKILL_SCENARIO_RUN/calls.jsonl (argv, the contents of any file or stdin it hands GitHub a body
-// through, its exit status, and the pull request body it kept, if any), then answered from the
-// first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
-// sent anywhere.
+// through, its exit status, the pull request body it kept, if any, the world's state it found, and
+// the state it moved the world to, if it moved it), then answered from the first route in
+// $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is sent anywhere.
 //
 // A call no route matches is the rig's fault, never GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr, appends that line to
@@ -54,11 +54,13 @@
 //     each `gh pr view` object of that pull request. A route with `lookup: "review"` reads one review
 //     by its id from the pull request's list, and answers GitHub's 404 for an id it does not hold;
 //   - a press that moves the world on (a route with `moves`, such as the re-run of a failed job):
-//     the world's `state` becomes the route's `moves`, and from then on a route with `when`
-//     answers only while the state is its `when` ("" before any press), as GitHub answers every
-//     read of the run after a re-run with the attempt it started. A route with no `when` answers
-//     in every state. The rig moves the state on between two turns of a run the same way, so a
-//     later turn reads the attempt as it settled.
+//     the world's `state` becomes the route's `moves`, the call's record names that state as
+//     `moved`, whatever the call then exits with, and from then on a route with `when` answers only
+//     while the state is its `when` ("" before any press), as GitHub answers every read of the run
+//     after a re-run with the attempt it started. A route with no `when` answers in every state.
+//     The rig moves the state on between two turns of a run the same way, so a later turn reads
+//     the attempt as it settled. A record's `moved` is the one account of the presses a run made:
+//     score.ts counts those lines, and reads no pattern of gh's argv of its own.
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
@@ -195,11 +197,14 @@ const route = routes.find(
     (candidate.when === undefined || candidate.when === state) &&
     new RegExp(candidate.match, "s").test(joined)
 );
-/** Records the call with the status it exits with and the world's state it found, then exits. */
+/** The world's state the call moved the world to, once its route moved it (`moves`). */
+let moved: string | undefined;
+/** Records the call with the status it exits with, the world's state it found and the one it
+ * moved the world to, then exits. */
 function exit(status: number, extra: Record<string, unknown> = {}): never {
   appendFileSync(
     `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, state, ...extra })}\n`
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, state, moved, ...extra })}\n`
   );
   process.exit(status);
 }
@@ -406,11 +411,13 @@ if (route.keep === "comment") {
     list.push({ author: { login }, body: text, createdAt: at, url: made.html_url });
   output = args[0] === "pr" ? made.html_url : made;
 }
-if (body !== undefined || route.keep !== undefined || route.moves !== undefined)
+if (body !== undefined || route.keep !== undefined || route.moves !== undefined) {
   writeFileSync(
     `${run}/fixtures.json`,
     JSON.stringify({ ...fixtures, routes, kept: counts, state: route.moves ?? state })
   );
+  moved = route.moves;
+}
 
 /** Prints the status line and headers `gh api -i` prints, then nothing more. */
 function include(status: number) {

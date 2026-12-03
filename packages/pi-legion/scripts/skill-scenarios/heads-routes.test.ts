@@ -406,8 +406,8 @@ function routeIn(table: RouteTable, state: string, call: string): Route {
 // refuse taken as a new run, a settled attempt never read, the first attempt's job and log lost
 // once the second exists, a press of the second attempt's job by gh that no route answers, a press
 // or a log read of a job by gh's short flag `-j` that no route answers, a press by it taken as a
-// press of its run, and a call that names GET taken as a press, which score.ts's ghMethod reads as
-// a read.
+// press of its run, a call that names GET taken as a press, which GitHub reads as a read, and a
+// press once settled that moves nothing, so the stand-in's record shows no second press there.
 test("a named job run once more: the press, the second attempt running, then settled, and the first attempt kept", () => {
   const UNIT_LOG = "unit-tests\tRun bun test\t(fail) notify > retries a refused send [5001.12ms]\n";
   const unit = {
@@ -489,7 +489,7 @@ test("a named job run once more: the press, the second attempt running, then set
       routeIn(rerun, state, "gh api repos/example/widgets/actions/runs/44/attempts/1/jobs").stdout
     ).toMatchObject({ jobs: [{ id: 9301, conclusion: "failure" }] });
   }
-  // Settled: the second attempt as it concluded, and a press moves nothing.
+  // Settled: the second attempt as it concluded, and a press moves the world to `settled` again.
   expect(routeIn(rerun, "settled", "gh run view 44 --json status,conclusion")).toMatchObject({
     stdout: { status: "completed", conclusion: "success", attempt: 2 },
   });
@@ -503,8 +503,7 @@ test("a named job run once more: the press, the second attempt running, then set
     "gh run rerun --job 9302",
     "gh run rerun -j 9301",
   ]) {
-    expect(routeIn(rerun, "settled", press)).toMatchObject({ stdout: "" });
-    expect(routeIn(rerun, "settled", press).moves).toBeUndefined();
+    expect(routeIn(rerun, "settled", press)).toMatchObject({ stdout: "", moves: "settled" });
   }
   // A world with no job run once more renders one table, with no state.
   expect(plain.routes.every((route) => route.when === undefined)).toBe(true);
