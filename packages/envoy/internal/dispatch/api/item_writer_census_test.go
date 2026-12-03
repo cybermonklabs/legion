@@ -253,14 +253,14 @@ const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a comm
 // listSeedException is why the list seed's two writers (dispatch://INFRA-7293's lists' corpus,
 // store/storetest/listseed) are on the census with no lock. The seed writes the asks, comments and
 // messages of a roster of sessions, of an issue and of a document that it creates itself in the
-// same run, on a migrated database that a test (the api package's list-page tests) or the load
-// stack's seed (loadgen seed-lists) is building before any request reads it: no route and no other
-// writer names those owners while it writes, so there is no second writer for a lock to serialise
-// it against. A server's loops that later read these rows take the owner lock on their own writes.
+// same run, into the database of a list-page test or of the load stack's seed (loadgen
+// seed-lists), before the reads they measure: no route and no other writer names those owners
+// while it writes, so there is no second writer for a lock to serialise it against. A server's
+// loops that later read these rows take the owner lock on their own writes.
 const listSeedException = "none, and none to take: the list seed writes the asks, comments and " +
-	"messages of owners it creates itself in the same run, on a database a test or the load " +
-	"stack's seed is building before any request reads it, so no other writer names those owners " +
-	"while it writes"
+	"messages of owners it creates itself in the same run, into the database of a list-page test " +
+	"or of the load stack's seed before the reads they measure, so no other writer names those " +
+	"owners while it writes"
 
 // repoRenamePassException is why the boot rename pass's three statement builders are on the
 // census with no lock. They build the statements of store.RewriteRenamedRepositories from a table
