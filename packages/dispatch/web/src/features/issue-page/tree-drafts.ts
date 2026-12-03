@@ -84,6 +84,9 @@ export interface Draft {
   /** What the coverage read counts for a requirement it holds (`addRequirements`); absent on
    *  every other draft, a statement of the spec drawn before that read answers among them. */
   counts?: NodeCounts;
+  /** Whether the decisions read sent this decision's reading as its `decision` block
+   *  (`TreeNode.decisionBlock`). */
+  decisionBlock?: true;
   /** When its author deleted this comment or message (`TreeNode.deletedAt`). */
   deletedAt?: string;
   /** Who deleted it, where the read names them (`TreeNode.deletedBy`). */
@@ -745,6 +748,10 @@ function addDecisions(
     draft.source = textSourceOf("artifact", decisionDocumentId(reads.issue, decision), context.key);
     draft.text = own.text;
     draft.tree = own.tree;
+    // `decisionContent` gives a reading that is one `decision` block as that block's content, a
+    // tree of its own, and any other reading as the read sent it: a section a server of the
+    // release before read.
+    if (own.tree !== decision.text_tree) draft.decisionBlock = true;
     // How the decision stands with the reader, drawn as this node's own state word and shape
     // the way every other state is (R21).
     draft.state = decisionState(decision, changes.has(decision.ref));

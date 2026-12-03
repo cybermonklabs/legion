@@ -3886,8 +3886,7 @@ test("the keys that would change a block inside the node's decision leave it as 
       ).toBe(true),
     { timeout: 10_000 }
   );
-  const view = room.editor?.view;
-  if (view === undefined) throw new Error("the row's editor was never made");
+  const { view } = await madeEditor(room, "the row's editor was never made");
   /** The words of the decision's block `tag` draws: its heading, `h3`, or its words, `p`. */
   const wordsIn = (tag: "h3" | "p"): Text => {
     const drawn = editable.querySelector(`[data-block-id="r1"] ${tag}`)?.firstChild;
@@ -12274,21 +12273,27 @@ function statementRead(words?: string, tree?: DisplayTree): TreeNode {
   return node({ children: [first, ...statement, arrived], id: KEY, type: "issue" });
 }
 
-/** The words of `room`'s block at `block`, the statement's by default, edited by a collaborator:
+/** The words of `room`'s block at `path`, the statement's by default, edited by a collaborator:
  *  `length` of them from `from` typed over with `words`, which y-prosemirror draws in the row's
- *  editor. */
+ *  editor. `path` is the index of each block on the way down to the one edited: `[1]` is the
+ *  document's second block, and `[0, 0]` the first block inside its first. */
 function collaboratorEdits(
   room: LiveRoom,
   from: number,
   length: number,
   words: string,
-  block = 1
+  path: readonly number[] = [1]
 ): void {
   act(() => {
     room.server.transact(() => {
-      const edited = room.server.getXmlFragment("prosemirror").get(block);
+      let edited: Y.XmlFragment | Y.XmlText | undefined = room.server.getXmlFragment("prosemirror");
+      for (const index of path) {
+        edited = edited instanceof Y.XmlFragment ? edited.get(index) : undefined;
+      }
       const text = edited instanceof Y.XmlElement ? edited.get(0) : undefined;
-      if (!(text instanceof Y.XmlText)) throw new Error(`the room's block ${block} holds no words`);
+      if (!(text instanceof Y.XmlText)) {
+        throw new Error(`the room's block at ${path.join(".")} holds no words`);
+      }
       text.delete(from, length);
       text.insert(from, words);
     });
@@ -12425,7 +12430,7 @@ test("the heading id the editor writes after a collaborator's edit notes nothing
   const headingId = () => editor.state.doc.firstChild?.attrs.id;
   const idBefore = headingId();
   expect(typeof idBefore, "the editor wrote no id for the heading").toBe("string");
-  collaboratorEdits(room, 0, 0, "New: ", 0);
+  collaboratorEdits(room, 0, 0, "New: ", [0]);
   expect(headingId(), "the editor wrote no new id for the edited heading").not.toBe(idBefore);
 
   await dropStatement(view);
@@ -12702,30 +12707,44 @@ test("the read that draws the reader's edit of a statement holding a link and a 
   }
 });
 
-// A decision's row edits the decision's `## ` heading, and a read draws the decision by the
-// reading of its whole section, which opens with that heading (`own-act.ts`'s `drawnWords`): the
-// read that draws the heading's new words spends the edit's note, though the section holds more
-// words under the heading. A collaborator's edit of the heading then takes the filter's word out,
-// and the read that drops the row is another session's.
+// A decision is a `decision` block whose heading and words are blocks of their own inside it, and
+// its row's editor holds that whole block (`holdEditsToBlock`): an edit of the heading is noted
+// with the words of the heading and of the words under it (`own-act.ts`'s `editNote`). A read
+// draws the decision by its reading, the content of that block (`TreeNode.decisionBlock`), read
+// whole by the same rule (`drawnWords`): the read that draws the heading's new words spends the
+// edit's note. A collaborator's edit of the heading then takes the filter's word out, and the read
+// that drops the row is another session's. Read by its first block that holds words, as a section
+// of the release before is, the decision was drawn with its heading's words alone, so no read
+// spent the note, and the read that dropped the row counted as the reader's.
 test("the read that draws the reader's edit of a decision's heading spends the edit's note", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const room = liveRoom();
   // One list for every drawing of the editor, which the editor is made again for each new one of.
-  const blocks = [heading("d1", 2, "Keep it"), paragraph("d2", "Keep the model pure.")];
+  const blocks = liveBlocks({
+    attrs: { blockId: "d1" },
+    content: [
+      { attrs: { level: 3 }, content: [{ text: "Keep it", type: "text" }], type: "heading" },
+      { content: [{ text: "Keep the model pure.", type: "text" }], type: "paragraph" },
+    ],
+    type: "decision",
+  });
   const first = node({ id: "comment-1", text: "The first words.", type: "comment" });
   const arrived = node({ id: "comment-3", text: "A comment that arrived.", type: "comment" });
-  // The issue as a read draws it, the decision's heading reading `title`, or with no decision.
+  // The issue as a read draws it, the decision's heading reading `title`, or with no decision. The
+  // decisions read sends the decision's reading as its `decision` block, and the node holds the
+  // block's content (`tree-drafts.ts`'s `addDecisions`).
   const read = (title?: string) => {
-    const section = `## ${title}\n\nKeep the model pure.`;
+    const own = `### ${title}\n\nKeep the model pure.`;
     const decided =
       title === undefined
         ? []
         : [
             node({
+              decisionBlock: true,
               id: "spec#b-d1",
-              text: section,
-              tree: readingOf(section),
+              text: own,
+              tree: readingOf(own),
               type: "decision",
             }),
           ];
@@ -12739,6 +12758,8 @@ test("the read that draws the reader's edit of a decision's heading spends the e
   await user.keyboard("j");
   await waitFor(() => expect(focusedRow(view.container)).toBe("spec#b-d1"));
   await user.keyboard("{Enter}");
+  // The editor mints an id for the heading as it draws it, so the caret is in a block of another
+  // id than `d1`, inside `d1`.
   const editable = await waitFor(
     () => {
       const found = rowsFor(view.container, "spec#b-d1")[0]?.querySelector<HTMLElement>(
@@ -12747,17 +12768,25 @@ test("the read that draws the reader's edit of a decision's heading spends the e
       if (found === null || found === undefined)
         throw new Error("the decision's row took no editor");
       expect(found, "Enter did not put the caret in the decision's heading").toHaveFocus();
-      expect(caretBlock(), "Enter did not put the caret in the decision's heading").toBe("d1");
+      const anchor = window.getSelection()?.anchorNode;
+      const at = anchor instanceof Element ? anchor : anchor?.parentElement;
+      expect(
+        at?.closest("h3")?.closest('[data-block-id="d1"]') != null,
+        "Enter did not put the caret in the decision's heading"
+      ).toBe(true);
       return found;
     },
     { timeout: 10_000 }
   );
   const { view: editor } = await madeEditor(room, "the decision's row took no editor");
+  const headingWords = editable.querySelector('[data-block-id="d1"] h3')?.firstChild;
+  if (!(headingWords instanceof Text))
+    throw new Error("the editor draws no heading in the decision");
 
   // The edit keeps the filter's word, `Keep`.
-  await select(wordsOf(editable, "d1"), "Keep it".length);
+  await select(headingWords, "Keep it".length);
   typeInEditor(editor, " all");
-  expect(editor.state.doc.firstChild?.textContent, "the reader's edit did not go in").toBe(
+  expect(editor.state.doc.child(1).firstChild?.textContent, "the reader's edit did not go in").toBe(
     "Keep it all"
   );
   await act(async () => view.reread(read("Keep it all")));
@@ -12766,8 +12795,8 @@ test("the read that draws the reader's edit of a decision's heading spends the e
     "the read of the reader's edit dropped the row"
   ).toHaveLength(1);
 
-  // The filter's word typed over.
-  collaboratorEdits(room, 0, 4, "Hold", 0);
+  // The filter's word typed over, in the decision's heading.
+  collaboratorEdits(room, 0, 4, "Hold", [1, 0]);
   await act(async () => view.reread(read()));
   expect(rowsFor(view.container, "spec#b-d1"), "the read did not drop the decision").toEqual([]);
   await expectEditingEndedOnBody(

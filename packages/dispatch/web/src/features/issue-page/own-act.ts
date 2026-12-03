@@ -154,16 +154,20 @@ export function editNote(
  * them (`issue-tree.ts`'s `nodeWords`), the server's reading of them (`TreeNode.tree`), which for
  * a block of a document is the reading of the block's whole stored text. A node whose read sent
  * no reading - this page asks every read for one (`api/client.ts`'s `Dispatch-Trees`) - is read
- * from its words as that read holds them (`TreeNode.text`). A decision's reading is the reading
- * of its section, whose first block is the decision's own heading, the block its row edits, so a
- * decision whose read sent one is drawn with the words of the first block of it that holds any
+ * from its words as that read holds them (`TreeNode.text`). A decision whose read sent its reading
+ * as its `decision` block (`TreeNode.decisionBlock`) is read whole too: its row holds that whole
+ * block, its heading and its body, and its reading is the block's content. Any other decision
+ * whose read sent a reading is drawn with the words of the first block of it that holds any
  * (`refs/tree-fragment.ts`'s `firstWordedBlock`), the block its one line is read from
- * (`lineReading`). The issue's words join its key to its title, which no edit leaves, but the
- * outline draws no row of the issue, so no edit notes it.
+ * (`lineReading`). For a section a server of the release before read (`withEntries`), that block
+ * is the decision's own heading, the block its row edits. The issue's words join its key to its
+ * title, which no edit leaves, but the outline draws no row of the issue, so no edit notes it.
  */
 function drawnWords(node: TreeNode): string {
   const block =
-    node.type === "decision" && node.tree !== undefined ? firstWordedBlock(node.tree) : undefined;
+    node.type === "decision" && node.decisionBlock !== true && node.tree !== undefined
+      ? firstWordedBlock(node.tree)
+      : undefined;
   return block === undefined ? flatWords(nodeWords(node)) : editWords(block);
 }
 

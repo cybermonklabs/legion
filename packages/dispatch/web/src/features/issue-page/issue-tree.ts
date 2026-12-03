@@ -258,6 +258,13 @@ export interface TreeNode {
   readonly chips: readonly NodeChip[];
   /** What the coverage read counts for a requirement. */
   readonly counts?: NodeCounts;
+  /** Whether the read sent this decision's reading as its one `decision` block
+   *  (`DecisionEntry.text_tree`), whose content `tree` holds at the top level
+   *  (`decisionContent`): the block the decision's row holds whole, its heading and its body, so
+   *  a tree draws the decision with the words of its whole reading (`own-act.ts`'s `drawnWords`).
+   *  Absent on a decision a server of the release before read as a section (`withEntries`), on
+   *  one whose read sent no reading, and on every other node. */
+  readonly decisionBlock?: true;
   /** When its author deleted this comment or message, as its read stores the time
    *  (`deleted_at`); absent on every other node. A deleted post keeps its place in the tree and
    *  holds no part of its body: its `text` is the deleted line (`tree-drafts.ts`'s
@@ -635,6 +642,7 @@ function assemble(
       children,
       chips: draft.chips,
       ...(draft.counts === undefined ? {} : { counts: draft.counts }),
+      ...(draft.decisionBlock === undefined ? {} : { decisionBlock: draft.decisionBlock }),
       ...(draft.deletedAt === undefined ? {} : { deletedAt: draft.deletedAt }),
       ...(draft.deletedBy === undefined ? {} : { deletedBy: draft.deletedBy }),
       ...(draft.editedAt === undefined ? {} : { editedAt: draft.editedAt }),
