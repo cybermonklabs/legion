@@ -82,7 +82,7 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, _ intake.DaemonBooted) (
 		if !held.SuspendedBy.ByRule() || !StartFor(owner.run, owner.root, issue.Generation, issue.Phase) {
 			continue
 		}
-		row, err := e.phaseRow(ctx, tx, issue.Key, owner.role)
+		row, err := e.phaseRow(ctx, tx, issue, owner.role)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -167,7 +167,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	facts, err := record.ReadLineFacts(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps, e.cfg.SlotRule)
 	if err != nil {
 		return phaseOwners{}, err
 	}
