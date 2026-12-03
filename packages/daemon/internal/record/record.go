@@ -4058,6 +4058,14 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
+	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
+	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
+	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
+	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
+	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
+	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
@@ -4092,7 +4100,7 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -4196,6 +4204,14 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+}
+
+// WaitingStart is a role whose start row waits because its issue's pod was built before the
+// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
+// rows that wait (Store.StartsWaitingForPodSince).
+type WaitingStart struct {
+	Role  claim.Role
+	Since time.Time
 }
 
 // RoleRunKey identifies one role's run of an issue generation.
