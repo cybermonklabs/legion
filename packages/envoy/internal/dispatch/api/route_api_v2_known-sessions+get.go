@@ -5,12 +5,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/known-sessions", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/agents/known"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupSessionLastEvent},
+		Read:       declaredRead("GET /api/v1/agents/known"),
 		Description: fmt.Sprintf("Which of the sessions the repeated id parameter names (1 to %d session ids) "+
 			"Dispatch holds any record of, which needs the person scope, so a page links a dispatch://agent/<session "+
 			"id> reference only where that conversation exists, an ended session's included, "+

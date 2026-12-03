@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/asks",
 	Caller:      callerRule{Kind: callerSignedIn},
+	OwnerRules:  []store.OwnerRule{store.OwnerAsOfShadows, store.OwnerLookupAskStateAfter, store.OwnerLookupAskStateAt, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments, store.OwnerLookupOpenApprovalAsks},
 	Description: "List a document's asks.",
 	Handler:     (*server).listArtifactAsks,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}/asks"),

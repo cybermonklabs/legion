@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerProjectOf, store.OwnerSessionProject},
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +
 			"naming its session in actor. The retraction is a record of its own: the result is neither updated nor " +
 			"deleted, and both stay readable. Three callers are admitted and every other is 403 RETRACTION_FORBIDDEN: " +

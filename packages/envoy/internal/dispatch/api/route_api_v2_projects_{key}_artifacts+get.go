@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: artifactIncludeRead,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupDocumentBlockAnchors, store.OwnerLookupOpenApprovalAsks, store.OwnerLookupOwnerWindows, store.OwnerReferenceRows, store.OwnerSessionProject},
+		Read:       artifactIncludeRead,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
 			"but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=<key> one issue's. " +
 			artifactRowText + " slug=<slug or file name> keeps the artifacts at that slug and the documents of that " +

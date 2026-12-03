@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: readNoHistory, // Reads the conversation's artifact rows and stored versions.
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupDocumentBlockAnchors, store.OwnerLookupOpenApprovalAsks, store.OwnerLookupOwnerWindows, store.OwnerReferenceRows, store.OwnerSessionProject},
+		Read:       readNoHistory, // Reads the conversation's artifact rows and stored versions.
 		Description: "List the files and images of an agent's conversation, oldest first. " + artifactRowText +
 			" slug=<slug> keeps the one at ref_key agent/<session_id>/<slug>, as dispatch://agent/<session_id>/artifact/<slug> " +
 			"names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset" +

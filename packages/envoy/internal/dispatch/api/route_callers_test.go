@@ -112,6 +112,15 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 		walked, reaching, edges := 0, 0, 0
 		routesAt := map[string][]string{}
 		for _, mount := range mounts {
+			if mount.socket && declaredSocket(mount.pattern).Handler == nil {
+				// The document socket is served by the document service (Deps.Docs), no handler of
+				// the server's: nothing of a route's handler runs behind it, so its declaration names
+				// no owner rule, and its chain sets none (docSocketHandler).
+				if len(mount.ownerRules) > 0 {
+					t.Errorf("%s names the owner rules %v, and no handler of the server serves it", mount.name(), mount.ownerRules)
+				}
+				continue
+			}
 			bodies := handlers[mount.name()]
 			if len(bodies) == 0 {
 				t.Errorf("%s: the walk resolves no handler for it, so it cannot read the owner operations it makes", mount.name())
@@ -396,15 +405,51 @@ func routeCallerCounts(mounts []routeCallerMount, hooks bool) string {
 // <pattern>", read from the source of the table as tableRowsInSource reads a route's: its Method
 // an http.Method constant, its Pattern a string the constants spell, its Handler a method
 // expression of the server. A socket whose handler the graph does not resolve has none, which the
-// walk reports.
+// walk reports. The live socket's bodies include the start of each view register puts in
+// s.liveKinds (the events view, an agent view): the socket's handler starts them through that map,
+// on its own request's context (subscribeLive), which no call the walk follows names. The walk
+// reads no context, so what it reaches of the delivery hub, which runs on the server's lifetime as
+// the server's own work and checks no rule, the socket names as well.
 func socketHandlersInSource(t *testing.T, graph *lockGraph) map[string][]*lockFunction {
 	t.Helper()
 	handlers := map[string][]*lockFunction{}
+	var views []*lockFunction
 	for _, source := range graph.sources {
 		if source.file.Name.Name != "api" || strings.HasSuffix(source.path, "_test.go") {
 			continue
 		}
 		ast.Inspect(source.file, func(node ast.Node) bool {
+			if assign, ok := node.(*ast.AssignStmt); ok {
+				for index, target := range assign.Lhs {
+					field, ok := target.(*ast.SelectorExpr)
+					if !ok || field.Sel.Name != "liveKinds" || index >= len(assign.Rhs) {
+						continue
+					}
+					kinds, ok := assign.Rhs[index].(*ast.CompositeLit)
+					if !ok {
+						t.Errorf("%s assigns liveKinds a value the walk cannot read: write it as a map literal", graph.line(source, assign))
+						continue
+					}
+					for _, element := range kinds.Elts {
+						pair, ok := element.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						kind, ok := pair.Value.(*ast.CompositeLit)
+						if !ok {
+							continue
+						}
+						for _, field := range kind.Elts {
+							if start, ok := field.(*ast.KeyValueExpr); ok {
+								if key, ok := start.Key.(*ast.Ident); ok && key.Name == "start" {
+									views = append(views, graph.functionValue(start.Value)...)
+								}
+							}
+						}
+					}
+				}
+				return true
+			}
 			spec, ok := node.(*ast.ValueSpec)
 			if !ok {
 				return true
@@ -445,6 +490,11 @@ func socketHandlersInSource(t *testing.T, graph *lockGraph) map[string][]*lockFu
 			return false
 		})
 	}
+	if len(views) == 0 {
+		t.Errorf("the walk finds no view start in s.liveKinds, so it cannot read what %s %s's views make", http.MethodGet, liveSocketPattern)
+	}
+	live := http.MethodGet + " " + liveSocketPattern
+	handlers[live] = append(handlers[live], views...)
 	return handlers
 }
 
@@ -471,12 +521,12 @@ func (edge ownerEdge) site() string { return edge.what + " at " + edge.at + " in
 // asOfShadowsEdge is the owner operation a row of as_of kind asOfAnswers makes beside its
 // handler's own: asof.Bind puts the shadows (asof.Shadows) in front of each statement it sends under
 // the request's cut, and they read an item's history through the lookups of migration
-// 20261129182417_owner_lookups. No store.OwnerRule names the shadows, so the walk reads no rule for
-// them.
+// 20261129182417_owner_lookups that store.OwnerLookup.Shadow marks, which store.OwnerAsOfShadows
+// names.
 var asOfShadowsEdge = ownerEdge{
 	what: "the as-of shadows", at: "asof.Bind",
 	in:   "the statements it binds under the request's cut (as_of kind asOfAnswers)",
-	rule: ownerRuleSource{why: "no store.OwnerRule names the as-of shadows"},
+	rule: ownerRuleSource{value: store.OwnerAsOfShadows},
 }
 
 // ownerEdgeProblems is each owner operation mount reaches whose rule its declaration does not
@@ -524,7 +574,8 @@ var ownerEdgeStops = map[string]string{
 // ownerEdgeWalk follows a route's handler through the copy-lock guard's call graph to the owner
 // operations it reaches. A call is followed as the keyed-write guard follows one: to what it names
 // and to every function it is handed, whatever it does with it, a go statement's included, since
-// work a request starts keeps the request's context, and its rules with it. Three kinds of call
+// work a request starts keeps the request's context, and its rules with it; and each function
+// literal a body holds is followed too, one it returns or stores included. Three kinds of call
 // are not followed into: a call of store.AsOwner, store.AsOwnerIn or store.QueueAsOwner is the
 // operation itself, so only the function it is handed is followed; asof.Bind, whose shadows are
 // the operation of a row of kind asOfAnswers (asOfShadowsEdge), so its statements belong to no
@@ -534,7 +585,9 @@ var ownerEdgeStops = map[string]string{
 // A function that names a package-level variable reaches what the variable's initializer calls,
 // and what the initializer of each variable that initializer names calls: a statement assembled
 // at initialization (var issueMovedJoin = backlogMoveLateral(...)) sends the text those calls
-// built, which the constants the walk reads a statement through hold no part of.
+// built, which the constants the walk reads a statement through hold no part of. It reaches too
+// each lookup a statement text of that initializer calls (initializerLookups), as a table of arms
+// a count assembles its statement from holds them.
 //
 // A rule a function takes as a parameter of type store.OwnerRule is read where its caller binds
 // it: the walk carries, into each function a call names, the rule each such parameter is bound to
@@ -547,13 +600,23 @@ type ownerEdgeWalk struct {
 	lookups map[string]bool
 	// bodies is what each body the walk has read makes and calls, read once.
 	bodies map[*lockFunction]*ownerBody
-	// initializers is the initializer of each package-level variable of the module, and
-	// initialized what each runs (initializerCalls), read once.
-	initializers map[*types.Var]ast.Expr
+	// initializers is the initializer of each package-level variable of the module, and each value
+	// a composite literal or an assignment of the module sets a struct field to; initialized what
+	// each runs (initializerCalls), and held the lookups the statement texts it holds call
+	// (initializerLookups), each read once.
+	initializers map[*types.Var][]ownerHeldValue
 	initialized  map[*types.Var][]*lockFunction
+	held         map[*types.Var][]string
 	// reached is what each set of handlers reaches, walked once: a row's /api/v1 and /api/v2
 	// mounts share their handler.
 	reached map[string][]ownerEdge
+}
+
+// ownerHeldValue is an expression a variable or a struct field holds, with the name of the package
+// it is written in, which its constants resolve in.
+type ownerHeldValue struct {
+	expression ast.Expr
+	pkg        string
 }
 
 // ownerBody is what one function's own body makes and calls, as the walk reads it.
@@ -576,16 +639,17 @@ type ownerBindings map[*types.Var]ownerRuleSource
 func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 	walk := &ownerEdgeWalk{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, lookups: map[string]bool{},
-		bodies: map[*lockFunction]*ownerBody{}, initializers: map[*types.Var]ast.Expr{},
-		initialized: map[*types.Var][]*lockFunction{}, reached: map[string][]ownerEdge{},
+		bodies: map[*lockFunction]*ownerBody{}, initializers: map[*types.Var][]ownerHeldValue{},
+		initialized: map[*types.Var][]*lockFunction{}, held: map[*types.Var][]string{}, reached: map[string][]ownerEdge{},
 	}
 	for object, fn := range graph.declared {
 		walk.objects[fn] = object
 	}
-	for _, name := range store.OwnerLookups {
-		walk.lookups[strings.ToLower(name)] = true
+	for _, lookup := range store.OwnerLookups {
+		walk.lookups[strings.ToLower(string(lookup.Rule))] = true
 	}
 	for _, source := range graph.sources {
+		pkg := source.file.Name.Name
 		for _, declared := range source.file.Decls {
 			declaration, ok := declared.(*ast.GenDecl)
 			if !ok || declaration.Tok != token.VAR {
@@ -606,21 +670,47 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 					if len(value.Values) == len(value.Names) {
 						initializer = value.Values[index]
 					}
-					walk.initializers[variable] = initializer
+					walk.initializers[variable] = []ownerHeldValue{{initializer, pkg}}
 				}
 			}
 		}
+		// The values a struct field is set to: a statement a constructor builds into a field
+		// (delivery's Attributor, whose reads hold their texts in fields) is sent by whichever
+		// function reads the field.
+		ast.Inspect(source.file, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.KeyValueExpr:
+				if key, ok := node.Key.(*ast.Ident); ok {
+					if field, ok := graph.info.Uses[key].(*types.Var); ok && field.IsField() {
+						walk.initializers[field] = append(walk.initializers[field], ownerHeldValue{node.Value, pkg})
+					}
+				}
+			case *ast.AssignStmt:
+				if len(node.Lhs) != len(node.Rhs) {
+					return true
+				}
+				for index, target := range node.Lhs {
+					if selector, ok := target.(*ast.SelectorExpr); ok {
+						if field, ok := graph.info.Uses[selector.Sel].(*types.Var); ok && field.IsField() {
+							walk.initializers[field] = append(walk.initializers[field], ownerHeldValue{node.Rhs[index], pkg})
+						}
+					}
+				}
+			}
+			return true
+		})
 	}
 	return walk
 }
 
-// initializerCalls is what the initializer of the package-level variable runs, the initializer of
-// each package-level variable it names included; nothing for any other variable. A function
-// literal in an initializer runs where the initializer hands it on or calls it, which the call
-// graph reads (lockGraph.calleesAndPassed).
+// initializerCalls is what the initializer of the package-level variable runs, or each value a
+// struct field is set to, the initializer of each package-level variable and the values of each
+// field it names included; nothing for any other variable. A function literal in an initializer
+// runs where the initializer hands it on or calls it, which the call graph reads
+// (lockGraph.calleesAndPassed).
 func (w *ownerEdgeWalk) initializerCalls(variable *types.Var) []*lockFunction {
-	initializer := w.initializers[variable]
-	if initializer == nil {
+	values := w.initializers[variable]
+	if len(values) == 0 {
 		return nil
 	}
 	if calls, ok := w.initialized[variable]; ok {
@@ -629,21 +719,79 @@ func (w *ownerEdgeWalk) initializerCalls(variable *types.Var) []*lockFunction {
 	// An initializer that names its own variable again, through another, adds nothing further.
 	w.initialized[variable] = nil
 	var calls []*lockFunction
-	ast.Inspect(initializer, func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.CallExpr:
-			calls = append(calls, w.graph.calleesAndPassed(node)...)
-		case *ast.Ident:
-			if named, ok := w.graph.info.Uses[node].(*types.Var); ok {
-				calls = append(calls, w.initializerCalls(named)...)
+	for _, value := range values {
+		ast.Inspect(value.expression, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.CallExpr:
+				calls = append(calls, w.graph.calleesAndPassed(node)...)
+			case *ast.Ident:
+				if named, ok := w.graph.info.Uses[node].(*types.Var); ok {
+					calls = append(calls, w.initializerCalls(named)...)
+				}
 			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 	w.initialized[variable] = calls
 	return calls
+}
+
+// initializerLookups is each lookup of store.OwnerLookups that a statement text the initializer of
+// the package-level variable, or a value a struct field is set to, holds calls, a constant it hands
+// a call included, and the initializer of each variable and the values of each field it names;
+// nothing for any other variable. A statement assembled from a table of texts - refs'
+// backlinkArms, whose arms a count reads by kind - or from a filter handed to its builder (api's
+// askAnswersStatement) holds its lookups in such a value, which no function body spells and no
+// call of the initializer builds.
+func (w *ownerEdgeWalk) initializerLookups(variable *types.Var) []string {
+	values := w.initializers[variable]
+	if len(values) == 0 {
+		return nil
+	}
+	if lookups, ok := w.held[variable]; ok {
+		return lookups
+	}
+	w.held[variable] = nil
+	var lookups []string
+	for _, value := range values {
+		ast.Inspect(value.expression, func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.Ident:
+				if named, ok := w.graph.info.Uses[node].(*types.Var); ok {
+					lookups = append(lookups, w.initializerLookups(named)...)
+					return true
+				}
+			}
+			expression, ok := node.(ast.Expr)
+			if !ok {
+				return true
+			}
+			text, ok := literalText(expression, value.pkg, w.graph.constants)
+			if !ok {
+				return true
+			}
+			lookups = append(lookups, w.lookupsIn(text)...)
+			return false
+		})
+	}
+	w.held[variable] = lookups
+	return lookups
+}
+
+// lookupsIn is each lookup of store.OwnerLookups text calls, dispatch_<name>(, by its name.
+func (w *ownerEdgeWalk) lookupsIn(text string) []string {
+	var lookups []string
+	for _, match := range ownerLookupCall.FindAllString(text, -1) {
+		name := strings.ToLower(strings.TrimRight(strings.TrimSuffix(match, "("), " \t\r\n"))
+		if w.lookups[name] {
+			lookups = append(lookups, name)
+		}
+	}
+	return lookups
 }
 
 // reach is every owner operation running handlers reaches, each with its rule bound, by site and
@@ -732,15 +880,25 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 			read.calls = append(read.calls, ownerCall{call: call, targets: targets, passed: passed})
 		}
 	}
-	// What a package-level variable's initializer runs, for each such variable the body names.
+	// What a package-level variable's initializer runs, for each such variable the body names, and
+	// each lookup the statement texts it holds call; and each function literal the body holds,
+	// whatever it does with it: one it returns or stores runs where its caller calls it, which no
+	// call of this body names (a settle's queue of the session it reached, returned to the settle).
 	ast.Inspect(fn.body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.FuncLit:
+			read.calls = append(read.calls, ownerCall{passed: w.graph.functionValue(node)})
 			return false
 		case *ast.Ident:
 			if variable, ok := w.graph.info.Uses[node].(*types.Var); ok {
 				if calls := w.initializerCalls(variable); len(calls) > 0 {
 					read.calls = append(read.calls, ownerCall{passed: calls})
+				}
+				for _, name := range w.initializerLookups(variable) {
+					read.operations = append(read.operations, ownerEdge{
+						what: "the lookup " + name, at: w.graph.line(fn.source, node), in: fn.name,
+						rule: ownerRuleSource{value: store.OwnerRule(name)},
+					})
 				}
 			}
 		}
@@ -758,14 +916,11 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 		if !ok {
 			return true
 		}
-		for _, match := range ownerLookupCall.FindAllString(text, -1) {
-			name := strings.ToLower(strings.TrimRight(strings.TrimSuffix(match, "("), " \t\r\n"))
-			if w.lookups[name] {
-				read.operations = append(read.operations, ownerEdge{
-					what: "the lookup " + name, at: w.graph.line(fn.source, expression), in: fn.name,
-					rule: ownerRuleSource{value: store.OwnerRule(name)},
-				})
-			}
+		for _, name := range w.lookupsIn(text) {
+			read.operations = append(read.operations, ownerEdge{
+				what: "the lookup " + name, at: w.graph.line(fn.source, expression), in: fn.name,
+				rule: ownerRuleSource{value: store.OwnerRule(name)},
+			})
 		}
 		return false
 	})

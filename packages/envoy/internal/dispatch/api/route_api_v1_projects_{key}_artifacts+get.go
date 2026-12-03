@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/projects/{key}/artifacts",
 	Caller:      callerRule{Kind: callerSignedIn},
+	OwnerRules:  []store.OwnerRule{store.OwnerAsOfShadows, store.OwnerLookupOpenApprovalAsks},
 	Description: "List a project's documents.",
 	Handler:     (*server).listProjectArtifacts,
 	Successor:   successorIs(http.MethodGet, "/projects/{key}/artifacts"),

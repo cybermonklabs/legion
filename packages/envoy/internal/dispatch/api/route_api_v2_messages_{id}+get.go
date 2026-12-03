@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/messages/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/messages/{id}"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupOwnerWindows},
+		Read:       declaredRead("GET /api/v1/messages/{id}"),
 		Description: "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: " +
 			"the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to " +
 			"it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message " +

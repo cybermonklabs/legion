@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/deploys", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
 			"40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the " +

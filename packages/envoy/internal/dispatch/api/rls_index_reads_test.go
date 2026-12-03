@@ -1800,8 +1800,9 @@ func requireIndexKept(t *testing.T, database *store.Store, name string, index se
 	case indexFormSystem:
 		return
 	case indexFormOwnerRead:
-		if !ownerReadAt(at) {
-			t.Errorf("%s is recorded as an owner read of D5, and no rule of ownerReadRules is its function", at)
+		if !ownerReadAt(t, at) {
+			t.Errorf("%s is recorded as an owner read of D5, and its function neither calls store.AsOwner, store.AsOwnerIn or "+
+				"store.QueueAsOwner nor runs inside the owner section of one", at)
 		}
 		return
 	}
@@ -1868,23 +1869,6 @@ func (node indexPlanNode) String() string {
 		text += " (Index Cond: " + node.IndexCond + ")"
 	}
 	return text
-}
-
-// ownerReadAt reports whether the reader at ("<package>/<file> <function>") is a function the
-// owner reads' list names (ownerReadRules).
-func ownerReadAt(at string) bool {
-	fields := strings.Fields(at)
-	if len(fields) < 2 {
-		return false
-	}
-	pkg := filepath.Dir(fields[0])
-	function := fields[1]
-	for _, rule := range ownerReadRules {
-		if slices.Contains(rule.functions, "internal/dispatch/"+pkg+" "+function) {
-			return true
-		}
-	}
-	return false
 }
 
 // setLocalRole sets the role of tx, a transaction the request store began under a viewer

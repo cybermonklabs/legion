@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/rebuilds", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerIssueAncestors, store.OwnerLookupOpenApprovalAsks, store.OwnerReferenceRows, store.OwnerSessionProject},
 		Description: "Rebuild a document history ygo cannot load (the person scope) {markdown?}: the history is replaced " +
 			"by one seed update from the latest saved version, or from the markdown given, which writes a version and " +
 			"appends artifact.version where it differs from that version. Answers 200 the report {head, " +

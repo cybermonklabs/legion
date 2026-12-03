@@ -7,11 +7,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
 			"a bearer naming its session in actor: each field named is "+
 			"written and each left out is left alone. rank is the priority this one lands above and "+

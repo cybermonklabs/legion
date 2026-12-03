@@ -221,7 +221,7 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 	}
 	if own != "" {
 		var found *SessionInGroupError
-		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) (err error) {
+		if err := store.AsOwner(ctx, tx, store.OwnerGroupMembershipRead, func(tx pgx.Tx) (err error) {
 			found, err = held(tx, []string{own})
 			return err
 		}); err != nil {
@@ -346,7 +346,7 @@ func insertMembers(batch *store.WriteBatch, id string, sessions []string, actor 
 		batch.Queue("", insert, others, id)
 	}
 	if own != "" {
-		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+		store.QueueAsOwner(batch, store.OwnerGroupMembership, func(b *store.WriteBatch) {
 			b.Queue("", insert, []string{own}, id)
 		})
 	}
@@ -362,7 +362,7 @@ func deleteMembers(batch *store.WriteBatch, id string, sessions []string, actor 
 		batch.Queue("", remove, id, others)
 	}
 	if own != "" {
-		store.QueueAsOwner(batch, func(b *store.WriteBatch) {
+		store.QueueAsOwner(batch, store.OwnerGroupMembership, func(b *store.WriteBatch) {
 			b.Queue("", remove, id, []string{own})
 		})
 	}
@@ -392,7 +392,7 @@ func holdsActor(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) (b
 		return false, nil
 	}
 	var held bool
-	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	err := store.AsOwner(ctx, tx, store.OwnerGroupMembershipRead, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			select exists (select from delivery_session_group_members where group_id = $1::uuid and session_id = $2)
 		`, id, actor.ID).Scan(&held)

@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerDeliverySession, store.OwnerIssueAncestors, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments, store.OwnerNamedSessionNode, store.OwnerReferenceRows, store.OwnerSessionProject},
 		Description: "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor: a " +
 			"reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of " +
 			"reply_to, reply_to_block names one part of that ask. mentions target (role:<name> or session:<id>; at " +

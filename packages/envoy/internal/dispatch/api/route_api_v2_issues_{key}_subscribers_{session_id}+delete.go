@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: "Unsubscribe a session from an issue's topics (the person scope): the topics scoped to this issue " +
 			"alone are removed from the session's Envoy interests, and subscription.remove_requested and then " +
 			"subscription.removed are appended on the issue. 204. 409 NOT_REMOVABLE where only a broader topic matches, " +

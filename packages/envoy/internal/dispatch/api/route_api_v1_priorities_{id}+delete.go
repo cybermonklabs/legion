@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodDelete,
 	Pattern:     "/api/v1/priorities/{id}",
 	Caller:      callerRule{Kind: callerSignedIn},
+	OwnerRules:  []store.OwnerRule{store.OwnerSessionProject},
 	Description: "Delete a priority: its state is written gone and no row is removed, so the listing answers without it while its history still names who ended it and when. An id no priority carries is 404 PRIORITY_NOT_FOUND; 204 otherwise.",
 	Handler:     (*server).deletePriority,
 	Successor:   successorIs(http.MethodDelete, "/priorities/{id}"),

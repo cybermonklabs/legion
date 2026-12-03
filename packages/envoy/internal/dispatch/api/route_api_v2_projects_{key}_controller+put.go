@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: callerRule{Kind: callerSignedIn},
+		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: "Publish a Legion controller by sending its ID in session, or publish null to revoke it. " +
 			"Only this project's daemon can publish a non-null session. It must use its own broker credential with legion-status (403 ROLE_HOLDER_FORBIDDEN otherwise). " +
 			"The daemon must send revision, an integer of at least 0. Revision 0 is valid only with a null session. " +

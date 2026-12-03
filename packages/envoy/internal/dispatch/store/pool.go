@@ -1322,14 +1322,16 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // begin is the guarded body both transaction entry points share: guard runs in the exported
 // method, as it does in every exported method that hands out one of this pool's connections,
 // so a refusal records the caller that asked for the transaction rather than one of this
-// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear and no
-// BeforeCommit step to take - is handed on as pgx opened it: a trackedTx around it would only
-// forward its Commit and Rollback. A transaction opened under a cut is read-only, whatever access
-// mode options name, and binds its statements to that cut (cutTx), around whatever begin would
-// hand on without one. A begin query that options name (pgx.TxOptions.BeginQuery) sets its own
-// access mode, so under a cut the pool refuses it. A transaction a request pool opens under a
-// viewer begins with the viewer's settings in the round trip of its begin (beginOwn), before the
-// caller's first statement.
+// pool's own frames. A transaction with nothing to do at either end - no hold mark to clear, no
+// BeforeCommit step to take and no settings whose statements to check - is handed on as pgx opened
+// it: a trackedTx around it would only forward its Commit and Rollback. A transaction opened under
+// a cut is read-only, whatever access mode options name, and binds its statements to that cut
+// (cutTx), around whatever begin would hand on without one. A begin query that options name
+// (pgx.TxOptions.BeginQuery) sets its own access mode, so under a cut the pool refuses it. A
+// transaction a request pool opens under a viewer begins with the viewer's settings in the round
+// trip of its begin, before the caller's first statement, and beginOwn hands it on as the trackedTx
+// that checks each of its statements for the owner lookups it calls, which takes the hold mark and
+// the step here too.
 func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.TxOptions) (pgx.Tx, error) {
 	cut, atCut := asof.CutFrom(ctx)
 	if atCut {
@@ -1344,8 +1346,10 @@ func (p *Pool) begin(ctx context.Context, settings *viewerSettings, options pgx.
 	}
 	release := hold(ctx)
 	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
-	if release != nil || beforeCommit != nil || settings != nil {
-		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit, settings: settings}
+	if tracked, ok := tx.(*trackedTx); ok {
+		tracked.release, tracked.beforeCommit = release, beforeCommit
+	} else if release != nil || beforeCommit != nil {
+		tx = &trackedTx{Tx: tx, release: release, beforeCommit: beforeCommit}
 	}
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
@@ -1378,10 +1382,13 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
-// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
-// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
-// release absorbs that second call. Either part may be absent: a context the pool does not track
-// has no mark, and one with no step commits as it is.
+// trackedTx clears the caller's mark however the transaction ends, takes the caller's
+// BeforeCommit step before it commits, and, on a request pool's transaction under a viewer, checks
+// each statement sent in it, and in each savepoint it opens, for the owner lookups it calls
+// (checkOwnerLookups) before the statement is sent. Callers commit and then run a deferred
+// rollback; the release absorbs that second call. Each part may be absent: a context the pool does
+// not track has no mark, one with no step commits as it is, and a transaction with no settings
+// (the system pool's) checks nothing.
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -1389,12 +1396,97 @@ type trackedTx struct {
 	// settings is the settings statement this transaction began with, nil on a pool that sends
 	// none: AsOwner reads from it what the transaction's own settings say (viewerSettings.runsAsRequestRole,
 	// viewerSettings.readsEveryRow), so it decides on the form of the statement the database was
-	// given, and sends no statement to ask.
+	// given, and sends no statement to ask; and a transaction that holds them is a request pool's,
+	// whose statements are checked.
 	settings *viewerSettings
 	// inOwner is true while AsOwner runs a rule as the owner on this transaction, so a rule that
 	// reads through AsOwner again keeps the owner role the outer call set instead of switching
 	// twice.
 	inOwner bool
+}
+
+func (t *trackedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if t.settings == nil {
+		return t.Tx.Query(ctx, sql, args...)
+	}
+	return checkedTx{t.Tx}.Query(ctx, sql, args...)
+}
+
+func (t *trackedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if t.settings == nil {
+		return t.Tx.QueryRow(ctx, sql, args...)
+	}
+	return checkedTx{t.Tx}.QueryRow(ctx, sql, args...)
+}
+
+func (t *trackedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if t.settings == nil {
+		return t.Tx.Exec(ctx, sql, args...)
+	}
+	return checkedTx{t.Tx}.Exec(ctx, sql, args...)
+}
+
+func (t *trackedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if t.settings == nil {
+		return t.Tx.SendBatch(ctx, batch)
+	}
+	return checkedTx{t.Tx}.SendBatch(ctx, batch)
+}
+
+// Begin opens a savepoint, which on a request pool's transaction is a checkedTx, so the statements
+// sent in it are checked as the transaction's are. The savepoint carries no settings, inOwner or
+// mark of its own: AsOwner asks its role (switchesToOwner), and it ends inside this transaction.
+func (t *trackedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	if t.settings == nil {
+		return t.Tx.Begin(ctx)
+	}
+	return checkedTx{t.Tx}.Begin(ctx)
+}
+
+// checkedTx is a transaction of a request pool's under a viewer, or a savepoint of one, as its
+// statements are sent: each statement is checked for the owner lookups it calls (checkOwnerLookups)
+// before it is sent, and one that calls a lookup the request's owner rules do not name answers
+// ErrOwnerRuleNotNamed and sends nothing. A batch is checked whole before any of it is sent.
+type checkedTx struct {
+	pgx.Tx
+}
+
+func (t checkedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if err := checkOwnerLookups(ctx, sql); err != nil {
+		return nil, err
+	}
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t checkedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if err := checkOwnerLookups(ctx, sql); err != nil {
+		return errRow{err: err}
+	}
+	return t.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (t checkedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if err := checkOwnerLookups(ctx, sql); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return t.Tx.Exec(ctx, sql, args...)
+}
+
+func (t checkedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	for _, statement := range batch.QueuedQueries {
+		if err := checkOwnerLookups(ctx, statement.SQL); err != nil {
+			return errBatchResults{err: err}
+		}
+	}
+	return t.Tx.SendBatch(ctx, batch)
+}
+
+func (t checkedTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	savepoint, err := t.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return checkedTx{savepoint}, nil
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {

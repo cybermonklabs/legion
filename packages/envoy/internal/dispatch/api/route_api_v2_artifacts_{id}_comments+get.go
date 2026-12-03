@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/comments", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/artifacts/{id}/comments"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupOpenApprovalAsks},
+		Read:       declaredRead("GET /api/v1/artifacts/{id}/comments"),
 		Description: "List a project document's comments, every comment and reply, oldest first, each as the issue " +
 			"comment list answers it. limit 1 to 200 (default 50) and offset. The answer " +
 			"carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event " +

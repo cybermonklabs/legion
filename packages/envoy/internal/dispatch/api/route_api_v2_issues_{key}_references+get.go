@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/references", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/references"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupBlockRefsBySource},
+		Read:       declaredRead("GET /api/v1/issues/{key}/references"),
 		Description: "An issue's references, one hop in each direction, one list at a time. The issue's own content " +
 			"is its documents and their blocks, its asks and their parts, and its comments and messages and their " +
 			"blocks; a link is a mention, or a typed pointer while GET /api/v2/references lists it. relation names " +

@@ -336,7 +336,7 @@ func queueSessionProject(batch *store.WriteBatch, e model.Event) {
 	if len(sessions) == 0 {
 		return
 	}
-	store.QueueAsOwner(batch, func(batch *store.WriteBatch) {
+	store.QueueAsOwner(batch, store.OwnerSessionProject, func(batch *store.WriteBatch) {
 		batch.Queue("record the project a session acted in", `
 			with acted as (
 				select coalesce(

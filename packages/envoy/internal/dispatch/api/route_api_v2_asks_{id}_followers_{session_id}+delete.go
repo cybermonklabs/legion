@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Caller: callerRule{Kind: callerOwnSession, Refusal: apicode.FollowerForbidden}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerCitedTuples, store.OwnerNamedSessionNode, store.OwnerSessionProject},
 		Description: "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for " +
 			"any session; a bearer that holds no person scope names its session in actor, and acting on another session is " +
 			"403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND.",

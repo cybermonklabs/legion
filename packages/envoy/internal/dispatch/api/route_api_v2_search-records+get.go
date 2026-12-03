@@ -7,11 +7,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/search-records", Caller: callerRule{Kind: callerSignedIn},
+		OwnerRules: []store.OwnerRule{store.OwnerSearchRecords},
 		// Reads the records, their opened hits, the nodes they name and the projects the caller sees.
 		Read: readNoHistory,
 		Description: "The record of each search Dispatch answered whose searched_at is within from and to, RFC3339, from " +

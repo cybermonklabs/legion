@@ -129,7 +129,7 @@ func RecordExcerpts(ctx context.Context, q Queryer, fromID string, version int, 
 // row.
 func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerpts map[Target]model.GraphExcerpt) {
 	kinds, ids, blockIDs, texts := excerptColumns(excerpts)
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerReferenceRows, func(b *store.WriteBatch) {
 		b.Queue("record reference excerpts of "+fromID, `
 			with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))
 			update refs r
@@ -450,7 +450,7 @@ func NextExcerptRetryAt(ctx context.Context, q Queryer, at *time.Time) (wait tim
 // end the writer does not see is the document's too, and would otherwise keep its older excerpt.
 // It returns no row.
 func ClearExcerpts(b *store.WriteBatch, fromID string) {
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerReferenceRows, func(b *store.WriteBatch) {
 		b.Queue("mark the reference excerpts of "+fromID+" owed", `
 			update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
 		`, fromID)

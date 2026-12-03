@@ -1919,7 +1919,7 @@ func queueAnsweredDelivery(
 		return nil
 	}
 	var err error
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerDeliverySession, func(b *store.WriteBatch) {
 		if err = graphstore.QueueSessionRecorded(b, session, actor, at, event); err != nil {
 			return
 		}

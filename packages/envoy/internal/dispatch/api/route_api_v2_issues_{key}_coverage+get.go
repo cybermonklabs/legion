@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/issues/{key}/coverage"),
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerReferenceRows, store.OwnerSessionProject},
+		Read:       declaredRead("GET /api/v1/issues/{key}/coverage"),
 		Description: "What each requirement of the issue's spec lacks. " +
 			"A requirement is a `requirement` block of the spec; requirements lists them in document " +
 			"order, each with its reference, its words - a link's text, never its target, and each dispatch:// address " +

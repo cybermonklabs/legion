@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: artifactIncludeRead,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupDocumentBlockAnchors, store.OwnerLookupOpenApprovalAsks, store.OwnerLookupOwnerWindows, store.OwnerReferenceRows, store.OwnerSessionProject},
+		Read:       artifactIncludeRead,
 		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + artifactRowText +
 			" " + artifactSlugText + " " + artifactIncludeText + " " + includedPageLimitText(v2ArtifactList, artifactListV2Query{}) +
 			" {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",

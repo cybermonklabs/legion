@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/agents/{session_id}/messages"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupPersonDirectRoots},
+		Read:       declaredRead("GET /api/v1/agents/{session_id}/messages"),
 		Description: "A session's conversations, which need the person scope, the one that moved last first: every root " +
 			"message targeted at the session or one of whose attempts was delivered to it, issue messages, role messages " +
 			"it held and broadcast copies among them. " + messageThreadText + " unread is whether the thread holds a " +

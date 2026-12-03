@@ -2,11 +2,14 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/messages", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerDeliverySession, store.OwnerNamedSessionNode, store.OwnerReferenceRows, store.OwnerSessionProject, store.OwnerSessionSight},
 		Description: "Post a message on an issue, " +
 			"a bearer naming its session in actor: a reply names the message of this issue it answers in in_reply_to and " +
 			"one block of it in in_reply_to_block; target (role:<name> or session:<id>) with delivery (btw, aside or " +

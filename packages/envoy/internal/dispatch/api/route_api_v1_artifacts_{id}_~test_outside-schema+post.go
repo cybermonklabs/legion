@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/artifacts/{id}/_test/outside-schema",
 	Caller:      callerRule{Kind: callerSignedIn},
+	OwnerRules:  []store.OwnerRule{store.OwnerLookupOpenApprovalAsks},
 	Description: "Test hook: write a crafted tree outside the Proof schema.",
 	Handler:     (*server).injectArtifactSchemaFailure,
 	TestHook:    true,

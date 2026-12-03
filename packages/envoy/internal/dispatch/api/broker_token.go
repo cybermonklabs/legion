@@ -44,14 +44,16 @@ import (
 // carries a cut on every read that holds no past answer, a results token on every route the
 // results list does not name, and an approve-only token on every route the approve list does not
 // name. A personal token is the gate's own to resolve, and the gate carries that result, its
-// refusal included, as this carries its decision.
+// refusal included, as this carries its decision. The decision's own owner operation, the tie of
+// the session the token proves to its person (access.TieSession), runs under the layer's rules
+// (layerOwnerRules), which ride the decision's request alone, never the handler's.
 func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, presented := ciphertoken.Presented(r); !presented {
 			handler(w, r)
 			return
 		}
-		actor, human, err := s.brokerTokenActor(r)
+		actor, human, err := s.brokerTokenActor(r.WithContext(withLayerOwnerRules(r.Context(), brokerTokenLayer)))
 		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
 	}

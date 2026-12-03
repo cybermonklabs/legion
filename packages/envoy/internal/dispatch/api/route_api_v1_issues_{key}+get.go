@@ -3,6 +3,8 @@ package api
 import (
 	"fmt"
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // issuePriorityFields says what an issue read's three priority fields are, in the words the issue
@@ -13,6 +15,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}",
 	Caller:      callerRule{Kind: callerSignedIn},
+	OwnerRules:  []store.OwnerRule{store.OwnerAsOfShadows, store.OwnerLookupAskStateAfter, store.OwnerLookupAskStateAt, store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments, store.OwnerLookupOpenApprovalAsks},
 	Description: "Read an issue with its open asks, primary document, children, and progress: {tasks, children}, its spec's task-list items (`- [ ]` / `- [x]`, nested lists included) and its direct children as {done, total}, each null when it has none. It carries " + issuePriorityFields + ". blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none; GET /api/v1/issues lists no blocks. comment_count is how many comments GET /api/v1/issues/{key}/comments lists, left out when the issue holds none.",
 	Handler:     (*server).getIssue,
 	Successor:   successorIs(http.MethodGet, "/issues/{key}"),

@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/deliveries", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerDeliverySession, store.OwnerNamedSessionNode, store.OwnerSessionProject},
 		Description: "Retry delivering one of a comment's mentions: a new attempt in the mode delivery " +
 			"names (btw, aside or steer) to the target, one of the comment's mentions, which a comment of several " +
 			"mentions must name; another mode, no target on a comment of several mentions, and a target that is none of " +

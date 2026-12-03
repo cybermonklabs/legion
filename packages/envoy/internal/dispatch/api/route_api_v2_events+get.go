@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/events", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/events/log"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments},
+		Read:       declaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // callerKind is the kind of caller a route admits. Its zero value, callerUndeclared, is a route
@@ -223,9 +224,15 @@ const docSocketPattern = "/ws/doc/{room}"
 // whole pattern: GET /ws/live, which a browser sign-in or a bearer token opens, and GET
 // /ws/doc/{room}, which only a person at a browser opens. register mounts each from here, behind
 // the gate its rule names (socketGate). Handler is the server's method that serves a socket; the
-// document socket has none, since the document service serves it.
+// document socket has none, since the document service serves it. The live socket's OwnerRules are
+// what its server and the views it starts on its request's context reach (liveSocketHandler,
+// socketHandlersInSource): the backlink counts, whose document arms call the two arms of
+// graph_edges (refs.BacklinkCounts).
 var socketMounts = []routeDecl{
-	{Method: http.MethodGet, Pattern: liveSocketPattern, Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).serveLiveSocket},
+	{
+		Method: http.MethodGet, Pattern: liveSocketPattern, Caller: callerRule{Kind: callerSignedIn}, Handler: (*server).serveLiveSocket,
+		OwnerRules: []store.OwnerRule{store.OwnerLookupDocumentAnchoredAsks, store.OwnerLookupDocumentAnchoredComments},
+	},
 	{Method: http.MethodGet, Pattern: docSocketPattern, Caller: callerRule{Kind: callerBrowser}},
 }
 
@@ -239,6 +246,49 @@ func declaredSocket(pattern string) routeDecl {
 		}
 	}
 	panic("api: socketMounts declares no socket at " + pattern)
+}
+
+// The layers of a route's chain that make owner operations of their own, outside the route's
+// handler (layerOwnerRules).
+const (
+	// projectScopeLayer is the project check of a write (withinProjectScope), whose resolvers read
+	// the project a write's target belongs to as the owner (ownerProject).
+	projectScopeLayer = "withinProjectScope"
+	// brokerTokenLayer is the decision of a presented broker token (decideBrokerToken), which ties
+	// the session the token proves to its person (access.TieSession).
+	brokerTokenLayer = "decideBrokerToken"
+)
+
+// layerOwnerRules is the owner rules of each layer of a route's chain that makes owner operations
+// of its own, outside every route's handler, by the layer's name: the project check's resolvers
+// (store.OwnerProjectOf), which answer a hidden target as a missing one, and the broker token's
+// session tie (store.OwnerSessionTie). A layer is no handler, so no route's declaration names
+// them: the layer names its own rules here, once, and runs its owner operations under them
+// (withLayerOwnerRules), and a route's handler runs under its declaration's alone
+// (withRouteOwnerRules). TestOwnerReadsAreTheListedRules reads the rules from the declarations and
+// from here.
+var layerOwnerRules = map[string][]store.OwnerRule{
+	projectScopeLayer: {store.OwnerProjectOf},
+	brokerTokenLayer:  {store.OwnerSessionTie},
+}
+
+// withLayerOwnerRules is ctx carrying the owner rules of layer (layerOwnerRules), for the layer's
+// own owner operations: each one its rules do not name fails (store.ErrOwnerRuleNotNamed).
+func withLayerOwnerRules(ctx context.Context, layer string) context.Context {
+	return store.WithOwnerRules(ctx, layer, layerOwnerRules[layer])
+}
+
+// withRouteOwnerRules serves handler on a context that carries rules, the owner operations the
+// declaration of the mount named name says its handler may make (routeDecl.OwnerRules,
+// routeRow.OwnerRules, socketMounts), so each one the declaration does not name fails when it runs
+// (store.ErrOwnerRuleNotNamed). routeHandler wraps the route's handler in it and nothing else, so
+// no layer of the chain runs under the route's rules, and the live socket's chain wraps the
+// socket's server in the socket's. Work the handler starts keeps the rules, detached work
+// (context.WithoutCancel) included, since it keeps the context's values.
+func withRouteOwnerRules(name string, rules []store.OwnerRule, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(store.WithOwnerRules(r.Context(), name, rules)))
+	}
 }
 
 // chainLayer names a layer of a route's chain, or of a socket's, that tells chainProbe as a

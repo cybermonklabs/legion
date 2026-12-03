@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Read: readNoHistory, // Reads one stored mark without setting it.
+		OwnerRules: []store.OwnerRule{store.OwnerLookupPersonDirectRoots},
+		Read:       readNoHistory, // Reads one stored mark without setting it.
 		Description: "The caller's mark of one kind on one object, its target's default state where the caller has " +
 			"written none. " + markText + ". Needs the person " +
 			"scope. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND (an id that is no " +

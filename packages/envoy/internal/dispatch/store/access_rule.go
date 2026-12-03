@@ -73,7 +73,7 @@ func RecordReachedProjects(ctx context.Context, tx pgx.Tx, keys, people []string
 	if len(keys) == 0 || len(people) == 0 {
 		return nil
 	}
-	return AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	return AsOwner(ctx, tx, OwnerReachedProjects, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockSessionOwnersSQL(`from unnest($1::text[]) as tied (login)`), people); err != nil {
 			return fmt.Errorf("lock the sessions of the people who lost a project: %w", err)
 		}

@@ -1372,7 +1372,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		var user string
 		var seen int
-		if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+		if err := AsOwner(viewed, tx, testOwnerRule, func(tx pgx.Tx) error {
 			user, seen = ownerRead(tx)
 			return nil
 		}); err != nil {
@@ -1383,7 +1383,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		asTheViewer("after AsOwner")
 		refused := errors.New("the rule refuses the write")
-		if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+		if err := AsOwner(viewed, tx, testOwnerRule, func(tx pgx.Tx) error {
 			user, seen = ownerRead(tx)
 			return refused
 		}); !errors.Is(err, refused) {
@@ -1407,7 +1407,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		defer tx.Rollback(live)
 		var inside string
-		err = AsOwner(ending, tx, func(tx pgx.Tx) error {
+		err = AsOwner(ending, tx, testOwnerRule, func(tx pgx.Tx) error {
 			if err := tx.QueryRow(ending, `select current_user::text`).Scan(&inside); err != nil {
 				return err
 			}
@@ -1483,7 +1483,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				trips.take()
 				var inside string
 				var written int64
-				if err := AsOwner(viewed, tx, func(tx pgx.Tx) error {
+				if err := AsOwner(viewed, tx, testOwnerRule, func(tx pgx.Tx) error {
 					if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&inside); err != nil {
 						return err
 					}
@@ -1516,7 +1516,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		var inside, after string
-		if err := AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		if err := AsOwner(ctx, tx, testOwnerRule, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `select current_user::text`).Scan(&inside)
 		}); err != nil {
 			t.Fatalf("AsOwner on a system-pool transaction: %v", err)

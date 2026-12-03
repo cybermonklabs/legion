@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/versions/{number}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupOpenApprovalAsks},
+		Read:       declaredRead("GET /api/v1/artifacts/{id}/versions/{number}"),
 		Description: "One version of a document, a file or an image, of any owner. A document version answers as JSON" +
 			"; a file or an image version answers " +
 			"its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, " +

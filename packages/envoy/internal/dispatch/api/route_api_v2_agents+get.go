@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/agents", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/agents"),
+		OwnerRules: []store.OwnerRule{store.OwnerLookupSessionAsks, store.OwnerLookupSessionLastEvent},
+		Read:       declaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
 			"session as the listener describes it (its state, live or unresponsive" +
 			"), with open_asks, the open asks it asked on open issues and on documents, and " +

@@ -5,11 +5,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set", Caller: callerRule{Kind: callerLegionDaemon, Refusal: apicode.RoleHolderForbidden}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue, a "+
 			"bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the deployment defines (a name of the role grammar, "+

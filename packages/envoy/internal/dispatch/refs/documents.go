@@ -37,7 +37,7 @@ import (
 // them: a row whose far end the remover does not see is the document's too, and would otherwise
 // outlive it as a backlink its viewers read. The delete returns no row.
 func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerReferenceRows, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
 		return err
 	}); err != nil {

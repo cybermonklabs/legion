@@ -5,11 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/messages/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerBareKeyExistence, store.OwnerLookupOwnerWindows, store.OwnerReferenceRows, store.OwnerSessionProject},
 		Description: "Delete an issue message: its author alone (403 NOT_AUTHOR). A session names itself in " +
 			"actor where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
 			"holding the person scope - is that person and names nothing. The message keeps its row and its place in " +

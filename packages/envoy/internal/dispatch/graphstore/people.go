@@ -268,7 +268,7 @@ func QueueAuthored(b *store.WriteBatch, kind, id string, actor model.Actor, at t
 		queue(b)
 		return nil
 	}
-	store.QueueAsOwner(b, queue)
+	store.QueueAsOwner(b, store.OwnerActorFacts, queue)
 	return nil
 }
 
@@ -354,7 +354,7 @@ func QueueSessionRecorded(b *store.WriteBatch, session string, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	store.QueueAsOwner(b, func(b *store.WriteBatch) {
+	store.QueueAsOwner(b, store.OwnerDeliverySession, func(b *store.WriteBatch) {
 		b.Queue(fmt.Sprintf("record the session %s", session), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
 	})
 	return nil

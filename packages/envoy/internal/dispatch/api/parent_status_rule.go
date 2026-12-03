@@ -358,7 +358,7 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan) 
 	}
 	keys := issueWriteLocks(judged)
 	var read []*plannedIssue
-	if err := store.AsOwner(ctx, q, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, q, store.OwnerParentStatusConflict, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			select i.key, i.title, i.status, i.parent_key, i.project_key, p.visibility = 'private'
 			from issues i
@@ -477,7 +477,7 @@ func viewerSees(ctx context.Context, project string, private bool) bool {
 // answer leaves out each such child (seenConflictIssues).
 func openChildrenOfAClose(ctx context.Context, tx pgx.Tx, key string) (*parentStatusConflict, error) {
 	var children []parentStatusConflictIssue
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerOpenChildrenOfAClose, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			select i.key, i.title, i.status, i.project_key, p.visibility = 'private'
 			from issues i

@@ -323,11 +323,21 @@ func quoteLiteral(query *strings.Builder, value string) {
 // at a cut, and of a transaction for one statement under a viewer that no pipeline carries
 // (pipelines). A settings statement that fails fails the begin, and pgxpool closes the connection
 // it leaves inside the failed transaction rather than give it back.
+//
+// A transaction begun with settings, a request pool's under a viewer, is handed on as a trackedTx
+// that holds them, so each statement sent in it is checked for the owner lookups it calls
+// (checkOwnerLookups) before it is sent, whichever of those transactions it is; Pool.begin adds
+// its hold mark and BeforeCommit step to that same trackedTx.
 func (p *Pool) beginOwn(ctx context.Context, options pgx.TxOptions, settings *viewerSettings) (pgx.Tx, error) {
-	if settings != nil {
-		options.BeginQuery = settings.beginWith(options)
+	if settings == nil {
+		return p.pool.BeginTx(ctx, options)
 	}
-	return p.pool.BeginTx(ctx, options)
+	options.BeginQuery = settings.beginWith(options)
+	tx, err := p.pool.BeginTx(ctx, options)
+	if err != nil {
+		return nil, err
+	}
+	return &trackedTx{Tx: tx, settings: settings}, nil
 }
 
 // A request pool runs each statement of Query, QueryRow and Exec, and each batch of SendBatch,
@@ -389,8 +399,15 @@ const (
 // sendPipeline takes a connection of p and sends on it, as one batch, the begin, settings, the
 // caller's statements queued and the commit, and reads the begin's and the settings' results, so
 // what is left to read is the caller's results and then the commit's. A begin or settings that fail
-// end the pipeline (end), and their error is answered.
+// end the pipeline (end), and their error is answered. Each statement queued is checked for the
+// owner lookups it calls (checkOwnerLookups) first: one that calls a lookup the request's owner
+// rules do not name answers ErrOwnerRuleNotNamed, and nothing is sent, no connection taken.
 func (p *Pool) sendPipeline(ctx context.Context, settings *viewerSettings, queued ...*pgx.QueuedQuery) (*statementPipeline, error) {
+	for _, statement := range queued {
+		if err := checkOwnerLookups(ctx, statement.SQL); err != nil {
+			return nil, err
+		}
+	}
 	conn, err := p.pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -780,6 +797,12 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 // back before it returns, also when fn fails; on a transaction of any other role it runs fn and
 // changes no role (plan D5).
 //
+// rule is the owner operation fn makes (OwnerRule). Where ctx carries owner rules (WithOwnerRules)
+// that do not name it, AsOwner runs nothing and answers ErrOwnerRuleNotNamed, before it decides
+// whether tx needs the switch, so a deployment whose every project is public, where nothing
+// switches, refuses it too. A context that carries no rules, the server's own work, checks
+// nothing.
+//
 // A transaction the request pool began says what it runs as and what its policies pass in the
 // settings it began with (viewerSettings). One not run as RequestRole runs fn as it is, and so does
 // one the system pool began, which carries no settings and runs as the owner already. So does one
@@ -800,7 +823,15 @@ func trackedOf(tx pgx.Tx) *trackedTx {
 //
 // Whether it switches is switchesToOwner's answer, which a write phase's owner section
 // (QueueAsOwner) reads too.
-func AsOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
+func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(tx pgx.Tx) error) error {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return err
+	}
+	return asOwner(ctx, tx, fn)
+}
+
+// asOwner is AsOwner once its rule is checked: the switch to the owner, fn, and the switch back.
+func asOwner(ctx context.Context, tx pgx.Tx, fn func(tx pgx.Tx) error) error {
 	switches, err := switchesToOwner(ctx, tx)
 	if err != nil {
 		return err
@@ -858,6 +889,11 @@ type Queryer interface {
 // AsOwnerIn runs fn as the table owner on q, for a rule that reads through AsOwner and may be
 // handed a pool or a transaction (plan D5).
 //
+// rule is the owner operation fn makes, which AsOwnerIn checks before any of its three arms runs,
+// as AsOwner checks it: where ctx carries owner rules (WithOwnerRules) that do not name it, it runs
+// nothing, opens no transaction and answers ErrOwnerRuleNotNamed, whether or not the arm would
+// switch the role.
+//
 // On a transaction it is AsOwner: fn runs on q itself, so it sees that transaction's own
 // uncommitted writes and takes no second connection.
 //
@@ -874,12 +910,15 @@ type Queryer interface {
 // system pool runs it as the owner it runs as, adding no statement. A statement sent through what
 // fn was handed after AsOwnerIn returns is refused (errOwnerReadEnded).
 //
-// Any other q gets a transaction of its own, opened on q (pgx.BeginFunc), in which fn runs through
-// AsOwner.
-func AsOwnerIn(ctx context.Context, q Queryer, fn func(q Queryer) error) error {
+// Any other q gets a transaction of its own, opened on q (pgx.BeginFunc), in which fn runs as
+// AsOwner runs it.
+func AsOwnerIn(ctx context.Context, q Queryer, rule OwnerRule, fn func(q Queryer) error) error {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return err
+	}
 	switch q := q.(type) {
 	case pgx.Tx:
-		return AsOwner(ctx, q, func(tx pgx.Tx) error { return fn(tx) })
+		return asOwner(ctx, q, func(tx pgx.Tx) error { return fn(tx) })
 	case *Pool:
 		owner := &ownerStatements{pool: q}
 		defer owner.ended.Store(true)
@@ -888,7 +927,7 @@ func AsOwnerIn(ctx context.Context, q Queryer, fn func(q Queryer) error) error {
 		Begin(context.Context) (pgx.Tx, error)
 	}:
 		return pgx.BeginFunc(ctx, q, func(tx pgx.Tx) error {
-			return AsOwner(ctx, tx, func(tx pgx.Tx) error { return fn(tx) })
+			return asOwner(ctx, tx, func(tx pgx.Tx) error { return fn(tx) })
 		})
 	}
 	return fmt.Errorf("store: a rule read as the owner runs on a pool or in a transaction, and %T is neither and opens none", q)

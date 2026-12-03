@@ -361,7 +361,7 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 // and withinProjectScope refuses them to a project-scoped caller rather than letting that answer
 // out.
 func ownerProject(ctx context.Context, q queryer, statement, arg string) (project string, private bool, err error) {
-	err = store.AsOwnerIn(ctx, q, func(q store.Queryer) error {
+	err = store.AsOwnerIn(ctx, q, store.OwnerProjectOf, func(q store.Queryer) error {
 		return q.QueryRow(ctx, statement, arg).Scan(&project, &private)
 	})
 	switch {
@@ -431,7 +431,10 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			// rule of what it sees. A named token's list narrows the private projects alone, as the
 			// file comment says.
 			credential := access.Credential{Listed: []string{covers}, ResultsOnly: resultsOnlyRequest(r)}
-			belongsTo, private, err := resolve(r.Context(), s.deps.Store.Pool, r)
+			// The resolvers read as the owner under the layer's own rules (layerOwnerRules), never
+			// the route's: the handler's run under its declaration's alone (withRouteOwnerRules).
+			layered := withLayerOwnerRules(r.Context(), projectScopeLayer)
+			belongsTo, private, err := resolve(layered, s.deps.Store.Pool, r)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -446,7 +449,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if second != nil {
-				checkProject, checkPrivate, err := second(r.Context(), s.deps.Store.Pool, r)
+				checkProject, checkPrivate, err := second(layered, s.deps.Store.Pool, r)
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return

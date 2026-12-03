@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/comments/{id}/state", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerIssueAncestors, store.OwnerReferenceRows, store.OwnerSessionProject},
 		Description: "Move a comment's thread to a state, its body by state. {state: resolved} resolves it, for any " +
 			"caller, a bearer naming its session in actor; it is also how a suggestion that can no longer be accepted or " +
 			"rejected is closed. {state: open} reopens a resolved thread root, which needs the person scope (a resolved " +

@@ -6,12 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRoute(routeDecl{
-	Method:  http.MethodPatch,
-	Pattern: "/api/v1/issues/{key}",
-	Caller:  callerRule{Kind: callerSignedIn},
+	Method:     http.MethodPatch,
+	Pattern:    "/api/v1/issues/{key}",
+	Caller:     callerRule{Kind: callerSignedIn},
+	OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerInheritedPriorityEvent, store.OwnerIssueAncestors, store.OwnerIssueDescendants, store.OwnerLookupIssueLinksAtURL, store.OwnerLookupPullRequestHeadOf, store.OwnerLookupPullRequestHeadsAtCommit, store.OwnerLookupPullRequestHeadsMergedFrom, store.OwnerOpenChildrenOfAClose, store.OwnerOpenForeignChildren, store.OwnerParentDepth, store.OwnerParentEvent, store.OwnerParentStatusConflict, store.OwnerPriorityDescent, store.OwnerPriorityStanding, store.OwnerProjectOf, store.OwnerReferenceRows, store.OwnerSessionProject, store.OwnerWaitPath},
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null; anyone may reassign), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
 		"A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before every refusal that reads the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. "+
 		"An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+

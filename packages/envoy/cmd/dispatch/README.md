@@ -2593,7 +2593,7 @@ So a policy's condition, outside a `security definer` function, names no withhel
 `TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed/a_reader_with_the_read_logins_grants_reads_every_policied_table_with_no_viewer` holds both rules: a role with the read login's grants and no viewer reads a row of every table with a policy that the release does not make, and is refused on none.
 
 **A rule that must see what the caller cannot reads as the owner.**
-`store.AsOwner(ctx, tx, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
+`store.AsOwner(ctx, tx, rule, fn)` runs `fn` as the table owner inside a request's own transaction, so it sees the transaction's own writes and takes no second connection.
 It sets the role to `none`, which falls back to the login, runs `fn`, sets `dispatch_app` back whatever `fn` answered, and rolls the transaction back unless it runs as `dispatch_app` again.
 It switches nothing on a transaction that does not run as `dispatch_app`, or whose viewer is open while no project is private, where the owner reads what the request role reads.
 Its callers are the rules that decide on rows of every project: the walks over parents, blockers and descendants, the refusals over open children and a parent's status, the project check of a write and its priority rules, the session ties and reached projects a request records, the events a permitted write appends on an issue its caller does not see, the citations that refuse a document's removal, the delete of a removed document's references, and the existence read of bare issue keys (`refs.Reader.Issues`).
@@ -2601,7 +2601,7 @@ Each answers from such a read only what the viewer sees: a hidden target answers
 
 **A write's citations are written as the owner, inside its own write phase.**
 `refs`' policy passes a reference only where the viewer sees both ends, and `graph_tuples`' a tuple only where it sees both nodes, so under the request role a write whose text cites a key nobody holds or an object its writer does not see would be refused, and an edit that drops such a citation would leave its row behind for that object's viewers.
-`store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
+`store.QueueAsOwner(b, rule, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
 `Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
 A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
 Its callers write only the rows a write derives from its own text or from the party it is made in the name of: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the facts of the write's actor (`graphstore.UncausedTuple.ToActor`), in statements of their own while the write's other facts stay under the request role.
@@ -2613,7 +2613,12 @@ Where a group write decides on that membership, it reads it as the owner too (`d
 The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
-`TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
+
+**Each route names the owner operations its handler may make.**
+Each call of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` names its rule, a `store.OwnerRule` of `internal/dispatch/store/owner_rules.go` whose comment gives its reason, and a statement names a lookup of `store.OwnerLookups` by calling it, `dispatch_<name>(`.
+Each row of the route table and the live socket declare the rules their handler may run (`OwnerRules`), and the router puts them on the handler's context alone; the project check's resolvers and a broker token's session tie run under their layer's own (`layerOwnerRules`).
+An operation whose rule the context's rules do not name fails with `store.ErrOwnerRuleNotNamed` before any statement of it is sent, a statement of the request pool included, as written or as bound at a cut; a context with no rules is the server's own work and checks nothing.
+`TestEveryRouteDeclaresWhoMayCallIt` walks each handler to the operations it reaches and fails for one its declaration does not name and for a rule it names that nothing reaches; `TestOwnerReadsAreTheListedRules` fails on a call that names no rule and on a declaration that names a rule no constant holds; `TestAnOwnerOperationTheRouteDoesNotNameFails` holds the refusal.
 
 **An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
 Under row security Postgres uses no index for a condition that calls a function that is not leakproof on a table with a policy, and only a superuser may mark a function leakproof.

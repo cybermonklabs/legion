@@ -543,7 +543,7 @@ func (s *server) planStatusChangeUnderLocks(
 	// left-out issue's included (parentStatusConflictOf reads it as it stands).
 	keys := again.walked()
 	var rows map[string]issueWriteRow
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerStatusCascade, func(tx pgx.Tx) error {
 		var err error
 		rows, err = readIssueWriteRows(ctx, tx, keys)
 		return err

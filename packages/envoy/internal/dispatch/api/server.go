@@ -1379,7 +1379,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := route.Handler
+	// The route's owner rules ride the context of its handler alone (withRouteOwnerRules,
+	// route_callers.go): each owner operation the handler makes is held to the route's declaration,
+	// and no layer of the chain runs under them, since a layer that makes owner operations names
+	// its own (layerOwnerRules).
+	handler := withRouteOwnerRules(route.Method+" "+route.Pattern, route.OwnerRules, route.Handler)
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -1550,11 +1554,13 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // resolves to nobody is refused as every row refuses it (writeAuthenticationError), before the
 // stored-text check reads the query. The socket is admitted by whichever credential
 // optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so its heartbeat
-// resolves that same credential again (callerStillResolves).
+// resolves that same credential again (callerStillResolves). serve runs under the socket's owner
+// rules (socketMounts, withRouteOwnerRules), as a row's handler runs under the row's.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
+	served := withRouteOwnerRules(http.MethodGet+" "+liveSocketPattern, declaredSocket(liveSocketPattern).OwnerRules, serve)
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.socketGate(liveSocketPattern, s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock())
+			trackTransactions(s.socketGate(liveSocketPattern, s.refuseUnstorableParameters(liveSocketPattern, served)))))), s.clock())
 }
 
 // docSocketHandler is the chain register mounts GET /ws/doc/{room} behind, around serve, which is
@@ -3033,7 +3039,7 @@ func (s *server) appendEventStating(ctx context.Context, tx pgx.Tx, event model.
 		if err != nil {
 			return model.Event{}, err
 		}
-		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		if err := store.AsOwner(ctx, tx, store.OwnerNamedSessionNode, func(tx pgx.Tx) error {
 			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 				return queue(b, appended.ID)
 			})

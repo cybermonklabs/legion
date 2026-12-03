@@ -311,7 +311,7 @@ func (s *server) refuseSessionOutsideProjectIn(ctx context.Context, tx pgx.Tx, s
 		return nil
 	}
 	var sight access.SessionSight
-	if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+	if err := store.AsOwner(ctx, tx, store.OwnerSessionSight, func(tx pgx.Tx) error {
 		var err error
 		sight, err = s.readSightOn(ctx, tx, []string{session}, project)
 		return err

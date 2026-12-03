@@ -4,11 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+		OwnerRules: []store.OwnerRule{store.OwnerSessionProject},
 		Description: "Remove one architecture source of a project and the components it projected, a bearer naming " +
 			"its session in actor; the other sources' components stay. Appends settings.architecture_source.updated " +
 			"with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no " +

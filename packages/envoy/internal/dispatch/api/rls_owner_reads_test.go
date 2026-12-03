@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -9,114 +10,170 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ownerReadRule is one rule of plan D5's list: a read or write that must see what the request's
-// caller cannot, so it reads through store.AsOwner on the request's own transaction, or through
-// store.AsOwnerIn on what it is handed, or queues its writes in an owner section of the request's
-// write phase (store.QueueAsOwner). functions are the functions ("<package directory under the
-// module> <function>", a method as "<receiver type>.<name>") that may make the call for it; the
-// rule holds where one of them does.
-type ownerReadRule struct {
-	rule      string
-	functions []string
-}
-
-// ownerReadRules is plan D5's list of every caller of store.AsOwner, store.AsOwnerIn and
-// store.QueueAsOwner.
-var ownerReadRules = []ownerReadRule{
-	{"the cycle and depth rules: the issue's ancestors", []string{"internal/dispatch/refs IssueAncestors"}},
-	{"the cycle and depth rules: the issue's descendants", []string{"internal/dispatch/refs readIssueDescendantRows"}},
-	{"the depth rule: the chain a parent link would make", []string{"internal/dispatch/api refuseParentTooDeep"}},
-	{"the wait-path walk and writeBlockedBy's cycle walk", []string{"internal/dispatch/api assertNoWaitPath", "internal/dispatch/api writeBlockedBy"}},
-	{"refuseOpenForeignChildren: the refusal reads every open foreign child", []string{"internal/dispatch/api refuseOpenForeignChildren"}},
-	{"parentStatusConflictOf", []string{"internal/dispatch/api parentStatusConflictOf"}},
-	{"openChildrenOfAClose", []string{"internal/dispatch/api openChildrenOfAClose"}},
-	{"the status change's cascade filter", []string{"internal/dispatch/api server.planStatusChangeUnderLocks"}},
-	{"the projectOf* resolvers of withinProjectScope, which answer a hidden target as a missing one", []string{
-		"internal/dispatch/api server.projectOfIssue", "internal/dispatch/api issueProject", "internal/dispatch/api server.projectOfProject",
-		"internal/dispatch/api server.projectOfArtifact", "internal/dispatch/api server.projectOfAsk", "internal/dispatch/api server.projectOfComment",
-		"internal/dispatch/api server.projectOfMessage", "internal/dispatch/api server.projectOfCheckResult", "internal/dispatch/api checkIssueProject",
-		"internal/dispatch/api projectVisibility", "internal/dispatch/api ownerProject",
-	}},
-	{"the session ties written inside a request", []string{"internal/dispatch/access TieSession"}},
-	{"the reached projects written inside a request", []string{"internal/dispatch/store RecordReachedProjects"}},
-	{"the project a proven session acted in, recorded by the append of its event (session_projects): an event can carry a proven session other than the request's own (a restored plan version's carried plan review), whose rows the writer may not see, so the not-exists read and the insert run as the owner inside the write phase; the statement returns no row the request reads", []string{"internal/dispatch/events queueSessionProject"}},
-	{"the document removal's refusal over citations and what points at the document", []string{"internal/dispatch/api artifactIsUntouched", "internal/dispatch/refs DocumentIsCited"}},
-	{"a child's event on a parent the caller does not see (child.status on its parent, child.removed on its old parent; a hidden new parent is refused as a missing key, so child.added never reaches one): the hidden parent's bookkeeping of the caller's own write, appended as the owner, answered and published nowhere", []string{"internal/dispatch/api server.queueParentEvent", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
-	{"the priority inheritance's descent: every issue under a written issue that takes its priority from it, in any project, so a write that moves what the issue passes down reaches each of them, seen or not (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/refs readIssueDescendantRows"}},
-	{"the issue.updated a priority move appends on a descendant the caller does not see: the descendant read as the owner and its event appended as the owner, the hidden issue's bookkeeping of the caller's own write, answered and published nowhere (dispatch://INFRA-6168/comment/41bdf384-7261-4e01-bc2f-8334ff604990)", []string{"internal/dispatch/api server.queueInheritedPriorityEvents", "internal/dispatch/api server.appendAsOwnerAfterWrites"}},
-	{"the p0 checks' read of the priority an issue resolves to (J2 of dispatch://INFRA-5793): the walk reads the chain whole, as the walks that decide whether a write makes work P0 do, so a new child under a public child of a private P0 root still needs p0; a key whose project the caller does not see answers as a missing one, and a refusal names no more than it names on main", []string{"internal/dispatch/api readIssuePriorityStanding"}},
-	{"a session's sight of an issue's project, judged in a message's transaction where the session is known only there, a person's reply inheriting its thread's session target: the session's ties and the listener record, read as the server and never under the writer's row security (403 SESSION_OUTSIDE_PROJECT)", []string{"internal/dispatch/api server.refuseSessionOutsideProjectIn"}},
-	{"the graph node of a session the caller's own write names (a follower, a message's or a mention's recipient), which the caller may not see while a project is private: bookkeeping of the caller's write, answered and published nowhere", []string{
-		"internal/dispatch/asks Follow",
-		"internal/dispatch/api server.appendEventStating",
-	}},
-	{"the reference rows a write derives from its own text - its citations' insert and delete, their stamp with its event, their excerpts and excerpt clear, and a removed document's delete - written as the owner inside the request's transaction, since refs' policy passes a row only where the viewer sees both ends: a write never fails because of what its text cites, and a citation edited out leaves no row behind for the cited object's viewers; no statement returns a row, and the writer reads its references through the policy", []string{
-		"internal/dispatch/refs Replacement.Queue", "internal/dispatch/refs queueStamp", "internal/dispatch/refs QueueRecordExcerpts", "internal/dispatch/refs ClearExcerpts", "internal/dispatch/refs ForgetDocument",
-	}},
-	{"the bare-key existence read of a write's text (refs.Reader.Issues -> resolveIssueExistenceAsOwner): read as the owner on every path so a bare issue key derives the same reference rows on a request transaction as on ReindexOwed and RebuildAll, matching the dispatch:// form; CountedChanges stays under the request role and refs' policy hides any row whose far end the viewer cannot see, so the write's answer and later reads are identical for a hidden key and a nonexistent key", []string{"internal/dispatch/refs resolveIssueExistenceAsOwner"}},
-	{"the tuples of a block's mentions and pointers a write derives from its own text (graphstore.UncausedTuple.Cited), asserted or retracted, appended as the owner in a statement of their own inside the request's write phase, the write's other facts staying under the request role, since graph_tuples' policy refuses a tuple to a node the writer does not see or no row holds; and the retraction of a stale document's links its version no longer holds (graphstore.UnheldLinks), which reads them itself in the statement that retracts them; neither returns a row the request reads", []string{"internal/dispatch/graphstore queueAppend"}},
-	{"the facts a write states of the party it is made in the name of (graphstore.UncausedTuple.ToActor), written as the owner inside the request's write phase, the write's other facts and its rows staying under the request role: the person who answered an ask a settle writes, that person's node, written, stated and moved onto the settle's cause, and the answered_by and decided_by tuples to them, asserted or retracted, since an answer is given in its person's name, who need not be the writer - the approval carry answers an open approval request in its approver's name inside the upload of whoever restored the approved text; and the session the route's actor check accepted, which a shared-token request names in its body and no viewer but its own sees while a project is private (access.SessionClause): its node and its owner's where a credential proved one, the authored_by and alias_of of what its write makes (graphstore.PlanAuthored, graphstore.QueueAuthored), and its follow of an ask it writes in, its node and its followed_by, asserted or retracted (asks' followsAsActor); graph_nodes' and graph_tuples' policies refuse a party the writer does not see; the ends are the row the same transaction writes and the accepted actor or the person of the answer the settle writes or of the one its node holds, and no statement returns a row the request reads", []string{
-		"internal/dispatch/graphstore QueueNodes", "internal/dispatch/graphstore queueAppend", "internal/dispatch/graphstore QueueAuthored",
-		"internal/dispatch/asks queueActorFollowerNode", "internal/dispatch/asks queueFollowedBy",
-	}},
-	{"the record of the session a delivery attempt's stored row names, written as the owner inside the request's write phase, as a fact of the party a write is made in the name of is (graphstore.UncausedTuple.ToActor): the node of the session a settle of the caller's own send reached (graphstore.QueueReached), and, for an answer that flips an attempt to sent, the node of the session that attempt names and the delivered_to from the item it carried to that session (api's queueAnsweredDelivery); the session is the one the stored attempt names, never one the caller's body names; while a project is private a session nothing ties to a project is seen by no viewer but its own (access.SessionClause), so graph_nodes' policy refused its node to the request that reached it and to its own answer under the shared token, and graph_tuples' policy the delivered_to; neither statement returns a row the request reads", []string{
-		"internal/dispatch/graphstore QueueSessionRecorded", "internal/dispatch/api queueAnsweredDelivery",
-	}},
-	{"the membership of a session group of the session the route's actor check accepted, which puts itself in a group or takes itself out (delivery's insertMembers and deleteMembers): its own record of its own write, whose ends are that session and the group the same transaction writes, written as the owner, since delivery_session_group_members' policy refuses a session no viewer but its own sees while a project is private (access.SessionClause); every other member the request names is written under the request role and refused where the caller does not see it; a session group belongs to no project, so no group is hidden from the writer; the groups a request reads are unchanged, and neither statement returns a row the request reads", []string{
-		"internal/dispatch/delivery insertMembers", "internal/dispatch/delivery deleteMembers",
-	}},
-	{"the read of that one membership where a group write decides on it (delivery's holdsActor and refuseHeldSessions): whether the group the write edits holds the session the route's actor check accepted, which says what a removal takes out, whether the edit leaves the group empty and what an add changes, and whether another group holds that session, which refuses its add 409 SESSION_IN_GROUP before the members' primary key would; the policy hides that membership from its own request while a project is private, so without the read a session could not take itself out of a group or rename a group that holds only itself, and its add to a second group answered 500; it reads rows of the actor's own session alone, every other member is read under the request role, and the group the write answers is read under the request role", []string{
-		"internal/dispatch/delivery holdsActor", "internal/dispatch/delivery refuseHeldSessions",
-	}},
-	{"the search records route's reader rule (searchRecordSeenSQL, main's #6508): the page of search_records, the check of its after and the opened hits of the page's records, whose rule reads the projects the reader does not see - a private project a record's filters name, and every project of the deployment for a record whose search named more projects than it keeps - which the policy of projects hides from the request role, while the policy of search_records passes a record to the request role only for the viewer who made it; each statement binds the request's viewer and returns only the records that rule passes for it, and the opened hits only of those records", []string{
-		"internal/dispatch/api server.searchRecordsReach", "internal/dispatch/api server.pageOfSearchRecords", "internal/dispatch/api server.readSearchRecordItems",
-	}},
-}
-
-// TestOwnerReadsAreTheListedRules (plan D5, R3): every call of store.AsOwner, store.AsOwnerIn or
-// store.QueueAsOwner in the module's non-test Go files is made by a function a rule of
-// ownerReadRules names, and every rule of the list has one of its functions make it. A caller the
-// list does not name fails, since a read or write as the owner the list does not hold is one
-// nobody judged; so does a rule none of whose functions calls it, since the rule would run under
-// the request role and miss the hidden rows it judges.
+// TestOwnerReadsAreTheListedRules (plan D5 of INFRA-6168, R3; R1 of dispatch://INFRA-7328/spec):
+// every call of store.AsOwner, store.AsOwnerIn or store.QueueAsOwner in the module's non-test Go
+// files names its rule, and the rules are the ones the declarations name. A call names a
+// store.OwnerRule constant of internal/dispatch/store/owner_rules.go, whose comment is the rule's
+// reason, or a parameter of type store.OwnerRule of the function that makes it, which that
+// function's callers bind with such a constant. The rules a request may run are read from the
+// declarations alone - each route's OwnerRules, each socket's (socketMounts) and each layer's
+// (layerOwnerRules) - so no second list holds them.
+//
+// It fails for a call that names no rule, since a read or write as the owner whose rule nobody
+// wrote is one nobody judged; for a rule a declaration names that no constant holds; and for a
+// constant of a call's rule that no call passes, since the rule would judge nothing. A rule of a
+// call that no route, socket or layer names is made only by the server's own work, which carries
+// no owner rules and checks none (store.WithOwnerRules); the test prints each such rule with its
+// calls. Which route reaches which call is TestEveryRouteDeclaresWhoMayCallIt's to hold (its owner
+// operations subtest), which fails for a route that reaches a call whose rule it does not name.
 func TestOwnerReadsAreTheListedRules(t *testing.T) {
 	t.Parallel()
-	callers := asOwnerCallers(t, moduleRoot)
-	named := map[string]bool{}
-	for _, rule := range ownerReadRules {
-		for _, function := range rule.functions {
-			named[function] = true
+	uses, err := sharedOwnerRuleUses()
+	if err != nil {
+		t.Fatalf("read the module's owner rules: %v", err)
+	}
+	lookups := map[store.OwnerRule]bool{store.OwnerAsOfShadows: true}
+	for _, lookup := range store.OwnerLookups {
+		lookups[lookup.Rule] = true
+	}
+	named := ownerRulesNamed()
+	for _, call := range uses.calls {
+		if call.constant == "" && call.param == "" {
+			t.Errorf("%s calls store.%s (%s) and names no rule: pass a store.OwnerRule constant of store/owner_rules.go, "+
+				"or a parameter of type store.OwnerRule its callers bind", call.function, call.helper, call.site)
 		}
 	}
-	for _, caller := range slices.Sorted(maps.Keys(callers)) {
-		if !named[caller] {
-			t.Errorf("%s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (%s), and no rule of plan D5's list names it", caller, strings.Join(callers[caller], ", "))
+	held := map[store.OwnerRule]string{}
+	helperRules := 0
+	for _, name := range slices.Sorted(maps.Keys(uses.constants)) {
+		value := uses.constants[name]
+		held[value] = name
+		if lookups[value] {
+			continue
+		}
+		helperRules++
+		sites := uses.passed[name]
+		if len(sites) == 0 {
+			t.Errorf("store.%s (%q) is passed at no call of the module: no owner operation makes the rule", name, string(value))
+			continue
+		}
+		if len(named[value]) == 0 {
+			t.Logf("store.%s (%q), passed at %s, is named by no route, socket or layer: only the server's own work makes it",
+				name, string(value), strings.Join(sites, ", "))
 		}
 	}
-	for _, rule := range ownerReadRules {
-		if !slices.ContainsFunc(rule.functions, func(function string) bool { return len(callers[function]) > 0 }) {
-			t.Errorf("%s: none of %s calls store.AsOwner, store.AsOwnerIn or store.QueueAsOwner", rule.rule, strings.Join(rule.functions, ", "))
+	for _, rule := range slices.Sorted(maps.Keys(named)) {
+		if held[rule] == "" {
+			t.Errorf("%s names the owner rule %q, which no store.OwnerRule constant of store/owner_rules.go holds",
+				strings.Join(named[rule], ", "), string(rule))
 		}
 	}
-	t.Logf("%d functions of the module call store.AsOwner, store.AsOwnerIn or store.QueueAsOwner", len(callers))
+	t.Logf("the module makes %d calls of store.AsOwner, store.AsOwnerIn and store.QueueAsOwner; store declares %d owner rules, "+
+		"%d of them the helpers' and %d the lookups'; the declarations and the layers name %d of them",
+		len(uses.calls), len(uses.constants), helperRules, len(uses.constants)-helperRules, len(named))
 }
 
-// asOwnerCallers is every function of the module under root whose body calls store.AsOwner,
-// store.AsOwnerIn or store.QueueAsOwner (or one of the bare names, inside package store), keyed
-// "<package directory under root> <function>", with the file and line of each call. AsOwnerIn
-// itself, which runs a rule it is handed through AsOwner, is the helper and no caller. It reads the
-// non-test files go/build's default context selects.
-func asOwnerCallers(t *testing.T, root string) map[string][]string {
+// ownerRulesNamed is each owner rule a declaration names, with what names it: each row of the
+// route table with the test hooks on, by "<method> <pattern>" at each version it mounts at, each
+// socket of socketMounts, and each layer of layerOwnerRules.
+func ownerRulesNamed() map[store.OwnerRule][]string {
+	named := map[store.OwnerRule][]string{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		for _, rule := range route.OwnerRules {
+			named[rule] = append(named[rule], route.Method+" "+route.Pattern)
+		}
+	}
+	for _, socket := range socketMounts {
+		for _, rule := range socket.OwnerRules {
+			named[rule] = append(named[rule], socket.Method+" "+socket.Pattern)
+		}
+	}
+	for _, layer := range slices.Sorted(maps.Keys(layerOwnerRules)) {
+		for _, rule := range layerOwnerRules[layer] {
+			named[rule] = append(named[rule], "the layer "+layer)
+		}
+	}
+	return named
+}
+
+// ownerReadAt reports whether the reader at ("<package>/<file> <function>", a method as
+// "<receiver type>.<name>", under internal/dispatch) reads as the owner: its function calls
+// store.AsOwner, store.AsOwnerIn or store.QueueAsOwner, or a function the module hands one of them
+// calls it inside the owner section it runs (ownerRuleUseSet.owners).
+func ownerReadAt(t *testing.T, at string) bool {
 	t.Helper()
+	uses, err := sharedOwnerRuleUses()
+	if err != nil {
+		t.Fatalf("read the module's owner rules: %v", err)
+	}
+	fields := strings.Fields(at)
+	if len(fields) < 2 {
+		return false
+	}
+	directory := "internal/dispatch/" + path.Dir(fields[0])
+	function := fields[1]
+	if uses.owners[directory+" "+function] {
+		return true
+	}
+	if dot := strings.LastIndexByte(function, '.'); dot >= 0 {
+		return uses.owners[directory+" ."+function[dot+1:]]
+	}
+	return false
+}
+
+// ownerHelperCall is one call of store.AsOwner, store.AsOwnerIn or store.QueueAsOwner: the
+// function that makes it ("<package directory under the module> <function>", a method as
+// "<receiver type>.<name>"), where it is, and the rule it names: a constant of store/owner_rules.go
+// by its name, or a parameter of type store.OwnerRule of that function by its name, or neither.
+type ownerHelperCall struct {
+	helper, function, site string
+	constant, param        string
+}
+
+// ownerRuleUseSet is what the module's non-test files make of the owner rules: each constant of
+// store/owner_rules.go by its name, with its value; each call of the three helpers; for each
+// constant, the sites where a call is passed it as an argument, a helper's or a function's that
+// takes the rule as a parameter; and owners, each function that reads or writes as the owner: one
+// that calls a helper, by its key, and one a function the module hands a helper calls by name, by
+// its package directory and its name, a method by its package directory and ".<name>".
+type ownerRuleUseSet struct {
+	constants map[string]store.OwnerRule
+	calls     []ownerHelperCall
+	passed    map[string][]string
+	owners    map[string]bool
+}
+
+// sharedOwnerRuleUses is the module's owner rules, read once per test binary
+// (readOwnerRuleUses).
+var sharedOwnerRuleUses = sync.OnceValues(func() (ownerRuleUseSet, error) { return readOwnerRuleUses(moduleRoot) })
+
+// envoyModulePath is the import path of the module under moduleRoot.
+const envoyModulePath = "github.com/sjawhar/envoy/"
+
+// readOwnerRuleUses reads the owner rules' constants from internal/dispatch/store/owner_rules.go
+// under root, and their uses in the non-test files of each package of the module that names one: a
+// package whose files call store.AsOwner, store.AsOwnerIn or store.QueueAsOwner (or one of the
+// bare names, inside package store), or name a store.OwnerRule. It reads the files go/build's
+// default context selects. AsOwnerIn's arms run the rule it is handed through store's own asOwner,
+// which is no call of the three.
+func readOwnerRuleUses(root string) (ownerRuleUseSet, error) {
+	constants, err := readOwnerRuleConstants(root)
+	if err != nil {
+		return ownerRuleUseSet{}, err
+	}
 	dirs := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -134,58 +191,217 @@ func asOwnerCallers(t *testing.T, root string) map[string][]string {
 		if err != nil {
 			return err
 		}
-		if bytes.Contains(content, []byte("AsOwner(")) || bytes.Contains(content, []byte("AsOwnerIn(")) {
+		if bytes.Contains(content, []byte("AsOwner(")) || bytes.Contains(content, []byte("AsOwnerIn(")) || bytes.Contains(content, []byte("OwnerRule")) ||
+			bytes.Contains(content, []byte("store.Owner")) {
 			dirs[filepath.Dir(path)] = true
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk the module: %v", err)
+		return ownerRuleUseSet{}, fmt.Errorf("walk the module: %w", err)
 	}
-	callers := map[string][]string{}
+	uses := ownerRuleUseSet{constants: constants, passed: map[string][]string{}, owners: map[string]bool{}}
 	for _, dir := range slices.Sorted(maps.Keys(dirs)) {
 		pkg, err := build.Default.ImportDir(dir, 0)
 		if err != nil {
-			t.Fatalf("read the package in %s: %v", dir, err)
+			return ownerRuleUseSet{}, fmt.Errorf("read the package in %s: %w", dir, err)
 		}
 		relative, err := filepath.Rel(root, dir)
 		if err != nil {
-			t.Fatalf("name %s under the module: %v", dir, err)
+			return ownerRuleUseSet{}, fmt.Errorf("name %s under the module: %w", dir, err)
 		}
+		relative = filepath.ToSlash(relative)
 		fset := token.NewFileSet()
 		for _, name := range pkg.GoFiles {
 			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 			if err != nil {
-				t.Fatalf("parse %s: %v", filepath.Join(relative, name), err)
+				return ownerRuleUseSet{}, fmt.Errorf("parse %s: %w", path.Join(relative, name), err)
 			}
-			for _, decl := range file.Decls {
-				for _, unit := range declarationUnits(decl) {
-					ast.Inspect(unit.node, func(node ast.Node) bool {
-						call, ok := node.(*ast.CallExpr)
-						if !ok || !callsAsOwner(call.Fun, pkg.Name) || (pkg.Name == "store" && unit.name == "AsOwnerIn") {
-							return true
-						}
-						key := filepath.ToSlash(relative) + " " + unit.name
-						callers[key] = append(callers[key], filepath.ToSlash(filepath.Join(relative, name))+":"+strconv.Itoa(fset.Position(call.Pos()).Line))
-						return true
-					})
+			uses.read(file, fset, pkg.Name, relative, name)
+		}
+	}
+	return uses, nil
+}
+
+// read adds the uses of the owner rules in file, of package pkg in the module's directory
+// relative, named name, to uses.
+func (uses *ownerRuleUseSet) read(file *ast.File, fset *token.FileSet, pkg, relative, name string) {
+	imported := map[string]string{}
+	for _, spec := range file.Imports {
+		importPath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || !strings.HasPrefix(importPath, envoyModulePath) {
+			continue
+		}
+		local := path.Base(importPath)
+		if spec.Name != nil {
+			local = spec.Name.Name
+		}
+		imported[local] = strings.TrimPrefix(importPath, envoyModulePath)
+	}
+	site := func(node ast.Node) string {
+		return path.Join(relative, name) + ":" + strconv.Itoa(fset.Position(node.Pos()).Line)
+	}
+	constant := func(expression ast.Expr) string {
+		switch named := ast.Unparen(expression).(type) {
+		case *ast.SelectorExpr:
+			if ident, ok := named.X.(*ast.Ident); ok && ident.Name == "store" && uses.constants[named.Sel.Name] != "" {
+				return named.Sel.Name
+			}
+		case *ast.Ident:
+			if pkg == "store" && uses.constants[named.Name] != "" {
+				return named.Name
+			}
+		}
+		return ""
+	}
+	// callee is the key of the function a call inside an owner section names: a function of
+	// this package or of a package of the module it imports, and a method by ".<name>".
+	callee := func(fun ast.Expr) string {
+		switch fun := ast.Unparen(fun).(type) {
+		case *ast.Ident:
+			return relative + " " + fun.Name
+		case *ast.SelectorExpr:
+			if ident, ok := fun.X.(*ast.Ident); ok {
+				if directory, ok := imported[ident.Name]; ok {
+					return directory + " " + fun.Sel.Name
 				}
+			}
+			return relative + " ." + fun.Sel.Name
+		}
+		return ""
+	}
+	for _, decl := range file.Decls {
+		function, ok := decl.(*ast.FuncDecl)
+		if !ok || function.Body == nil {
+			continue
+		}
+		params := ownerRuleParams(function, pkg)
+		key := relative + " " + declaredFunctionName(function)
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			for _, argument := range call.Args {
+				if passed := constant(argument); passed != "" {
+					uses.passed[passed] = append(uses.passed[passed], site(argument))
+				}
+			}
+			helper, at := ownerHelperRuleArgument(call.Fun, pkg)
+			if helper == "" {
+				return true
+			}
+			uses.owners[key] = true
+			use := ownerHelperCall{helper: helper, function: key, site: site(call)}
+			if at < len(call.Args) {
+				use.constant = constant(call.Args[at])
+				if ident, ok := ast.Unparen(call.Args[at]).(*ast.Ident); ok && use.constant == "" && params[ident.Name] {
+					use.param = ident.Name
+				}
+			}
+			uses.calls = append(uses.calls, use)
+			for _, argument := range call.Args {
+				section, ok := argument.(*ast.FuncLit)
+				if !ok {
+					continue
+				}
+				ast.Inspect(section.Body, func(node ast.Node) bool {
+					if inner, ok := node.(*ast.CallExpr); ok {
+						if named := callee(inner.Fun); named != "" {
+							uses.owners[named] = true
+						}
+					}
+					return true
+				})
+			}
+			return true
+		})
+	}
+}
+
+// readOwnerRuleConstants is each store.OwnerRule constant internal/dispatch/store/owner_rules.go
+// declares, by name, with its value, read from the file under root.
+func readOwnerRuleConstants(root string) (map[string]store.OwnerRule, error) {
+	path := filepath.Join(root, "internal", "dispatch", "store", "owner_rules.go")
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	constants := map[string]store.OwnerRule{}
+	for _, decl := range file.Decls {
+		declaration, ok := decl.(*ast.GenDecl)
+		if !ok || declaration.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range declaration.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			if typ, ok := value.Type.(*ast.Ident); !ok || typ.Name != "OwnerRule" {
+				continue
+			}
+			for index, name := range value.Names {
+				literal, ok := value.Values[index].(*ast.BasicLit)
+				if !ok || literal.Kind != token.STRING {
+					return nil, fmt.Errorf("%s: the owner rule %s is no string literal", path, name.Name)
+				}
+				text, err := strconv.Unquote(literal.Value)
+				if err != nil {
+					return nil, fmt.Errorf("%s: read the owner rule %s: %w", path, name.Name, err)
+				}
+				constants[name.Name] = store.OwnerRule(text)
 			}
 		}
 	}
-	return callers
+	if len(constants) == 0 {
+		return nil, fmt.Errorf("%s declares no store.OwnerRule constant", path)
+	}
+	return constants, nil
 }
 
-// callsAsOwner reports whether fun, the function a call names, is store.AsOwner, store.AsOwnerIn
-// or store.QueueAsOwner: the selector, or the bare name inside package store.
-func callsAsOwner(fun ast.Expr, pkg string) bool {
-	owner := func(name string) bool { return name == "AsOwner" || name == "AsOwnerIn" || name == "QueueAsOwner" }
+// ownerRuleParams is the names of function's parameters of type store.OwnerRule (OwnerRule inside
+// package store).
+func ownerRuleParams(function *ast.FuncDecl, pkg string) map[string]bool {
+	params := map[string]bool{}
+	for _, field := range function.Type.Params.List {
+		isRule := false
+		switch typ := field.Type.(type) {
+		case *ast.SelectorExpr:
+			ident, ok := typ.X.(*ast.Ident)
+			isRule = ok && ident.Name == "store" && typ.Sel.Name == "OwnerRule"
+		case *ast.Ident:
+			isRule = pkg == "store" && typ.Name == "OwnerRule"
+		}
+		if isRule {
+			for _, name := range field.Names {
+				params[name.Name] = true
+			}
+		}
+	}
+	return params
+}
+
+// ownerHelperRuleArgument is the helper fun names, store.AsOwner, store.AsOwnerIn or
+// store.QueueAsOwner (the selector, or the bare name inside package store), and the index of the
+// argument that names its rule; "" for any other function.
+func ownerHelperRuleArgument(fun ast.Expr, pkg string) (string, int) {
+	name := ""
 	switch fun := fun.(type) {
 	case *ast.SelectorExpr:
-		ident, ok := fun.X.(*ast.Ident)
-		return ok && ident.Name == "store" && owner(fun.Sel.Name)
+		if ident, ok := fun.X.(*ast.Ident); ok && ident.Name == "store" {
+			name = fun.Sel.Name
+		}
 	case *ast.Ident:
-		return pkg == "store" && owner(fun.Name)
+		if pkg == "store" {
+			name = fun.Name
+		}
 	}
-	return false
+	switch name {
+	case "AsOwner", "AsOwnerIn":
+		return name, 2
+	case "QueueAsOwner":
+		return name, 1
+	}
+	return "", 0
 }

@@ -350,7 +350,7 @@ func (s *server) listSearchRecords(w http.ResponseWriter, r *http.Request) {
 // dismissals alone (dismissedAfterWritten).
 func (s *server) searchRecordsReach(r *http.Request, raw string, after searchedPosition, viewer model.Viewer) error {
 	var reached bool
-	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, store.OwnerSearchRecords, func(q store.Queryer) error {
 		return q.QueryRow(r.Context(),
 			`select exists (select 1 from search_records r where (r.searched_at, r.id) >= ($1, $2::uuid) and `+searchRecordSeenSQL("r", "$3")+`)`,
 			after.at, after.id, access.VisibilityArgument(viewer)).Scan(&reached)
@@ -430,7 +430,7 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 	}
 	records := []searchRecordRead{}
 	var total int
-	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerSearchRecords, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, statement,
 			query.From, query.To, nullableText(query.CallerKind), nullableText(query.ClientPrefix), nullableText(query.Source),
 			query.KeywordsOnly, nullableText(query.FallbackReason), nullableText(query.Status), query.RealCallers,
@@ -536,7 +536,7 @@ func (s *server) readSearchRecordItems(ctx context.Context, caller model.Actor, 
 	for index, record := range records {
 		ids[index], at[record.ID] = record.ID, index
 	}
-	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerSearchRecords, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, searchRecordOpenedHits, ids)
 		if err != nil {
 			return fmt.Errorf("read the opened hits of the search records: %w", err)
