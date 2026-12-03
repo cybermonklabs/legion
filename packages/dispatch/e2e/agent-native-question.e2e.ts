@@ -1,3 +1,8 @@
+/**
+ * Ask tool frames come from a fixture, not an Oh My Pi host, and reach the browser through
+ * the real Dispatch stream. Dispatch stores the chat reply and delivers it to the same
+ * session through the listener fixture.
+ */
 import { AGENT_STREAM_LIMITS, type AgentStreamFrame, capAgentStreamText } from "@legion/contracts";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
@@ -38,8 +43,7 @@ function toolFrame(seq: number, id: string, argsText: string, streaming = false,
   } satisfies AgentStreamFrame;
 }
 
-// @pr: A pending terminal question must be readable and answerable from the live view.
-test("native questions appear before disclosure and take a chat reply @pr", async ({ page }) => {
+test("native questions appear before disclosure and take a chat reply", async ({ page }) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d335";
   const designer = listedSession(sessionId, "Designer");
   await setLiveSessions([

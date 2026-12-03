@@ -1,3 +1,7 @@
+/**
+ * The chooser uploads a file that Dispatch stores. On Send, Dispatch stores the message
+ * with the file reference and delivers it to the listener fixture.
+ */
 import { writeFile } from "node:fs/promises";
 
 import { getSentMessages, listedSession, setLiveSessions } from "./agents";
