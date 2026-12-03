@@ -1,5 +1,6 @@
 # The superset of every /api/v1 GET route whose pattern holds an issue {key} or reads an artifact
-# (/artifacts), held by TestTheV1SameListNamesEveryV1IssueAndDocumentRead (check c-v1-same, R4).
+# (/artifacts, or an {id} that names one), held by TestTheV1SameListNamesEveryV1IssueAndDocumentRead
+# (check c-v1-same, R4).
 #
 # Line format (fields separated by `|`; blank lines and `#` comments are ignored):
 #
@@ -59,6 +60,7 @@ GET /api/v1/issues/{key}/role-holders | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/steps | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/subscribers | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/issues/{key}/summary | trees=0,1 | as_of=refuses | forms=plain
+GET /api/v1/me/documents/{id}/read | trees=0,1 | as_of=refuses | forms=plain
 GET /api/v1/projects/{key}/artifacts | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/projects/{key}/artifacts/{slug} | trees=0,1 | as_of=answers | forms=plain
 GET /api/v1/projects/{key}/artifacts/{slug}/blocks | trees=0,1 | as_of=answers | forms=plain

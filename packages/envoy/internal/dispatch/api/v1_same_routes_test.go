@@ -27,13 +27,15 @@ type v1SameRouteEntry struct {
 }
 
 // isV1IssueOrDocumentRead reports whether route is a /api/v1 GET route whose pattern holds an
-// issue {key} or reads an artifact (/artifacts): the superset of /api/v1 reads of an issue or a
+// issue {key} or reads an artifact (/artifacts, or an {id} that names one, as
+// GET /api/v1/me/documents/{id}/read does): the superset of /api/v1 reads of an issue or a
 // document held by R4 (check c-v1-same).
 func isV1IssueOrDocumentRead(route apiRoute) bool {
 	if route.Method != http.MethodGet || !strings.HasPrefix(route.Pattern, "/api/v1/") {
 		return false
 	}
-	return strings.Contains(route.Pattern, "/issues/{key}") || strings.Contains(route.Pattern, "/artifacts")
+	readsArtifactID := route.IDs != nil && route.IDs.Kind == "artifact"
+	return strings.Contains(route.Pattern, "/issues/{key}") || strings.Contains(route.Pattern, "/artifacts") || readsArtifactID
 }
 
 // parseV1SameRoutes parses testdata/v1-same-routes.txt. Blank lines and `#` comment lines are
