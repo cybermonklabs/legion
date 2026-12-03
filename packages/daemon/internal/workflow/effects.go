@@ -535,7 +535,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 // startStandingStep starts the step issue stands in on w, the walk of its run (standingStep),
 // under the agent that step names (startNamedStep), and nothing where it stands in no step: the
 // start of a step no phase worker's start begins, accepting's (start) and a merge GitHub has
-// already made (transition).
+// already made (startMove).
 func (e *Engine) startStandingStep(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) error {
 	step, ok := standingStep(w, issue)
 	if !ok {

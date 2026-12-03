@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -67,8 +68,8 @@ func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 	issueStandsIn(t, r.pool, returnedMember, phase.Reviewing)
 	r.at(2 * time.Hour)
 	approvesReviewOf(t, r.pool, r.engine, returnedMember)
-	want := record.Hold{From: from, Reason: record.HoldForChildren}
-	if held := issueRecord(t, r.pool, returnedMember); held.Phase != phase.Held || held.Hold == nil || *held.Hold != want {
+	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
+	if held := issueRecord(t, r.pool, returnedMember); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
 		t.Fatalf("%s after its second review stands in %s with hold %+v, want held %+v", returnedMember, held.Phase, held.Hold, want)
 	}
 }

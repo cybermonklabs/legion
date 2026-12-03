@@ -482,11 +482,12 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // merger's claim, an escalation, its owner's stop of its task at its merge or the upgrade's data
 // move, since the merge is the one fact GitHub never sends again. A merge before merging is the
 // architect's to act on, as the shipped daemon routes it: it is told, and the merge closes the
-// issue once it reaches merging (transition). So is a merge while a parent is held from merging
-// for its children, which awaits no merge (awaitsMerge): the release of that hold moves it into
-// merging and closes it (StartHeldRetro). A merge into the branch of another issue's pull request
-// records the merge and tells the owning architect once (otherIssueBaseReason). It closes no
-// issue, moves no phase and settles no review round.
+// issue once it reaches merging (transition, through startMove). So is a merge while a parent is
+// held from merging for its children, which awaits no merge (awaitsMerge): the release of that
+// hold moves it into merging and closes it (StartHeldRetro, through startMove). A merge into the
+// branch of another issue's pull request records the merge and tells the owning architect once
+// (otherIssueBaseReason). It closes no issue, here or at a later move into merging
+// (mergeClosesAtMove), moves no phase and settles no review round.
 // In each case, a merge advances production checks waiting for its branch:
 // they open when a later merge reaches the default branch or a base that is not another issue's branch.
 // A redelivered merge changes nothing.
@@ -792,7 +793,8 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // closeMergedTelling closes issue on its merged pull request (closeMerged) and, when the close
 // waited for the issues beneath it instead, tells the architect that owns the issue once. It is
 // the two places a wait is newly entered — the merge arriving at an issue that awaits it (merged),
-// and an issue reaching merging on a pull request already merged (transition) — and nowhere else:
+// and an issue reaching merging on a pull request already merged (startMove, which the pass of a
+// step and the release of a parent held before its retro both run) — and nowhere else:
 // notices never de-duplicate (notice writes a row per call) and closeMerged is re-entered on the
 // departure of every issue beneath it (closeAwaitingMerge) and on every boot (sweepMerged), so
 // those two tell nobody.

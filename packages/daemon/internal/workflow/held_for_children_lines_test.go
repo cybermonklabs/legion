@@ -70,8 +70,8 @@ func heldParentOn(t *testing.T, oldLine bool) heldParent {
 		from = phase.Retro
 	}
 	approvesReviewOf(t, r.pool, r.engine, key)
-	want := record.Hold{From: from, Reason: record.HoldForChildren}
-	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != want {
+	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
+	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
 		t.Fatalf("%s after its review stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
 	}
 	return heldParent{r: r, line: readOnlyWalk(t, r.pool, r.engine, key).Line}
@@ -226,8 +226,8 @@ func heldChildOn(t *testing.T, oldLine bool) *retroRig {
 	r.member(t, "LEGION-210", key, phase.Implementing, 0)
 	r.at(time.Hour)
 	approvesReviewOf(t, r.pool, r.engine, key)
-	want := record.Hold{From: from, Reason: record.HoldForChildren}
-	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || held.Hold == nil || *held.Hold != want {
+	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
+	if held := issueRecord(t, r.pool, key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
 		t.Fatalf("%s after its review stands in %s with hold %+v, want held %+v", key, held.Phase, held.Hold, want)
 	}
 	return r

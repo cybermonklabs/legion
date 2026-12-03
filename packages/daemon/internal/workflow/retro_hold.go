@@ -236,9 +236,10 @@ func (e *Engine) releaseHeldParents(ctx context.Context, tx pgx.Tx, written []st
 // phases row, and the pull request. Its start raises its entry and the count of starts of its
 // place (start, which writes its step), not restart, which raises neither, since this act never
 // ran. On the line of the retro beside the merge the merger starts so, or, on a pull request
-// GitHub has already merged, the merge step alone, whose merge then closes the parent
-// (closeMergedTelling), and the same release gives the implementer the retro as a task of no
-// phase beside it (giveRetroBesideMerge), as the pass into merging does. The act is
+// GitHub has already merged, the merge step alone, whose merge then closes the parent where it
+// merged into no other issue's branch (mergeClosesAtMove), and the same release gives the
+// implementer the retro as a task of no phase beside it (giveRetroBesideMerge): the release runs
+// the part of a move it shares with the pass of the last step (startMove). The act is
 // children_done, which the log line names: no row of the table moves a held issue.
 func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Issue) (bool, error) {
 	if !record.HeldForChildren(parent) || !record.InWorkflow(parent) {
@@ -318,43 +319,21 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.clearHandoff(ctx, tx, parent.Key, role); err != nil {
 		return false, err
 	}
-	// The release starts the worker the pass of the last step would have started (transition): the
-	// implementer in its retro on the line of a run whose row holds retro_beside_merge false, where
-	// nothing is merged in that phase (record.MergedInMerging), and the merger on the line of the
-	// retro beside the merge, or, on a pull request GitHub already merged, the merge step alone.
-	mergedAlready := record.MergedInMerging(pr, into)
-	if mergedAlready {
-		if err := e.startStandingStep(ctx, tx, parent, w); err != nil {
-			return false, err
-		}
-	} else if err := e.start(ctx, tx, parent, w, role, func(at Standing) string {
-		return task(parent, at, last, pr, "")
-	}, phase.Held, false); err != nil {
+	// The rest is the part of a move the release shares with the pass of the last step (startMove,
+	// as transition calls it), with two differences, each for its own reason. The release sends no
+	// notice of its move: the notice of the hold told the owner what its release starts
+	// (retroHeldNotice, intake.HeldParentRetroStarts), and the log line above names the release. And
+	// a release into the retro, on the line of a run whose row holds retro_beside_merge false, asks
+	// nothing of the merge forward, as the hold before it asked nothing (holdBeforeRetro): the retro
+	// is where the merge comes next (classify.MergeComesNext), an ask made in implementing stays on
+	// the record for the move into merging, which asks the merger, and the merge policy of the retro
+	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
+	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
+	// conflict.
+	if err := e.startMove(ctx, tx, parent, w, pr, moveStart{into: into, role: role,
+		task: func(at Standing) string { return task(parent, at, last, pr, "") }, from: phase.Held,
+		skipsMergeForward: !w.RetroBesideMerge}); err != nil {
 		return false, err
-	}
-	if !w.RetroBesideMerge {
-		// The release moves the parent into its retro as the pass into the retro would have
-		// (transition), so it queues the reconcile of its tree's news as that pass does
-		// (queueMovedNews). It asks nothing of the merge forward, as the hold before it asked
-		// nothing (holdBeforeRetro): the retro is where the merge comes next
-		// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry).
-		return true, e.queueMovedNews(ctx, tx, parent)
-	}
-	// The release moves the parent into merging as the pass of its last step would have
-	// (transition): the retro beside the merger, or beside the merge GitHub already made, then the
-	// reconcile of its tree's news and the merge forward of a move into merging, which asks the
-	// merger (mergeForwardOnEntry), and the close of a merge already made.
-	if err := e.giveRetroBesideMerge(ctx, tx, parent, w, pr); err != nil {
-		return false, err
-	}
-	if err := e.queueMovedNews(ctx, tx, parent); err != nil {
-		return false, err
-	}
-	if err := e.mergeForwardOnEntry(ctx, tx, parent, w); err != nil {
-		return false, err
-	}
-	if mergedAlready {
-		return true, e.closeMergedTelling(ctx, tx, parent, pr)
 	}
 	return true, nil
 }

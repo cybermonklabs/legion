@@ -3322,34 +3322,74 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// starts the next role the same way: that role keeps its turn, its jobs, its process and its
 	// session, and the start waits for none of them.
 	//
-	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
-	// the merge can close the issue, unless it was recorded as a merge into another issue's
-	// branch. Then the issue stays in merging until a person or the architect writes done
-	// and ends the standing step. closeMergedTelling does
-	// the close rather than a second transition because it waits for the issues beneath it
-	// still in the workflow (for a root, the rest of its tree). An issue that arrives there and
-	// waits must be told why: the notice its architect got at the merge could not say it, since the
-	// issue was elsewhere then. The move reads merging's rule (record.MergedInMerging) at the phase it enters.
-	mergedAlready := record.MergedInMerging(pr, row.To)
-	// A merge GitHub has already made is one of two moves that start a step no phase worker's
-	// start begins: no merger runs it, so it starts here under the agent its step names
-	// (startStandingStep), and its close ends it. Every other move starts what a move into its
-	// phase starts (start): the phase's worker, and for accepting, whose role is the architect, a
-	// child's failed architect started again and the accepting step.
-	if mergedAlready {
+	// The rest of the move is the part a move into a phase shares with the release of a parent held
+	// before its retro (startMove): the start of the phase's step, the retro beside the merge, the
+	// news, the move's notice, which the release has none of, the merge forward and the close of a
+	// merge already made. A move into done then leaves the workflow (leave).
+	if err := e.startMove(ctx, tx, issue, w, pr, moveStart{into: row.To, role: starting,
+		task: func(at Standing) string { return task(issue, at, handoff, pr, reason) }, from: from, movedBack: movedBack,
+		notice: noticeFor(trigger, issue, from, row.To, handoff, reason, ended)}); err != nil {
+		return err
+	}
+	if row.To == phase.Done {
+		return e.leave(ctx, tx, issue, "done")
+	}
+	return nil
+}
+
+// moveStart is what a caller of startMove says of its move: into, the phase the move entered;
+// role, the role whose worker start starts there, told task, with from, the phase start reads as
+// the one the move left, and movedBack, whether the move went back (Walk.MovesBack); notice, the
+// notice of the move, which Engine.notice sends after the news and which the zero Notice leaves
+// unsent; and skipsMergeForward, a move that leaves the record's merge forward as it stands, where
+// every other move applies the merge policy of the phase it entered (mergeForwardOnEntry).
+type moveStart struct {
+	into              phase.Phase
+	role              claim.Role
+	task              func(Standing) string
+	from              phase.Phase
+	movedBack         bool
+	notice            record.Notice
+	skipsMergeForward bool
+}
+
+// startMove starts what issue's move into move.into starts once the move is written, on w, the
+// walk of its run, with pr, the issue's pull request row as the caller read it, nil for none. It
+// is the one body of that part of a move, which the pass of a task's step (transition) and the
+// release of a parent held before its retro (StartHeldRetro) both run, so each change to it
+// reaches both; what one caller does otherwise its call says, beside it. In its order:
+//
+//   - The start of the step of the phase entered. A pull request GitHub already merged when the
+//     issue reaches merging (record.MergedInMerging) leaves no merger to start: the merge step is
+//     one of two a move starts that no phase worker's start begins, so it starts here under the
+//     agent its step names (startStandingStep), and its close ends it. Every other move starts
+//     what a move into its phase starts (start): the phase's worker, and for accepting, whose role
+//     is the architect, a child's failed architect started again and the accepting step.
+//   - On the line of the retro beside the merge, a move into merging gives the implementer the
+//     retro of the run as a task of no phase beside the merger it started, or beside a merge GitHub
+//     already made, before that merge's close (giveRetroBesideMerge).
+//   - The reconcile of the tree's news (queueMovedNews), then the move's notice.
+//   - The merge forward (mergeForwardOnEntry): a move into implementing drops it, a move while
+//     another role's merge forward of the head is open holds the worker it starts, and a move at a
+//     head held in a confirmed conflict asks for it where the merge comes next. It comes after the
+//     start, so the worker of the phase entered is started before the hold that tells it to wait
+//     for the merge.
+//   - The close of a merge already made where it closes the issue (mergeClosesAtMove). A merge
+//     into another issue's branch closes nothing, and the issue stays in merging until a person or
+//     the architect writes done and ends the standing step. closeMergedTelling does the close
+//     rather than a second move because it waits for the issues beneath it still in the workflow
+//     (for a root, the rest of its tree), and an issue that arrives there and waits must be told
+//     why: the notice its architect got at the merge could not say it, since the issue was
+//     elsewhere then.
+func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, move moveStart) error {
+	if record.MergedInMerging(pr, move.into) {
 		if err := e.startStandingStep(ctx, tx, issue, w); err != nil {
 			return err
 		}
-	} else if err := e.start(ctx, tx, issue, w, starting, func(at Standing) string {
-		return task(issue, at, handoff, pr, reason)
-	}, from, movedBack); err != nil {
+	} else if err := e.start(ctx, tx, issue, w, move.role, move.task, move.from, move.movedBack); err != nil {
 		return err
 	}
-	// On the line of the retro beside the merge the move into merging is the pass of the task's
-	// last step, and it gives the implementer the retro of the run as a task of no phase beside the
-	// merger it started, or beside a merge GitHub has already made, before that merge's close
-	// (giveRetroBesideMerge).
-	if w.RetroBesideMerge && row.To == phase.Merging {
+	if w.RetroBesideMerge && move.into == phase.Merging {
 		if err := e.giveRetroBesideMerge(ctx, tx, issue, w, pr); err != nil {
 			return err
 		}
@@ -3357,27 +3397,30 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, noticeFor(trigger, issue, from, row.To, handoff, reason, ended)); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, move.notice); err != nil {
 		return err
 	}
-	// The merge forward follows the move (mergeForwardOnEntry): a move into implementing drops
-	// it, a move while another role's merge forward of the head is open holds the worker it
-	// starts, and a move at a head held in a confirmed conflict asks for it where the merge comes
-	// next. It comes after the start, so the worker of the phase entered is
-	// started before the hold that tells it to wait for the merge.
-	if err := e.mergeForwardOnEntry(ctx, tx, issue, w); err != nil {
-		return err
-	}
-	if mergedAlready {
-		if pr.MergedIntoIssueBase {
-			return nil
+	if !move.skipsMergeForward {
+		if err := e.mergeForwardOnEntry(ctx, tx, issue, w); err != nil {
+			return err
 		}
-		return e.closeMergedTelling(ctx, tx, issue, pr)
 	}
-	if row.To == phase.Done {
-		return e.leave(ctx, tx, issue, "done")
+	if !mergeClosesAtMove(pr, move.into) {
+		return nil
 	}
-	return nil
+	return e.closeMergedTelling(ctx, tx, issue, pr)
+}
+
+// mergeClosesAtMove is whether a move into into closes its issue on pr, its pull request row, nil
+// for none: pr merged before the move into merging (record.MergedInMerging), into no other Legion
+// issue's branch (record.PullRequest.MergedIntoIssueBase). A merge into such a branch closes
+// nothing, at the move as at the merge (merged), the boot's sweep (sweepMerged) and the close of a
+// merge already recorded (closeAwaitingMerge): the issue stays in merging. It is the one statement
+// of that fact, which the move's close reads (startMove) and the task of the retro beside the
+// merge reads (handRetroTask), so that task says the issue is closed exactly where the move
+// closes it.
+func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
+	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
 }
 
 // arrive writes the move of issue into to on trigger, on w, the walk of its run, in the caller's
