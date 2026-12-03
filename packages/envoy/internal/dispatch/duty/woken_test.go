@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -296,19 +297,20 @@ func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 			Lease: "legion-facts",
 			Wake:  wake,
 			Retry: 10 * time.Second,
-			Pass: func(context.Context) time.Time {
+			Pass: func(ctx context.Context) time.Time {
 				passes.record()
-				time.Sleep(time.Second)
+				// The pass's own time on the bubble's clock, the row's subject, not a wait.
+				_ = clock.Real().Sleep(ctx, time.Second)
 				return time.Time{}
 			},
 		}, lease.exclusive)
 		for range 5 {
-			time.Sleep(150 * time.Millisecond)
+			synctest.Sleep(150 * time.Millisecond)
 			signal(wake)
 		}
-		time.Sleep(2500*time.Millisecond - time.Since(booted))
+		synctest.Sleep(2500*time.Millisecond - time.Since(booted))
 		signal(wake)
-		time.Sleep(time.Hour)
+		testwait.Idle(t, time.Hour, "an owed pass's immediate timer (MinGap is zero) and Retry's 10 s plus up to a tenth, the timers the loop could arm with no due time: a fourth pass would start inside the hour")
 		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, time.Second, 2500*time.Millisecond)
 	})
@@ -380,7 +382,7 @@ func TestARefusedLeaseIsRetriedUntilAPassOfItsOwnRuns(t *testing.T) {
 			Retry: retry,
 			Pass:  func(context.Context) time.Time { passes.record(); return time.Time{} },
 		}, lease.exclusive)
-		testwait.Idle(t, time.Hour, "the retry timer, MinGap's 2 s plus up to a tenth after each refused attempt: a retry the loop armed after the pass that ran would attempt again inside the hour")
+		testwait.Idle(t, time.Hour, "the retry timer, Retry's 2 s plus up to a tenth after each refused attempt: a retry the loop armed after the pass that ran would attempt again inside the hour")
 		stop(t, "WokenLoop", cancel, done)
 
 		lease.mu.Lock()
