@@ -440,6 +440,55 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	}
 }
 
+// TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel: at a cut, the meaning arms read the
+// windows of one model, the query embedder's (searchAsOfWindows, x.model = $11), since a vector
+// another model wrote lives in another space. A comment whose window another model wrote, nearer
+// the query than the other comment's and otherwise eligible (the comment unchanged since the cut,
+// its window embedded before it), is no hit of the meaning search at the cut, and the comment
+// whose window the query embedder's model wrote is. The same window recorded under the query
+// embedder's model is then found at the same cut, first, so its absence was the model alone.
+func TestAPastTimeMeaningSearchSkipsAWindowOfAnotherModel(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASMO", "Chart the reef", "The reef survey.")
+	own := w.comment(t, "The buoy line needs new floats.")
+	foreign := w.comment(t, "The anchor chain needs fresh shackles.")
+	w.embedPost(t, "comment", own, angledVector(0.85, 2))
+	w.embedPost(t, "comment", foreign, angledVector(0.95, 3))
+	processAllPending(t, w.database, w.embedder)
+	const otherModel = "azure:other.example/embed-v-4-0"
+	// A short comment has exactly one window.
+	setModel := func(identity string) {
+		t.Helper()
+		tag, err := w.database.Pool.Exec(t.Context(),
+			`update embeddings set model = $1 where kind = 'comment_block' and split_part(id, '#', 1) = $2`, identity, "comment/"+foreign)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("record the window of the comment %s under %q: %v (rows %d)", foreign, identity, err, tag.RowsAffected())
+		}
+	}
+	setModel(otherModel)
+	cut := w.cut(t)
+	w.fill(t, cut)
+
+	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if at.Degraded != "" {
+		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
+	}
+	if at.hit("comment", own) == nil {
+		t.Errorf("the meaning search at the cut misses the comment whose window the query embedder's model wrote: %+v", at.Results)
+	}
+	if at.hit("comment", foreign) != nil {
+		t.Errorf("the meaning search at the cut finds the comment %s by a window %q wrote, not the query embedder's %q: %+v",
+			foreign, otherModel, w.embedder.Identity(), at.Results)
+	}
+
+	setModel(w.embedder.Identity())
+	again := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	if len(again.Results) == 0 || again.Results[0].Kind != "comment" || again.Results[0].ID != foreign || again.hit("comment", own) == nil {
+		t.Fatalf("the meaning search at the cut answers %+v, want the comment %s (0.95) first and the comment %s (0.85) once both windows carry the query embedder's model",
+			again.Results, foreign, own)
+	}
+}
+
 // TestASearchAtACutTheFillHasNotReachedIsRefused (decision 7): a search at a cut the keyword
 // table's fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, which names the time the fill
 // reached in its message and in Dispatch-As-Of-Filled-Through, and no result: on a database whose
