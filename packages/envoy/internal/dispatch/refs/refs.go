@@ -1056,7 +1056,8 @@ func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey, serve
 // node its address resolves to (ResolvedBlockSQL), so a mention of a block of a document
 // converted into its issue's room, written at the document's own address, reaches the room's row
 // of the block, and the document it carries is the one holding the block (BlockDocumentSQL),
-// never the room's tree.
+// never the room's tree. A mention of the tree itself, or of a block of the tree's own fragment,
+// carries the tree, of the kind every read answers for it (model.ArtifactKindSQL).
 //
 // It answers for who. A document who may not see writes no mention here, so its mentions say
 // nothing of it, and a target who may not see is no mention at all - for a block, neither the
@@ -1067,7 +1068,7 @@ func ReferencedBy(ctx context.Context, q Queryer, who model.Actor, refKey, serve
 func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string) ([]model.OutgoingReference, error) {
 	rows, err := q.Query(ctx, `
 		select e.to_kind, e.to_id,
-		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
+		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(`+model.ArtifactKindSQL("a")+`, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
 		from (

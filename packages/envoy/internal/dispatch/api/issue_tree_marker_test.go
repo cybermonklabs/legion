@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,9 @@ func inRolledBack(t *testing.T, database *store.Store, write func(ctx context.Co
 
 // An issue's tree is stored as a row of kind file that its issue_trees row marks, and every route
 // answers it as kind tree: the artifact read, the text read, which takes it as a document, the tree
-// read, which names it as the issue's tree, and the issue read, which lists it among no documents.
+// read, which names it as the issue's tree, the issue read, which lists it among no documents, and
+// the references read of a document that mentions the tree and a block of the tree's own fragment,
+// each of which carries the tree (refs.Outgoing).
 func TestATreeStoredAsAFileAnswersKindTreeOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -79,8 +82,9 @@ func TestATreeStoredAsAFileAnswersKindTreeOnEveryRoute(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the tree artifact: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if kind := decodeBody[model.Artifact](t, read).Kind; kind != "tree" {
-		t.Errorf("GET /api/v1/artifacts/%s answers kind %q, want tree", tree, kind)
+	artifact := decodeBody[model.Artifact](t, read)
+	if artifact.Kind != "tree" {
+		t.Errorf("GET /api/v1/artifacts/%s answers kind %q, want tree", tree, artifact.Kind)
 	}
 
 	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+tree+"/text", nil, "alice")
@@ -112,6 +116,33 @@ func TestATreeStoredAsAFileAnswersKindTreeOnEveryRoute(t *testing.T) {
 		if document.ID == tree {
 			t.Errorf("the issue read of %s lists its tree %s among its documents, as kind %q", issue.Key, tree, document.Kind)
 		}
+	}
+
+	const criterion = ":::criterion{#k1}\nThe tree's own criterion.\n:::\n"
+	if edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+tree+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": criterion}},
+	}, "alice"); edited.Code != http.StatusOK {
+		t.Fatalf("write a criterion into the tree's own fragment: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	address := "dispatch://" + issue.Key + "/artifact/" + artifact.Slug
+	notes := createProjectDocument(t, handler, "MARK", "Notes", "The tree: "+address+"\n\nIts criterion: "+address+"#b-k1\n")
+	references := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/references", nil, "alice")
+	if references.Code != http.StatusOK {
+		t.Fatalf("read the references of %s: status=%d body=%s", notes.ID, references.Code, references.Body.String())
+	}
+	var carried []string
+	for _, reference := range decodeBody[model.ArtifactReferences](t, references).Outgoing {
+		owner := "none"
+		if reference.Artifact != nil {
+			owner = reference.Artifact.ID + " of kind " + reference.Artifact.Kind
+		}
+		carried = append(carried, reference.Kind+" "+reference.ToID+" carrying "+owner)
+	}
+	if want := []string{
+		"artifact " + artifact.RefKey + " carrying " + tree + " of kind tree",
+		"block " + blockKeyOf(t, database, tree) + "#k1 carrying " + tree + " of kind tree",
+	}; !slices.Equal(carried, want) {
+		t.Errorf("GET /api/v1/artifacts/%s/references answers outgoing %q, want %q", notes.ID, carried, want)
 	}
 }
 
@@ -146,11 +177,11 @@ func TestTheMarkerRefusesAnArtifactThatIsNoBareFile(t *testing.T) {
 }
 
 // The release before stores a binary upload under a name its owner holds a file of as that file's
-// next version (storeArtifact, at cybermonklabs/legion#4173's 898cfccb6f): its find of the name
-// reads the stored kind, which is a converted issue's tree's, file, so it takes the file's branch
-// and inserts a version holding the upload's bytes and digest. This replays that find and that
-// insert, statement for statement, against the tree of an issue born converted, and the insert is
-// refused (issue_tree_versions_hold_no_file), as an update that gives a tree's version bytes is.
+// next version (storeArtifact): its find of the name reads the stored kind, which is a converted
+// issue's tree's, file, so it takes the file's branch and inserts a version holding the upload's
+// bytes and digest. This replays that find and that insert, statement for statement, against the
+// tree of an issue born converted, and the insert is refused (issue_tree_versions_hold_no_file),
+// as an update that gives a tree's version bytes is.
 func TestTheReleaseBeforesUploadOfAFileNamedTreeOntoAConvertedIssueIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
