@@ -227,8 +227,8 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		}
 	}
 	// The release before is every migration below the task copies': a migration recorded above
-	// them, such as 20261203085337_phase_step_key, is a later release's, which the store under test,
-	// migrated through the task copies alone, never ran.
+	// them is a later release's, which the store under test, migrated through the task copies
+	// alone, never ran.
 	released := emptyStore(t)
 	migrateThrough(t, released, migrations.TaskCopies-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
