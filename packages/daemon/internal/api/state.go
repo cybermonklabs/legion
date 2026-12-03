@@ -849,9 +849,7 @@ type Issue struct {
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
 	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's.
-	// These are the board ranks the slots reading compares when it counts holders below the
-	// first issue that waits for a slot. Absent where the record holds no rank, and on an issue
-	// the workflow does not record.
+	// Absent where the record holds no rank, and on an issue the workflow does not record.
 	Rank     string `json:"rank,omitempty"`
 	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's

@@ -429,8 +429,8 @@ func startedWaits(rows map[string]Row, issues []record.Issue, started map[string
 // all. The facts come back with the held set, the child waits and the started issues' waits
 // filled, so the release, the promotion, the architect's notice and the state's `blocked` all
 // answer from the one judgement.
-// slots is the caller's own read of the slots table, which record.Waiting reads as the set of
-// issues already holding one.
+// slots is the project's own slots (record.OwnSlots), which record.Waiting reads as the set of
+// issues already holding one and the stored decision must cover as its holders.
 //
 // The held rows are what the line left behind, with the word for why (record.Waiting's second
 // answer, which C2 of dispatch://INFRA-3107 asks the pass for, so that a reader cannot take a

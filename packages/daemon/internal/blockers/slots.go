@@ -74,7 +74,8 @@ type SlotsInputs struct {
 // state serves as `admission.slots` and the tick notice carries as `slots`, and the state and time
 // each holder's `slot` carries. Each holder is read by slotHolderState, so the two callers read
 // one holder alike. The first slot-only waiter comes from the line's order, and Dispatch's
-// decision says which holders rank below it. A started parent awaiting its children without a slot
+// decision says which holders rank below it, only where the decision is current
+// (record.LineFacts.RankCurrent). A started parent awaiting its children without a slot
 // counts as started work without a slot, not as waiting only for a slot.
 func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHolder) {
 	byKey := make(map[string]record.Issue, len(in.Issues))
@@ -126,7 +127,11 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 			waitingParents = append(waitingParents, issue)
 		}
 	}
-	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, in.Facts.RankState.Decision), byHolder
+	var decision *record.RankDecision
+	if in.Facts.RankCurrent {
+		decision = in.Facts.RankState.Decision
+	}
+	return record.SlotsReadingOf(in.Cap, holders, members, waitingParents, decision), byHolder
 }
 
 // slotHolderState is the state issue, holding slot, stands in as the slots reading reads a holder,

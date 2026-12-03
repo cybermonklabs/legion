@@ -1772,7 +1772,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
   A holder counts when that issue ranks above it in Dispatch's delivery rank decision.
   A holder with no order against that issue does not count.
-  It reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
+  It reads `The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.` while no current decision orders the line, and `--json` then names no first issue and counts 0.
+  Otherwise it reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 

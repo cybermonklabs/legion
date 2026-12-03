@@ -25,16 +25,20 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 	for _, tc := range []struct {
 		name string
 		d    *RankDecision
-		want int
+		want BelowFirstWaiting
+		said string
 	}{
-		{"stored decision", decision, 1},
-		{"no decision", nil, 0},
+		{"stored decision", decision, BelowFirstWaiting{Count: 1, First: "ACME-2"}, "1 holder ranks below ACME-2, which waits for a slot."},
+		{"no current decision", nil, BelowFirstWaiting{},
+			"The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := SlotsReadingOf(4, holders, line, nil, tc.d).BelowFirstWaiting
-			want := BelowFirstWaiting{Count: tc.want, First: "ACME-2"}
-			if got != want {
-				t.Errorf("belowFirstWaiting = %+v, want %+v", got, want)
+			reading := SlotsReadingOf(4, holders, line, nil, tc.d)
+			if reading.BelowFirstWaiting != tc.want {
+				t.Errorf("belowFirstWaiting = %+v, want %+v", reading.BelowFirstWaiting, tc.want)
+			}
+			if !strings.HasSuffix(reading.Line, ". "+tc.said) {
+				t.Errorf("the slots line is %q, want it to end %q", reading.Line, tc.said)
 			}
 		})
 	}

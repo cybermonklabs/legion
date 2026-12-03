@@ -454,7 +454,7 @@ func (p *deliveryRankProof) orderHolders(setting string) {
 	r.before(w.Key, h.Key)
 	r.before(z.Key, w.Key)
 	r.todo(z, w)
-	state := r.line(setting, z, w)
+	r.line(setting, z, w)
 	cli := p.checkHolderSlots(r, w.Key, 1, h.Key, g.Key)
 	if !slices.Equal(blockedBy(cli, z.Key), []string{h.Key}) {
 		p.t.Fatalf("Z (%s) does not wait on H (%s): %v", z.Key, h.Key, cli.Admission.Blocked)
@@ -464,7 +464,7 @@ func (p *deliveryRankProof) orderHolders(setting string) {
 	if zRank == "" || !(zRank < wRank && wRank < hRank && hRank < gRank) {
 		p.t.Fatalf("board order is not Z < W < H < G: %q, %q, %q, %q", zRank, wRank, hRank, gRank)
 	}
-	decision := p.rankAt(proxy, *state.Admission.Rank.ReadAt)
+	decision := p.rankAt(proxy, *cli.Admission.Rank.ReadAt)
 	if got := holdersBelow(decision, w.Key); !slices.Equal(got, []string{g.Key}) {
 		p.t.Fatalf("Dispatch lists W (%s) above %v, want only G (%s), not H (%s)", w.Key, got, g.Key, h.Key)
 	}

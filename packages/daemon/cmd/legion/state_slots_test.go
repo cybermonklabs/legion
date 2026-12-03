@@ -68,13 +68,14 @@ func (slotsStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 // slotsLinePattern is the slots line as the spec writes it, with a group for every number
 // and every oldest time it prints, the number of P0 holders after the slots in use included. A
 // count with no known time prints no oldest, and the last sentence names the first issue that
-// waits for a slot or says that none waits.
+// waits for a slot, says that none waits, or says that the count waits for Dispatch's decision.
 var slotsLinePattern = regexp.MustCompile(`^slots: (\d+) of (\d+) in use \((\d+) P0\): ` +
 	`(\d+) working(?: \(oldest ([^)]+)\))?, (\d+) stopped(?: \(oldest ([^)]+)\))?, ` +
 	`(\d+) person(?: \(oldest ([^)]+)\))?, (\d+) issue(?: \(oldest ([^)]+)\))?, ` +
 	`(\d+) idle(?: \(oldest ([^)]+)\))?\. ` +
 	`Started work without a slot: (\d+) wait only for a slot(?: \(oldest ([^)]+)\))?, (\d+) in all(?: \(oldest ([^)]+)\))?\. ` +
-	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.)$`)
+	`(?:(\d+) holders? ranks? below (\S+), which waits for a slot\.|No issue waits for a slot\.|` +
+	`The count of holders below the first waiting issue waits for Dispatch's delivery rank decision\.)$`)
 
 // slotsReadingJSON is a slots reading as JSON, its line left out where withLine is false: what
 // the comparisons below read, so a difference prints as the wire carries it.

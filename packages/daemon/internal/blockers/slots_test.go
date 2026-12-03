@@ -1,7 +1,7 @@
 package blockers
 
 import (
-	"cmp"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,63 +48,26 @@ func (f *slotsLine) hold(issue record.Issue) {
 	f.facts.Lifecycles[issue.Tree] = treelifecycle.Lifecycle{Tree: issue.Tree, Authority: treelifecycle.AuthorityWorkflow}
 }
 
-// SlotsReading uses the decision's holder comparisons, not priority or board rank on the records.
+// SlotsReading counts a holder where the current decision lists the first issue that waits for a
+// slot above it, and no holder whose decision names only a later waiter above it. With no current
+// decision it names no first waiting issue and counts no holder, and its line says the count waits
+// for Dispatch's decision.
 func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
-	said := func(line []record.LineEntry) []string {
-		keys := make([]string, len(line))
-		for i, entry := range line {
-			keys[i] = entry.Issue.Key + " at " + cmp.Or(entry.Priority.String(), "no priority")
-		}
-		return keys
+	twoWaiting := func(f *slotsLine) {
+		f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "a", record.P2))
+		f.add(slotsIssue("ACME-2", "ACME-2", "todo", phase.Admitted, "b", record.P2))
+		f.hold(slotsIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "c", record.P2))
+		f.hold(slotsIssue("ACME-4", "ACME-4", "in_progress", phase.Implementing, "d", record.P2))
 	}
 	for _, tc := range []struct {
 		name  string
 		build func(f *slotsLine)
-		first string
-		below []string
+		// above is each holder's Above in the stored decision.
+		above   map[string][]string
+		current bool
+		want    record.BelowFirstWaiting
+		said    string
 	}{
-		{
-			name: "a P0 first waiting issue ranked late and a P3 holder ranked early",
-			build: func(f *slotsLine) {
-				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "y", record.P0))
-				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "b", record.P3))
-			},
-			first: "ACME-1", below: []string{"ACME-2"},
-		},
-		{
-			name: "a P3 first waiting issue ranked early and a P0 holder ranked late",
-			build: func(f *slotsLine) {
-				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "b", record.P3))
-				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "y", record.P0))
-			},
-			first: "ACME-1",
-		},
-		{
-			name: "a holder with no priority of its own under a P0 tree root the records hold",
-			build: func(f *slotsLine) {
-				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "b", record.P3))
-				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "y", record.P0))
-				f.hold(slotsIssue("ACME-3", "ACME-2", "in_progress", phase.Implementing, "c", record.NoPriority))
-			},
-			first: "ACME-1",
-		},
-		{
-			name: "a holder with no priority of its own under a P0 tree root the records leave out",
-			build: func(f *slotsLine) {
-				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "b", record.P3))
-				f.facts.Roots["ACME-2"] = slotsIssue("ACME-2", "ACME-2", "done", phase.Done, "y", record.P0)
-				f.hold(slotsIssue("ACME-3", "ACME-2", "in_progress", phase.Implementing, "c", record.NoPriority))
-			},
-			first: "ACME-1",
-		},
-		{
-			name: "a holder with no priority on itself or its tree root ranked early",
-			build: func(f *slotsLine) {
-				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "y", record.P3))
-				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "b", record.NoPriority))
-			},
-			first: "ACME-1", below: []string{"ACME-2"},
-		},
 		{
 			name: "a first waiting issue with no priority of its own under a P0 tree root",
 			build: func(f *slotsLine) {
@@ -122,16 +85,24 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 				// A P3 root at work, ranked early.
 				f.hold(slotsIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "b", record.P3))
 			},
-			first: "ACME-2", below: []string{"ACME-3"},
+			above:   map[string][]string{"ACME-1": {}, "ACME-3": {"ACME-2"}},
+			current: true,
+			want:    record.BelowFirstWaiting{Count: 1, First: "ACME-2"},
+			said:    "1 holder ranks below ACME-2, which waits for a slot.",
 		},
 		{
-			name: "the decision counts a holder whose own board rank is higher",
-			build: func(f *slotsLine) {
-				f.add(slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "m", record.P1))
-				f.hold(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "b", record.P1))
-				f.hold(slotsIssue("ACME-3", "ACME-3", "in_progress", phase.Implementing, "y", record.P1))
-			},
-			first: "ACME-1", below: []string{"ACME-2"},
+			name:    "a holder the decision ranks below a waiting issue that is not the first",
+			build:   twoWaiting,
+			above:   map[string][]string{"ACME-3": {"ACME-1", "ACME-2"}, "ACME-4": {"ACME-2"}},
+			current: true,
+			want:    record.BelowFirstWaiting{Count: 1, First: "ACME-1"},
+			said:    "1 holder ranks below ACME-1, which waits for a slot.",
+		},
+		{
+			name:  "a stored decision that is not current",
+			build: twoWaiting,
+			above: map[string][]string{"ACME-3": {"ACME-1", "ACME-2"}, "ACME-4": {"ACME-2"}},
+			said:  "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,14 +112,21 @@ func TestTheSlotsReadingUsesDispatchsHolderComparisons(t *testing.T) {
 
 			line, _ := record.Waiting(f.issues, f.slots, f.facts)
 			d := &record.RankDecision{}
-			for _, key := range tc.below {
-				d.Holders = append(d.Holders, record.RankHolder{Issue: key, Above: []string{tc.first}})
+			for _, slot := range f.slots {
+				d.Holders = append(d.Holders, record.RankHolder{Issue: slot.Issue, Above: tc.above[slot.Issue]})
 			}
-			f.facts.RankState.Decision = d
+			f.facts.RankState.Decision, f.facts.RankCurrent = d, tc.current
 			reading, _ := SlotsReading(SlotsInputs{Cap: 4, Issues: f.issues, Slots: f.slots, Facts: f.facts, Line: line})
-			if want := (record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}); reading.BelowFirstWaiting != want {
-				t.Errorf("belowFirstWaiting = %+v, want %+v (the line %v, the slots %v)",
-					reading.BelowFirstWaiting, want, said(line), f.slots)
+			if reading.BelowFirstWaiting != tc.want {
+				waiting := make([]string, len(line))
+				for i, entry := range line {
+					waiting[i] = entry.Issue.Key
+				}
+				t.Errorf("belowFirstWaiting = %+v, want %+v (the line %v, the decision's holders %+v)",
+					reading.BelowFirstWaiting, tc.want, waiting, d.Holders)
+			}
+			if !strings.HasSuffix(reading.Line, ". "+tc.said) {
+				t.Errorf("the slots line is %q, want it to end %q", reading.Line, tc.said)
 			}
 		})
 	}

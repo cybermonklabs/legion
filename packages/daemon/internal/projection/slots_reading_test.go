@@ -273,8 +273,8 @@ func TestTheFiveStatesAddUpToTheSlotsInUse(t *testing.T) {
 				resolvedP0 := slotsRoot("ACME-32", "in_progress", phase.Implementing, "b")
 				resolvedP0.Resolved = record.Resolved{Priority: record.P0, From: "OTHER-9", Known: true}
 				f.hold(resolvedP0, slotsBefore(180))
-				// A child of the P0 root with no priority that Dispatch resolves to nothing: the
-				// line places it by its root's P0, and the start never does (record.PriorityOf).
+				// A child of the P0 root with no priority that Dispatch resolves to nothing: no P0,
+				// since admission never reads its root's priority (record.Issue.StartsNow).
 				f.hold(slotsChild("ACME-33", "ACME-31", "in_progress", phase.Implementing, "c"), slotsBefore(180))
 			},
 			want: map[record.HolderState]int{record.HolderWorking: 1, record.HolderIdle: 2},
@@ -449,12 +449,32 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 // that no wait holds back (blockers.LineWaitsOn gives it nothing) and that stands in neither
 // admission.blocked nor admission.held, and the first is the first such member in the
 // line's own order. A holder ranks below the waiter only when Dispatch lists the waiter above it.
+// A case that stores no decision of its own reads under one that keeps the line's order
+// (waitingOrder). Where the stored decision is not current — the line changed, the holders
+// changed, or it expired — the reading names no first waiting issue and counts no holder, and its
+// line says the count waits for Dispatch's decision.
 func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
+	// spoiled is a project whose first waiting issue is ACME-81 and whose one holder is ACME-82,
+	// under a decision that orders that line, which spoil may make not current.
+	spoiled := func(spoil func(d *record.RankDecision)) func(f *slotsFixture) {
+		return func(f *slotsFixture) {
+			f.add(slotsRoot("ACME-81", "todo", phase.Admitted, "a"))
+			f.hold(slotsRoot("ACME-82", "in_progress", phase.Implementing, "b"), slotsBefore(180))
+			decision := &record.RankDecision{Project: slotsProject, Setting: record.BoardRankAlone, ReadAt: slotsAt,
+				Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{"ACME-81"}}}}
+			spoil(decision)
+			f.store.rank = record.RankState{Decision: decision}
+		}
+	}
 	for _, tc := range []struct {
 		name  string
 		build func(f *slotsFixture)
-		want  record.BelowFirstWaiting
+		// first is the fixture's first issue that waits for a slot, and below the holders the
+		// decision lists it above.
+		first string
 		below []string
+		// unread is why the stored decision is not current, "" where it is.
+		unread string
 	}{
 		{
 			name: "a returned issue first",
@@ -467,20 +487,20 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-23", "in_progress", phase.Implementing, "z"), slotsBefore(180))
 				f.add(slotsRoot("ACME-24", "todo", phase.Admitted, "u"))
 			},
-			want:  record.BelowFirstWaiting{Count: 2, First: "ACME-20"},
+			first: "ACME-20",
 			below: []string{"ACME-22", "ACME-23"},
 		},
 		{
 			name: "reading (a) empty and a first-phase child waiting for the cap first",
 			build: func(f *slotsFixture) {
 				// The tree whose child waits: its root holds a slot at admitted under an open
-				// gate, and a second child of it holds one at work, ranked after the waiting one.
+				// gate, and a second child of it holds one at work.
 				f.hold(slotsRoot("ACME-30", "in_progress", phase.Admitted, "m"), slotsBefore(180))
 				f.add(slotsChild("ACME-31", "ACME-30", "todo", phase.Admitted, "p"))
 				f.hold(slotsChild("ACME-32", "ACME-30", "in_progress", phase.Implementing, "q"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-33", "in_progress", phase.Implementing, "a"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-34", "in_progress", phase.Implementing, "x"), slotsBefore(180))
-				// A child whose own rank is below the waiting child's even if its root is above.
+				// A root at work and a child of its tree at work, which holds a slot of its own.
 				f.hold(slotsRoot("ACME-36", "in_progress", phase.Implementing, "c"), slotsBefore(180))
 				f.hold(slotsChild("ACME-35", "ACME-36", "in_progress", phase.Implementing, "z"), slotsBefore(180))
 				// A returned member a link holds back, and a root waiting for its tree.
@@ -491,7 +511,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.waitsOn("ACME-37", "ACME-93", "in_progress")
 				f.add(slotsRoot("ACME-39", "todo", phase.Admitted, "s"))
 			},
-			want:  record.BelowFirstWaiting{Count: 3, First: "ACME-31"},
+			first: "ACME-31",
 			below: []string{"ACME-32", "ACME-34", "ACME-35"},
 		},
 		{
@@ -504,7 +524,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-45", "in_progress", phase.Admitted, "n"), slotsBefore(180))
 				f.add(slotsChild("ACME-46", "ACME-45", "todo", phase.Admitted, "o"))
 			},
-			want:  record.BelowFirstWaiting{Count: 3, First: "ACME-41"},
+			first: "ACME-41",
 			below: []string{"ACME-43", "ACME-44", "ACME-45"},
 		},
 		{
@@ -517,11 +537,11 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-54", "in_progress", phase.Implementing, "f"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-55", "in_progress", phase.Implementing, "k"), slotsBefore(180))
 			},
-			want:  record.BelowFirstWaiting{Count: 1, First: "ACME-52"},
+			first: "ACME-52",
 			below: []string{"ACME-55"},
 		},
 		{
-			name: "Dispatch picks the first waiter and board rank alone skips priority in the comparison",
+			name: "Dispatch's order picks the first waiter",
 			build: func(f *slotsFixture) {
 				f.add(slotsRoot("ACME-71", "todo", phase.Admitted, "z"))
 				waiter := slotsRoot("ACME-72", "todo", phase.Admitted, "m")
@@ -535,7 +555,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 					Bands: []record.RankBand{{Band: record.BandAll, Starting: []string{"ACME-72", "ACME-71"}}},
 				}}
 			},
-			want:  record.BelowFirstWaiting{Count: 1, First: "ACME-72"},
+			first: "ACME-72",
 			below: []string{"ACME-73"},
 		},
 		{
@@ -546,51 +566,116 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				f.hold(slotsRoot("ACME-62", "in_progress", phase.Implementing, "a"), slotsBefore(180))
 				f.hold(slotsRoot("ACME-63", "in_progress", phase.Implementing, "z"), slotsBefore(180))
 			},
-			want: record.BelowFirstWaiting{},
+		},
+		{
+			name:  "a current decision of the line",
+			build: spoiled(func(*record.RankDecision) {}),
+			first: "ACME-81",
+			below: []string{"ACME-82"},
+		},
+		{
+			name: "a decision of a line that changed since",
+			build: spoiled(func(d *record.RankDecision) {
+				d.Bands[0].Starting = append(d.Bands[0].Starting, "ACME-89")
+			}),
+			first:  "ACME-81",
+			below:  []string{"ACME-82"},
+			unread: record.RankReasonLineChanged,
+		},
+		{
+			name: "a decision of holders that changed since",
+			build: spoiled(func(d *record.RankDecision) {
+				d.Holders = append(d.Holders, record.RankHolder{Issue: "ACME-88", Above: []string{"ACME-81"}})
+			}),
+			first:  "ACME-81",
+			below:  []string{"ACME-82"},
+			unread: record.RankReasonHoldersChanged,
+		},
+		{
+			name: "a decision with hidden inputs past its deadline",
+			build: spoiled(func(d *record.RankDecision) {
+				d.HiddenInputs, d.RequestedAt = true, slotsAt.Add(-record.HiddenRankTTL)
+			}),
+			first:  "ACME-81",
+			below:  []string{"ACME-82"},
+			unread: record.RankReasonExpired,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &slotsFixture{cap: 8}
 			tc.build(f)
 			if f.store.rank.Decision == nil {
-				f.store.rank.Decision = &record.RankDecision{Project: slotsProject, Setting: record.PriorityFirst, ReadAt: slotsAt}
+				f.store.rank.Decision = &record.RankDecision{Project: slotsProject, Setting: record.BoardRankAlone, ReadAt: slotsAt,
+					Bands: []record.RankBand{waitingOrder(t, f)}}
 			}
 			for _, slot := range f.store.slots {
 				holder := record.RankHolder{Issue: slot.Issue, Above: []string{}}
 				if slices.Contains(tc.below, slot.Issue) {
-					holder.Above = append(holder.Above, tc.want.First)
+					holder.Above = append(holder.Above, tc.first)
 				}
 				f.store.rank.Decision.Holders = append(f.store.rank.Decision.Holders, holder)
 			}
 			state := f.project(t)
-			if tc.want.First != "" {
-				if view := state.Issues[tc.want.First].WaitingLine; view == nil || (view.HoldsSlot != nil && *view.HoldsSlot) {
-					t.Fatalf("fixture: %s is no member of the line holding no slot (admission.waiting %v)", tc.want.First, state.Admission.Waiting)
+			if tc.first != "" {
+				if view := state.Issues[tc.first].WaitingLine; view == nil || (view.HoldsSlot != nil && *view.HoldsSlot) {
+					t.Fatalf("fixture: %s is no member of the line holding no slot (admission.waiting %v)", tc.first, state.Admission.Waiting)
 				}
 				for _, row := range state.Admission.Blocked {
-					if row.Issue == tc.want.First {
-						t.Fatalf("fixture: %s stands in admission.blocked, waiting on %v", tc.want.First, row.BlockedBy)
+					if row.Issue == tc.first {
+						t.Fatalf("fixture: %s stands in admission.blocked, waiting on %v", tc.first, row.BlockedBy)
 					}
 				}
 			}
+			var unread string
+			if rank := state.Admission.Rank; rank != nil && rank.Unread != nil {
+				unread = rank.Unread.Reason
+			}
+			if unread != tc.unread {
+				t.Fatalf("fixture: admission.rank.unread says %q, want %q", unread, tc.unread)
+			}
 
+			want := record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}
+			if tc.unread != "" {
+				want = record.BelowFirstWaiting{}
+			}
 			reading := slotsReadingOf(t, state)
-			if reading.BelowFirstWaiting != tc.want {
+			if reading.BelowFirstWaiting != want {
 				t.Errorf("belowFirstWaiting = %+v, want %+v (admission.waiting %v, admission.active %v)",
-					reading.BelowFirstWaiting, tc.want, state.Admission.Waiting, state.Admission.Active)
+					reading.BelowFirstWaiting, want, state.Admission.Waiting, state.Admission.Active)
 			}
 			if reading.Line == "" || reading.Line != record.SlotsLine(reading) {
 				t.Errorf("the reading's line is %q, want the line record.SlotsLine writes of it, %q", reading.Line, record.SlotsLine(reading))
 			}
-			if tc.want.First == "" {
+			switch {
+			case tc.unread != "":
+				if !strings.HasSuffix(reading.Line, ". The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.") {
+					t.Errorf("the line %q does not say that the count waits for Dispatch's decision", reading.Line)
+				}
+			case tc.first == "":
 				if !strings.Contains(reading.Line, "No issue waits for a slot.") || strings.Contains(reading.Line, "which waits for a slot") {
 					t.Errorf("the line %q names an issue that waits for a slot, want it to say no issue waits", reading.Line)
 				}
-			} else if !strings.Contains(reading.Line, " "+tc.want.First+", which waits for a slot.") {
-				t.Errorf("the line %q does not name %s as the issue that waits for a slot", reading.Line, tc.want.First)
+			case !strings.Contains(reading.Line, " "+tc.first+", which waits for a slot."):
+				t.Errorf("the line %q does not name %s as the issue that waits for a slot", reading.Line, tc.first)
 			}
 		})
 	}
+}
+
+// waitingOrder is the line f projects with no stored decision, in its own order, as the one band
+// of a board-rank-alone decision: its returned members, then its starting ones.
+func waitingOrder(t *testing.T, f *slotsFixture) record.RankBand {
+	t.Helper()
+	state := f.project(t)
+	band := record.RankBand{Band: record.BandAll, Returned: []string{}, Starting: []string{}}
+	for _, key := range state.Admission.Waiting {
+		if view := state.Issues[key].WaitingLine; view != nil && view.Part == record.PartReturned.String() {
+			band.Returned = append(band.Returned, key)
+		} else {
+			band.Starting = append(band.Starting, key)
+		}
+	}
+	return band
 }
 
 // Each holder's state and time, one holder for each way the spec dates a holder's state,

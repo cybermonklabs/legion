@@ -2,7 +2,8 @@ kind: Changed
 body: |-
   The waiting line follows Dispatch's delivery rank. The daemon starts nothing from the line
   without a current decision. `legion state` reports the last decision and why it cannot be used.
-  The slots summary counts holders below the first slot waiter using that decision.
+  The slots summary counts holders below the first slot waiter using that decision, and without
+  a current decision it says that the count waits for Dispatch's delivery rank decision.
   If the line stays unread longer than the stall notice period, the controller can still receive
   stalled-tree notices. Decisions with hidden inputs expire 60 seconds after the daemon sends its request.
   `legion rank-readers --since` checks which configured projects have stored a rank object

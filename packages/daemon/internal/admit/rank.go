@@ -295,7 +295,7 @@ func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 		slots := record.OwnSlots(judged.issues, judged.slots)
 		if _, exact := record.OrderLine(judged.line, *answer); !exact || !askedForLine(ask, judged.line) {
 			reason = "Dispatch's delivery rank decision does not match the current line and its bands."
-		} else if !answer.CoversHolders(slots) || !askedForHolders(ask, answer.Holders) {
+		} else if !answer.CoversHolders(slots) || !slices.Equal(ask.Holding, holderKeys(slots)) {
 			reason = record.RankReasonHoldersChanged
 		} else {
 			for _, input := range journal {
@@ -352,19 +352,6 @@ func askedForLine(ask intake.RankAsk, line []record.LineEntry) bool {
 	}
 	for _, key := range ask.Starting {
 		if parts[key] != record.PartStarting {
-			return false
-		}
-	}
-	return true
-}
-
-func askedForHolders(ask intake.RankAsk, holders []record.RankHolder) bool {
-	if len(ask.Holding) != len(holders) {
-		return false
-	}
-	// The ask is sorted and CoversHolders has already checked the answer's uniqueness.
-	for _, holder := range holders {
-		if _, found := slices.BinarySearch(ask.Holding, holder.Issue); !found {
 			return false
 		}
 	}
