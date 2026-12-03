@@ -140,6 +140,9 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 		return 0, fmt.Errorf("begin an issues.last_event_id fill batch: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	// Each issue's max(events.id) is grouped by issue_key, which turns off the planner's min/max
+	// rewrite (order by id desc limit 1), whose backward scan of the primary key would pass every
+	// newer event of other issues.
 	tag, err := tx.Exec(ctx, `
 		with batch as materialized (
 			select i.key
@@ -150,7 +153,7 @@ func fillIssueLastEventIDsBatch(ctx context.Context, s *Store, batch int) (int64
 			for no key update skip locked
 		), computed as (
 			select b.key,
-			  (select max(e.id) from events e where e.issue_key = b.key) as max_id
+			  (select max(e.id) from events e where e.issue_key = b.key group by e.issue_key) as max_id
 			from batch b
 		)
 		update issues i

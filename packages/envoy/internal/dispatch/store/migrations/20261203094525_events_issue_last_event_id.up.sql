@@ -6,13 +6,14 @@
 --
 --   - after insert (referencing new table as appended): sets each affected issue's last_event_id
 --     to greatest(coalesce(i.last_event_id, (select max(e.id) from events e where e.issue_key =
---     i.key)), a.max_id), writing the row only where last_event_id is null or below a.max_id. When
---     events.Broker.QueueAppendWithLogins has already set last_event_id in the same statement's
---     issue CTE, the condition is false and no second row version is written. Every other writer -
---     a pod of the older build during a rolling deploy, COPY with explicit out-of-order ids, and
---     bare inserts - is kept in step in one set-based update per statement. Where the stored value
---     is null (an issue the boot fill has not reached yet), coalesce reads the issue's existing
---     events too, so a write of a lower explicit id never leaves the column below an existing one.
+--     i.key group by e.issue_key)), a.max_id), writing the row only where last_event_id is null
+--     or below a.max_id. When events.Broker.QueueAppendWithLogins has already set last_event_id
+--     in the same statement's issue CTE, the condition is false and no second row version is
+--     written. Every other writer - a pod of the older build during a rolling deploy, COPY with
+--     explicit out-of-order ids, and bare inserts - is kept in step in one set-based update per
+--     statement. Where the stored value is null (an issue the boot fill has not reached yet),
+--     coalesce reads the issue's existing events too, so a write of a lower explicit id never
+--     leaves the column below an existing one.
 --   - after truncate: clears every non-null issues.last_event_id to null so a reset of the event
 --     log (`truncate events restart identity cascade`) never leaves stale ids above new events.
 --   - after delete (referencing old table as removed): recomputes max(e.id) for each affected
@@ -27,7 +28,9 @@ create function events_issue_last_event_id_insert() returns trigger language plp
 begin
   update issues i
   set last_event_id = greatest(
-    coalesce(i.last_event_id, (select max(e.id) from events e where e.issue_key = i.key)),
+    -- The group by turns off the planner's min/max rewrite (order by id desc limit 1), whose
+    -- backward scan of the primary key would pass every newer event of other issues.
+    coalesce(i.last_event_id, (select max(e.id) from events e where e.issue_key = i.key group by e.issue_key)),
     a.max_id
   )
   from (
@@ -68,7 +71,9 @@ begin
   set last_event_id = r.max_id
   from (
     select d.issue_key,
-      (select max(e.id) from events e where e.issue_key = d.issue_key) as max_id
+      -- The group by turns off the planner's min/max rewrite (order by id desc limit 1), whose
+      -- backward scan of the primary key would pass every newer event of other issues.
+      (select max(e.id) from events e where e.issue_key = d.issue_key group by e.issue_key) as max_id
     from (
       select distinct issue_key
       from removed
