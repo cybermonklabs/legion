@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -192,7 +192,7 @@ func reconcileFailure(logs string) hookFailure {
 func startDispatchNATS(t *testing.T, urls []string, overrides map[string]string) error {
 	t.Helper()
 	client := startDispatchStream(t, urls, overrides)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	app := &auth.AppConfig{ClientID: replicasTestClientID, PEM: pemText}
 	// The store only carries the GitHub rate limits a send reads; nothing here sends, and the
 	// bucket this opens reads none, so an empty one is every database this needs.
@@ -306,8 +306,8 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	if info := testnats.AwaitSettledStream(t, js, stream); testnats.Copies(info.Cluster) != 1 {
 		t.Fatalf("the redelivery bucket has %d copies, want 1", testnats.Copies(info.Cluster))
 	}
-	key, pemText := githubapptest.Key(t)
-	github := githubapptest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
 	// redeliver-webhooks opens the database that holds the GitHub rate limits every process obeys.
 	database := storetest.Open(t)
 	// The command raises the bucket to three copies, which the member leading the JetStream meta

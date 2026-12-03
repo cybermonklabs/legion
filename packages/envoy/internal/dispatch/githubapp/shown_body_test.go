@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // largeRefusal is a body GitHub could answer a refused request with: a JSON object that names its
@@ -119,7 +119,7 @@ func refusingGitHub(t *testing.T, appAnswers bool) *githubapp.Client {
 		}
 	}))
 	t.Cleanup(server.Close)
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.refusing", PEM: pemText}, server.URL)
 	if err != nil {
 		t.Fatalf("new client: %v", err)

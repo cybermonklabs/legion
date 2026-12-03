@@ -1,0 +1,4 @@
+GitHub response fixtures
+========================
+
+rate-limit-*.txt: Use `gh api -i /rate_limit` for header examples. The limit responses use GitHub's documented wording and the daemon's `secondaryLimitMessages`. They are not captures of a live rate limit.

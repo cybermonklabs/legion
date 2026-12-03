@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -43,6 +42,10 @@ type limitedAnswer struct {
 }
 
 func (a *limitedAnswer) handle(w http.ResponseWriter, _ *http.Request) {
+	if a.status == http.StatusForbidden && a.header.Get("X-RateLimit-Remaining") != "0" {
+		githubtest.WriteSecondaryLimit(w, a.header.Get("Retry-After"))
+		return
+	}
 	for name, values := range a.header {
 		w.Header()[name] = values
 	}
@@ -115,7 +118,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 	t.Helper()
 	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.proxy", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("githubapp.New: %v", err)
@@ -360,6 +363,7 @@ func TestProxyAnswersARateLimitWithRetryAfter(t *testing.T) {
 		}}, "30"},
 		{"the read answered 429", nil, &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"7"}}}, "7"},
 		{"the token mint answered 429", &limitedAnswer{http.StatusTooManyRequests, http.Header{"Retry-After": {"45"}}}, nil, "45"},
+		{"the token mint answered 403 with a secondary limit and Retry-After", &limitedAnswer{http.StatusForbidden, http.Header{"Retry-After": {"45"}}}, nil, "45"},
 		// With no header GitHub asks for a minute.
 		{"the token mint answered 403 naming a secondary limit", &limitedAnswer{http.StatusForbidden, nil}, nil, "60"},
 	} {

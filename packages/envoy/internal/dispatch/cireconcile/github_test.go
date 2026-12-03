@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -463,7 +462,7 @@ func queryNumber(values url.Values, name string, fallback int) int {
 // recording the shared rate limits as every Dispatch process's client does, with options added.
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	_, text := githubapptest.Key(f.t)
+	_, text := githubtest.Key(f.t)
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
 	if err != nil {

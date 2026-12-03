@@ -66,7 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -7902,10 +7901,10 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *testing.T) {
 	t.Parallel()
 	_, natsURL := multiprocessNATS(t)
-	key, pemText := githubapptest.Key(t)
+	key, pemText := githubtest.Key(t)
 	const clientID = "Iv1.multiprocess"
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, clientID, nil)
-	failed := webhook.Record(githubapptest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, clientID, nil)
+	failed := webhook.Record(githubtest.Attempt{GUID: "guid-orphaned-claim", Event: "push", Payload: []byte(`{}`)},
 		"", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Minute))
 	proxy := startHeldRedeliveryProxy(t, webhook.URL())
 	env := githubAppEnv(t, proxy.server.URL)

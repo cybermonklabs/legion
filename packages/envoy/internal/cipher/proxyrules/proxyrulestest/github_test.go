@@ -18,7 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -61,7 +61,7 @@ func TestTheGitHubStandAnswersTheInstallationsItWasGiven(t *testing.T) {
 // answers for, and a key of this row's own, which is what the minter signs its App JWT with.
 func gitHubAppValue(t *testing.T) string {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
 	if err != nil {
 		t.Fatal(err)

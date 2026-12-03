@@ -1,6 +1,4 @@
-// Package githubapptest is an httptest stand-in for the GitHub App webhook delivery API: the
-// delivery log GitHub keeps for an App's webhook, its paged listing, and its redelivery request.
-package githubapptest
+package githubtest
 
 import (
 	"crypto"
@@ -198,10 +196,18 @@ func (w *Webhook) limited(rw http.ResponseWriter, r *http.Request) bool {
 	if !found {
 		return false
 	}
+	secondary := current.status == http.StatusForbidden && current.header.Get("X-RateLimit-Remaining") != "0"
 	for name, values := range current.header {
+		if secondary && strings.EqualFold(name, "Retry-After") {
+			continue // WriteSecondaryLimit writes this header.
+		}
 		rw.Header()[name] = values
 	}
-	http.Error(rw, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, current.status)
+	if secondary {
+		WriteSecondaryLimit(rw, current.header.Get("Retry-After"))
+	} else {
+		http.Error(rw, `{`+secondaryLimitMessage+`}`, current.status)
+	}
 	return true
 }
 

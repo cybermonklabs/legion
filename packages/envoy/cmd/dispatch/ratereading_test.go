@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -74,7 +73,7 @@ const (
 )
 
 // secondaryRetryAfter is the Retry-After, in seconds, of the secondary limit the fake answers.
-const secondaryRetryAfter = 60
+const secondaryRetryAfter = 90
 
 // rateReadingGitHub is a fake GitHub for the rate reading: the App's own GET /app, its installation
 // list, token mints, and the reads an installation's token makes. Every answer to a token's call
@@ -204,9 +203,7 @@ func (g *rateReadingGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.tokenCalls[id]++
 	secondary := func() {
-		w.Header().Set("Retry-After", strconv.Itoa(secondaryRetryAfter))
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+		githubtest.WriteSecondaryLimit(w, strconv.Itoa(secondaryRetryAfter))
 	}
 	coreReset, graphQLReset := cmpOr(installation.coreReset, g.coreReset), cmpOr(installation.graphQLReset, g.graphQLReset)
 	counter := func(resource string, used, limit int, reset int64) {
@@ -1003,7 +1000,7 @@ func TestARateReadingTakesTheAppFromTheInstallationList(t *testing.T) {
 
 // A secondary limit GitHub answers an installation's token with holds that installation's
 // reading in this process until it ends: GitHub answers installation 101's GET /rate_limit with a
-// secondary limit at the first pass, the before-reset pass 25 s later, inside the minute GitHub
+// secondary limit at the first pass, the before-reset pass 25 s later, inside the 90 s GitHub
 // asked for, sends 101 nothing and writes its line with an error naming the limit and its end,
 // while installation 102 is read, and the pass after the limit ended reads 101 again. A secondary
 // limit answered to the workflows read stops the same pass's GET /rate_limit too.
@@ -1061,9 +1058,13 @@ func TestASecondaryLimitHoldsItsInstallationsReadingUntilItEnds(t *testing.T) {
 		github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
 			rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreLimit: 5000, graphQLLimit: 5000, failure: workflowsSecondary})
 		var written logtest.Buffer
-		lines := readPasses(t, rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounter())), &written, &steppedClock{at: start, passes: 1})
+		client := rateReadingClient(t, base, githubapp.WithRateCounter(githubrate.NewCounterWithClock(func() time.Time { return start })))
+		lines := readPasses(t, client, &written, &steppedClock{at: start, passes: 1})
 		if cause, _ := lines[0]["error"].(string); len(lines) != 1 || !strings.Contains(cause, "secondary rate limit") {
 			t.Errorf("the pass logged %v, want one line whose error names the secondary limit", lines)
+		}
+		if got, want := client.SecondaryUntil(101), start.Add(secondaryRetryAfter*time.Second); !got.Equal(want) {
+			t.Errorf("installation 101 is held until %s, want GitHub's Retry-After ending at %s", got, want)
 		}
 		github.mu.Lock()
 		defer github.mu.Unlock()
@@ -1085,7 +1086,7 @@ func counts(want map[string]int) map[string]any {
 // rateReadingClient is an App client against the fake GitHub at base, built with options.
 func rateReadingClient(t *testing.T, base string, options ...githubapp.Option) *githubapp.Client {
 	t.Helper()
-	_, pemText := githubapptest.Key(t)
+	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.rate-reading", PEM: pemText}, base, options...)
 	if err != nil {
 		t.Fatalf("build the App client: %v", err)

@@ -793,7 +793,7 @@ type gitHubRoute struct {
 }
 
 // fixtureAppKey is the App key the test servers share: the PEM text of an RSA-2048 key in the
-// PKCS1 form githubapptest.Key writes, generated once per test binary rather than once per server,
+// PKCS1 form githubtest.Key writes, generated once per test binary rather than once per server,
 // since generating one costs more under -race than many of the tests that build such a server. No
 // server needs a key of its own: no stand-in GitHub checks a signature, each minting an
 // installation token for any request to its token route, so the key need only be one the App

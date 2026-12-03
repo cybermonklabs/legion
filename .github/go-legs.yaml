@@ -359,7 +359,7 @@ packages/envoy:
       - internal/dispatch/horizontest
       - internal/dispatch/pmdoc/heavybodies
       - internal/dispatch/benchtime
-      - internal/dispatch/githubapp/githubapptest
+      - internal/dispatch/githubapp/ratelimit/ratelimittest
       - internal/dispatch/retry
       - internal/dispatch/api/apitest
       - internal/dispatch/api/apicode

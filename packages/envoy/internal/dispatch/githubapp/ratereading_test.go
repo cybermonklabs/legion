@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -100,9 +99,7 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == g.secondaryPath {
 		header.Set("X-RateLimit-Used", "10")
 		header.Set("X-RateLimit-Remaining", "4990")
-		header.Set("Retry-After", "90")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+		githubtest.WriteSecondaryLimit(w, "90")
 		return
 	}
 	header.Set("X-RateLimit-Used", "10")
@@ -463,9 +460,9 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 
 // A token can expire and be removed by another mint while its last request is still in flight.
 // The refusal belongs to the installation that sent the request even after that cache cleanup.
-// GitHub holds the request while the row mints anew, however long a loaded machine takes over
-// that, so the client's calls end at the test's give-up (githubapptest.RequestDeadlineAtTheGiveUp)
-// and not at RequestTimeout, which would end the held request as GitHub's failure.
+// GitHub holds the request while the row mints anew, however long that takes.
+// githubtest.RequestDeadlineAtTheGiveUp ends the held call at the test's deadline.
+// RequestTimeout would end the held request as GitHub's failure.
 func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	limits := &holdingLimits{}
 	fake := &rateGitHub{limitedPath: "/repos/acme/web/actions/workflows", reset: time.Now().Add(time.Hour).Unix()}
@@ -485,7 +482,7 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	}})
 	_, pemText := testKeyPEM(t)
 	client, err := New(&auth.AppConfig{ClientID: "Iv1.rate", PEM: pemText}, base, WithLimits(limits),
-		WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
+		WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

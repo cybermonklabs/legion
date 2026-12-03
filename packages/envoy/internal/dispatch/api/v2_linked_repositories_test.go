@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -150,7 +150,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 				if added := afterRecord[len(beforeRecord):]; len(added) > 0 {
 					t.Errorf("the /api/v2 record sent GitHub %q, want no request: the limit Dispatch holds refuses the record, which must send GitHub nothing", added)
 				}
-				if recordedWait := githubapptest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
+				if recordedWait := ratelimittest.RecordedWait(t, database, scope); recordedWait != rateLimitWait {
 					t.Errorf("the limit Dispatch holds on %s was recorded with a wait of %v where GitHub named %v", scope, recordedWait, rateLimitWait)
 				}
 			}

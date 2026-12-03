@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // TestRealGitHubRefReadsALargeHead resolves, against GitHub itself, the head of
@@ -77,7 +77,7 @@ func TestRealGitHubRefReadsALargeHead(t *testing.T) {
 	t.Logf("GET %s: %d bytes of JSON, sha %s", target, len(body), commit.SHA)
 
 	// The App key is never used: Ref reads under the installation token it is given.
-	_, keyPEM := githubapptest.Key(t)
+	_, keyPEM := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.real-github-ref", PEM: keyPEM}, "")
 	if err != nil {
 		t.Fatalf("New: %v", err)

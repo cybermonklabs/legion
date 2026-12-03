@@ -14,15 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const deliveriesClientID = "Iv1.deliveries"
 
-func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubapptest.Webhook) {
+func newDeliveriesClient(t *testing.T) (*githubapp.Client, *githubtest.Webhook) {
 	t.Helper()
-	key, pemText := githubapptest.Key(t)
-	webhook := githubapptest.NewWebhook(t, &key.PublicKey, deliveriesClientID, nil)
+	key, pemText := githubtest.Key(t)
+	webhook := githubtest.NewWebhook(t, &key.PublicKey, deliveriesClientID, nil)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: deliveriesClientID, PEM: pemText}, webhook.URL())
 	if err != nil {
 		t.Fatalf("new client: %v", err)
@@ -40,7 +40,7 @@ func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
 		if i%2 == 1 {
 			code = http.StatusServiceUnavailable
 		}
-		webhook.Record(githubapptest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
+		webhook.Record(githubtest.Attempt{GUID: fmt.Sprintf("guid-%04d", i), Event: "check_run"}, "created", 42, code, base.Add(time.Duration(i)*time.Second))
 	}
 	since := base.Add(100 * time.Second)
 
@@ -79,8 +79,8 @@ func TestDeliveriesPagesNewestFirstAndStopsAtSince(t *testing.T) {
 func TestRedeliverRequestsTheAttemptAndReportsARefusal(t *testing.T) {
 	client, webhook := newDeliveriesClient(t)
 	now := time.Now()
-	accepted := webhook.Record(githubapptest.Attempt{GUID: "guid-accepted", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
-	refused := webhook.Record(githubapptest.Attempt{GUID: "guid-refused", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
+	accepted := webhook.Record(githubtest.Attempt{GUID: "guid-accepted", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
+	refused := webhook.Record(githubtest.Attempt{GUID: "guid-refused", Event: "pull_request_review"}, "submitted", 7, http.StatusServiceUnavailable, now)
 	webhook.Refuse(refused.ID, http.StatusUnprocessableEntity)
 
 	if err := client.Redeliver(context.Background(), accepted.ID); err != nil {
