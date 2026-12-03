@@ -256,10 +256,7 @@ func (read askV2Read) clause() string {
 // joins.
 const askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name`
 
-// askV2Rows reads the rows read lists, in its order, one page of them where page is given and
-// every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
-// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
-func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
+func askV2RowsQuery(read askV2Read, page *pageQuery) (string, []any) {
 	read.arguments = slices.Clone(read.arguments)
 	snooze, snoozeJoin := `null::timestamptz`, ``
 	if read.markOf != "" {
@@ -274,7 +271,15 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 	if page != nil {
 		statement += ` limit ` + read.argument(page.Limit) + ` offset ` + read.argument(page.Offset)
 	}
-	rows, err := q.Query(ctx, statement, read.arguments...)
+	return statement, read.arguments
+}
+
+// askV2Rows reads the rows read lists, in its order, one page of them where page is given and
+// every one where it is nil. A row is the ask as askReadColumns reads it with what askV2Columns
+// adds, and the caller's snooze where read carries a mark; completeAsksV2 fills in the rest.
+func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
+	statement, args := askV2RowsQuery(read, page)
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the asks: %w", err)
 	}
@@ -541,17 +546,20 @@ func (written *writtenAskV2) writeUnchanged(w http.ResponseWriter, r *http.Reque
 	written.write(w, r, status)
 }
 
+const askHeldV2Query = `select exists (select 1 from asks where id = $1)`
+const issueHeldV2Query = `select exists (select 1 from issues where key = $1)`
+
 // requireAskV2 answers whether the ask id names exists, and where it does not writes 404
 // ASK_NOT_FOUND (askNotFoundV2, requireHeldV2).
 func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "ask", `select exists (select 1 from asks where id = $1)`, askNotFoundV2(id))
+	return s.requireHeldV2(w, r, id, "ask", askHeldV2Query, askNotFoundV2(id))
 }
 
 // requireIssueV2 answers whether the issue key names exists, and where it does not writes 404
 // ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
 	var held bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), issueHeldV2Query, key).Scan(&held); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
 		return false
 	}
@@ -613,6 +621,20 @@ func askSource(source string) (kind, id string, err error) {
 			"source is <kind>:<id>, the kind one of %s and the id a whole uuid or a prefix of one", strings.Join(questionSourceKinds, ", "))
 	}
 	return kind, id, nil
+}
+
+const askSnapshotV2Query = `select statement_timestamp()`
+
+func (read askV2Read) countsQuery() string {
+	return `select count(*),
+				count(*) filter (where ` + askNodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'human'),
+				count(*) filter (where ` + askNodeStateOf("a") + ` = 'open' and ` + waitingOnExpression + ` = 'agent')
+			` + askReadFrom + `
+			where ` + read.clause()
+}
+
+func (read askV2Read) ownerCountQuery() string {
+	return `select count(*) from asks a where ` + read.clause()
 }
 
 // listAsksV2 answers GET /api/v2/asks: the asks the filters keep, across projects, one page of
@@ -694,7 +716,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var rows []askV2
 	var asOf time.Time
 	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
+		if err := tx.QueryRow(r.Context(), askSnapshotV2Query).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
 		if questions != nil {
@@ -704,11 +726,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		}
 		// An open ask is counted by the state its row shows, its node's (askNodeStateOf), as the
 		// rows of a question map count it below.
-		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+askNodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
-			`+askReadFrom+`
-			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+		if err := tx.QueryRow(r.Context(), read.countsQuery(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
 		var err error
@@ -1014,7 +1032,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	// The count reads the ask's own columns alone, so it reads them through no join.
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), read.ownerCountQuery(), read.arguments...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the issue's asks: %w", err))
 		return
 	}

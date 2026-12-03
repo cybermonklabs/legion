@@ -220,6 +220,11 @@ func (t Table) StoreModeTrees(ctx context.Context, trees []ModeTree) error {
 	return nil
 }
 
+// ReadKeysQuery is the statement that reads display trees for one parser version.
+const ReadKeysQuery = `
+		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
+	`
+
 // ReadKeys is the stored tree of each of keys, by the key it is stored under, holding only the
 // keys the table answered for: a key with no row, or whose row was stored at another display
 // parser version, is simply absent, and its caller reads that text for display itself. The keys
@@ -247,9 +252,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 			sums = append(sums, keys[index].Sum[:])
 		}
 	}
-	rows, err := t.pool.Query(ctx, `
-		select sum, mode, tree from text_trees where version = $1 and mode = any($2) and sum = any($3)
-	`, pmdoc.DisplayTreeVersionNow(), modes, sums)
+	rows, err := t.pool.Query(ctx, ReadKeysQuery, pmdoc.DisplayTreeVersionNow(), modes, sums)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}

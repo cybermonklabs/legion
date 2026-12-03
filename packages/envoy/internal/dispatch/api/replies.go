@@ -605,6 +605,8 @@ type myRepliesRead struct {
 	trees bool
 }
 
+const myRepliesSnapshotQuery = "select now()"
+
 // readMyReplies reads the caller's Inbox threads of the kinds read names, in the state it names,
 // and how many there are in all.
 //
@@ -649,7 +651,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
+	if err := tx.QueryRow(ctx, myRepliesSnapshotQuery).Scan(&response.AsOf); err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 
@@ -912,6 +914,8 @@ func (s *server) readMyReplyRows(
 	return read, nil
 }
 
+var myReplyAnswersQuery = `select a.id::text, a.state, a.answer, ` + askNodeAnswerColumn + ` from asks a where a.id = any($1::uuid[])`
+
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
 // (askAnswerRead), as every read of an answer reads it (R3): kind answer, the answerer as its
@@ -933,7 +937,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		ids[index] = read[row].ThreadID
 		rowOf[read[row].ThreadID] = row
 	}
-	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+askNodeAnswerColumn+` from asks a where a.id = any($1::uuid[])`, ids)
+	rows, err := tx.Query(ctx, myReplyAnswersQuery, ids)
 	if err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
 	}

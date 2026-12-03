@@ -17,17 +17,19 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
+const inboxAskEditsQuery = `
+		select payload->>'id', payload->'previous', payload->'edited_by', created_at
+		from events
+		where type = 'ask.edited' and payload->>'id' = any($1::text[])
+		order by payload->>'id', id
+	`
+
 func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	rows, err := q.Query(ctx, `
-		select payload->>'id', payload->'previous', payload->'edited_by', created_at
-		from events
-		where type = 'ask.edited' and payload->>'id' = any($1::text[])
-		order by payload->>'id', id
-	`, askIDs)
+	rows, err := q.Query(ctx, inboxAskEditsQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask edits: %w", err)
 	}
@@ -55,17 +57,19 @@ func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []stri
 	return edits, nil
 }
 
+const inboxAskFollowersQuery = `
+		select ask_id::text, session_id, since
+		from ask_followers
+		where ask_id = any($1::uuid[])
+		order by ask_id, since, session_id
+	`
+
 func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))
 	for _, askID := range askIDs {
 		followers[askID] = []model.AskFollower{}
 	}
-	rows, err := q.Query(ctx, `
-		select ask_id::text, session_id, since
-		from ask_followers
-		where ask_id = any($1::uuid[])
-		order by ask_id, since, session_id
-	`, askIDs)
+	rows, err := q.Query(ctx, inboxAskFollowersQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load inbox ask followers: %w", err)
 	}
@@ -177,19 +181,21 @@ func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[strin
 	return reaches, nil
 }
 
-// scanAskReaches reads every listed ask's claimant and route in one query and returns with the
-// pooled connection released; an empty id or route is none. A project document's ask joins no
-// issue, and an ask the query does not find keeps the zero askReach, so every key is null.
-func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
-	reaches := make(map[string]askReach, len(askIDs))
-	rows, err := q.Query(ctx, `
+const askReachQuery = `
 		select a.id::text,
 			case when i.claimed_by->>'kind' = 'session' then nullif(i.claimed_by->>'id', '') end,
 			nullif(i.route, '')
 		from asks a
 		left join issues i on i.key = a.issue_key
 		where a.id = any($1::uuid[])
-	`, askIDs)
+	`
+
+// scanAskReaches reads every listed ask's claimant and route in one query and returns with the
+// pooled connection released; an empty id or route is none. A project document's ask joins no
+// issue, and an ask the query does not find keeps the zero askReach, so every key is null.
+func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
+	reaches := make(map[string]askReach, len(askIDs))
+	rows, err := q.Query(ctx, askReachQuery, askIDs)
 	if err != nil {
 		return nil, fmt.Errorf("load ask reach: %w", err)
 	}

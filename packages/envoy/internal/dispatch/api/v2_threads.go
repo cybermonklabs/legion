@@ -333,10 +333,12 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
+const commentHeldV2Query = `select exists (select 1 from comments where id = $1)`
+
 // requireCommentV2 answers whether the comment id names exists, and where it does not writes 404
 // COMMENT_NOT_FOUND (requireHeldV2).
 func (s *server) requireCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "comment", `select exists (select 1 from comments where id = $1)`,
+	return s.requireHeldV2(w, r, id, "comment", commentHeldV2Query,
 		errorf(apicode.CommentNotFound, "no comment has the id %s", id))
 }
 

@@ -410,11 +410,13 @@ func withReply(replies []model.Comment, reply model.Comment) []model.Comment {
 	return slices.Insert(replies, index, reply)
 }
 
-func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
-	return scanComment(q.QueryRow(ctx, `
-		select `+commentColumns+`
+const commentRowQuery = `
+		select ` + commentColumns + `
 		from comments where id = $1
-	`, id))
+	`
+
+func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.Comment, error) {
+	return scanComment(q.QueryRow(ctx, commentRowQuery, id))
 }
 
 // loadOwnedComment reads a comment and refuses one that is not on this owner, with the 400 every
@@ -600,6 +602,13 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 	s.writeRefreshed(w, r, status, stored, comment)
 }
 
+const commentMentionsQuery = `
+		select comment_id::text, target, delivery, resolved_session_id
+		from comment_mentions
+		where comment_id = any($1::uuid[])
+		order by comment_id, target
+	`
+
 func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.Mention, error) {
 	mentions := make(map[string][]model.Mention, len(commentIDs))
 	for _, id := range commentIDs {
@@ -608,12 +617,7 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	if len(commentIDs) == 0 {
 		return mentions, nil
 	}
-	rows, err := q.Query(ctx, `
-		select comment_id::text, target, delivery, resolved_session_id
-		from comment_mentions
-		where comment_id = any($1::uuid[])
-		order by comment_id, target
-	`, commentIDs)
+	rows, err := q.Query(ctx, commentMentionsQuery, commentIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -629,6 +633,13 @@ func (s *server) loadCommentMentions(ctx context.Context, q queryer, commentIDs 
 	return mentions, rows.Err()
 }
 
+const commentDeliveriesQuery = `
+		select ` + commentDeliveryColumns + `
+		from comment_deliveries
+		where comment_id = any($1::uuid[])
+		order by comment_id, target, attempt
+	`
+
 func (s *server) loadCommentDeliveries(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.CommentDelivery, error) {
 	deliveries := make(map[string][]model.CommentDelivery, len(commentIDs))
 	for _, id := range commentIDs {
@@ -637,12 +648,7 @@ func (s *server) loadCommentDeliveries(ctx context.Context, q queryer, commentID
 	if len(commentIDs) == 0 {
 		return deliveries, nil
 	}
-	rows, err := q.Query(ctx, `
-		select `+commentDeliveryColumns+`
-		from comment_deliveries
-		where comment_id = any($1::uuid[])
-		order by comment_id, target, attempt
-	`, commentIDs)
+	rows, err := q.Query(ctx, commentDeliveriesQuery, commentIDs)
 	if err != nil {
 		return nil, err
 	}

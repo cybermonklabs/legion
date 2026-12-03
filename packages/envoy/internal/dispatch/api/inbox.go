@@ -103,6 +103,34 @@ var inboxListedAsks = askOpenOf("a") + `
 		  and (i.key is null or i.closed_at is null)
 		  and ($1 = '' or coalesce(i.project_key, ar.project_key) = $1)`
 
+func inboxRowsQuery(atCut bool, loginParameter int) string {
+	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
+	if !atCut {
+		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
+		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $` + strconv.Itoa(loginParameter)
+	}
+	return `
+		with recursive subjects as (
+			select distinct i.key
+			from asks a
+			join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			where ` + inboxListedAsks + `
+		), ` + refs.IssuePriorityTerms + `
+		select ` + askReadColumns + `,
+		       i.key, i.title, i.assignee, i.priority, ` + refs.IssuePriorityColumns + `,
+		       ar.project_key, ar.slug, ar.name, ` + snoozeColumn + `
+		` + askReadFrom + `
+		` + refs.IssuePriorityJoin + snoozeJoin + `
+		where ` + inboxListedAsks + `
+		  and ($2 = ''
+		       or ($2 = 'unassigned' and ` + askedOfPersonExpression + ` is null)
+		       or ($2 = 'login' and ` + askedOfPersonExpression + ` = $3))
+		order by ` + refs.IssuePriorityResolved + ` asc nulls last, waiting_on desc,
+		         coalesce(lr.created_at, a.created_at) desc, a.id desc
+	`
+}
+
 func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -150,32 +178,10 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	// names it by the place it is appended at, so no other argument moves it.
 	_, atCut := asof.CutFrom(r.Context())
 	args := []any{project, assigneeMode, assigneeLogin}
-	snoozeColumn, snoozeJoin := `null::timestamptz`, ``
 	if !atCut {
 		args = append(args, model.CanonicalLogin(caller.ID))
-		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
-		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		with recursive subjects as (
-			select distinct i.key
-			from asks a
-			join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			where `+inboxListedAsks+`
-		), `+refs.IssuePriorityTerms+`
-		select `+askReadColumns+`,
-		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
-		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`
-		`+askReadFrom+`
-		`+refs.IssuePriorityJoin+snoozeJoin+`
-		where `+inboxListedAsks+`
-		  and ($2 = ''
-		       or ($2 = 'unassigned' and `+askedOfPersonExpression+` is null)
-		       or ($2 = 'login' and `+askedOfPersonExpression+` = $3))
-		order by `+refs.IssuePriorityResolved+` asc nulls last, waiting_on desc,
-		         coalesce(lr.created_at, a.created_at) desc, a.id desc
-	`, args...)
+	rows, err := s.deps.Store.Pool.Query(r.Context(), inboxRowsQuery(atCut, len(args)), args...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

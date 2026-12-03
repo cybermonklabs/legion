@@ -205,6 +205,29 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 	return BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)
 }
 
+// ReplyBlocksQuery reads the blocks of kind kind that the listed replies name.
+func ReplyBlocksQuery(kind ItemKind) (string, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+	}
+	replies, _ := repliesFrom(kind).tables()
+	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
+			left join issues i on i.key = r.issue_key
+			left join artifacts a on a.id = r.artifact_id`
+	if repliesFrom(kind) == ItemMessage {
+		owner, joins = `'', ''`, ``
+	}
+	return `
+		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
+		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
+		from ` + replies.items + ` r
+		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
+		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
+		where r.id = any($1::uuid[]) and r.replies_to_block is not null
+		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2"), nil
+}
+
 // ReplyBlocks reads the block each of the replies replyIDs names in replies_to_block, keyed by
 // reply id, in one query; a reply that names no block has no entry. kind is the kind of item the
 // block belongs to, which names the table its blocks are in and the column keying them
@@ -234,25 +257,10 @@ func ReplyBlocks(ctx context.Context, q Queryer, who model.Actor, kind ItemKind,
 	if len(replyIDs) == 0 {
 		return blocks, nil
 	}
-	tables, err := kind.tables()
+	query, err := ReplyBlocksQuery(kind)
 	if err != nil {
-		return nil, fmt.Errorf("read reply blocks of %s: not an item kind", kind)
+		return nil, err
 	}
-	replies, _ := repliesFrom(kind).tables()
-	owner, joins := `coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, '')`, `
-			left join issues i on i.key = r.issue_key
-			left join artifacts a on a.id = r.artifact_id`
-	if repliesFrom(kind) == ItemMessage {
-		owner, joins = `'', ''`, ``
-	}
-	query := `
-		select r.id::text, b.node_id, b.block_id, b.excerpt, b.position is null, b.` + tables.item + `::text,
-		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + kind.postMarkColumns("post") + `
-		from ` + replies.items + ` r
-		join ` + tables.blocks + ` b on b.node_id = r.replies_to_block
-		join ` + tables.items + ` post on post.id = b.` + tables.item + joins + `
-		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), "b."+tables.item+"::text", "$2")
 	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)

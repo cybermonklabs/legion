@@ -395,13 +395,16 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 	return true, nil
 }
 
-// Followers lists askID's followers in the order they joined.
-func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollower, error) {
-	rows, err := db.Query(ctx, `
+// FollowersQuery reads one ask's followers.
+const FollowersQuery = `
 		select session_id, since from ask_followers
 		where ask_id = $1
 		order by since, session_id
-	`, askID)
+	`
+
+// Followers lists askID's followers in the order they joined.
+func Followers(ctx context.Context, db Queryer, askID string) ([]model.AskFollower, error) {
+	rows, err := db.Query(ctx, FollowersQuery, askID)
 	if err != nil {
 		return nil, fmt.Errorf("load followers of ask %q: %w", askID, err)
 	}

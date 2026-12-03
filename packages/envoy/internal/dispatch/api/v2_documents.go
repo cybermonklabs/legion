@@ -626,7 +626,7 @@ func (s *server) listArtifactAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	// The count reads the ask's own columns alone, so it reads them through no join.
 	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select count(*) from asks a where `+read.clause(), read.arguments...).Scan(&total); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), read.ownerCountQuery(), read.arguments...).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the document's asks: %w", err))
 		return
 	}
