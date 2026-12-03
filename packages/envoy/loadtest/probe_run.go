@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -148,14 +147,14 @@ func (p *probe) readFamilies(ctx context.Context) {
 			continue
 		}
 		res := p.results.get(rd.Family)
-		res.Reads++
 		path, control := rd.Path, rd.Control
 		if strings.Contains(path, probeDocSentinel) || strings.Contains(control, probeDocSentinel) {
 			if probeADoc == "" {
 				probeADoc = p.resolveProbeADoc(ctx, reader)
 			}
 			if probeADoc == "" {
-				// No PROBEA document source to read the question map of: no leak, no count.
+				// No PROBEA document source to read the question map of: leave the family unmeasured.
+				res.Unmeasured = rd.query() + " found no PROBEA document to read"
 				continue
 			}
 			path = strings.ReplaceAll(path, probeDocSentinel, probeADoc)
@@ -163,11 +162,13 @@ func (p *probe) readFamilies(ctx context.Context) {
 		}
 		if strings.Contains(path, probeSessionSentinel) {
 			if p.answersSession == "" {
-				// No seeded PROBEA session to poll: the answers-poll family is left unread.
+				// No seeded PROBEA session to poll: leave the answers-poll family unmeasured.
+				res.Unmeasured = rd.query() + " had no seeded PROBEA session to poll"
 				continue
 			}
 			path = strings.ReplaceAll(path, probeSessionSentinel, p.answersSession)
 		}
+		res.Reads++
 		status, body, err := p.do(ctx, rd.Method, path, reader)
 		if err != nil || status < 200 || status >= 300 {
 			if control != "" {
@@ -194,6 +195,7 @@ func (p *probe) readFamilies(ctx context.Context) {
 				}
 				want, ok := p.expect[probeExpKey{rd.query(), field, reader}]
 				if !ok {
+					res.Unmeasured = rd.query() + " [" + field + "] has no expected count for " + reader
 					continue
 				}
 				if got > want {
@@ -251,14 +253,15 @@ func (p *probe) resolveProbeADoc(ctx context.Context, reader string) string {
 // that carries a PROBEB item as a foreign event (and, for a reader who does not see PROBEB, a
 // leak). The socket subscribes from the feed's head, as a dashboard tab does.
 func (p *probe) runSocket(ctx context.Context) {
+	res := p.results.get(familyWebsockets)
 	wsURL, err := liveSocketURL(p.base)
 	if err != nil {
 		if p.lg != nil {
 			p.lg.Printf("probe: %v", err)
 		}
+		res.Unmeasured = "the all-events socket could not be built: " + err.Error()
 		return
 	}
-	p.results.get(familyWebsockets).Reads = 1
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	header := http.Header{"X-Dispatch-User": {p.mode.reader()}}
 	for ctx.Err() == nil {
@@ -274,6 +277,11 @@ func (p *probe) runSocket(ctx context.Context) {
 		_ = conn.Close()
 		sleepUntil(ctx, time.Now().Add(time.Second))
 	}
+	if res.Reads == 0 {
+		// The socket never wrote a subscribe (the window ended or every dial failed), so it
+		// measured no foreign events: leave the websockets family unmeasured, not a pass.
+		res.Unmeasured = "the all-events socket never subscribed"
+	}
 }
 
 // readSocket subscribes conn to the events view and reads it until the socket ends or ctx is
@@ -282,16 +290,10 @@ func (p *probe) readSocket(ctx context.Context, conn *websocket.Conn) {
 	if err := conn.WriteJSON(liveSubscribe(0)); err != nil {
 		return
 	}
-	var once sync.Once
-	stop := make(chan struct{})
-	defer once.Do(func() { close(stop) })
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-stop:
-		}
-	}()
+	// The read is counted once its subscribe is on the wire.
+	p.results.get(familyWebsockets).Reads = 1
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	res := p.results.get(familyWebsockets)
 	for {
 		_, data, err := conn.ReadMessage()

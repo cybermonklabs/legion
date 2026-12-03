@@ -292,12 +292,11 @@ type mixSetup struct {
 	copy    copyRecord
 	mixSHA  string
 	copySHA string
-	// hour is the chosen UTC hour, -1 for day; hourName is -mix-hour as given.
-	hour     int
-	hourName string
-	entries  []*mixEntry
-	changes  []mixChange
-	leftOut  []mixLeftOut
+	// hour is the chosen UTC hour, -1 for day; -mix-hour as given is opt.hour.
+	hour    int
+	entries []*mixEntry
+	changes []mixChange
+	leftOut []mixLeftOut
 	// sessions are the live sessions registered on the listener, pollsPerSecond the answers
 	// polls a second over them, liveSockets and docSockets the browser sockets on /ws/live and
 	// /ws/doc/{room}.
@@ -387,7 +386,7 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 	if hour == -2 {
 		hour = busiestHour(doc.Hours)
 	}
-	s := &mixSetup{opt: o, doc: doc, copy: rec, mixSHA: mixSHA, copySHA: copySHA, hour: hour, hourName: o.hour,
+	s := &mixSetup{opt: o, doc: doc, copy: rec, mixSHA: mixSHA, copySHA: copySHA, hour: hour,
 		spans: map[string]int{}, holes: map[string][]*mixHoleDraw{}, createTargets: map[string][]copyWriteTarget{}, pools: pools}
 	for _, span := range rec.ProjectSpans {
 		if span.Issues > 0 {
@@ -452,20 +451,17 @@ func planMixSetup(o mixReplayOptions, doc mixDocument, mixSHA string, rec copyRe
 			return nil, fmt.Errorf("-mix-only %q is no entry of the mix; its entries are %s", o.only, strings.Join(names, ", "))
 		}
 		s.entries = []*mixEntry{only}
-		if !only.poll {
-			s.pollsPerSecond = 0
+		// -mix-only runs one entry alone. A poll route's rate is its own, not the aggregate the
+		// answers poll shares across every poll route; every other entry leaves no poll loop.
+		s.pollsPerSecond = 0
+		if only.poll {
+			s.pollsPerSecond = only.total
 		}
+		// planEntries keeps no websocket route as an entry, so only is never a socket route and
+		// the run opens none under -mix-only.
 		s.liveSockets, s.docSockets = 0, 0
-		switch only.Route {
-		case "/ws/live":
-			s.liveSockets = s.socketsOf("/ws/live")
-		case "/ws/doc/{room}":
-			s.docSockets = s.socketsOf("/ws/doc/{room}")
-		}
 	}
-	if err := s.planHoles(); err != nil {
-		return nil, err
-	}
+	s.planHoles()
 	return s, nil
 }
 
@@ -806,28 +802,29 @@ type mixHoleDraw struct {
 	top      []string
 	cum      []float64
 	rest     []string
-	restW    float64
 }
 
-// draw is one source value, "" for a hole whose spread holds none.
-func (h *mixHoleDraw) draw(r *rand.Rand) string {
+// draw is one source value and whether it was drawn from the rest pool, "" for a hole whose spread
+// holds none. For a uuid hole the rest pool holds the copy's own ids (already replica ids), which
+// must be sent as drawn; the top keys are production ids, each mapped to one of its replicas.
+func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	u := r.Float64()
 	for i, c := range h.cum {
 		if u < c {
-			return h.top[i]
+			return h.top[i], false
 		}
 	}
 	if len(h.rest) > 0 {
-		return h.rest[r.IntN(len(h.rest))]
+		return h.rest[r.IntN(len(h.rest))], true
 	}
 	if len(h.top) > 0 {
-		return h.top[len(h.top)-1]
+		return h.top[len(h.top)-1], false
 	}
-	return ""
+	return "", false
 }
 
 // planHoles builds the draws of every entry's holes.
-func (s *mixSetup) planHoles() error {
+func (s *mixSetup) planHoles() {
 	for _, r := range s.doc.Routes {
 		if r.Method == "GET" && r.Route == "/api/v1/issues/{key}" {
 			for _, k := range r.Keys {
@@ -849,7 +846,6 @@ func (s *mixSetup) planHoles() error {
 			s.holes[e.Name] = append(s.holes[e.Name], s.newHoleDraw(e.Route, spread))
 		}
 	}
-	return nil
 }
 
 func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
@@ -861,9 +857,8 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 		h.top = append(h.top, k.Key)
 		h.cum = append(h.cum, acc)
 	}
-	h.restW = spread.RestWeight
 	restN := spread.Distinct - len(spread.Top)
-	if restN <= 0 || h.restW <= 0 {
+	if restN <= 0 || spread.RestWeight <= 0 {
 		return h
 	}
 	switch h.resolver {
@@ -1049,12 +1044,25 @@ type mixDoc struct {
 	versions []string
 }
 
+// mixIDTables are the tables whose ids fill the uuid pools, in a stable order; a table's index names
+// it in a dry plan's made-up ids.
+var mixIDTables = []string{"artifacts", "comments", "asks", "messages"}
+
+// mixSourceTables pair a question source's kind with its table: the pools loadMixPools reads and the
+// dry question source draws from.
+var mixSourceTables = []struct{ Kind, Table string }{
+	{"artifact", "artifacts"},
+	{"ask", "asks"},
+	{"comment", "comments"},
+	{"message", "messages"},
+}
+
 // dryMixPools are the pools of a plan that sends nothing: made-up ids, n of each table, and words.
 func dryMixPools(n int) mixPools {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, dry: true}
-	for _, table := range []string{"artifacts", "comments", "asks", "messages"} {
+	for ti, table := range mixIDTables {
 		for i := range n {
-			p.ids[table] = append(p.ids[table], fmt.Sprintf("00000000-0000-4000-a%03d-%012d", len(table), i+1))
+			p.ids[table] = append(p.ids[table], fmt.Sprintf("00000000-0000-4000-a%03d-%012d", ti, i+1))
 		}
 	}
 	for i := range 64 {
@@ -1112,7 +1120,7 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 	project := res == resolveProject
 	src := ""
 	if h := s.keyHole(e); h != nil {
-		src = h.draw(r)
+		src, _ = h.draw(r)
 	}
 	if s.pools.dry {
 		key, source := src, src
@@ -1177,7 +1185,7 @@ func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string
 	s := d.s
 	src := ""
 	if h := s.keyHole(e); h != nil {
-		src = h.draw(r)
+		src, _ = h.draw(r)
 	}
 	if s.pools.dry {
 		source := cmp.Or(src, s.sourceKey(r))
@@ -1218,7 +1226,7 @@ func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
 		p := s.pools.blockPairs[r.IntN(len(s.pools.blockPairs))]
 		return p[0], p[1]
 	}
-	return copyReplicaID(fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), 0), fmt.Sprintf("b%d", 1+r.IntN(50))
+	return fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), fmt.Sprintf("b%d", 1+r.IntN(50))
 }
 
 // drawVersion draws an artifact and one of its version numbers the copy holds; a made-up pair
@@ -1228,7 +1236,7 @@ func (s *mixSetup) drawVersion(r *rand.Rand) (id, number string) {
 		p := s.pools.versionPairs[r.IntN(len(s.pools.versionPairs))]
 		return p[0], p[1]
 	}
-	return copyReplicaID(fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), 0), strconv.Itoa(1 + r.IntN(5))
+	return fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), strconv.Itoa(1 + r.IntN(5))
 }
 
 // mixRequest is one request the replay sends.
@@ -1334,14 +1342,12 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 			b.WriteString(id)
 			continue
 		}
-		if cvals != nil {
-			if v, ok := cvals[h.hole]; ok {
-				req.sources = append(req.sources, csrcs[h.hole])
-				b.WriteString(url.PathEscape(v))
-				continue
-			}
+		if v, ok := cvals[h.hole]; ok {
+			req.sources = append(req.sources, csrcs[h.hole])
+			b.WriteString(url.PathEscape(v))
+			continue
 		}
-		src := h.draw(r)
+		src, pooled := h.draw(r)
 		req.sources = append(req.sources, src)
 		var value string
 		switch h.resolver {
@@ -1359,7 +1365,10 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 				req.remapped++
 			}
 		case resolveUUID:
-			value = copyReplicaID(src, r.IntN(s.copy.Multiple))
+			value = src
+			if !pooled {
+				value = copyReplicaID(src, r.IntN(s.copy.Multiple))
+			}
 		case resolveText:
 			value = src
 		case resolveNumber:
@@ -1444,7 +1453,8 @@ func (s *mixSetup) issueKey(r *rand.Rand) string {
 		key, _, _ := s.replicaKey(s.sourceKey(r), r)
 		return key
 	}
-	key, _, _ := s.replicaKey(s.issueRead.draw(r), r)
+	src, _ := s.issueRead.draw(r)
+	key, _, _ := s.replicaKey(src, r)
 	return key
 }
 
@@ -1454,15 +1464,15 @@ func (s *mixSetup) issueKey(r *rand.Rand) string {
 func (s *mixSetup) questionSource(r *rand.Rand) (kind, id string) {
 	source := ""
 	if s.issueRead != nil {
-		source = s.issueRead.draw(r)
+		source, _ = s.issueRead.draw(r)
 	} else {
 		source = s.sourceKey(r)
 	}
 	replica := r.IntN(s.copy.Multiple)
 	refs := s.pools.sources[source]
 	if len(refs) == 0 && s.pools.dry {
-		kinds := []string{"artifact", "ask", "comment", "message"}
-		return kinds[r.IntN(len(kinds))], copyReplicaID(fmt.Sprintf("00000000-0000-4000-b000-%012d", 1+r.IntN(1000)), replica)
+		kind := mixSourceTables[r.IntN(len(mixSourceTables))].Kind
+		return kind, copyReplicaID(fmt.Sprintf("00000000-0000-4000-b000-%012d", 1+r.IntN(1000)), replica)
 	}
 	if len(refs) == 0 {
 		// The issue holds no source: any issue's that holds one.
@@ -1738,7 +1748,7 @@ func genMarkdownRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, marker, sessio
 // genFileRoundTrip is POST /api/v1/markdown/file-round-trip: the file bytes, which JSON encodes as
 // base64 (fileRoundTripInput, internal/dispatch/api/markdown_round_trip.go:127-129). It writes nothing.
 func genFileRoundTrip(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (any, string) {
-	return map[string]any{"file": []byte(s.text(r, marker, min(answerSize(e, r), mixBodyMax)))}, ""
+	return map[string]any{"file": []byte(s.text(r, marker, answerSize(e, r)))}, ""
 }
 
 // genDocumentRead is PUT /api/v1/me/documents/{id}/read: the read version (documentReadInput,
@@ -1844,7 +1854,7 @@ func (s *mixSetup) totalPerSecond() float64 {
 // planMix walks the replay's schedule dry over duration from stream: what loadgen run would send,
 // counted.
 func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
-	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.hourName, RateMultiple: s.opt.rate,
+	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}}

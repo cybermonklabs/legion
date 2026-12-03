@@ -170,3 +170,56 @@ func TestAProbeReadOfItsOwnItemThatFailsIsUnmeasured(t *testing.T) {
 		t.Errorf("unmeasured reason %q does not name %s", leaks.Reason, probeA1)
 	}
 }
+
+// TestAProbeCountWithNoExpectedCountIsUnmeasured holds the drift gate: when copy.json records no
+// expected count for a count read (the expectation lookup misses), that family is unmeasured, not a
+// silent pass with 0 leaks. Seen failing first: on a lookup miss readFamilies counted the read and
+// continued, leaving the family measured.
+func TestAProbeCountWithNoExpectedCountIsUnmeasured(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"total":0,"count":0,"linked_from":[],"work_under_no_priority":{"count":0},"priority_work_parked":{"count":0}}`)
+	}))
+	defer srv.Close()
+
+	// copyProbe with no expectations: every count read's lookup misses.
+	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	p.readFamilies(context.Background())
+	if res := p.results.get(familyAsks); res.Unmeasured == "" {
+		t.Fatalf("asks family measured though copy.json records no expected count for its read; want unmeasured")
+	}
+}
+
+// TestAProbeFamilyNeverReadIsUnmeasured holds Part E's gate for a read the probe skips: the
+// question-map read when no PROBEA document resolves, and the answers-poll read when no PROBEA
+// session is seeded, each leave their family unmeasured rather than passing at 0 leaks. Seen failing
+// first: readFamilies counted the read before the skip and set no reason, so the family passed.
+func TestAProbeFamilyNeverReadIsUnmeasured(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`) // no PROBEA document to resolve, nothing to count
+	}))
+	defer srv.Close()
+
+	p := newProbe(probeModeOne, srv.URL, srv.Client(), copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	p.readFamilies(context.Background())
+	for _, f := range []routeFamily{familyQuestionMap, familyAnswersPoll} {
+		if res := p.results.get(f); res.Unmeasured == "" {
+			t.Errorf("%s family measured though the probe never read it; want unmeasured", f)
+		}
+	}
+}
+
+// TestTheProbeSocketThatNeverSubscribesIsUnmeasured: a websockets socket that never wrote a
+// subscribe (the window ended or every dial failed) leaves the websockets family unmeasured, not a
+// pass at 0 leaks. Seen failing first: runSocket set Reads = 1 before any subscribe, so the family
+// passed.
+func TestTheProbeSocketThatNeverSubscribesIsUnmeasured(t *testing.T) {
+	p := newProbe(probeModeOne, "http://127.0.0.1:0", nil, copyProbe{Nonce: "deadbeef1234"}, t.TempDir(), log.New(io.Discard, "", 0))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the window is already over, so the socket never dials or subscribes
+	p.runSocket(ctx)
+	if res := p.results.get(familyWebsockets); res.Unmeasured == "" {
+		t.Fatalf("websockets family measured though the socket never subscribed; want unmeasured")
+	}
+}

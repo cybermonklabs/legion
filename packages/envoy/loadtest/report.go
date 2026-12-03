@@ -101,16 +101,13 @@ const (
 type measureComparison string
 
 const (
-	compareAtMost  measureComparison = "<="
-	compareAtLeast measureComparison = ">="
+	compareAtMost measureComparison = "<="
 )
 
 // measureValueKind says how a measure's value was had.
 type measureValueKind string
 
 const (
-	// valueExact is a value counted or read as it is.
-	valueExact measureValueKind = "exact"
 	// valueInterpolated is a percentile interpolated inside its bucket: shown, while its verdict
 	// is the count at or below the limit's bucket over the total (measureBasis).
 	valueInterpolated measureValueKind = "interpolated"
@@ -120,9 +117,7 @@ const (
 const (
 	unitSeconds = "s"
 	unitRatio   = "ratio"
-	unitPercent = "percent"
 	unitCount   = "count"
-	unitBytes   = "bytes"
 )
 
 // The ids of the measures whose id names no family, route or probe line. Each id is stable: a

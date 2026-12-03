@@ -573,6 +573,31 @@ func TestTopStatementsRankByTheirIncreaseInTheWindow(t *testing.T) {
 	}
 }
 
+// TestTopStatementsSumRowsThatShareAQueryID: pg_stat_statements holds one row per
+// (userid, dbid, queryid, toplevel), so a statement run by two roles or at both levels appears as
+// several rows of one queryid. topStatementsByIncrease sums those rows at each edge of the window,
+// so the statement is one ranked row with the whole increase, not one false increase per duplicate.
+// Seen failing first: the diff kept the last row of a queryid and subtracted every end row from it,
+// listing the statement several times with wrong increases.
+func TestTopStatementsSumRowsThatShareAQueryID(t *testing.T) {
+	start := []pgStatementReading{
+		{QueryID: 1, Calls: 5, TotalExecTime: 10, Rows: 1, SharedBlksRead: 2, SharedBlksHit: 3, Query: "q"},
+		{QueryID: 1, Calls: 3, TotalExecTime: 20, Rows: 4, SharedBlksRead: 5, SharedBlksHit: 6, Query: "q"},
+	}
+	end := []pgStatementReading{
+		{QueryID: 1, Calls: 12, TotalExecTime: 50, Rows: 10, SharedBlksRead: 12, SharedBlksHit: 13, Query: "q"},
+		{QueryID: 1, Calls: 4, TotalExecTime: 30, Rows: 6, SharedBlksRead: 7, SharedBlksHit: 8, Query: "q"},
+	}
+	ranked, _ := topStatementsByIncrease(start, end, false, 0)
+	if len(ranked) != 1 {
+		t.Fatalf("got %d ranked rows, want 1 (rows sharing a queryid summed into one)", len(ranked))
+	}
+	// summed end total 80 - summed start total 30 = 50; summed calls 16 - 8 = 8.
+	if ranked[0].TotalExecTimeIncrease != 50 || ranked[0].CallsIncrease != 8 {
+		t.Errorf("increase total=%g calls=%d, want 50 and 8", ranked[0].TotalExecTimeIncrease, ranked[0].CallsIncrease)
+	}
+}
+
 // readStatementCSV reads a window read's rows from a --csv fixture.
 func readStatementCSV(t *testing.T, path string) []pgStatementReading {
 	t.Helper()

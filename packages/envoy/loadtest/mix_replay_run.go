@@ -139,7 +139,7 @@ func (st *step) prepareMix(ctx context.Context) error {
 	}
 	st.mix = newMixRun(planned, st.lg)
 	st.lg.Printf("mix: %d entries at %.1f requests/s (r %g, hour %s), %d sessions polling %.1f/s (s %g), %d live and %d document sockets, %d left out; pools: %d words, sources of %d issues",
-		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.hourName, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
+		len(planned.entries), planned.totalPerSecond()-planned.pollsPerSecond, s.opt.rate, s.opt.hour, planned.sessions, planned.pollsPerSecond, s.opt.sessions,
 		planned.liveSockets, planned.docSockets, len(planned.leftOut), len(pools.words), len(pools.sources))
 	return nil
 }
@@ -162,7 +162,7 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	for _, table := range []string{"artifacts", "comments", "asks", "messages"} {
+	for _, table := range mixIDTables {
 		// The tables are this list's, never input.
 		ids, err := strs(`select id::text from public.`+table+` order by md5(id::text) limit $1`, mixPoolLimit)
 		if err != nil {
@@ -180,18 +180,18 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		keys = append(slices.Clone(h.top), h.rest...)
 	}
 	if len(keys) > 0 {
-		for _, src := range []struct{ kind, table string }{{"artifact", "artifacts"}, {"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
-			rows, err := conn.Query(ctx, `select issue_key, id::text from public.`+src.table+` where issue_key = any($1)`, keys)
+		for _, src := range mixSourceTables {
+			rows, err := conn.Query(ctx, `select issue_key, id::text from public.`+src.Table+` where issue_key = any($1)`, keys)
 			if err != nil {
-				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.table, err)
+				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.Table, err)
 			}
 			var key, id string
 			_, err = pgx.ForEachRow(rows, []any{&key, &id}, func() error {
-				p.sources[key] = append(p.sources[key], mixSourceRef{Kind: src.kind, ID: id})
+				p.sources[key] = append(p.sources[key], mixSourceRef{Kind: src.Kind, ID: id})
 				return nil
 			})
 			if err != nil {
-				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.table, err)
+				return p, fmt.Errorf("mix pools: the question sources of %s: %w", src.Table, err)
 			}
 		}
 	}
@@ -630,15 +630,13 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 					sleepUntil(ctx, time.Now().Add(time.Second))
 					continue
 				}
-				go func() {
-					<-ctx.Done()
-					_ = conn.Close()
-				}()
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 				for {
 					if _, _, err := conn.ReadMessage(); err != nil {
 						break
 					}
 				}
+				stop()
 				_ = conn.Close()
 				mr.docOpen.Add(-1)
 				sleepUntil(ctx, time.Now().Add(time.Second))
@@ -687,16 +685,20 @@ func (s *mixSetup) docRooms(n int) []string {
 	}
 	out := make([]string, 0, n)
 	for len(out) < n {
-		src := ""
+		src, pooled := "", false
 		if h != nil {
-			src = h.draw(r)
+			src, pooled = h.draw(r)
 		}
 		if src == "" {
 			if ids := s.pools.ids["artifacts"]; len(ids) > 0 {
 				src = ids[r.IntN(len(ids))]
+				pooled = true
 			}
 		}
-		out = append(out, copyReplicaID(src, r.IntN(s.copy.Multiple)))
+		if !pooled {
+			src = copyReplicaID(src, r.IntN(s.copy.Multiple))
+		}
+		out = append(out, src)
 	}
 	return out
 }
@@ -824,7 +826,7 @@ type mixEntryRecord struct {
 // record is the run's mixRecord from its in-window request records and the commit rows read.
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
-	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.hourName, RateMultiple: s.opt.rate,
+	out := &mixRecord{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, Only: s.opt.only,
 		Remapped: mr.remapped.Load(), Sessions: s.sessions, PollsPerSecond: s.pollsPerSecond,
 		LiveSockets: live,

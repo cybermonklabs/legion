@@ -298,7 +298,6 @@ const (
 	evChildStatus = "child.status"
 
 	// The prefixes a few sites take a whole family by.
-	evPrefixIssue     = "issue."
 	evPrefixAsk       = "ask."
 	evPrefixUserState = "user_state."
 )

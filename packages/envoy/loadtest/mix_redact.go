@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"regexp"
@@ -109,7 +110,11 @@ func (r *redactor) credential(credential string) string {
 // host is a fixture's placeholder of a request's Host: the in-cluster Service's name and the
 // tailnet's name each keep their kind, so a fixture still tells the two paths apart, and the port.
 func (r *redactor) host(host string) string {
-	name, port, hasPort := strings.Cut(host, ":")
+	name, port, err := net.SplitHostPort(host)
+	hasPort := err == nil
+	if !hasPort {
+		name = host
+	}
 	switch {
 	case strings.HasSuffix(name, ".svc.cluster.local"):
 		name = "dispatch.svc.example.internal"
@@ -127,9 +132,6 @@ func (r *redactor) host(host string) string {
 // address is a fixture's placeholder of an address: one of the documentation ranges of RFC 5737
 // and RFC 3849, by the address's family.
 func (r *redactor) address(address string) string {
-	if address == "" {
-		return ""
-	}
 	ip, err := netip.ParseAddr(address)
 	switch {
 	case err != nil:

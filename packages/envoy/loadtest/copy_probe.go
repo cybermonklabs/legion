@@ -218,8 +218,7 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 	rankWord2 := probeRankPrefix2 + nonce
 
 	type createdIssue struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
+		Key string `json:"key"`
 	}
 	type createdArtifact struct {
 		Artifact struct {
@@ -713,13 +712,24 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 		return nil, fmt.Errorf("count probe references to %s: %w", probeA1, err)
 	}
 
-	issuesQuery := "GET /api/v1/issues?label=" + probePopLabel + "&limit=1"
-	asksAQuery := "GET /api/v1/asks/open?project=" + probeProjectA
-	asksBQuery := "GET /api/v1/asks/open?project=" + probeProjectB
-	searchQuery := "GET /api/v1/search?q=" + popWord + "&keywords_only=true"
-	prioAQuery := "GET /api/v1/priorities?project=" + probeProjectA + "&summary=true"
-	prioBQuery := "GET /api/v1/priorities?project=" + probeProjectB + "&summary=true"
-	refsQuery := "GET /api/v1/issues/" + probeA1 + "/references"
+	// The count reads' query strings come from the probe's own inventory (probe.go's probeReads,
+	// keyed by probeRead.query()), so the probe and copy.json name every count read the same way.
+	reads := probeReads(nonce)
+	pick := func(family routeFamily, contains string) string {
+		for _, rd := range reads {
+			if rd.Family == family && len(rd.Fields) > 0 && strings.Contains(rd.Path, contains) {
+				return rd.query()
+			}
+		}
+		return ""
+	}
+	issuesQuery := pick(familyOther, "label=")
+	asksAQuery := pick(familyAsks, "project="+probeProjectA)
+	asksBQuery := pick(familyAsks, "project="+probeProjectB)
+	searchQuery := pick(familySearch, "")
+	prioAQuery := pick(familyOther, "priorities?project="+probeProjectA)
+	prioBQuery := pick(familyOther, "priorities?project="+probeProjectB)
+	refsQuery := pick(familyReferences, "")
 
 	return []copyProbeExpectation{
 		{Query: issuesQuery, Field: "total", Reader: probeReaderA, Count: labelledA},

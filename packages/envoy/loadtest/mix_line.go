@@ -138,7 +138,6 @@ type requestLine struct {
 	Credential  string
 	SearchKey   string
 	SearchShape string
-	WebBuild    string
 }
 
 // errNotARequestLine is an entry whose message is not the request line's (accesslog.Message).
@@ -188,8 +187,6 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.SearchKey = field.Value
 		case "search_shape":
 			line.SearchShape = field.Value
-		case "web_build":
-			line.WebBuild = field.Value
 		}
 		if err != nil {
 			return requestLine{}, fmt.Errorf("the line's %s %q: %w", field.Key, field.Value, err)

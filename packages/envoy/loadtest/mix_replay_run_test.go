@@ -15,3 +15,37 @@ func TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel(t *testing.T) {
 		t.Errorf("doc_sockets.open = %d, want the count captured before cancel (3), not the live atomic", rec.DocSockets.Open)
 	}
 }
+
+// TestDocRoomsDrawOnlyIdsTheCopyHolds: at multiple 3 every room docRooms draws is an id the copy
+// holds. A room drawn from the copy's uuid pool is already a replica id and must be sent as drawn;
+// only a source (production) id of the hole's top is mapped to one of its replicas. Seen failing
+// first: docRooms ran copyReplicaID on every draw, so a pool id was mapped again to an id no row
+// holds.
+func TestDocRoomsDrawOnlyIdsTheCopyHolds(t *testing.T) {
+	s := mixTestSetup(t, mixReplayOptions{})
+	s.copy.Multiple = 3
+	valid := map[string]bool{}
+	for _, id := range s.pools.ids["artifacts"] {
+		valid[id] = true
+	}
+	for _, route := range s.doc.Routes {
+		if route.Route != "/ws/doc/{room}" {
+			continue
+		}
+		for _, k := range route.Keys {
+			if k.Hole != "room" {
+				continue
+			}
+			for _, tk := range k.Top {
+				for r := range s.copy.Multiple {
+					valid[copyReplicaID(tk.Key, r)] = true
+				}
+			}
+		}
+	}
+	for _, room := range s.docRooms(5000) {
+		if !valid[room] {
+			t.Fatalf("docRooms drew %s, which the copy does not hold", room)
+		}
+	}
+}

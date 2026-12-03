@@ -157,10 +157,8 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 		if i == len(t.holes) {
 			t.holes = append(t.holes, &mixHole{name: hole.Key, counts: map[string]float64{}})
 		}
-		if t.holes[i].name == hole.Key {
-			t.holes[i].counts[hole.Value] += weight
-			t.holes[i].total += weight
-		}
+		t.holes[i].counts[hole.Value] += weight
+		t.holes[i].total += weight
 	}
 	t.bytes = append(t.bytes, line.Bytes)
 	if forms := routeForms[line.Method+" "+line.Route]; forms != nil {
@@ -319,7 +317,7 @@ func (h *mixHole) spread() mixKeySpread {
 		spread.Top = append(spread.Top, mixKeyWeight{Key: key, Weight: h.counts[key] / h.total})
 		rest -= h.counts[key]
 	}
-	if h.total > 0 && rest > 0 {
+	if rest > 0 {
 		spread.RestWeight = rest / h.total
 	}
 	return spread

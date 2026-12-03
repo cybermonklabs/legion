@@ -389,6 +389,64 @@ func TestMixOnlyRunsOneEntry(t *testing.T) {
 	}
 }
 
+// TestMixOnlyOnAPollRouteUsesThatRoutesRate: with two answer-poll routes, -mix-only on one sets the
+// poll rate to that route's own rate, not the aggregate the answers poll shares across both, so the
+// open-loop rate (totalPerSecond - pollsPerSecond) is not negative. Seen failing first: pollsPerSecond
+// kept the aggregate, so it exceeded the one entry's total and the open-loop rate went negative.
+func TestMixOnlyOnAPollRouteUsesThatRoutesRate(t *testing.T) {
+	doc, mixSHA, err := readMixFile(mixFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The real mix has two answer-poll routes; the fixture has one. Add a second like it.
+	var poll mixRoute
+	for _, r := range doc.Routes {
+		if r.Family == familyAnswersPoll {
+			poll = r
+		}
+	}
+	if poll.Route == "" {
+		t.Fatal("the fixture has no answers-poll route")
+	}
+	v2 := poll
+	v2.Route = "/api/v2/agents/{session_id}/answers"
+	doc.Routes = append(doc.Routes, v2)
+	rec, copySHA, err := readCopyRecordPath(copyFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := mixEntryName(poll.Method, poll.Route, "")
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 10, hour: mixHourDay, only: only, rngSeed: 1}, doc, mixSHA, rec, copySHA, dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.entries) != 1 || !s.entries[0].poll {
+		t.Fatalf("-mix-only kept %d entries; want the one poll route", len(s.entries))
+	}
+	if s.pollsPerSecond != s.entries[0].total {
+		t.Errorf("pollsPerSecond = %g, want the one route's rate %g, not the aggregate across both poll routes", s.pollsPerSecond, s.entries[0].total)
+	}
+	if diff := s.totalPerSecond() - s.pollsPerSecond; diff < 0 {
+		t.Errorf("totalPerSecond - pollsPerSecond = %g, want >= 0", diff)
+	}
+}
+
+// TestDryMixPoolsGivesEachTableDistinctIDs: a dry plan's made-up ids name their table by its index,
+// so no two tables share an id. Seen failing first: the id named the table by len(table), and
+// len("comments") == len("messages"), so those two pools held identical ids.
+func TestDryMixPoolsGivesEachTableDistinctIDs(t *testing.T) {
+	p := dryMixPools(4)
+	seen := map[string]string{}
+	for _, table := range mixIDTables {
+		for _, id := range p.ids[table] {
+			if other, dup := seen[id]; dup {
+				t.Errorf("dry id %s is in both %s and %s", id, other, table)
+			}
+			seen[id] = table
+		}
+	}
+}
+
 // answerFixture reads testdata/answers/<name> as the answer it is.
 func answerFixture(t *testing.T, name string) (int, http.Header, []byte) {
 	t.Helper()
