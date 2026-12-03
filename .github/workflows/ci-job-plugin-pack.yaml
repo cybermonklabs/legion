@@ -170,8 +170,8 @@ jobs:
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
   # -run. So internal/daemon's untagged tests run in "Test the concurrent packages under the race
-  # detector", the step of the daemon-go-race-legs matrix that daemon-go-race passes only when
-  # every leg passed (ci_job_reads.py's TAG_RUNS)
+  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
+  # daemon-go (the TAG_RUNS entry of .github/ci-gates/step-models-chain.py)
   # (.github/ci-notes/ci.md#why-the-step-models-chain-is-a-job-of-its-own).
   step-models-chain:
     if: inputs.job == 'step-models-chain'
@@ -194,7 +194,7 @@ jobs:
         ports:
           - 5432:5432
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1000 -c max_prepared_transactions=10
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"

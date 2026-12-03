@@ -22,7 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -31,19 +31,19 @@ import (
 // countingAccountTokens is the test server's own account verifier, counting every token it is
 // asked to verify: the work a request the bucket refuses must never reach.
 type countingAccountTokens struct {
-	enroll.PodVerifier
+	identity.CallerVerifier
 	verified atomic.Int64
 }
 
-func (c *countingAccountTokens) VerifyAccount(ctx context.Context, raw string) (enroll.AccountClaims, error) {
+func (c *countingAccountTokens) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
 	c.verified.Add(1)
-	return c.PodVerifier.VerifyAccount(ctx, raw)
+	return c.CallerVerifier.VerifyCaller(ctx, raw)
 }
 
 // countVerifications wraps the account verifier newTestServerWith wires, for adjust to call.
 func countVerifications(d *api.Deps) *countingAccountTokens {
-	counting := &countingAccountTokens{PodVerifier: d.AccountTokens}
-	d.AccountTokens = counting
+	counting := &countingAccountTokens{CallerVerifier: d.Callers[0]}
+	d.Callers = []identity.CallerVerifier{counting}
 	return counting
 }
 
@@ -258,10 +258,7 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	var counting *countingAccountTokens
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
-		d.AccountTokens = enroll.K8sPodVerifier{Issuers: keysIssuer{
-			verifier: oidc.NewWithKeys(issuer.URL(), podAudience, keys),
-			issuer:   oidc.NamedIssuer{URL: issuer.URL()},
-		}}
+		d.Callers = []identity.CallerVerifier{kubernetesCaller(t, issuer.URL(), keys, podAudience)}
 		counting = countVerifications(d)
 	})
 
@@ -286,20 +283,6 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	if got := issuer.JWKSFetches() - fetchesBefore; got != floodTokens {
 		t.Fatalf("the issuer's key set was read %d times for %d forged tokens against a cache with no minimum refresh, want %d: one for every token, since every miss reopens the window at once", got, floodTokens, floodTokens)
 	}
-}
-
-// keysIssuer is enroll.IssuerVerifier over one verifier reading through a key set the test
-// configures itself, which an oidc.IssuerSet builds for each of its issuers out of reach. It
-// answers issuer for every token, a bare URL with no name as the server's own one issuer is, so
-// the listed caller's entry takes its tokens as it takes the server's.
-type keysIssuer struct {
-	verifier *oidc.Verifier
-	issuer   oidc.NamedIssuer
-}
-
-func (k keysIssuer) VerifyClaims(ctx context.Context, raw string, into ...any) (oidc.Claims, oidc.NamedIssuer, error) {
-	claims, err := k.verifier.VerifyClaims(ctx, raw, into...)
-	return claims, k.issuer, err
 }
 
 // browserCall is one request a browser makes on a route of the approval page, arriving through

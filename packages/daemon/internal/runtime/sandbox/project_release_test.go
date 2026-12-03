@@ -81,7 +81,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 		spec := workerSpec(t)
 		loc := g.spawn(spec)
 		name := loc.Sandbox.Name
-		if err := g.r.setMode(g.ctx, g.sandbox(name), modeSuspended); err != nil {
+		if err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 			t.Fatal(err)
 		}
 		g.eventually("the suspended Sandbox's pod to go", func() bool { return g.pod(name) == nil })
@@ -149,7 +149,7 @@ func TestProjectReleaseHoldsEverySandboxTheRuntimeWouldMake(t *testing.T) {
 			t.Fatal(err)
 		}
 		name := CacheSandboxName(testProject, cacheRepo)
-		if err := g.r.setMode(g.ctx, g.sandbox(name), modeSuspended); err != nil {
+		if err := g.r.suspend(g.ctx, g.sandbox(name)); err != nil {
 			t.Fatal(err)
 		}
 		g.eventually("the suspended cache's pod to go", func() bool { return g.pod(name) == nil })

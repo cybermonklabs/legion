@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -90,7 +92,7 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
 	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
-	machineSubject := exchange.MachineSubject(exchange.GoogleIdentity{Account: machineAccountEmail}, "tp-machine")
+	machineSubject := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine")
 	machine := machineCredentialFor(t, r.svc, machineSubject, "tp-machine")
 	person := mintCredential(t, r.svc, str("ada@example.com"), nil, "devbox")
 
@@ -103,7 +105,7 @@ func TestAnEnrollmentRecordsTheOwnerItsCallerProved(t *testing.T) {
 	unclaimedSlot.SessionID, unclaimedSlot.Slot, unclaimedSlot.Thumbprint = str("unclaimed-slot-session"), "planner-g1", unclaimed.Thumbprint+"-planner-g1"
 	// A pod's grants follow the pair of its account and the account its launcher's login proved
 	// (carryPrincipal), whatever owner it records.
-	podCarry := exchange.PodLaunchPrincipal(workerPodAccount, exchange.AccountPrincipal(launcherAccount))
+	podCarry := exchange.LaunchedBy(kubernetes.Principal(workerPodAccount), kubernetes.Principal(launcherAccount))
 
 	for _, c := range []struct {
 		name      string
@@ -527,7 +529,7 @@ func TestTheSameClaimUnderAnotherServiceTakesNothing(t *testing.T) {
 	ctx := context.Background()
 	const otherService, otherPodAccount = "other-service", "system:serviceaccount:other:other-worker"
 	r := newPodRig(t)
-	r.svc.ServiceLogins[otherLauncherAccount] = ServiceLogin{Service: otherService, Issuers: []string{""}}
+	r.svc.ServiceLogins[otherLauncherAccount] = otherService
 	r.svc.ServicesByAccount[otherPodAccount] = otherService
 	launcher := r.login(t, launcherAccount, "pod-uid-daemon")
 	theirs := r.login(t, otherLauncherAccount, "pod-uid-other-daemon")
@@ -575,7 +577,7 @@ func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 	rig := func(t *testing.T) (podRig, Credential, Credential) {
 		t.Helper()
 		r := newPodRig(t)
-		r.svc.ServiceLogins[otherDaemonAccount] = ServiceLogin{Service: podLoginService, Issuers: []string{""}}
+		r.svc.ServiceLogins[otherDaemonAccount] = podLoginService
 		launcher := r.login(t, launcherAccount, "pod-uid-daemon")
 		theirs := r.login(t, otherDaemonAccount, "pod-uid-other-daemon")
 		if launcher.Service == nil || theirs.Service == nil || *launcher.Service != *theirs.Service {
@@ -641,7 +643,7 @@ func TestAnotherDaemonOfTheServiceStatingTheClaimTakesNothing(t *testing.T) {
 func TestAMachinesGrantStaysWithItsSession(t *testing.T) {
 	ctx := context.Background()
 	r := newPodRig(t)
-	subject := exchange.MachineSubject(exchange.GoogleIdentity{Account: machineAccountEmail}, "tp-machine")
+	subject := google.MachineSubject(google.Identity{Account: machineAccountEmail}, "tp-machine")
 	machine := machineCredentialFor(t, r.svc, subject, "tp-machine")
 	session := func(name, runtime string) Enrollment {
 		t.Helper()
@@ -747,7 +749,7 @@ func TestAPairedTakeGoesThroughTheSessionRuleAndTheClaimRuleIsUnchanged(t *testi
 	if err != nil {
 		t.Fatalf("the paired account's pod of the claim under %s = %v, want it enrolled: it takes the name its pair holds", name, err)
 	}
-	if got, want := sessionNameHolder(t, r.svc, name), exchange.AccountPrincipal(pairedWorkerPodAccount); got != want {
+	if got, want := sessionNameHolder(t, r.svc, name), kubernetes.Principal(pairedWorkerPodAccount); got != want {
 		t.Fatalf("the name %s is held by %q, want the paired account %q", name, got, want)
 	}
 	for what, grant := range map[string]uuid.UUID{"the same name's": sameNameGrant, "the other name's": otherNamedGrant} {

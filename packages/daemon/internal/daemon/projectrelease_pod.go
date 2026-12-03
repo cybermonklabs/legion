@@ -103,7 +103,7 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 // whose error is kept as a far side's error is (keepWhole), in parts that name the issue and the
 // launcher.
 func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releaseRead {
-	work, err := r.pods.PodWorkspaceWork(ctx, issue)
+	work, err := r.pods.PodWorkspaceWork(ctx, issue, false)
 	if err != nil {
 		return releaseRead{launcher: true, refusal: r.keepWhole(err.Error(), "issue", issue, "read", "launcher")}
 	}

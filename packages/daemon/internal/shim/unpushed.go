@@ -161,7 +161,7 @@ func (s *shim) readUnpushed(request shimwire.ReadUnpushed) {
 			return
 		}
 		result.OK, result.Error = false, shimwire.CutAnswerError(err.Error())
-	} else if dir := envValue(s.cfg.Env, "LEGION_WORKSPACE"); dir == "" {
+	} else if dir := shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE"); dir == "" {
 		result.OK, result.Error = false, "worker-shim: LEGION_WORKSPACE is not set; no workspace to read for unpushed work"
 	} else if read, err := ReadUnpushed(s.commands, s.children.Starter(), dir, s.cfg.Env, request); err != nil {
 		result.OK, result.Error = false, shimwire.CutAnswerError(err.Error())

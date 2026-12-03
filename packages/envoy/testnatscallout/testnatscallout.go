@@ -34,10 +34,10 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -48,12 +48,19 @@ import (
 // which carries the decision's budget, ended first). The service holds the answer to its own rules
 // after it, as the broker's verifier's answer is held: a token that lives longer than an hour is
 // refused (token_too_long), one whose expiry has passed (token_not_live), and an account no listed
-// service names (service_not_listed). A Kubernetes account's token it answers is taken as the one
-// issuer's of a bare BROKER_K8S_OIDC_ISSUER URL, whose name is "" (natscallout.ServiceIdentity),
-// the issuer every Kubernetes entry the hub lists takes (Start). It is called on the service's
-// goroutines, once per CONNECT that presents a service's user and password, the keeper's probe
-// dials among them, and may be called by several at once.
+// service names (service_not_listed). It is called on the service's goroutines, once per CONNECT
+// that presents a service's user and password, the keeper's probe dials among them, and may be
+// called by several at once.
 type Verifier func(ctx context.Context, raw string) (account string, google bool, issued, expiry time.Time, err error)
+
+// The kinds of account a service's platform identity token names, as the broker's settings spell
+// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
+// here rather than taken from a provider package, which only the identity registries name
+// (identity/boot's TestEachProviderStaysInItsPackage).
+const (
+	kubernetesAccountKind identity.Kind = "kubernetes"
+	googleAccountKind     identity.Kind = "google"
+)
 
 // Hub is a NATS server running in the test process with the real auth service in front of it
 // (Start): every client that is not one of the server's two static users is admitted, or refused,
@@ -88,13 +95,11 @@ type Hub struct {
 // (Admin), and sends every other client to the service; and the service itself (natscallout.Start)
 // on the three seeds, each written 0600 under t.TempDir(), listing services, which takes
 // BROKER_NATS_SERVICES' form (config.ParseNATSServices: for example
-// "daemon/-/*=system:serviceaccount:example-ns:example-daemon"), read against one bare
-// BROKER_K8S_OIDC_ISSUER URL (cluster.example), so each Kubernetes entry takes its one unnamed
-// issuer, and verifying each platform token with verify, after it records the token (Tokens). The
-// service's log and decision counter are the hub's own (ServiceLog, Refused). Start returns once
-// the service's subscription has reached the server (natscallout.Service.Ready), waiting as long
-// as the test may run (testnats.Context), and the service and the server are closed when the test
-// ends.
+// "daemon/-/*=system:serviceaccount:example-ns:example-daemon"), and verifying each platform token
+// with verify, after it records the token (Tokens). The service's log and decision counter are the
+// hub's own (ServiceLog, Refused). Start returns once the service's subscription has reached the
+// server (natscallout.Service.Ready), waiting as long as the test may run (testnats.Context), and
+// the service and the server are closed when the test ends.
 //
 // The service's Decide and its grants are natscallout's own and cannot be replaced: what a client
 // is admitted to is what the deployed hub admits it to. The broker behind the service introspects
@@ -104,7 +109,7 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 	if verify == nil {
 		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
 	}
-	listed, err := config.ParseNATSServices(services, []oidc.NamedIssuer{{URL: "https://cluster.example"}})
+	listed, err := config.ParseNATSServices(services)
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}
@@ -138,15 +143,19 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		},
 	}
 	h.deps = natscallout.Deps{
-		ServiceToken: func(ctx context.Context, raw string) (natscallout.ServiceIdentity, error) {
+		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			h.mu.Lock()
 			h.tokens = append(h.tokens, raw)
 			h.mu.Unlock()
 			account, google, issued, expiry, err := verify(ctx, raw)
 			if err != nil {
-				return natscallout.ServiceIdentity{}, err
+				return identity.Caller{}, err
 			}
-			return natscallout.ServiceIdentity{Account: account, Google: google, Issued: issued, Expiry: expiry}, nil
+			kind := kubernetesAccountKind
+			if google {
+				kind = googleAccountKind
+			}
+			return identity.Caller{Account: identity.Account{Kind: kind, Address: account}, IssuedAt: issued, Expiry: expiry}, nil
 		},
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
 		Metrics: natscallout.NewMetrics(registry),

@@ -142,7 +142,6 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	return n, nil
 }
 
-// textNodesOfDelta is the text node of each insert in delta (deltaTextNode).
 func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
 	var out []*Node
 	for _, d := range delta {
@@ -158,9 +157,6 @@ func textNodesOfDelta(delta []crdt.Delta, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// deltaTextNode is the text node of insert, a text delta's insert, carrying a mark for each of
-// attributes, the formatting it is inserted under; a node without marks has nil Marks. Only a
-// string makes a text node: any other embed is outside the schema.
 func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Node, error) {
 	s, ok := insert.(string)
 	if !ok {
@@ -276,8 +272,6 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-// treeAttrs is attrs, a live element's attributes, as the tree holds them: the value liveNulls
-// writes for a null attribute is null. It maps attrs in place.
 func treeAttrs(nodeName string, attrs map[string]any) Attrs {
 	for name, value := range liveNulls[nodeName] {
 		if attrs[name] == value {

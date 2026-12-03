@@ -591,19 +591,3 @@ func TestAPauseIsRefusedWhileAProjectReleaseRuns(t *testing.T) {
 		})
 	}
 }
-
-// sameJSON is whether got and want are the same JSON value, whatever the spacing and key order
-// the database gives back.
-func sameJSON(t *testing.T, got, want json.RawMessage) bool {
-	t.Helper()
-	var a, b any
-	if err := json.Unmarshal(got, &a); err != nil {
-		t.Fatalf("decode %s: %v", got, err)
-	}
-	if err := json.Unmarshal(want, &b); err != nil {
-		t.Fatalf("decode %s: %v", want, err)
-	}
-	encodedA, _ := json.Marshal(a)
-	encodedB, _ := json.Marshal(b)
-	return string(encodedA) == string(encodedB)
-}

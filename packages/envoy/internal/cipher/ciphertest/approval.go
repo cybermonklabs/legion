@@ -54,8 +54,9 @@ func WithApprovalHold(gate *hold.Gate) ApprovalOption {
 	return func(c *approval.Config) { c.Hold = gate }
 }
 
-// WithApprovalClock gives the page's sign-in c to space its failed discovery reads on
-// (approval.Config.Clock); nil keeps the wall clock.
+// WithApprovalClock gives the page c as its clock (approval.Config.Clock): its sign-in spaces its
+// failed discovery reads on c, and it bounds its read of whether the signed-in person may decide
+// secret requests on c (projectaccess.RelayedReadBound); nil keeps the wall clock.
 func WithApprovalClock(c clock.Clock) ApprovalOption {
 	return func(cfg *approval.Config) { cfg.Clock = c }
 }

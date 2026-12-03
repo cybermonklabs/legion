@@ -4,14 +4,7 @@
 // enroll/machine-login/request services — on an httptest.Server, for any package that needs to
 // drive a genuine broker end to end rather than a hand-rolled fake. It is the extraction
 // api_test.go's own newTestServer names as its reference pattern. Every consumer of a full
-// real-broker rig imports this package instead of duplicating the wiring. dispatch_signin.go
-// holds the wiring of BROKER_DISPATCH_SIGNIN: a Rig serves a Dispatch sign-in unless
-// WithoutDispatchSignIn, and ReplicaWithoutDispatchSignIn starts a second broker that serves
-// none on the same database.
-//
-// The client that drives a running broker binary as a service and its pods do is not here: it is
-// internal/cipher/ciphertest/podclient, so that the requestseed command built from it links no
-// testcontainers, which this package links through storetest.
+// real-broker rig imports this package instead of duplicating the wiring.
 package ciphertest
 
 import (
@@ -36,8 +29,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -91,6 +85,52 @@ const ListenerAccount = "system:serviceaccount:example-ns:example-listener"
 // ListenerCaller is the name that second account calls as.
 const ListenerCaller = "listener"
 
+// The one account every Rig's BROKER_EXCHANGE_ACCOUNTS lists and what a pod running as it may
+// write: ExchangeSession is the session name the entry fixes, so a token minted for that pod
+// carries it and a request naming any other is refused.
+const (
+	ExchangeAccount = "system:serviceaccount:example-ns:example-worker"
+	ExchangeProject = "EXAMPLE"
+	ExchangePerson  = "ada@example.com"
+	ExchangeSession = "example-worker"
+)
+
+// The second account every Rig's BROKER_EXCHANGE_ACCOUNTS lists: its entry fixes no session, as
+// a Legion issue pod's does, so each pod of it trades only for a session a registrar registered for
+// that pod (POST /v1/oauth/exchange/pod-sessions), with the key the registration names. Every
+// Rig's BROKER_POD_REGISTRARS lists DaemonAccount as a registrar of its pods.
+const ExchangeRolesAccount = "system:serviceaccount:example-ns:example-roles"
+
+// The third account every Rig's BROKER_EXCHANGE_ACCOUNTS lists: a Legion daemon's own pod, whose
+// entry fixes DaemonExchangeSession, the session a daemon of ExchangeProject writes Dispatch
+// under, and names the Rig's approver (Operator) as its person, since Dispatch refuses every
+// write of a token that names none (SIGN_IN_REQUIRED). It is an account of its own rather than
+// DaemonAccount, which a Rig lists for no exchange: the registration route refuses a pod token of
+// an account the exchange does not list (POD_ACCOUNT_NOT_LISTED), and a test of that refusal
+// presents the daemon's own login token.
+const (
+	DaemonExchangeAccount = "system:serviceaccount:legion-system:legion-daemon-exchange"
+	DaemonExchangeSession = "legion-daemon:" + ExchangeProject
+)
+
+// The fourth account every Rig's BROKER_EXCHANGE_ACCOUNTS lists: a pod of a second project,
+// OtherProject, whose entry fixes OtherProjectSession and names the Rig's approver as its person,
+// so a test holds a token that Dispatch serves for its person and that names a project other
+// than ExchangeProject.
+const (
+	OtherProjectAccount = "system:serviceaccount:other-ns:other-project-worker"
+	OtherProject        = "OTHER"
+	OtherProjectSession = "other-project-worker"
+)
+
+// The one workflow every Rig's BROKER_EXCHANGE_WORKFLOWS lists and what a run of it may write. It
+// fixes no session, so a run names its own.
+const (
+	ExchangeRepository = "example-org/example-repo"
+	ExchangeWorkflow   = ".github/workflows/release.yaml"
+	ExchangeRef        = "refs/heads/main"
+)
+
 // Rig is a live broker HTTP server (real handlers, real Postgres) plus a direct handle to its
 // store — enough to drive a machine login, a session enrollment, and an agent-secret request
 // end to end over genuine HTTP, and to reach into the store directly for what the API itself has
@@ -141,9 +181,8 @@ type Rig struct {
 	podIssuer *oidctest.Issuer
 	podKey    *oidctest.Key
 	// serviceLogins is the broker's live BROKER_SERVICE_LOGINS: DaemonAccount, as legion-daemon,
-	// and each account WithPersonPod names, as the service it names, each from the one issuer the
-	// Rig trusts.
-	serviceLogins map[string]enroll.ServiceLogin
+	// and each account WithPersonPod names, as the service it names.
+	serviceLogins map[string]string
 	// podOperators is the broker's live BROKER_POD_OPERATORS: each account WithPersonPod names,
 	// answering its person, and no account by default. It is one map, which the enroll.Service
 	// and the requests.Machine share, and which the machine.Service reads through that
@@ -231,9 +270,9 @@ type providerConfig struct {
 	accessLifetime time.Duration
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
-	// exchange is the token exchange's entries NewRig built and gives the request machine too; nil
-	// has NewOAuthProvider build its own (newExchangeSet).
-	exchange *exchange.Set
+	// identities is the identity registry NewRig built and whose listed identities it gives the
+	// request machine too; nil has NewOAuthProvider build its own (newIdentities).
+	identities *identity.Registry
 	// dispatchSignIn is BROKER_DISPATCH_SIGNIN=on (oauth.Config.DispatchSignIn): NewRig sets it
 	// unless WithoutDispatchSignIn (dispatch_signin.go), and every other caller of
 	// NewOAuthProvider leaves it off, as a broker started with the setting unset does.
@@ -344,12 +383,12 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // TEST_SECRET, human-tier, which a request from any session makes an approval request to her,
 // and TEST_AUTO_SECRET, agent-tier, which her own sessions get at once; WithSecretStore gives it
 // another store, which holds what its caller put there. It wires a real pod verifier (a local
-// OIDC issuer trusted by an enroll.K8sPodVerifier, mirroring cmd/cipherd/main.go's own wiring),
-// which is also what authenticates the listed caller of the routes Dispatch's server calls, and
-// mounts api.Register on an httptest.Server as cmd/cipherd/main.go and api_test.go's
-// newTestServer mount it, but with no answer recorder in front (answer.Middleware): its answers
-// carry no answer id, and its Registry counts none of them. It skips t when
-// BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// OIDC issuer trusted by the identity registry's kubernetes provider, mirroring
+// cmd/cipherd/main.go's own wiring), which is also what authenticates the listed caller of the
+// routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
+// cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
+// front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
+// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
@@ -412,19 +451,15 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	// The one issuer the Rig trusts, as a deployment's BROKER_K8S_OIDC_ISSUER names one cluster: a
-	// bare URL, so the issuer has no name.
-	podIssuers := []oidc.NamedIssuer{{URL: issuer.URL()}}
-	podVerifier := enroll.K8sPodVerifier{Issuers: oidc.NewIssuerSet(podIssuers, podAudience, 0)}
 
-	serviceLogins := map[string]enroll.ServiceLogin{DaemonAccount: {Service: "legion-daemon", Issuers: []string{""}}}
+	serviceLogins := map[string]string{DaemonAccount: "legion-daemon"}
 	// BROKER_POD_OPERATORS: one map, empty unless WithPersonPod names an account. An empty map
 	// maps no account, as nil does, so a Rig without the option decides as a broker with the
 	// setting unset does. Each mapped account logs in with its own token as its service, as
-	// config.Load requires, and from the Rig's one issuer, as DaemonAccount does.
+	// config.Load requires.
 	podOperators := map[string]string{}
 	for _, pod := range config.personPods {
-		serviceLogins[pod.account] = enroll.ServiceLogin{Service: pod.service, Issuers: []string{""}}
+		serviceLogins[pod.account] = pod.service
 		podOperators[pod.account] = pod.person
 	}
 	// BROKER_SERVICES: the account every pod MintPodToken mints a token for runs as, bound to the
@@ -443,9 +478,15 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// Projects is set below only when the rig holds a Dispatch client: config.projectAccess is a
 	// *projectaccess.Client, and a nil one put in the interface field is a non-nil Access that
 	// panics at its first read, so a rig with no client would ask Dispatch on every enrollment.
+	//
+	// The rig's identity registry is built once here: it reads every launcher credential's subject
+	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
+	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
+	identities := newIdentities(t, issuer)
 	enr := &enroll.Service{
-		Store: st, Lease: config.lease, Pod: podVerifier, Issuers: podIssuers,
+		Store: st, Lease: config.lease, Pod: identities.Pods().PodVerifier([]string{podAudience}),
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, PodOperators: podOperators,
+		Subjects: identities, Policy: identities.Policy(),
 	}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	enr.Chain.EdgeAudience = edgeURL
@@ -464,20 +505,17 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
 		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
-		PodOperators: podOperators,
+		PodOperators: podOperators, Subjects: identities,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
-	// The token exchange's entries, built once and given to both the OAuth provider and the request
-	// machine, as main gives both the one set.
-	entries := newExchangeSet(t)
 	// The request machine reads a credential's project from the same entries the exchange mints
 	// from, and asks Dispatch about projects on the one client, as main gives it both
 	// (requests.Machine.Exchange and Projects).
-	reqMachine.Exchange = entries
+	reqMachine.Exchange = identities.Policy()
 	if config.projectAccess != nil {
 		reqMachine.Projects = config.projectAccess
 	}
-	providerOptions := []ProviderOption{func(c *providerConfig) { c.exchange = entries }}
+	providerOptions := []ProviderOption{func(c *providerConfig) { c.identities = identities }}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store, and on its registry, with
 	// the deadline rule where WithHoldRequiresDeadline sets it, as BROKER_HOLD_REQUIRES_DEADLINE
@@ -506,16 +544,18 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		OAuth: provider, Replay: enr.Replay,
 		ApprovalsWithoutGeneration: machine.NewApprovalsWithoutGeneration(registry),
 	}
+	// The listed callers are Kubernetes service accounts, the kind of the registry's pod provider.
+	pods := identities.Pods().Kind()
 	deps := api.Deps{
 		PublicURL: srv.URL,
-		APIAccounts: map[string]api.Account{
-			APIAccount:      Caller(t, APICaller),
-			ListenerAccount: Caller(t, ListenerCaller),
+		APIAccounts: map[identity.Account]api.Account{
+			{Kind: pods, Address: APIAccount}:      Caller(t, APICaller),
+			{Kind: pods, Address: ListenerAccount}: Caller(t, ListenerCaller),
 		},
-		// The one verifier serves both, as the broker's own wiring does: a pod enrolling and a
+		// The registry's API verifier, as the broker's own wiring has it: a pod enrolling and a
 		// listed caller present tokens of the same issuer for the same audience.
-		AccountTokens: podVerifier,
-		Enroll:        enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
+		Callers: identities.Callers(identity.UseAPI),
+		Enroll:  enr, Machine: reqMachine, MachineLogin: mach, PodRegistrars: podRegistrars,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
@@ -550,22 +590,108 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 
 // Caller is the account a caller name carries, for an api.Deps a test wires itself as well as for
 // the Rig's own: the broker's boot reads BROKER_API_ACCOUNTS this way, and a name its table does
-// not know fails t here exactly as it would refuse that boot. Its issuers are the ones the boot
-// gives a Kubernetes account's entry that names none under one bare BROKER_K8S_OIDC_ISSUER URL,
-// as every such rig is wired: that one issuer, which has no name. A Google account's entry names
-// no issuer, and nothing reads its issuers.
+// not know fails t here exactly as it would refuse that boot.
 func Caller(t *testing.T, name string) api.Account {
 	t.Helper()
 	account, known := api.AccountFor(name)
 	if !known {
 		t.Fatalf("api.AccountFor(%q): the broker knows no caller of that name", name)
 	}
-	account.Issuers = []string{""}
 	return account
 }
 
 // MachineLoginURL is the rig broker's machine-login page, the device grant's verification_uri.
 const MachineLoginURL = "https://dispatch.example/credentials/machine"
+
+// newIdentities is the identity registry a rig's broker trades on, built as cmd/cipherd builds it
+// from its identity settings: its one stand-in issuer is both the cluster, whose tokens a pod
+// enrolls and a listed caller authenticates with at podAudience, and GitHub; it lists the four
+// accounts and the one workflow the Rig's constants name, and it lists no machine, so there is no
+// box a person could have signed in on and no domain to hold one to.
+func newIdentities(t *testing.T, issuer *oidctest.Issuer) *identity.Registry {
+	t.Helper()
+	identities, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
+		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
+		"BROKER_EXCHANGE_K8S_AUDIENCE":    ExchangeAudience,
+		"BROKER_EXCHANGE_GITHUB_ISSUER":   issuer.URL(),
+		"BROKER_EXCHANGE_GITHUB_AUDIENCE": githubAudience,
+		"BROKER_EXCHANGE_ACCOUNTS": ExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + ExchangeSession +
+			" " + ExchangeRolesAccount + "=" + ExchangeProject + "=" + ExchangePerson +
+			" " + DaemonExchangeAccount + "=" + ExchangeProject + "=" + ExchangePerson + "=" + DaemonExchangeSession +
+			" " + OtherProjectAccount + "=" + OtherProject + "=" + ExchangePerson + "=" + OtherProjectSession,
+		"BROKER_EXCHANGE_WORKFLOWS": ExchangeRepository + "=" + ExchangeWorkflow + "=" + ExchangeRef + "=" + ExchangeProject + "=" + ExchangePerson,
+	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	if err != nil {
+		t.Fatalf("identityboot.Open: %v", err)
+	}
+	return identities.Registry
+}
+
+// Identities is a broker's identity registry with no issuer and no entry, built through
+// identity/boot as cmd/cipherd builds it: the reader of every launcher credential's subject and
+// the speller of every pod principal, which an enroll.Service (Subjects) and a requests.Machine
+// (Subjects) of another package's rig need, so such a rig names no provider package itself.
+func Identities(t testing.TB) *identity.Registry {
+	t.Helper()
+	identities, err := identityboot.Open(context.Background(), identitySettings(t, nil), func(ctx context.Context, url string) (*oidc.Keys, error) {
+		return oidc.NewKeys(ctx, url)
+	})
+	if err != nil {
+		t.Fatalf("identityboot.Open: %v", err)
+	}
+	return identities.Registry
+}
+
+// ClusterCallers is what the identity registry hands the broker's API for a cluster whose
+// projected tokens issuer signs, held to audience: the kubernetes provider's API verifier, built
+// through identity/boot as cmd/cipherd builds it (BROKER_K8S_OIDC_ISSUER and
+// BROKER_K8S_OIDC_AUDIENCE), so a rig of another package needs no provider package of its own.
+func ClusterCallers(t testing.TB, issuer, audience string) []identity.CallerVerifier {
+	t.Helper()
+	return clusterBoot(t, issuer, audience).Registry.Callers(identity.UseAPI)
+}
+
+// ClusterPods is the same cluster's pod verifier at audience, which an enroll.Service of another
+// package's rig verifies a pod's enrollment token with (Pod).
+func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
+	t.Helper()
+	return clusterBoot(t, issuer, audience).Pods
+}
+
+// clusterBoot is the identity registry of a broker told about one cluster, whose projected tokens
+// issuer signs, held to audience.
+func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
+	t.Helper()
+	b, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
+		"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience,
+	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	if err != nil {
+		t.Fatalf("identityboot.Open: %v", err)
+	}
+	return b
+}
+
+// identitySettings is every identity provider's settings read from env, as the broker reads them
+// from its environment (identity/boot's Load); a variable env does not name is unset.
+func identitySettings(t testing.TB, env map[string]string) identityboot.Settings {
+	t.Helper()
+	settings, err := identityboot.Load(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatalf("identityboot.Load: %v", err)
+	}
+	return settings
+}
+
+// ClusterAccount is the Kubernetes service account subject names, as BROKER_API_ACCOUNTS lists
+// one (config.ParseAccount): the key api.Deps.APIAccounts holds a cluster caller under.
+func ClusterAccount(t testing.TB, subject string) identity.Account {
+	t.Helper()
+	account, err := identityboot.ParseAccount("BROKER_API_ACCOUNTS", subject, subject)
+	if err != nil {
+		t.Fatalf("config.ParseAccount(%s): %v", subject, err)
+	}
+	return account
+}
 
 // DeviceLifetime is how long a device code and its user code the rig broker issues wait for a
 // person's decision (oauth.Config.DeviceLifetime), as long as cmd/cipherd's pending machine login.
@@ -594,20 +720,14 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	if err != nil {
 		t.Fatalf("OAuth secret: %v", err)
 	}
-	policy := config.exchange
-	if policy == nil {
-		policy = newExchangeSet(t)
-	}
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
+	identities := config.identities
+	if identities == nil {
+		identities = newIdentities(t, issuer)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
-		Policy:     policy,
-		Kubernetes: []oauth.IssuerConfig{{Issuer: issuer.URL(), Audience: ExchangeAudience, Keys: keys}},
-		GitHub:     oauth.IssuerConfig{Issuer: issuer.URL(), Audience: githubAudience, Keys: keys},
-		Projects:   config.projectAccess,
-		Hold:       config.hold,
+		Registry: identities,
+		Projects: config.projectAccess,
+		Hold:     config.hold,
 	}
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
@@ -842,9 +962,9 @@ func (r *Rig) DecideMachineLoginAs(t *testing.T, approver, code string, approve 
 	return decideMachineLogin(t, r.UI, approver, code, approve, "")
 }
 
-// MintPodToken mints a projected service-account token bound to podUID — the shape
-// enroll.K8sPodVerifier.Verify reads — signed by this Rig's own local OIDC issuer, which the
-// Rig's enroll.Service trusts as its PodVerifier (wired in NewRig). Mirrors
+// MintPodToken mints a projected service-account token bound to podUID — the shape the
+// kubernetes identity provider's pod verifier reads — signed by this Rig's own local OIDC issuer,
+// which the Rig's enroll.Service trusts as its PodVerifier (wired in NewRig). Mirrors
 // internal/cipher/enroll/enroll_test.go's own mintPodToken helper.
 func (r *Rig) MintPodToken(t *testing.T, podUID string) string {
 	t.Helper()

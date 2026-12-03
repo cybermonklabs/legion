@@ -25,13 +25,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -63,7 +63,7 @@ type rig struct {
 // introspect and services with serviceToken, the one service listed being a daemon on
 // daemonAccount.
 func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.Introspection, error),
-	serviceToken func(context.Context, string) (natscallout.ServiceIdentity, error)) *rig {
+	serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
 	t.Helper()
 	return startRig(t, "daemon/-/*="+daemonAccount, natscallout.Deps{Introspect: introspect, ServiceToken: serviceToken})
 }
@@ -73,7 +73,7 @@ func newRig(t *testing.T, introspect func(context.Context, string) (oauthwire.In
 // hold's row reading held: the hold view's read answers a row signed with a key of the rig's own,
 // whose public half it verifies against, so the operator is answered with
 // natsgrant.Operator(OperatorPhaseHeld).
-func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (natscallout.ServiceIdentity, error)) *rig {
+func newOperatorRig(t *testing.T, serviceToken func(context.Context, string) (identity.Caller, error)) *rig {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -104,8 +104,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		return path
 	}
-	// The one issuer of a bare BROKER_K8S_OIDC_ISSUER URL, whose name, "", the stubs answer.
-	listed, err := config.ParseNATSServices(services, []oidc.NamedIssuer{{URL: "https://cluster.example"}})
+	listed, err := config.ParseNATSServices(services)
 	require.NoError(t, err)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
@@ -196,22 +195,27 @@ func platformToken(account string, expiry time.Time) string {
 }
 
 // readPlatformToken is a stub ServiceToken: the account, issue and expiry raw names, unverified,
-// from the one issuer of a bare BROKER_K8S_OIDC_ISSUER URL, whose name is "".
-func readPlatformToken(raw string) (natscallout.ServiceIdentity, error) {
+// the account read as BROKER_NATS_SERVICES writes one (config.ParseAccount), so it carries the
+// kind the rig's daemon entry was listed with.
+func readPlatformToken(raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
-		return natscallout.ServiceIdentity{}, errors.New("no JWT")
+		return identity.Caller{}, errors.New("no JWT")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return natscallout.ServiceIdentity{}, err
+		return identity.Caller{}, err
 	}
 	var claims struct {
 		Sub      string `json:"sub"`
 		Iat, Exp int64
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return natscallout.ServiceIdentity{}, fmt.Errorf("claims: %w", err)
+		return identity.Caller{}, fmt.Errorf("claims: %w", err)
 	}
-	return natscallout.ServiceIdentity{Account: claims.Sub, Issued: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 }

@@ -14,7 +14,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -47,9 +46,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
@@ -70,6 +70,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -215,28 +216,6 @@ func main() {
 		os.Exit(1)
 	}()
 
-	// The two settings config.Load reads that no Config field holds, documented here because
-	// broker-refgen takes a setting's description from a Config field's own comment or from a
-	// comment in this command, and these two are locals of Load: the ExchangeGoogleAccounts
-	// entry each one pins is the only thing that reads them.
-
-	// BROKER_VM_PROJECTS: the Google Cloud project each pinned account's machines run in,
-	// whitespace-separated <service account email>=<project id> entries, at most one per account
-	// BROKER_VM_SERVICES lists and none for any other account. An account named here is named in
-	// BROKER_VM_INSTANCES too, or the boot is refused: half a pin says nothing clear about which
-	// machines an entry means. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is
-	// empty, so every listed account takes a machine wherever it runs — including one whose token
-	// carries no Compute Engine claims at all, which is what a token minted through a workload
-	// identity pool and a token from a Kubernetes pod's metadata server both carry.
-
-	// BROKER_VM_INSTANCES: the names each pinned account's machines may have,
-	// whitespace-separated <service account email>=<instance-name glob> entries, at most one per
-	// account BROKER_VM_SERVICES lists and none for any other account. The glob is Go's path.Match
-	// syntax (*, ?, and [...] classes, negated with ^) over the characters of an instance name, such
-	// as example-vm-*. An account named here is named in BROKER_VM_PROJECTS too, or the boot is
-	// refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
-	// account is pinned.
-
 	cfg, err := config.Load(os.Getenv)
 	fatal(err)
 	// The store's registry entry: which store this broker reads, and whether it is a development
@@ -286,7 +265,9 @@ func main() {
 	// it to (policy.ParseProfiles); each dpop block binds one exact host, a private destination's,
 	// with an allow list, in Authorization alone, and no kind binds that host; each destination
 	// needs a dpop block to bind its host.
-	fatal(config.ResultsEntryRules(fileRules, len(cfg.ExchangeResultWorkflows) > 0))
+	// Whether any provider lists runs that write results is the registry's to answer, since no
+	// package outside it names a provider (identity/boot's ResultWorkflows).
+	fatal(config.ResultsEntryRules(fileRules, cfg.Identity.ResultWorkflows()))
 	fatal(config.ProxyMintedRules(fileRules, cfg.ProxyPrivateUpstreams))
 	// And the results entry this broker grants and serves result grants under (resultEntryDigest):
 	// the profile and the destination the checks above passed, hashed once, which the token
@@ -440,26 +421,11 @@ func main() {
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader)
 	loader.ProjectChecks = projectAccess != nil
-	// The token issuers the broker trusts. The clusters' issuers (BROKER_K8S_OIDC_ISSUER) are one
-	// verifier over all of them, each read in the background, so the broker boots and serves while
-	// one of them cannot be read and answers that issuer's tokens 503 until it can. The RFC 8693
-	// exchange below reads the keys of its cluster issuers (BROKER_EXCHANGE_K8S_ISSUER) through
-	// that same verifier. Google's issuer keeps one key source read here, by both its verifier and
-	// the exchange, which resolves a subject token's own key through the same *oidc.Keys, so the
-	// boot makes one discovery read of it rather than two and a rotation becomes visible to both
-	// at once.
-	//
-	// That read is bounded: an issuer that accepts the connection and never answers refuses the
-	// boot instead of hanging it with no health endpoint serving.
-	discovered, err := discoverVerifiers(ctx, cfg, issuerKeys)
+	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
-	pod := discovered.Pod
-	// The verifiers of the NATS auth service's services' platform tokens, read at boot so an entry
-	// it could never admit refuses the start rather than every connection. config.Load parsed the
-	// list (cfg.NATS.Services); a broker that runs no auth service still answers its edge
-	// listeners' entries at GET /v1/project-repositories.
-	natsTokens, err := natsCalloutBoot(ctx, cfg, discovered, issuerKeys)
-	fatal(err)
+	pod := identities.Pods
+	// config.Load parsed BROKER_NATS_SERVICES (cfg.NATS.Services); a broker that runs no NATS auth
+	// service still answers its edge listeners' entries at GET /v1/project-repositories.
 	edgeListeners := cfg.NATS.EdgeListeners()
 
 	// This process's own sender id, minted once at boot. Postgres delivers a notification to every
@@ -559,33 +525,23 @@ func main() {
 	// on port 0 reads each one's own metrics address from its own log.
 	slog.Info("broker metrics listening", "addr", started.MetricsListener.Addr().String())
 
-	lease, sweep := time.Duration(cfg.LeaseSeconds)*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+	// A local stack's BROKER_LEASE_TEST_SECONDS stands in for BROKER_LEASE_SECONDS where it is set.
+	lease, sweep := time.Duration(cmp.Or(cfg.LeaseTestSeconds, cfg.LeaseSeconds))*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+	exchangePolicy := identities.Registry.Policy()
 	enr := &enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
-		Issuers: cfg.K8sOIDCIssuers, ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount,
-		VMServicesByAccount: cfg.VMServicesByAccount, PodOperators: cfg.PodOperators, Projects: projectAccess,
+		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
+		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
 	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
 	enr.Chain.EdgeAudience = cfg.EdgeURL
-	// The exchange's listed identities, read here, before the request machine, which reads the
-	// project an operator's entry maps a pod's or a machine's account to from the same entries
-	// the exchange mints from (exchange.Set.PodProjects, for the issuer the pod enrolled under,
-	// and exchange.Set.MappedProjects), so a token and a release cannot disagree on a
-	// credential's project. A job's account and workflow entries are entries of the same kinds,
-	// each naming its projects in place of a person (exchange.JobProjects), and a job account's
-	// entry its issuers as every account entry does; Load has refused an identity a job setting
-	// and another setting both list, naming the two. Result entries remain a distinct workflow
-	// kind, with their own list passed to the same set.
-	exchangePolicy, err := exchange.NewSet(slices.Concat(cfg.ExchangeAccounts, cfg.ExchangeJobAccounts), cfg.ExchangeReadAccounts,
-		slices.Concat(cfg.ExchangeWorkflows, cfg.ExchangeJobWorkflows), cfg.ExchangeResultWorkflows, cfg.ExchangeGoogleAccounts, cfg.SignIn.Domain)
-	fatal(err)
 	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
 	// machine and the model judge share it, its token cache and its client.
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
-	reqMachine.Projects, reqMachine.Exchange = projectAccess, exchangePolicy
+	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -619,39 +575,13 @@ func main() {
 	oauthSecret, err := oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
-	// The exchange's issuers whose tokens it accepts as a subject token, beside the listed
-	// identities read above. Its cluster issuers are those BROKER_EXCHANGE_K8S_ISSUER names, each
-	// with its keys read through the clusters' issuer set: a subject token is one of those
-	// clusters' projected tokens, for an audience of its own (BROKER_EXCHANGE_K8S_AUDIENCE), and a
-	// broker with no exchange audience registers no Kubernetes subject token type. Both halves are
-	// optional and the grant is composed either way: a broker told about no issuer accepts no
-	// subject token at all, which the line below says once at boot rather than leaving an operator
-	// to read it out of a refusal.
-	exchangeConfig := oauth.ExchangeConfig{Policy: exchangePolicy, Kubernetes: discovered.ExchangeK8s}
-	if cfg.GoogleOIDCAudience != "" {
-		// The key set discoverVerifiers read for Google, which a listed caller's Google verifier
-		// reads too: BROKER_GOOGLE_OIDC_AUDIENCE is what made it read one, so this is never nil.
-		exchangeConfig.Google = oauth.IssuerConfig{Issuer: cfg.GoogleOIDCIssuer, Audience: cfg.GoogleOIDCAudience, Keys: discovered.GoogleKeys}
-		exchangeConfig.MachineCredentials = enr.MachineCredentials()
-	}
-	if cfg.SignInDeviceAudience != "" {
-		// A person signs in through Google, which is also the issuer of the machine's actor
-		// token, so BROKER_SIGNIN_DEVICE_AUDIENCE needs BROKER_GOOGLE_OIDC_AUDIENCE and the two
-		// share the key set read above. What a person may be is BROKER_SIGNIN_DOMAIN's to say,
-		// which the exchange's policy already holds. A trade ends a sign-in from before migration
-		// 0047, which records no account, only where BROKER_PROJECT_ACCESS_URL is set
-		// (store.SignInTrade.EndUnrecorded); unset, such a sign-in goes on as before.
-		exchangeConfig.PersonAudience = cfg.SignInDeviceAudience
-		exchangeConfig.PersonSignIns = enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))
-		slog.Info("google person sign-in", "issuer", redact.URL(cfg.GoogleOIDCIssuer), "audience", cfg.SignInDeviceAudience, "domain", cfg.SignIn.Domain)
-	}
-	if cfg.ExchangeGitHubIssuer != "" {
-		// The GitHub issuer has no second reader, so it keeps a key source of its own, read here
-		// rather than at the boot's start: nothing before the bind needs it.
-		keys, err := issuerKeys(serving, cfg.ExchangeGitHubIssuer)
-		fatal(err)
-		exchangeConfig.GitHub = oauth.IssuerConfig{Issuer: cfg.ExchangeGitHubIssuer, Audience: cfg.ExchangeGitHubAudience, Keys: keys}
-	}
+	// The exchange's identity providers, which hold the issuers whose tokens it accepts as a
+	// subject token and the listed identities read above. The grant is composed either way: a
+	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
+	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
+	// and the sign-in are minted and recorded only for a type whose provider names one.
+	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
+		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
@@ -669,15 +599,7 @@ func main() {
 			"detail", "BROKER_PROJECT_ACCESS_URL is unset, so a token or a session naming no project is minted and enrolled as before, a restricted member's machine login as its person and held to no one project, a person's trade or session naming one is refused, a secret tagged with a project is refused project-unchecked, and no enrollment or secret request asks what kind of member its person is")
 		slog.Info("hold of refused people", "state", "off", "reason", "BROKER_PROJECT_ACCESS_URL is not set")
 	}
-	if cfg.ExchangeK8sAudience == "" && cfg.ExchangeGitHubIssuer == "" && cfg.GoogleOIDCAudience == "" {
-		slog.Info("token exchange", "state", "unconfigured", "detail", "no subject token issuer is set, so no pod, workflow run or machine exchanges")
-	} else {
-		slog.Info("token exchange", "state", "on", "kubernetes", cfg.ExchangeK8sAudience != "", "github", cfg.ExchangeGitHubIssuer != "",
-			"accounts", len(cfg.ExchangeAccounts), "read_accounts", len(cfg.ExchangeReadAccounts), "job_accounts", len(cfg.ExchangeJobAccounts),
-			"workflows", len(cfg.ExchangeWorkflows), "job_workflows", len(cfg.ExchangeJobWorkflows), "result_workflows", len(cfg.ExchangeResultWorkflows),
-			"machines", len(cfg.ExchangeGoogleAccounts), "job_machines", jobMachines(cfg.ExchangeGoogleAccounts))
-	}
-	logPodRegistrars(cfg)
+	logPodRegistrars(cfg, identities)
 	// Every claim on a session name, the exchange's and an enrollment's alike, is BindSession's,
 	// and it reads two things off the store: the pairs of BROKER_SESSION_ACCOUNT_PAIRS, either of
 	// whose accounts takes a name the other holds, set here, and the names the exchange's entries
@@ -686,7 +608,7 @@ func main() {
 	// after, so the handlers read them with no lock.
 	paired := make([][2]string, len(cfg.SessionAccountPairs))
 	for i, pair := range cfg.SessionAccountPairs {
-		paired[i] = [2]string{exchange.AccountPrincipal(pair[0]), exchange.AccountPrincipal(pair[1])}
+		paired[i] = [2]string{identities.Registry.PodPrincipal(pair[0]), identities.Registry.PodPrincipal(pair[1])}
 	}
 	oauthStore.SetSessionPairs(paired)
 	if len(cfg.SessionAccountPairs) == 0 {
@@ -794,32 +716,32 @@ func main() {
 	// their own next five-minute reload (policyRefresh) anyway. Neither the caller's answer nor the
 	// process is worth failing over a notification Postgres would not take.
 	notify := reread.Notifier(st.Pool, senderID)
-	// A Google caller's verifier is built only where the broker was told about Google, and it
-	// is an interface field, so it is assigned through a variable rather than inline: a nil
-	// *oidc.Verifier put straight into the field would be an interface that is not nil, and
-	// every Google caller would fault instead of being refused ACCOUNT_TOKENS_OFF.
-	var googleCallers api.GoogleVerifier
-	if discovered.GoogleIdentities != nil {
-		googleCallers = api.GoogleTokens{Verifier: discovered.GoogleIdentities}
-	}
+	// GET /v1/settings writes the store's own fields and the identity providers' after its fixed
+	// ones, each documented on its contributor's SettingsFields struct; a field both would answer
+	// is a build that cannot say which, so it refuses the boot.
+	settingsFields := cfg.Secrets.Settings()
+	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	// detached counts the rereads the API runs after answering 202, which srv.Shutdown does not
 	// wait for; the stop sequence waits for them (brokerStop.WaitDetached).
 	detached := &api.Detached{}
+	// The verifiers of the platform tokens the NATS auth service's services present: each identity
+	// provider's own, for the use the auth service makes of them (identity.UseNATS), which
+	// identityboot.Open configured with that kind's NATS audience and refused a start without one
+	// (boot.natsAudiences). A broker that runs no auth service holds none.
+	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
-		APIAccounts: cfg.APIAccounts, AccountTokens: pod,
-		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: discovered.PodRegistration,
-		GoogleAPIAccounts: cfg.GoogleAPIAccounts, GoogleAccountTokens: googleCallers,
+		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
+		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
 		Enroll: enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
-		SettingsFields:         cfg.Secrets.Settings(),
-		GoogleExchangeAudience: googleExchangeAudience(cfg),
-		TrustedProxyHeader:     cfg.TrustedProxyHeader,
-		Approval:               page,
-		Hold:                   holdGate,
-		Draining:               draining.Load,
+		SettingsFields:     settingsFields,
+		TrustedProxyHeader: cfg.TrustedProxyHeader,
+		Approval:           page,
+		Hold:               holdGate,
+		Draining:           draining.Load,
 		NotifyReread: func(ctx context.Context, name string, moved []string) {
 			// This pod reread the name itself and merged what it read (the reread route's
 			// notifyPeers), so the value behind the name may be a new version: what the reread
@@ -1225,15 +1147,16 @@ func publicURLPortZero(publicURL string) bool {
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the proxy chain's three and the
-// judge's one, unless the store is a development store and so this is a local run, as the port-0
-// refusal above does and for the same reason: each points the broker at a stand-in, lets it dial
-// an address no production proxy may dial, shortens a grant below what production gives it, moves
-// its clock, or turns off a check the proxy or the judge is made of. One reaching a real
-// deployment must fail loudly at boot rather than quietly serve a broker that is not the one the
-// operator configured. The refusal names the variable it found, since an operator reads which of
-// its settings it has to take out. Extracted from main so a test can drive it directly instead of
-// through fatal, which calls os.Exit.
+// the ten BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
+// three and the judge's one, unless the store is a development store and so this is a local run,
+// as the port-0 refusal above does and for the same reason: each points the broker at a stand-in,
+// lets it dial an address no production proxy may dial, shortens a grant below what production
+// gives it or a lease below the floor production holds it to, moves its clock, or turns off a
+// check the proxy or the judge is made of. One reaching a real deployment must fail loudly at boot
+// rather than quietly serve a broker that is not the one the operator configured. The refusal
+// names the variable it found, since an operator reads which of its settings it has to take out.
+// Extracted from main so a test can drive it directly instead of through fatal, which calls
+// os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1253,6 +1176,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_NO_KIND", cfg.AirlockTestNoKind},
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
+		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
@@ -1592,13 +1516,9 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		Store: st, Policy: current, Secrets: secretStore, PendingTTL: agentSecretPendingTTL,
 		SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
 		Audience: cfg.PublicURL, EdgeAudience: cfg.EdgeURL, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Replay: replay,
-		ServicesByAccount:   cfg.ServicesByAccount,
-		VMServicesByAccount: cfg.VMServicesByAccount,
-		PodOperators:        cfg.PodOperators,
-		VMPersonsByAccount:  vmPersonsByAccount(cfg.ExchangeGoogleAccounts),
-		// BROKER_K8S_OIDC_ISSUER, as the enrollment service takes it: a pod's enrollment records
-		// the URL of the issuer it enrolled under, read here as that issuer's name.
-		Issuers: cfg.K8sOIDCIssuers,
+		ServicesByAccount: cfg.ServicesByAccount,
+		ServiceEnrollers:  cfg.ServiceEnrollers,
+		PodOperators:      cfg.PodOperators,
 		// The three types whose minter calls an endpoint of its own carry the local stack's
 		// stand-in endpoints when it named them, and the real ones otherwise: a minter left
 		// zero mints against GitHub, Google and Anthropic themselves.
@@ -1754,31 +1674,6 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	return current, nil
 }
 
-// vmPersonsByAccount is the person each BROKER_VM_EXCHANGE_ACCOUNTS entry names, keyed by its
-// account, an entry that names none left out: whose Inbox lists a request one of that fleet's
-// machines makes for a shared human-tier secret. The entry's person reaches no secret.
-func vmPersonsByAccount(entries []exchange.GoogleEntry) map[string]string {
-	persons := make(map[string]string, len(entries))
-	for _, e := range entries {
-		if e.Person != "" {
-			persons[e.Account] = e.Person
-		}
-	}
-	return persons
-}
-
-// jobMachines counts the BROKER_VM_EXCHANGE_JOB_ACCOUNTS entries among a set's machine entries:
-// the fleets whose machines write as a job, naming no person.
-func jobMachines(entries []exchange.GoogleEntry) int {
-	n := 0
-	for _, e := range entries {
-		if e.Job.Listed() {
-			n++
-		}
-	}
-	return n
-}
-
 // judgeDispatch is the broker's one read of Dispatch, at BROKER_JUDGE_DISPATCH_URL under the token
 // BROKER_JUDGE_DISPATCH_TOKEN_FILE holds, and nil where that URL is unset: the model judge reads a
 // request's issue with it, and the request machine a Legion pod's issue's assignee. main builds it
@@ -1865,8 +1760,8 @@ func wireJudge(ctx context.Context, cfg config.Config, m *requests.Machine, disp
 // The boot is not refused over one, since the list may be derived from another source than the
 // logins and a refusal would turn a mismatch into an outage; each such registrar gets a WARN line
 // naming it instead.
-func logPodRegistrars(cfg config.Config) {
-	slog.Info("pod-session registrars", "entries", len(cfg.PodRegistrars), "registration_audience", cfg.PodRegistrationAudience != "")
+func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
+	slog.Info("pod-session registrars", "entries", len(cfg.PodRegistrars), "registration_audience", identities.PodRegistration != nil)
 	for _, registrar := range cfg.PodRegistrars.Registrars() {
 		if _, login := cfg.ServiceLogins[registrar]; !login {
 			slog.Warn("pod-session registrar cannot log in", "registrar", registrar,
@@ -1875,326 +1770,22 @@ func logPodRegistrars(cfg config.Config) {
 	}
 }
 
-// googleExchangeAudience is the Google audience GET /v1/settings publishes: BROKER_GOOGLE_OIDC_AUDIENCE
-// where BROKER_VM_SERVICES lists a machine the exchange may mint a launcher credential for, and ""
-// where the audience is set for an API caller alone (a google: entry in BROKER_API_ACCOUNTS). The
-// exchange refuses every machine then, and a client that read the audience would mint a token, be
-// refused and stop on every command, where with none published it skips the machine source.
-func googleExchangeAudience(cfg config.Config) string {
-	if len(cfg.ExchangeGoogleAccounts) == 0 {
-		return ""
-	}
-	return cfg.GoogleOIDCAudience
-}
-
 // serviceNames is every registered service, sorted and each once: BROKER_SERVICES' and
 // BROKER_VM_SERVICES'. The policy loader serves a secret whose owner tag names one of them as that
 // service's, and refuses any other owner that is not a person.
 func serviceNames(cfg config.Config) []string {
-	names := slices.AppendSeq(slices.Collect(maps.Values(cfg.ServicesByAccount)), maps.Values(cfg.VMServicesByAccount))
+	names := slices.AppendSeq(slices.Collect(maps.Values(cfg.ServicesByAccount)), slices.Values(cfg.Identity.Services()))
 	slices.Sort(names)
 	return slices.Compact(names)
 }
 
-// keysFunc is issuerKeys' shape, a seam for a test that must not reach a real issuer.
-type keysFunc func(ctx context.Context, issuer string) (*oidc.Keys, error)
-
-// verifiers are what one boot's discovery of the token issuers the broker trusts produced: the
-// verifiers, and the key sets the RFC 8693 exchange resolves a subject token's own key against.
-type verifiers struct {
-	// Pod verifies a pod's enrollment token and a service's login token, of any audience
-	// BROKER_K8S_OIDC_AUDIENCE lists, each against the issuer of BROKER_K8S_OIDC_ISSUER that its
-	// iss names, and refuses a token of any other issuer as oidc.ErrIssuer. Each issuer is read in
-	// the background, and until one is, its tokens are oidc.ErrIssuerUnavailable, as is a token
-	// whose key the broker cannot read; it logs once when a read issuer's tokens start to be
-	// answered so, and once when an issuer that could not be read, at the boot or since, can be
-	// read again (loggedIssuers). Nil on a broker told about no cluster.
-	Pod enroll.PodVerifier
-	// Clusters is the issuer set Pod reads, logged (loggedIssuers), through which a verifier of
-	// the clusters' tokens for another audience reads each issuer's keys (loggedIssuers.audience),
-	// as the NATS auth service's and PodRegistration do; its zero value on a broker told about no
-	// cluster.
-	Clusters loggedIssuers
-	// ExchangeK8s is the cluster issuers the exchange takes (BROKER_EXCHANGE_K8S_ISSUER), each for
-	// BROKER_EXCHANGE_K8S_AUDIENCE and with its keys read through Pod's issuer set
-	// (loggedIssuers.keys), nil on a broker with no exchange audience.
-	ExchangeK8s []oauth.IssuerConfig
-	// PodRegistration verifies a registration's pod token at BROKER_POD_REGISTRATION_AUDIENCE,
-	// each token against the issuer of BROKER_K8S_OIDC_ISSUER its iss names, through the keys of
-	// Pod's issuer set (Clusters.audience), so a token of an issuer the broker cannot read is
-	// oidc.ErrIssuerUnavailable as it is through Pod; nil on a broker with no such audience. Only
-	// the registration route reads it (api.Deps.PodRegistrationTokens).
-	PodRegistration enroll.PodVerifier
-	// GoogleKeys is the Google issuer's published keys, nil on a broker with no Google audience,
-	// which registers no Google subject token type.
-	GoogleKeys *oidc.Keys
-	// GoogleIdentities verifies a listed caller's own Google identity token, against the same
-	// issuer and audience as those keys, nil where GoogleKeys is. It is how a caller on a VM —
-	// the Envoy listener — authenticates on the routes BROKER_API_ACCOUNTS names it for,
-	// holding no Kubernetes token at all.
-	GoogleIdentities *oidc.Verifier
-}
-
-// discoverVerifiers builds the verifiers of the token issuers the broker trusts and the key
-// sources the RFC 8693 exchange resolves a subject token's own key against. keysFor, issuerKeys in
-// production, reads Google's key set.
-//
-// The clusters' issuers (BROKER_K8S_OIDC_ISSUER, for every audience BROKER_K8S_OIDC_AUDIENCE
-// lists, one list that serves every issuer BROKER_K8S_OIDC_ISSUER names) are one verifier, an
-// oidc.IssuerSet, for both a pod's enrollment token and a service's login token, which are the
-// clusters' projected tokens of those audiences. It tries each issuer once, all at the same time
-// (loggedIssuers.boot), and logs one line for each, naming it and whether it was read; then it
-// reads, in the background until ctx ends, each one it could not (loggedIssuers.run). It logs one
-// more line for such an issuer when it can be read, written once by whichever comes first, that
-// read or a token of the issuer that verifies. None of them refuses the boot: until an issuer is
-// read, its tokens are answered 503, and so is a token whose key the broker cannot read, which
-// loggedIssuers logs once for each issuer that goes unread, not once for each token.
-//
-// The exchange's cluster issuers (BROKER_EXCHANGE_K8S_ISSUER) are issuers of that same set, and
-// the exchange reads each one's keys through it (IssuerSet.Key), with the same background read,
-// the same answers and the same lines, so an exchange issuer that cannot be read stops no boot
-// either. The NATS auth service reads the clusters' keys for BROKER_NATS_K8S_AUDIENCE through it
-// the same way (Clusters, natsCalloutBoot), and so does the verifier of a registration's pod token
-// at BROKER_POD_REGISTRATION_AUDIENCE where that is set (PodRegistration), each token against the
-// issuer it names. Google's (BROKER_GOOGLE_OIDC_ISSUER), for a machine's identity token, is read
-// only when BROKER_GOOGLE_OIDC_AUDIENCE is set, and its key set serves both a listed caller's
-// Google verifier and the exchange, which resolves a machine's subject token against it; that
-// read logs one line naming the issuer, the audience, the machine services and how many machine
-// entries the exchange holds. With no Google audience it reads and logs nothing about Google, and
-// answers no Google keys, so the broker registers no Google subject token type.
-func discoverVerifiers(ctx context.Context, cfg config.Config, keysFor keysFunc) (verifiers, error) {
-	var found verifiers
-	if len(cfg.K8sOIDCIssuers) > 0 {
-		// A key set whose read failed is read again at most once in DefaultKeysFailureSpacing.
-		// The token login gives a token answered 503 its address's request back, so while an
-		// issuer's key set cannot be read, this spacing and not that bucket is what holds a
-		// flood of the issuer's tokens to one read of its key set in 5 seconds.
-		issuers, err := oidc.NewIssuerSetFor(cfg.K8sOIDCIssuers, cfg.K8sOIDCAudiences, oidc.DefaultKeysFailureSpacing)
-		if err != nil {
-			return verifiers{}, err
-		}
-		logged := newLoggedIssuers(issuers, cfg.K8sOIDCIssuers)
-		logged.boot(ctx)
-		go logged.run(ctx)
-		found.Pod, found.Clusters = enroll.K8sPodVerifier{Issuers: logged}, logged
-		for _, issuer := range cfg.ExchangeK8sIssuers {
-			found.ExchangeK8s = append(found.ExchangeK8s, oauth.IssuerConfig{
-				Name: issuer.Name, Issuer: issuer.URL, Audience: cfg.ExchangeK8sAudience, Keys: logged.keys(issuer),
-			})
-		}
-		if cfg.PodRegistrationAudience != "" {
-			found.PodRegistration = enroll.K8sPodVerifier{Issuers: logged.audience(cfg.PodRegistrationAudience)}
-		}
-	}
-	if cfg.GoogleOIDCAudience == "" {
-		return found, nil
-	}
-	googleKeys, err := keysFor(ctx, cfg.GoogleOIDCIssuer)
-	if err != nil {
-		return verifiers{}, err
-	}
-	services := slices.Sorted(maps.Values(cfg.VMServicesByAccount))
-	slog.Info("google machine identity", "issuer", redact.URL(cfg.GoogleOIDCIssuer), "audience", cfg.GoogleOIDCAudience,
-		"services", strings.Join(slices.Compact(services), ","), "fleets", len(cfg.ExchangeGoogleAccounts))
-	found.GoogleKeys = googleKeys
-	// One verifier on that key set, for a listed caller that holds a Google identity rather
-	// than a Kubernetes one: the audience is BROKER_GOOGLE_OIDC_AUDIENCE, the one every machine
-	// of the deployment already holds a token for, so such a caller presents the token its
-	// metadata server already hands it.
-	found.GoogleIdentities = oidc.NewWithKeys(cfg.GoogleOIDCIssuer, cfg.GoogleOIDCAudience, googleKeys)
-	return found, nil
-}
-
-// issuerAttrs names a cluster issuer on a log line: its name, which one bare BROKER_K8S_OIDC_ISSUER
-// URL does not give it, and its URL.
-func issuerAttrs(issuer oidc.NamedIssuer) []any {
-	if issuer.Name == "" {
-		return []any{"url", issuer.URL}
-	}
-	return []any{"name", issuer.Name, "url", issuer.URL}
-}
-
-// The lines loggedIssuers writes about a cluster issuer: the boot's line of it, and the lines
-// after it. Each line after the boot's says that the issuer was found other than its line before
-// it said, as the sign-in client check's lines do: an issuer whose key set cannot be read for a
-// day writes one line, not one for each token.
-const (
-	// issuerBootMessage is logged, at INFO, once for each issuer at boot, followed by name= (none
-	// for one bare URL), url= and read=, whether the boot read the issuer's discovery document.
-	issuerBootMessage = "broker: kubernetes issuer"
-	// issuerUnreadableMessage is logged, at WARN, when a token of an issuer is answered
-	// oidc.ErrIssuerUnavailable and the issuer's last line, if it has one, did not say that it
-	// could not be read, followed by name= (none for one bare URL), url= and error=, which names
-	// the discovery document or the key set that could not be read.
-	issuerUnreadableMessage = "broker: kubernetes issuer cannot be read"
-	// issuerReadableMessage is logged, at INFO, once when an issuer whose last line said that it
-	// could not be read (the boot's, with read=false, or issuerUnreadableMessage) is found
-	// readable, followed by name= and url=. Whichever finds it first writes the line: a token of
-	// the issuer that verifies, a key of it read through the set (keys), as the token exchange and
-	// the NATS auth service read them, or the background read of an issuer the boot could not read.
-	issuerReadableMessage = "broker: kubernetes issuer can be read again"
-)
-
-// loggedIssuers is the clusters' issuer set as the broker boots and reads it in the background
-// (boot, run), as its pod verifier reads it (enroll.IssuerVerifier) and as the token exchange and
-// the NATS auth service read its issuers' keys (keys, audience), logging each change of an issuer
-// between read and not read once: issuerUnreadableMessage when a token of it is answered
-// oidc.ErrIssuerUnavailable, and issuerReadableMessage when, after that or after a boot that could
-// not read it, a token of it verifies, a key of it is read, or the background read of it succeeds.
-// Every route answers such a token 503 OIDC_ISSUER_UNAVAILABLE and logs nothing
-// (api.writeIssuerUnavailable, and the exchange's own answer), the NATS auth service refuses it
-// as a token it cannot verify, and package oidc reads a key set and logs nothing, since the
-// Dispatch server and the Envoy listener read their key sets through it too. So these two lines
-// are the log of a key set the broker cannot read, and with the boot's line, of an issuer it could
-// not read at its start.
-type loggedIssuers struct {
-	set *oidc.IssuerSet
-	// issuers is set's issuers, in its order.
-	issuers []oidc.NamedIssuer
-	// unreadable is, for the URL of each issuer of set, whether its last line said that it could
-	// not be read: the boot's, with read=false, or issuerUnreadableMessage. Only newLoggedIssuers
-	// writes the map, so a read takes no lock.
-	unreadable map[string]*atomic.Bool
-}
-
-// newLoggedIssuers is set, whose issuers are issuers, logging their changes.
-func newLoggedIssuers(set *oidc.IssuerSet, issuers []oidc.NamedIssuer) loggedIssuers {
-	unreadable := make(map[string]*atomic.Bool, len(issuers))
-	for _, issuer := range issuers {
-		unreadable[issuer.URL] = new(atomic.Bool)
-	}
-	return loggedIssuers{set: set, issuers: issuers, unreadable: unreadable}
-}
-
-// boot tries each issuer of the set once, all at the same time (IssuerSet.Boot), and logs a line
-// for each, naming it and whether it was read. It marks each one it could not read as unreadable,
-// so that a token of it answered oidc.ErrIssuerUnavailable writes nothing more, and the issuer's
-// next line is the one issuerReadableMessage its recovery writes (markReadable).
-func (l loggedIssuers) boot(ctx context.Context) {
-	for _, read := range l.set.Boot(ctx) {
-		slog.Info(issuerBootMessage, append(issuerAttrs(read.Issuer), "read", read.Read)...)
-		if !read.Read {
-			l.unreadable[read.Issuer.URL].Store(true)
-		}
-	}
-}
-
-// run reads in the background each issuer of the set that boot could not read (IssuerSet.Run),
-// until each is read or ctx ends, and notes each read as a token of the issuer that verifies is
-// noted (readable).
-func (l loggedIssuers) run(ctx context.Context) { l.set.Run(ctx, l.readable) }
-
-// VerifyClaims is IssuerSet.VerifyClaims, logging the change it finds in the token's issuer (note).
-func (l loggedIssuers) VerifyClaims(ctx context.Context, raw string, into ...any) (oidc.Claims, oidc.NamedIssuer, error) {
-	claims, issuer, err := l.set.VerifyClaims(ctx, raw, into...)
-	l.note(ctx, issuer, err)
-	return claims, issuer, err
-}
-
-// keys is the key source for issuer, an issuer of the set, of the token exchange and of a verifier
-// for another audience (audience): IssuerSet.Key, which reads that issuer through the set's own
-// verifier of it, logging the change each read finds in the issuer (note).
-func (l loggedIssuers) keys(issuer oidc.NamedIssuer) oidc.KeySource {
-	return loggedKeys{issuers: l, issuer: issuer}
-}
-
-// loggedKeys is loggedIssuers.keys' answer.
-type loggedKeys struct {
-	issuers loggedIssuers
-	issuer  oidc.NamedIssuer
-}
-
-// Key is IssuerSet.Key for the issuer's URL, logging the change it finds in the issuer.
-func (k loggedKeys) Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error) {
-	key, err := k.issuers.set.Key(ctx, k.issuer.URL, kid, alg)
-	k.issuers.note(ctx, k.issuer, err)
-	return key, err
-}
-
-// audience verifies the tokens the set's issuers issue to audience, an audience other than the
-// set's, as the NATS auth service verifies the clusters' tokens for BROKER_NATS_K8S_AUDIENCE: each
-// token against the issuer its iss names, through a verifier of that issuer whose keys are the
-// set's own (keys). So it reads no discovery document or key set the set does not read, a token of
-// an issuer the set cannot read is oidc.ErrIssuerUnavailable, and each read logs the change it
-// finds in the issuer as the token exchange's do.
-func (l loggedIssuers) audience(audience string) audienceIssuers {
-	verifiers := make(audienceIssuers, 0, len(l.issuers))
-	for _, issuer := range l.issuers {
-		verifiers = append(verifiers, audienceIssuer{issuer: issuer, verifier: oidc.NewWithKeys(issuer.URL, audience, l.keys(issuer))})
-	}
-	return verifiers
-}
-
-// audienceIssuers is loggedIssuers.audience's answer, an enroll.IssuerVerifier.
-type audienceIssuers []audienceIssuer
-
-// audienceIssuer is one issuer of an audienceIssuers, with its verifier.
-type audienceIssuer struct {
-	issuer   oidc.NamedIssuer
-	verifier *oidc.Verifier
-}
-
-// VerifyClaims checks raw against the issuer whose URL its iss is (oidc.UnverifiedIssuer), and
-// answers that issuer beside the claims, as IssuerSet.VerifyClaims does. A token that does not
-// decode, or whose iss is the URL of none of them, is oidc.ErrIssuer and reads nothing.
-func (a audienceIssuers) VerifyClaims(ctx context.Context, raw string, into ...any) (oidc.Claims, oidc.NamedIssuer, error) {
-	if iss, err := oidc.UnverifiedIssuer(raw); err == nil {
-		for _, entry := range a {
-			if entry.issuer.URL == iss {
-				claims, err := entry.verifier.VerifyClaims(ctx, raw, into...)
-				return claims, entry.issuer, err
-			}
-		}
-	}
-	return oidc.Claims{}, oidc.NamedIssuer{}, fmt.Errorf("%w: the token's iss names no issuer of BROKER_K8S_OIDC_ISSUER", oidc.ErrIssuer)
-}
-
-// note logs the change err, an answer about a token of issuer, finds in issuer: the issuer
-// cannot be read where err is oidc.ErrIssuerUnavailable, and can be read where err is nil. An
-// issuer not of the set says nothing of an issuer, and neither does an answer whose caller's
-// context ended, which a discovery read still in flight answers ErrIssuerUnavailable: neither
-// logs.
-func (l loggedIssuers) note(ctx context.Context, issuer oidc.NamedIssuer, err error) {
-	unreadable := l.unreadable[issuer.URL]
-	switch {
-	case unreadable == nil || ctx.Err() != nil:
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
-		// Of the tokens a burst answers at once, one alone swaps false for true, so the burst
-		// writes one line.
-		if !unreadable.Swap(true) {
-			slog.Warn(issuerUnreadableMessage, append(issuerAttrs(issuer), "error", err)...)
-		}
-	case err == nil:
-		markReadable(issuer, unreadable)
-	}
-}
-
-// readable notes that issuer, an issuer of the set, can be read (markReadable).
-func (l loggedIssuers) readable(issuer oidc.NamedIssuer) {
-	if unreadable := l.unreadable[issuer.URL]; unreadable != nil {
-		markReadable(issuer, unreadable)
-	}
-}
-
-// markReadable notes that issuer, whose mark is unreadable, can be read: it clears the mark, and
-// where the mark was set, logs issuerReadableMessage. Of the tokens of a burst, the exchange's key
-// reads and the background read, which can find one recovery at once, one alone swaps true for
-// false, so the recovery writes one line.
-func markReadable(issuer oidc.NamedIssuer, unreadable *atomic.Bool) {
-	// Loaded before it is swapped, so a token of an issuer that can be read writes nothing.
-	if unreadable.Load() && unreadable.Swap(false) {
-		slog.Info(issuerReadableMessage, issuerAttrs(issuer)...)
-	}
-}
-
-// issuerKeys reads issuer's published signing keys at boot, for a key source the RFC 8693
-// exchange resolves a subject token's own key against, since it needs the key itself: Google's,
-// which a listed caller's Google verifier reads too, and GitHub's. It takes the same boot deadline
+// issuerKeys reads issuer's published signing keys: the source a token's own key is resolved
+// against, both for the verifier that answers whether a token verifies (a projected
+// service-account token) and for the RFC 8693 exchange, which
+// needs the key itself. It takes the same boot deadline
 // discovery does: an issuer that accepts the connection and never answers refuses the boot rather
 // than hanging it with no health endpoint serving. No key is fetched here; the first token read
-// reads the set. The clusters' issuers whose tokens pods and services present, and whose tokens
-// the exchange takes, are not read here but by the oidc.IssuerSet discoverVerifiers builds, in
-// the background, and none of them refuses the boot.
+// reads the set.
 func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
 	defer cancel()

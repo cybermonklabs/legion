@@ -45,9 +45,13 @@ func (l gitTrailer) sameAs(held string) bool {
 // takes DISPATCH_SESSION_ID. Host claude takes ENVOY_SESSION_ID, else CLAUDE_CODE_SESSION_ID. Any
 // other host, or no host, gives no line.
 //
-// Legion-Role holds LEGION_ROLE when it is one of Legion's six roles (claim.IsBuiltin) or the
-// controller's role: the rule of the jj overlay's line (packages/pi-shared/src/jj-attribution.ts,
-// isTrailerRole), so the two writers of the trailer name the same roles.
+// Legion-Role holds LEGION_ROLE when it is one of the roles a claim can be on (claim.IsRole: any
+// name of the role grammar but the controller's, the sub-owner's and the names an issue pod uses
+// for itself, claim.PodNames, so a role a deployment defines too) or the controller's role. The jj
+// overlay's line (packages/pi-shared/src/jj-attribution.ts, isTrailerRole, through isStepRole in
+// packages/contracts/src/legion-roles.ts) refuses the same pod names (POD_NAMES) and takes
+// sub-owner, which claim.IsRole refuses, so of the two writers of the trailer only the overlay
+// names the sub-owner.
 func gitTrailers(env map[string]string) []gitTrailer {
 	var lines []gitTrailer
 	host := env["DISPATCH_HOST"]
@@ -66,7 +70,7 @@ func gitTrailers(env map[string]string) []gitTrailer {
 	if legionclaim.SessionIDRule.MatchString(id) {
 		lines = append(lines, gitTrailer{"Omp-Session", id})
 	}
-	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsBuiltin(role) || role == legionclaim.RoleController {
+	if role := legionclaim.Role(env["LEGION_ROLE"]); legionclaim.IsRole(role) || role == legionclaim.RoleController {
 		lines = append(lines, gitTrailer{"Legion-Role", string(role)})
 	}
 	return lines
@@ -296,7 +300,7 @@ func stashSource(f commitFile, path string, readStdin, onStandardInput bool, rou
 	case onStandardInput:
 	case route == stashOnStandardInput:
 		stash.gitPath = "/dev/stdin"
-	default: // stashThroughDescriptor: readFile makes no such stash on stashNone.
+	default:
 		if _, err := unix.FcntlInt(file.Fd(), unix.F_SETFD, 0); err != nil {
 			file.Close()
 			return "", readDeclined, nil, fmt.Errorf("keep the text git can no longer read open for git: %w", err)

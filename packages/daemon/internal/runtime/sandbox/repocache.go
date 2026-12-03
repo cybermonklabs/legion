@@ -175,12 +175,13 @@ func (r *Runtime) cacheManifest(repo ghrepo.Repository) sandbox {
 // Secret's projection are the same either way. The token automount stays off with the bucket on
 // too: on GKE the cache's Google identity comes from the node's metadata server through Workload
 // Identity, never from a mounted Kubernetes token. The pod carries the Cluster Autoscaler's
-// safeToEvictAnnotation as "true", with the bucket on or off, where an issue pod's and the
-// controller's carry "false" (podTemplate): a Sandbox is no controller the cluster autoscaler
-// knows, so without the annotation the autoscaler keeps every node a cache pod runs on
-// (no.scale.down.node.pod.not.backed.by.controller). A move makes the pod again on the same volume,
-// in the same zone; a /tar stream the move cuts fails its fetch, and the daemon makes that issue
-// pod again. Karpenter's do-not-disrupt, which the cluster autoscaler ignores, stays "true".
+// safeToEvictAnnotation as "true", with the bucket on or off, where the controller's pod, and an
+// issue pod while its reservation is Guaranteed, carry "false" (podTemplate): a Sandbox is no
+// controller the cluster autoscaler knows, so without the annotation the autoscaler keeps every
+// node a cache pod runs on (no.scale.down.node.pod.not.backed.by.controller). A move makes the
+// pod again on the same volume, in the same zone; a /tar stream the move cuts fails its fetch,
+// and the daemon makes that issue pod again. Karpenter's do-not-disrupt, which the cluster
+// autoscaler ignores, stays "true".
 func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTemplate {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	container := corev1.Container{
@@ -396,11 +397,13 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 }
 
 // writeCacheSecret brings s's Secret, cacheSecretName, to the implement App's token for repo
-// (Options.Tokens) and the cache's bearer token: the one the Secret holds already, else 32
-// random bytes, hex. It is left alone when it already holds both under the cache's labels,
-// annotation and owner, and otherwise written through upsertSecret: created when absent, updated
-// in place when s owns it, replaced when another uid owns it (a Secret an earlier Sandbox of the
-// name left). The bearer token is kept for the runtime's own reads (cacheBearer).
+// (Options.Tokens) and the cache's bearer token: the one the Secret holds if it matches
+// cacheBearerShape, else 32 random bytes, hex. It is left alone when it already holds both under
+// the cache's labels, annotation and owner, and otherwise written through upsertSecret: created
+// when absent, updated in place when s owns it, replaced when another uid owns it (a Secret an
+// earlier Sandbox of the name left). The bearer token is kept for the runtime's own reads
+// (cacheBearer). The issue pods' boot Secrets follow the token in the cache Secret at the next
+// walk of refreshGitHubCredentials, including when a launch or the sweep makes the cache again.
 //
 // The token source is handed repo itself, since a configured rename resolves one repository at a
 // time and only there (ProvisionTokens). The cache keeps repo as it was recorded in everything
@@ -519,7 +522,7 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 		return err
 	}
 	if s.mode() != modeSuspended {
-		if err := r.setMode(ctx, s, modeSuspended); err != nil {
+		if err := r.suspend(ctx, s); err != nil {
 			return fmt.Errorf("suspend sandbox %s: %w", s.Name, err)
 		}
 	}
@@ -889,14 +892,16 @@ func (r *Runtime) storedCaches() []*unstructured.Unstructured {
 	return caches
 }
 
-// refreshCacheTokens runs on the gh refresher's tick, after the role Secrets: for every stored cache
-// Sandbox whose repository parses, it brings the Secret to a fresh lease through writeCacheSecret —
-// which also recreates a Secret that is gone, owned by the Sandbox's uid, and replaces one another
-// uid owns — so the cache's fetches never run on an expired token and a lost Secret comes back
-// within a tick. The Sandbox is neither suspended nor replaced for a lost Secret: a pod stuck
-// Pending on the missing mount starts once the kubelet retries it, and a running pod has the file
-// re-projected within the kubelet's sync period. A write that fails is logged with the Sandbox's
-// name and tried at the next tick.
+// refreshCacheTokens runs on the gh refresher's tick, after the walk of the role and boot Secrets:
+// for every stored cache Sandbox whose repository parses, it brings the Secret to a fresh lease
+// through writeCacheSecret. That also recreates a Secret that is gone, owned by the Sandbox's uid,
+// and replaces one another uid owns, so the cache's fetches never run on an expired token and a
+// lost Secret comes back within a tick. The issue pods' boot Secrets follow the token this writes
+// at the next tick's walk, one tick after this pass restores a lost Secret or repairs a malformed
+// token. The Sandbox is neither suspended nor replaced for a lost Secret: a pod stuck Pending on
+// the missing mount starts once the kubelet retries it, and a running pod has the file re-projected
+// within the kubelet's sync period. A write that fails is logged with the Sandbox's name and tried
+// at the next tick.
 func (r *Runtime) refreshCacheTokens(ctx context.Context) {
 	for _, u := range r.storedCaches() {
 		repo, err := cacheRepository(u.GetAnnotations())

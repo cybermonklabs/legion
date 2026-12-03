@@ -135,6 +135,9 @@ type manifestType struct {
 	Name       string                       `json:"name"`
 	Content    string                       `json:"content"`
 	Attributes map[string]manifestAttribute `json:"attributes"`
+	// Parents are the typed blocks this type stands in, at the end of that block's own content; a
+	// type that names none is a block of its own wherever a block stands.
+	Parents []string `json:"parents"`
 }
 
 // blockManifest is a build's pmdoc/schema/blocks.json.
@@ -182,16 +185,23 @@ func (m blockManifest) declared() map[string]elementVersions {
 }
 
 // creatable is R for the manifest: the highest since among the elements an editor of its version
-// may create, by the rule the page states (schemaCreatable in
+// may create (creates), by the rule the page states (schemaCreatable in
 // packages/dispatch/web/src/features/doc/schema-creatable.ts) and pmdoc.SchemaCreatable computes.
 func (m blockManifest) creatable() int {
 	creatable := 0
 	for _, element := range m.declared() {
-		if since, creatableSince := element.numbers(); creatableSince <= m.Version {
+		if since, _ := element.numbers(); m.creates(element) {
 			creatable = max(creatable, since)
 		}
 	}
 	return creatable
+}
+
+// creates reports whether a build of the manifest may create an element of these numbers: one
+// whose creatable_since, 1 where the manifest names none, is at most the manifest's version.
+func (m blockManifest) creates(element elementVersions) bool {
+	_, creatableSince := element.numbers()
+	return creatableSince <= m.Version
 }
 
 // pageParameters is what a build's page presents when it opens a document socket
@@ -519,11 +529,12 @@ func corpusFiles(t *testing.T, dir string) []string {
 // X's own corpus: a document created on X answers /text on Y and takes an append edit there, and X
 // then renders it as its first render with the appended paragraph after it; on Y, a document socket
 // opened with X's page parameters is admitted writable, its room answers its sync step 1, and it
-// is still open once every socket's room has answered. A version X wrote holding
-// every typed block of X's manifest is approved, the answer to its decision block makes Y write the
-// next version, and the approval is carried to it. A body holding every reference form of X's
-// text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for the
-// edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
+// is still open once every socket's room has answered. A version X wrote holding every typed
+// block X creates and Y reads is approved, the answer to its decision block makes Y write the
+// next version, and the approval is carried to it: Y's version keeps each block X wrote, those Y
+// reads but does not create yet included (typedBlocksMarkdown). A body holding every reference form
+// of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it, but for
+// the edges a Y from before the unknown-kind guard drops, which it logs (requireRefsKept); a body
 // holding the forms only X's table holds has every row X wrote back, its blocks' edges included,
 // within two block-index intervals of Y's rewrite (requireWriterOnlyReferencesBack). Where Y reads
 // no tab address and X does, each trigger that owes X a document Y re-indexed is shown needed on
@@ -687,22 +698,76 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 // typedBlockID is the block id the typed-block document gives each typed block: tb-<type name>.
 func typedBlockID(name string) string { return "tb-" + name }
 
-// typedBlocksMarkdown is a document holding one block of every typed block both manifests
-// declare, each with its id and every attribute a writer sets at its default. A decision block
-// (the ask type) is given two choices, First and Second. A type only the writer's manifest
-// declares is left out: the reader could not read such a document at all, which is the point of
-// the manifest's own staging tests and not of this row, which is about what both builds read.
-func typedBlocksMarkdown(t *testing.T, manifest, reader blockManifest) string {
+// typedBlocksMarkdown is a document holding one block of every typed block the writer creates and
+// the reader reads (writerCreatesReaderReads), each with its id and every attribute the writer
+// creates and the reader reads that a writer sets at its default. The reader's build reads the
+// document and writes its next version when it takes the answer to a decision block. A decision
+// block (the ask type) is given two choices, First and Second. A build creates an element its
+// manifest declares at a creatable_since no later than the manifest's version, and reads one its
+// manifest declares at a since no later than that version, so what is written is read off both
+// manifests, whichever commit each build is.
+//
+// An element the reader reads but does not create yet is written too. A build refuses a write that
+// creates an element it reads but does not create yet, and not a write that keeps such an element
+// the document already holds (pmdoc's refuseUncreatable), so the reader's next version keeps what
+// the writer wrote. That is the order of releases this row exists for, where one release reads an
+// element before the next creates it: a build reads the decision and the reading at its version V
+// and creates them from V+1, so a writer at V+1 writes them for a reader at V. An element the
+// writer does not create, or the reader does not read, is left out: the writer would refuse the
+// create, or the reader could not read the document at all, which is the point of the manifest's
+// own staging tests and not of this row.
+//
+// Where each block stands is the manifest's to say. A type that names no parents is a block of
+// the document's own, in manifest order. A type that names parents, as the reading names the
+// decision and the ask, stands only at the end of a block of one of them, so it is written there:
+// in the block of the first of its parents the document writes, after that block's own content,
+// in manifest order among that parent's other such types. A parent's fence is one colon longer
+// than the longest fence inside it, which is how markdown closes the inner block before the outer
+// one. A type none of whose parents the document writes fails the test, as does one the document
+// reaches through no block of its own. So a document of types that name no parents, as every
+// manifest before the reading's is, is each type's three-colon block in manifest order, under the
+// document's heading.
+func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	t.Helper()
-	blocks := []string{"# Every typed block\n"}
-	for _, typed := range manifest.Types {
-		if !slices.ContainsFunc(reader.Types, func(other manifestType) bool { return other.Name == typed.Name }) {
+	byWriter, byReader := writer.declared(), reader.declared()
+	// writerCreatesReaderReads is the rule above, for an element by its name in
+	// blockManifest.declared.
+	writerCreatesReaderReads := func(name string) bool {
+		writing, writerDeclares := byWriter[name]
+		reading, readerDeclares := byReader[name]
+		since, _ := reading.numbers()
+		return writerDeclares && readerDeclares && writer.creates(writing) && since <= reader.Version
+	}
+	var written []manifestType
+	for _, typed := range writer.Types {
+		if writerCreatesReaderReads(typed.Name) {
+			written = append(written, typed)
+		}
+	}
+	// own are the types written as blocks of the document's own, and inside the types written at
+	// the end of each parent's block.
+	var own []manifestType
+	inside := map[string][]manifestType{}
+	for _, typed := range written {
+		if len(typed.Parents) == 0 {
+			own = append(own, typed)
 			continue
 		}
+		at := slices.IndexFunc(typed.Parents, writerCreatesReaderReads)
+		if at < 0 {
+			t.Fatalf("the %s block stands only at the end of a block of %q, none of which the writer (version %d) creates and the reader (version %d) reads; teach typedBlocksMarkdown where to write it", typed.Name, typed.Parents, writer.Version, reader.Version)
+		}
+		inside[typed.Parents[at]] = append(inside[typed.Parents[at]], typed)
+	}
+	placed := 0
+	// block is typed's block, the blocks inside it included, and the length of its fence.
+	var block func(typed manifestType) (string, int)
+	block = func(typed manifestType) (string, int) {
+		placed++
 		attributes := []string{"#" + typedBlockID(typed.Name)}
 		for _, name := range slices.Sorted(maps.Keys(typed.Attributes)) {
 			attribute := typed.Attributes[name]
-			if attribute.Server || len(attribute.Default) == 0 {
+			if attribute.Server || len(attribute.Default) == 0 || !writerCreatesReaderReads(typed.Name+"."+name) {
 				continue
 			}
 			var value any
@@ -733,9 +798,80 @@ func typedBlocksMarkdown(t *testing.T, manifest, reader blockManifest) string {
 				t.Fatalf("the harness writes no %q content, as the %s block takes; teach typedBlocksMarkdown to write it", token, typed.Name)
 			}
 		}
-		blocks = append(blocks, ":::"+typed.Name+"{"+strings.Join(attributes, " ")+"}\n"+strings.Join(content, "\n\n")+"\n:::\n")
+		fence := 3
+		for _, child := range inside[typed.Name] {
+			markdown, childFence := block(child)
+			content = append(content, strings.TrimSuffix(markdown, "\n"))
+			fence = max(fence, childFence+1)
+		}
+		colons := strings.Repeat(":", fence)
+		return colons + typed.Name + "{" + strings.Join(attributes, " ") + "}\n" + strings.Join(content, "\n\n") + "\n" + colons + "\n", fence
+	}
+	blocks := []string{"# Every typed block\n"}
+	for _, typed := range own {
+		markdown, _ := block(typed)
+		blocks = append(blocks, markdown)
+	}
+	if placed != len(written) {
+		t.Fatalf("the document reaches %d of the %d typed blocks the writer (version %d) creates and the reader (version %d) reads: a type whose parents stand only inside one another is in no block of the document's own; teach typedBlocksMarkdown where to write it", placed, len(written), writer.Version, reader.Version)
 	}
 	return strings.Join(blocks, "\n")
+}
+
+// The typed-block document of the approval-carry row holds a typed block or an attribute only
+// where the writer of the pair may write it for the reader (typedBlocksMarkdown's
+// writerCreatesReaderReads). The manifest here is small and stages two elements as a release
+// stages one: the typed block role and the attribute tone of note, read from 13 and created only
+// from 14. mood, read and created from 13, is created at the version that first reads it, and a
+// manifest before 13 declares none of the three. Each pair of versions must write
+// exactly the opening lines it lists. A helper that writes what the writer may not create yet
+// writes role and tone at a writer of 13; one that holds the reader to creating them leaves them
+// out at a reader of 13, which reads them and only edits beside them; and one that asks the reader
+// to declare the type alone writes mood for a reader of 12.
+func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads(t *testing.T) {
+	t.Parallel()
+	empty := json.RawMessage(`""`)
+	versions := func(since, creatableSince int) elementVersions {
+		return elementVersions{Since: new(since), CreatableSince: new(creatableSince)}
+	}
+	manifest := func(version int) blockManifest {
+		note := manifestType{Name: "note", Content: "paragraph+", Attributes: map[string]manifestAttribute{
+			"title": {Kind: "string", Default: empty},
+		}}
+		if version < 13 {
+			return blockManifest{Version: version, Types: []manifestType{note}}
+		}
+		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(13, 13), Kind: "string", Default: empty}
+		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(13, 14), Kind: "string", Default: empty}
+		role := manifestType{elementVersions: versions(13, 14), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
+			"type": {Kind: "string", Default: empty},
+		}}
+		return blockManifest{Version: version, Types: []manifestType{note, role}}
+	}
+	created := []string{":::note{#tb-note mood title}"}
+	staged := []string{":::note{#tb-note mood title tone}", ":::role{#tb-role type}"}
+	for _, pair := range []struct {
+		writer, reader int
+		openers        []string
+	}{
+		{writer: 13, reader: 13, openers: created},
+		{writer: 13, reader: 14, openers: created},
+		{writer: 14, reader: 13, openers: staged},
+		{writer: 14, reader: 14, openers: staged},
+		{writer: 13, reader: 12, openers: []string{":::note{#tb-note title}"}},
+	} {
+		markdown := typedBlocksMarkdown(t, manifest(pair.writer), manifest(pair.reader))
+		var openers []string
+		for line := range strings.Lines(markdown) {
+			if line = strings.TrimSuffix(line, "\n"); strings.HasPrefix(line, ":::") && line != ":::" {
+				openers = append(openers, line)
+			}
+		}
+		if !slices.Equal(openers, pair.openers) {
+			t.Errorf("a writer at version %d and a reader at %d: the typed-block document opens %q, want %q:\n%s",
+				pair.writer, pair.reader, openers, pair.openers, markdown)
+		}
+	}
 }
 
 // servedReview is a review as GET /api/v1/artifacts/{id}/reviews lists it, newest first.

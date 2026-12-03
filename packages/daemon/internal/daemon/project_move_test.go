@@ -298,7 +298,8 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 		if c.issue == "" {
 			continue
 		}
-		role, _ := token.Role()
+		_, agent, _ := token.Cut()
+		role := claim.Role(agent)
 		key := idleRigKey(c.issue, string(role))
 		rows := starts[key]
 		if len(rows) != 1 {

@@ -409,7 +409,7 @@ wait_until() {
 # ---- the listener's HTTP surface ------------------------------------------------------------------
 # api sets api_status and writes the body to $answer rather than printing either: a caller that read
 # the status out of a command substitution would lose the body with the subshell.
-api() { # api METHOD PATH
+api() {
   local method=$1 path=$2 slug
   slug=$(printf '%s' "$path" | tr -c '[:alnum:]' '_' | cut -c1-48)
   answer=$evidence/answers/$check$slug.$RANDOM.json
@@ -724,7 +724,7 @@ profile_omp() {
     "$omp_bin" "$@")
 }
 
-install_plugin() { # install_plugin <pi-envoy|pi-legion>
+install_plugin() {
   local package=$1 tarball dest=$work/$1 name version
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack-$package" \
     2>"$evidence/logs/pack-$package.log") ||

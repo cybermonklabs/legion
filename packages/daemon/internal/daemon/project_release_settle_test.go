@@ -62,8 +62,8 @@ func (p *roundPods) SuspendIssue(ctx context.Context, issue, _ string, authorize
 	return p.rt.EndIssuePod(ctx, issue, authorize, settle...)
 }
 
-func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string) (runtime.WorkspaceWork, error) {
-	return p.rt.PodWorkspaceWork(ctx, issue)
+func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (runtime.WorkspaceWork, error) {
+	return p.rt.PodWorkspaceWork(ctx, issue, allHeads)
 }
 
 // roundReleaser is a project release of the rig's project over mark that lives for ctx, on the

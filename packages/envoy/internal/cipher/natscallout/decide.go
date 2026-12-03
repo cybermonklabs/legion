@@ -6,12 +6,14 @@
 // CONNECT's token field and, in its signature field, a proof of the key the token is bound to over
 // the server's own per-connection nonce (ciphertoken.VerifyConnectionProof); it is answered with
 // its own delivery channel and nothing of another session's (natsgrant.Session), and refused while
-// Dispatch holds the person its token names (decideSession). A service sends
-// user "service" (natscred.ServiceUser) and its platform identity token as the password: a
-// projected Kubernetes ServiceAccount token or a VM's Google identity token, which the broker
-// already verifies for its own callers; it is answered with its kind's grant, for the account
-// BROKER_NATS_SERVICES lists it under (config.ParseNATSServices). Every other connection is
-// refused.
+// Dispatch holds the person its token names (decideSession). A service sends user "service"
+// (natscred.ServiceUser), or user "stepdown" (natscred.StepDownUser) for its account's stepdown
+// entry, and its platform identity token as the password: a projected Kubernetes ServiceAccount
+// token or a VM's Google identity token, which the broker already verifies for its own callers;
+// it is answered with its kind's grant, for the entry BROKER_NATS_SERVICES lists its account under
+// for the user it sent (config.ParseNATSServices, config.NATSService.User), so one account named
+// in a stepdown entry and in an entry of another kind holds one of the two grants on each
+// connection. Every other connection is refused.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
@@ -24,8 +26,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -40,9 +42,9 @@ type Deps struct {
 	// introspection, in the broker's process.
 	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	// ServiceToken verifies a service's platform identity token for the NATS audiences
-	// (BROKER_NATS_K8S_AUDIENCE, BROKER_NATS_GOOGLE_AUDIENCE) and answers what it says of the
-	// service (PlatformTokens.Verify).
-	ServiceToken func(ctx context.Context, raw string) (ServiceIdentity, error)
+	// (PlatformTokens, over the identity registry's NATS verifiers) and answers the caller it
+	// names: its account, and when the token was issued and expires.
+	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
 	// Now is time.Now unless a test replaces it.
 	Now func() time.Time
 	// Log is where the service's reporter writes the refusals, failed answers and drops it
@@ -68,13 +70,6 @@ func (d Deps) now() time.Time {
 	return d.Now()
 }
 
-// ServiceIdentity is what a service's verified platform identity token says of it
-// (Deps.ServiceToken). It is the api package's PlatformIdentity, which the hold routes read of the
-// operator's token, rather than a struct of its own, because the api package cannot import this
-// one: the auth service and the routes read one struct, so cmd/cipherd hands both the same
-// verifier (PlatformTokens.Verify) and a field added to the answer reaches both.
-type ServiceIdentity = api.PlatformIdentity
-
 // Request is what the server asks about one connection, read from its authorization request.
 type Request struct {
 	// UserNkey is the user key the server made for this connection, which the answer's user
@@ -85,8 +80,9 @@ type Request struct {
 	// Token and Sig are the CONNECT's token and signature fields: a session's access token
 	// and its proof, which nats.go sends base64url-encoded.
 	Token, Sig string
-	// User and Password are the CONNECT's user and password: natscred.ServiceUser and a
-	// service's platform identity token.
+	// User and Password are the CONNECT's user and password: a service's user,
+	// natscred.ServiceUser, or natscred.StepDownUser to ask for its account's stepdown entry,
+	// and its platform identity token.
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
@@ -160,12 +156,12 @@ const (
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user and password, or neither.
+// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case req.User == natscred.ServiceUser && req.Password != "":
+	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
 		return credentialService
 	}
 	return credentialNone
@@ -180,8 +176,11 @@ func credentialKind(req Request) string {
 // guard refuses as every empty grant is (guard, natsgrant.OpenDirection). The JetStream reader's
 // is natsgrant.JSRead, which reads every stream's and consumer's names and infos and no message,
 // and is held to no project: config.ParseNATSServices takes a jsread entry only with *, so
-// scopeGrant passes it whole. The operator's is the hold row's phase's, which decideOperator
-// reads, and is none of this function's.
+// scopeGrant passes it whole. The leader step-down service's is natsgrant.StepDown, which asks
+// the leader of the notification stream or of one of its consumers to step down and reads
+// nothing, and is held to no project: config.ParseNATSServices takes a stepdown entry only with
+// *, so scopeGrant passes it whole. The operator's is the hold row's phase's, which
+// decideOperator reads, and is none of this function's.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
@@ -199,6 +198,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Measure()
 	case config.NATSJSRead:
 		return natsgrant.JSRead()
+	case config.NATSStepDown:
+		return natsgrant.StepDown()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -246,18 +247,6 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
 }
 
-// Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
-// is answered with natsgrant.Session of the session its live token names, once its proof verifies
-// over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
-// service with its kind's grant, held to its projects (scopeGrant), once its platform token
-// verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
-// its account is listed in services, a Kubernetes account's from an issuer its entry names, an
-// edge listener's and the operator's as every other's. The operator entry's grant is the writer
-// hold's phase's (decideOperator), and every other client it would admit is refused while the
-// hold row cannot be read (outsideTheHold); either reads the row once, after the credential
-// verified, so a client refused for its credential costs the broker's Postgres nothing. The grant
-// it answers is not yet checked: every answer passes the guard in admit (callout.go), whatever
-// decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
@@ -372,8 +361,14 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 // broker's API already holds its listed callers to.
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
+// decideService is the answer to a service's request: the grant of the entry of services whose
+// account the platform token names and whose CONNECT user (config.NATSService.User) is the one
+// req sent, natscred.StepDownUser for a stepdown entry and natscred.ServiceUser for every other.
+// One account may be named in a stepdown entry and in an entry of another kind, and each
+// connection is answered one entry's grant, never both; a token whose account has no entry for
+// the user sent is refused service_not_listed, whatever other entry its account has.
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
-	identity, err := deps.ServiceToken(ctx, req.Password)
+	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Decision{}, budgetRefusal("the service token's verification")
@@ -383,30 +378,32 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		// (internal/oidc), so the cause is safe to log; it is never answered.
 		return Decision{}, refuse(labelServiceToken, "service token not verified").because(err)
 	}
-	if identity.Expiry.Sub(identity.Issued) > longestServiceToken {
+	if caller.Expiry.Sub(caller.IssuedAt) > longestServiceToken {
 		return Decision{}, refuse(labelTokenTooLong, "token lives longer than an hour")
 	}
-	if !identity.Expiry.After(deps.now()) {
+	if !caller.Expiry.After(deps.now()) {
 		return Decision{}, refuse(labelTokenNotLive, "token not live")
 	}
 	var entry *config.NATSService
 	for index := range services {
-		if services[index].Account == identity.Account && services[index].Google == identity.Google {
+		if services[index].Account == caller.Account && services[index].User() == req.User {
 			entry = &services[index]
 			break
 		}
 	}
-	// A listed Kubernetes account's token, an edge listener's and the operator's included, is taken
-	// only from an issuer its entry names (api.PlatformIdentity.TakenFrom).
-	if entry == nil || !identity.TakenFrom(entry.Issuers) {
-		return Decision{}, refuse(labelServiceNotListed, "service not listed: "+identity.Account)
+	if entry == nil {
+		reason := "service not listed: " + caller.Account.Address
+		if req.User != natscred.ServiceUser {
+			reason += " as user " + req.User
+		}
+		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
 	if entry.Kind == config.NATSOperator {
-		return decideOperator(ctx, deps, *entry, identity.Expiry)
+		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
 	grant, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: identity.Expiry})
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
 }

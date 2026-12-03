@@ -124,8 +124,15 @@ proc_unreadable() {
 # children and stop_tree would leave them running. A Linux /proc that cannot be read
 # (proc_unreadable), and pgrep's own failure, any status above 1, make it print why and fail with 2,
 # so no caller reads either as no children.
+#
+# A children file can name a child's threads beside the child itself: gVisor's does (measured in a
+# Legion issue pod, where the children file of a pane's `legion worker-shim` named its Oh My Pi's
+# pid and then each of that Oh My Pi's threads), where Linux's names child
+# processes alone. A caller that counts the children running one program (child_running, child_of)
+# would then count one process once per thread and refuse it, so only an id that is its own
+# thread group's leader (proc_thread_group_leader) is printed.
 proc_children() {
-  local list status=0
+  local list status=0 child
   local -a more
   ! proc_unreadable proc_children "the children of $1 were not read" || return 2
   if [ ! -d /proc/self ] || { [ -d "/proc/$1" ] && [ ! -e "/proc/$1/task/$1/children" ]; }; then
@@ -139,8 +146,26 @@ proc_children() {
   for list in /proc/"$1"/task/*/children; do
     more=()
     { read -r -a more <"$list"; } 2>/dev/null || :
-    [ "${#more[@]}" = 0 ] || printf '%s\n' "${more[@]}"
+    for child in ${more[@]+"${more[@]}"}; do
+      ! proc_thread_group_leader "$child" || printf '%s\n' "$child"
+    done
   done
+}
+
+# proc_thread_group_leader ID is whether ID is a process rather than another thread of one: the
+# Tgid of /proc/ID/status is ID. An ID whose status cannot be read has ended, and is neither.
+proc_thread_group_leader() {
+  local line tgid=
+  while IFS= read -r line; do
+    case $line in
+      Tgid:*)
+        tgid=${line#Tgid:}
+        tgid=${tgid//[[:space:]]/}
+        break
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status" || :
+  [ -n "$tgid" ] && [ "$tgid" = "$1" ]
 }
 
 # signalable PID is whether PID can name one process the run started: a number without a leading
@@ -505,7 +530,7 @@ proc_walk_complaint() {
 # should be, or one whose pid entries this user cannot see), it makes procs_naming print why and
 # fail with 2, so no caller reads an unread machine as one with nothing left.
 procs_naming() {
-  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name
+  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name naming
   local -a names=("${@:2}") naming_patterns=() naming_files=() entries=()
   # An empty DIR would match `NAME=` followed by any absolute path (names_dir).
   [ -n "$dir" ] || {
@@ -518,12 +543,16 @@ procs_naming() {
     return 2
   }
   for name in "${names[@]}"; do naming_patterns+=(-e "$name=$dir"); done
-  # `|| exit "$?"` keeps xargs's status for the wait below, and keeps a caller's ERR trap (`set -E`)
-  # from firing inside the substitution for the batches every walk has with no match. It names the
-  # status, since inside an EXIT trap a bare `exit` exits with the status from before the trap: in
-  # a sweep that an EXIT trap runs after `exit 1`, the walk read 1 and the sweep stopped no process.
-  mapfile -t naming_files < <(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?")
-  wait "$!" || status=$?
+  # The names are read through a command substitution, whose status bash gives as the command's;
+  # a process substitution's status read with `wait "$!"` is not: bash 5.2 answers it with -1
+  # about once in 2,000 reads (.github/scripts/release-push.sh, at its shopt line). `|| exit "$?"`
+  # keeps a caller's ERR trap (`set -E`) from firing inside the substitution for the batches every
+  # walk has with no match. It names the status, since inside an EXIT trap a bare `exit` exits with
+  # the status from before the trap: in a sweep that an EXIT trap runs after `exit 1`, the walk read
+  # 1 and the sweep stopped no process.
+  # Read the status on the left side of `||`, which runs no ERR trap of a caller's.
+  naming=$(printf '%s\0' "${entries[@]}" | xargs -0 grep -lzsF "${naming_patterns[@]}" || exit "$?") || status=$?
+  [ -z "$naming" ] || mapfile -t naming_files <<<"$naming"
   case $status in
     0 | 123) ;;
     *)

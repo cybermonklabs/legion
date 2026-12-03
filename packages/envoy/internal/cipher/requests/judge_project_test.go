@@ -3,7 +3,7 @@ package requests
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
@@ -20,7 +20,12 @@ import (
 func TestTheJudgeLeavesAPrivateProjectsPodRequestToAPerson(t *testing.T) {
 	t.Parallel()
 	m, enr, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	pod, _ := privatePod(t, m, "pod-priv-"+t.Name())
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider}})
+	if err != nil {
+		t.Fatalf("exchange.NewSet: %v", err)
+	}
+	m.Exchange = set
+	pod, _ := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-priv-"+t.Name())
 
 	if private, err := m.JudgeProject(t.Context(), pod, "SHARED_KEY", ""); err != nil || !private {
 		t.Fatalf("JudgeProject(PRIV's pod, SHARED_KEY) = %v, %v; want true: the pod's operator entry maps it to PRIV, a private project", private, err)
@@ -42,7 +47,7 @@ func TestTheJudgeLeavesAPrivateProjectsPodRequestToAPerson(t *testing.T) {
 func TestTheJudgeOfAPodWithAProjectAndNoProjectAccessDecidesAsBefore(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	set, err := exchange.NewSet([]exchange.AccountEntry{{Account: fixtureSubject, Project: teamProject, Person: insider, Issuers: []string{""}}}, nil, nil, nil, nil, "")
+	set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: teamProject, Person: insider}})
 	if err != nil {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}

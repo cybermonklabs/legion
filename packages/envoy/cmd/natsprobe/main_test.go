@@ -23,11 +23,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -98,22 +98,26 @@ func platformToken(account string, life time.Duration) string {
 		encode(map[string]any{"sub": account, "iat": now.Unix(), "exp": now.Add(life).Unix()}) + ".unsigned"
 }
 
-// serviceToken is the stub ServiceToken: the account, issue and expiry raw names, unverified, from
-// the one issuer of a bare BROKER_K8S_OIDC_ISSUER URL, whose name is "".
-func serviceToken(_ context.Context, raw string) (natscallout.ServiceIdentity, error) {
+// serviceToken is a stub ServiceToken: the account, issue and expiry raw names, unverified, the
+// account read as BROKER_NATS_SERVICES writes one (config.ParseAccount).
+func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
 	parts := strings.Split(raw, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return natscallout.ServiceIdentity{}, err
+		return identity.Caller{}, err
 	}
 	var claims struct {
 		Sub      string
 		Iat, Exp int64
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return natscallout.ServiceIdentity{}, err
+		return identity.Caller{}, err
 	}
-	return natscallout.ServiceIdentity{Account: claims.Sub, Issued: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
 }
 
 // The probe says what the hub answered: a session's own channel served, another session's refused
@@ -129,7 +133,7 @@ func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
 		return path
 	}
-	services, err := config.ParseNATSServices("daemon/-/*="+daemonAccount, []oidc.NamedIssuer{{URL: "https://cluster.example"}})
+	services, err := config.ParseNATSServices("daemon/-/*=" + daemonAccount)
 	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),

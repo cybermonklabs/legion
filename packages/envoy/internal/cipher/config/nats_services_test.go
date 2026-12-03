@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -8,7 +9,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -17,94 +21,56 @@ const (
 	daemonAccount          = "system:serviceaccount:example-ns:example-daemon"
 	measureAccount         = "envoy-measure@example-project.iam.gserviceaccount.com"
 	edgeAccount            = "system:serviceaccount:example-ns:example-edge-listener"
-	otherEdgeAccount       = "system:serviceaccount:example-ns:example-other-edge-listener"
 )
 
-// oneIssuer is BROKER_K8S_OIDC_ISSUER as one bare URL, the one issuer every deployment had before
-// it named several, which has no name; twoIssuers names two, first and second.
-var (
-	oneIssuer  = []oidc.NamedIssuer{{URL: "https://cluster.example"}}
-	twoIssuers = []oidc.NamedIssuer{firstIssuer, secondIssuer}
-)
+// inCluster is the Kubernetes service account whose subject is address.
+func inCluster(address string) identity.Account {
+	return identity.Account{Kind: kubernetes.Kind, Address: address}
+}
 
 // Each entry is read as <kind>/<machine id or ->/<* or ->=<account>, the account written as
-// BROKER_API_ACCOUNTS writes one, and keeps its own text for the refusals that name it; a
-// Kubernetes account's token is taken from the one issuer of a bare BROKER_K8S_OIDC_ISSUER URL.
+// BROKER_API_ACCOUNTS writes one, and keeps its own text for the refusals that name it.
 func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 	listener, daemon := "listener/dev-stack/*="+listenerAccount, "daemon/-/-="+daemonAccount
 	measure, dispatch := "measure/-/*=google:"+measureAccount, "dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch"
 	webhook := "webhook-listener/example-webhook/*=" + webhookListenerAccount
-	services, err := ParseNATSServices(listener+"\n "+daemon+" "+measure+" "+dispatch+" "+webhook, oneIssuer)
+	services, err := ParseNATSServices(listener + "\n " + daemon + " " + measure + " " + dispatch + " " + webhook)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSListener, MachineID: "dev-stack", Account: listenerAccount, Issuers: []string{""}, AllProjects: true, Text: listener},
-		{Kind: NATSDaemon, Account: daemonAccount, Issuers: []string{""}, Text: daemon},
-		{Kind: NATSMeasure, Account: measureAccount, Google: true, AllProjects: true, Text: measure},
-		{Kind: NATSDispatch, MachineID: "example-dispatch", Account: "system:serviceaccount:dispatch:dispatch", Issuers: []string{""}, AllProjects: true, Text: dispatch},
-		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: webhookListenerAccount, Issuers: []string{""}, AllProjects: true, Text: webhook},
+		{Kind: NATSListener, MachineID: "dev-stack", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
+		{Kind: NATSDaemon, Account: inCluster(daemonAccount), Text: daemon},
+		{Kind: NATSMeasure, Account: identity.Account{Kind: google.Kind, Address: measureAccount}, AllProjects: true, Text: measure},
+		{Kind: NATSDispatch, MachineID: "example-dispatch", Account: inCluster("system:serviceaccount:dispatch:dispatch"), AllProjects: true, Text: dispatch},
+		{Kind: NATSWebhookListener, MachineID: "example-webhook", Account: inCluster(webhookListenerAccount), AllProjects: true, Text: webhook},
 	}, services)
-	none, err := ParseNATSServices("  ", oneIssuer)
+	none, err := ParseNATSServices("  ")
 	require.NoError(t, err)
 	require.Empty(t, none)
 }
 
-// A Kubernetes entry may end with =<issuer name>[,<issuer name>…], the issuers of
-// BROKER_K8S_OIDC_ISSUER its account's token is taken from, as a BROKER_API_ACCOUNTS entry may: an
-// entry that names none takes the first issuer alone, one that names some takes those in its
-// order, and a Google entry takes none.
-func TestParseNATSServicesReadsTheIssuersAnEntryNames(t *testing.T) {
-	daemon, listener := "daemon/-/*="+daemonAccount, "listener/dev-stack/*="+listenerAccount+"=second,first"
-	measure := "measure/-/*=google:" + measureAccount
-	services, err := ParseNATSServices(daemon+" "+listener+" "+measure, twoIssuers)
-	require.NoError(t, err)
-	require.Equal(t, []NATSService{
-		{Kind: NATSDaemon, Account: daemonAccount, Issuers: []string{"first"}, AllProjects: true, Text: daemon},
-		{Kind: NATSListener, MachineID: "dev-stack", Account: listenerAccount, Issuers: []string{"second", "first"}, AllProjects: true, Text: listener},
-		{Kind: NATSMeasure, Account: measureAccount, Google: true, AllProjects: true, Text: measure},
-	}, services)
-}
-
 // An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
-// comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,…]]. The
-// projects are read sorted, each once, and no other kind's entry carries any.
+// comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
+// sorted, each once, and no other kind's entry carries any.
 func TestParseNATSServicesReadsAnEdgeListenersProjects(t *testing.T) {
 	edge, listener := "edge-listener/edge-a/PRIV,OTHER="+edgeAccount, "listener/host-a/*="+listenerAccount
-	services, err := ParseNATSServices(edge+" "+listener, oneIssuer)
+	services, err := ParseNATSServices(edge + " " + listener)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Issuers: []string{""}, Projects: []string{"OTHER", "PRIV"}, Text: edge},
-		{Kind: NATSListener, MachineID: "host-a", Account: listenerAccount, Issuers: []string{""}, AllProjects: true, Text: listener},
+		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"OTHER", "PRIV"}, Text: edge},
+		{Kind: NATSListener, MachineID: "host-a", Account: inCluster(listenerAccount), AllProjects: true, Text: listener},
 	}, services)
 }
 
-// An edge listener's entry names the issuers its account's token is taken from as every other
-// entry does, after its account: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>=<issuer
-// name>[,<issuer name>…]. One that names both issuers takes both, in its order, and one that names
-// none takes the first alone; the broker's API reads each edge listener with those issuers.
-func TestParseNATSServicesReadsTheIssuersAnEdgeListenersEntryNames(t *testing.T) {
-	named, unnamed := "edge-listener/edge-a/PRIV="+edgeAccount+"=second,first", "edge-listener/edge-b/OTHER="+otherEdgeAccount
-	services, err := ParseNATSServices(named+" "+unnamed, twoIssuers)
-	require.NoError(t, err)
-	require.Equal(t, []NATSService{
-		{Kind: NATSEdgeListener, MachineID: "edge-a", Account: edgeAccount, Issuers: []string{"second", "first"}, Projects: []string{"PRIV"}, Text: named},
-		{Kind: NATSEdgeListener, MachineID: "edge-b", Account: otherEdgeAccount, Issuers: []string{"first"}, Projects: []string{"OTHER"}, Text: unnamed},
-	}, services)
-	require.Equal(t, []api.EdgeListener{
-		{Account: edgeAccount, Issuers: []string{"second", "first"}, Projects: []string{"PRIV"}},
-		{Account: otherEdgeAccount, Issuers: []string{"first"}, Projects: []string{"OTHER"}},
-	}, NATSCallout{Services: services}.EdgeListeners())
-}
-
-// EdgeListeners is each edge listener's entry as the broker's API reads it, its account, its
-// issuers and its projects, and no entry of another kind: a listener's account is no edge
-// listener, whatever projects its own grant reaches.
+// EdgeListeners is each edge listener's entry as the broker's API reads it, its account and its
+// projects, and no entry of another kind: a listener's account is no edge listener, whatever
+// projects its own grant reaches.
 func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
-	services, err := ParseNATSServices("listener/host-a/*="+listenerAccount+" edge-listener/edge-a/PRIV="+edgeAccount+
-		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com daemon/-/-="+daemonAccount, oneIssuer)
+	services, err := ParseNATSServices("listener/host-a/*=" + listenerAccount + " edge-listener/edge-a/PRIV=" + edgeAccount +
+		" edge-listener/edge-g/OTHER=google:example-edge@example-project.iam.gserviceaccount.com daemon/-/-=" + daemonAccount)
 	require.NoError(t, err)
 	require.Equal(t, []api.EdgeListener{
-		{Account: edgeAccount, Issuers: []string{""}, Projects: []string{"PRIV"}},
-		{Account: "example-edge@example-project.iam.gserviceaccount.com", Google: true, Projects: []string{"OTHER"}},
+		{Account: inCluster(edgeAccount), Projects: []string{"PRIV"}},
+		{Account: identity.Account{Kind: google.Kind, Address: "example-edge@example-project.iam.gserviceaccount.com"}, Projects: []string{"OTHER"}},
 	}, NATSCallout{Services: services}.EdgeListeners())
 	require.Empty(t, NATSCallout{}.EdgeListeners())
 }
@@ -113,72 +79,48 @@ func TestEdgeListenersAreTheEdgeListenerEntries(t *testing.T) {
 // project's messages, so its entry takes the whole grant and is refused at the broker's start
 // naming the entry when it asks for its exchange projects.
 func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
-	_, err := ParseNATSServices("measure/-/-=google:"+measureAccount, oneIssuer)
+	_, err := ParseNATSServices("measure/-/-=google:" + measureAccount)
 	require.ErrorContains(t, err, `"measure/-/-=google:`+measureAccount+`"`)
 	require.ErrorContains(t, err, "measure")
-	services, err := ParseNATSServices("measure/-/*=google:"+measureAccount, oneIssuer)
+	services, err := ParseNATSServices("measure/-/*=google:" + measureAccount)
 	require.NoError(t, err)
 	require.True(t, services[0].AllProjects)
 }
 
-// Every entry the broker could not serve is refused at start, naming the entry, and so is every
-// issuer name the broker could not take an account's token from, an edge listener's as any
-// other's: one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a google: entry, and
-// any while that list is one bare URL.
+// Every entry the broker could not serve is refused at start, naming the entry.
 func TestParseNATSServicesRefusals(t *testing.T) {
-	const (
-		unheld     = "daemon/-/*=" + daemonAccount + "=third"
-		twice      = "daemon/-/*=" + daemonAccount + "=first,second,first"
-		onGoogle   = "measure/-/*=google:" + measureAccount + "=first"
-		besideBare = "daemon/-/*=" + daemonAccount + "=first"
-		edgeUnheld = "edge-listener/edge-a/PRIV=" + edgeAccount + "=first,third"
-		edgeGoogle = "edge-listener/edge-g/PRIV=google:example-edge@example-project.iam.gserviceaccount.com=first"
-	)
-	for name, row := range map[string]struct {
-		raw     string
-		issuers []oidc.NamedIssuer
-		want    []string
-	}{
-		"an unknown kind":                             {"relay/-/*=" + daemonAccount, oneIssuer, nil},
-		"a dispatch entry with no machine id":         {"dispatch/-/*=" + daemonAccount, oneIssuer, nil},
-		"a listener entry with no machine id":         {"listener/-/*=" + listenerAccount, oneIssuer, nil},
-		"a webhook-listener entry with no machine id": {"webhook-listener/-/*=" + webhookListenerAccount, oneIssuer, nil},
-		"a daemon entry with a machine id":            {"daemon/host-a/-=" + daemonAccount, oneIssuer, nil},
-		"an empty machine id":                         {"listener//*=" + listenerAccount, oneIssuer, nil},
-		"a machine id holding a control character":    {"listener/a\x01b/*=" + listenerAccount, oneIssuer, nil},
-		"a machine id holding a wildcard":             {"listener/a*b/*=" + listenerAccount, oneIssuer, nil},
-		"a machine id holding a space":                {"listener/a\u00a0b/*=" + listenerAccount, oneIssuer, nil},
-		"a machine id holding the escape character":   {"listener/a%2Eb/*=" + listenerAccount, oneIssuer, nil},
-		"a machine id whose durable name is too long": {"listener/" + strings.Repeat("a", 250) + "/*=" + listenerAccount, oneIssuer, nil},
-		"an edge machine id holding the escape":       {"edge-listener/a%2Eb/PRIV=" + edgeAccount, oneIssuer, nil},
-		"a scope that is neither":                     {"daemon/-/PROJ=" + daemonAccount, oneIssuer, nil},
-		"no account":                                  {"daemon/-/-", oneIssuer, nil},
-		"too few parts":                               {"daemon/-=" + daemonAccount, oneIssuer, nil},
-		"an account of neither form":                  {"daemon/-/-=example-daemon", oneIssuer, nil},
-		"a namespace's default account":               {"daemon/-/-=system:serviceaccount:example-ns:default", oneIssuer, nil},
-		"a Google default account":                    {"measure/-/*=google:123-compute@developer.gserviceaccount.com", oneIssuer, nil},
-		"a Google service agent":                      {"measure/-/*=google:service-123@gcp-sa-pubsub.iam.gserviceaccount.com", oneIssuer, nil},
-		"an account given twice":                      {"daemon/-/-=" + daemonAccount + " listener/host-a/*=" + daemonAccount, oneIssuer, nil},
-		"an edge listener with no machine id":         {"edge-listener/-/PRIV=" + edgeAccount, oneIssuer, nil},
-		"an edge listener naming no project key":      {"edge-listener/edge-a/priv=" + edgeAccount, oneIssuer, nil},
-		"an edge listener naming a project twice":     {"edge-listener/edge-a/PRIV,PRIV=" + edgeAccount, oneIssuer, nil},
-		"an edge listener naming an empty project":    {"edge-listener/edge-a/PRIV,=" + edgeAccount, oneIssuer, nil},
-		"an edge listener naming seventeen projects":  {"edge-listener/edge-a/AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ=" + edgeAccount, oneIssuer, nil},
-		"projects for a listener":                     {"listener/host-a/PRIV=" + listenerAccount, oneIssuer, nil},
-		"an issuer the list does not hold":            {unheld, twoIssuers, []string{`"` + unheld + `"`, `"third"`, "first, second"}},
-		"one issuer named twice":                      {twice, twoIssuers, []string{`"` + twice + `"`, `"first"`, "twice"}},
-		"an issuer name on a google: entry":           {onGoogle, twoIssuers, []string{`"` + onGoogle + `"`, "Google"}},
-		"an issuer name beside one bare URL":          {besideBare, oneIssuer, []string{`"` + besideBare + `"`, "BROKER_K8S_OIDC_ISSUER", "bare"}},
-		"an edge listener naming an unheld issuer":    {edgeUnheld, twoIssuers, []string{`"` + edgeUnheld + `"`, `"third"`, "first, second"}},
-		"an issuer name on a google: edge listener":   {edgeGoogle, twoIssuers, []string{`"` + edgeGoogle + `"`, "Google"}},
+	for name, raw := range map[string]string{
+		"an unknown kind":                             "relay/-/*=" + daemonAccount,
+		"a dispatch entry with no machine id":         "dispatch/-/*=" + daemonAccount,
+		"a listener entry with no machine id":         "listener/-/*=" + listenerAccount,
+		"a webhook-listener entry with no machine id": "webhook-listener/-/*=" + webhookListenerAccount,
+		"a daemon entry with a machine id":            "daemon/host-a/-=" + daemonAccount,
+		"an empty machine id":                         "listener//*=" + listenerAccount,
+		"a machine id holding a control character":    "listener/a\x01b/*=" + listenerAccount,
+		"a machine id holding a wildcard":             "listener/a*b/*=" + listenerAccount,
+		"a machine id holding a space":                "listener/a\u00a0b/*=" + listenerAccount,
+		"a machine id holding the escape character":   "listener/a%2Eb/*=" + listenerAccount,
+		"a machine id whose durable name is too long": "listener/" + strings.Repeat("a", 250) + "/*=" + listenerAccount,
+		"an edge machine id holding the escape":       "edge-listener/a%2Eb/PRIV=" + edgeAccount,
+		"a scope that is neither":                     "daemon/-/PROJ=" + daemonAccount,
+		"no account":                                  "daemon/-/-",
+		"too few parts":                               "daemon/-=" + daemonAccount,
+		"an account of neither form":                  "daemon/-/-=example-daemon",
+		"a namespace's default account":               "daemon/-/-=system:serviceaccount:example-ns:default",
+		"a Google default account":                    "measure/-/*=google:123-compute@developer.gserviceaccount.com",
+		"a Google service agent":                      "measure/-/*=google:service-123@gcp-sa-pubsub.iam.gserviceaccount.com",
+		"an account given twice":                      "daemon/-/-=" + daemonAccount + " listener/host-a/*=" + daemonAccount,
+		"an edge listener with no machine id":         "edge-listener/-/PRIV=" + edgeAccount,
+		"an edge listener naming no project key":      "edge-listener/edge-a/priv=" + edgeAccount,
+		"an edge listener naming a project twice":     "edge-listener/edge-a/PRIV,PRIV=" + edgeAccount,
+		"an edge listener naming an empty project":    "edge-listener/edge-a/PRIV,=" + edgeAccount,
+		"an edge listener naming seventeen projects":  "edge-listener/edge-a/AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ=" + edgeAccount,
+		"projects for a listener":                     "listener/host-a/PRIV=" + listenerAccount,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ParseNATSServices(row.raw, row.issuers)
+			_, err := ParseNATSServices(raw)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), "BROKER_NATS_SERVICES")
-			for _, want := range row.want {
-				require.Contains(t, err.Error(), want)
-			}
 		})
 	}
 }
@@ -192,7 +134,7 @@ func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 	const machineID = "host.example.internal"
 	for kind, scope := range map[NATSServiceKind]string{NATSListener: "*", NATSWebhookListener: "*", NATSDispatch: "*", NATSEdgeListener: "PRIV"} {
 		t.Run(string(kind), func(t *testing.T) {
-			services, err := ParseNATSServices(string(kind)+"/"+machineID+"/"+scope+"="+listenerAccount, oneIssuer)
+			services, err := ParseNATSServices(string(kind) + "/" + machineID + "/" + scope + "=" + listenerAccount)
 			require.NoError(t, err)
 			require.Len(t, services, 1)
 			require.Equal(t, machineID, services[0].MachineID)
@@ -203,31 +145,28 @@ func TestParseNATSServicesTakesADottedMachineID(t *testing.T) {
 
 // The deployment's one operator identity and the writer hold's one probe are entries of their own
 // kinds, each listed once, with no machine id and the whole grant: the hold and the buckets
-// command reach no project's messages, and no project scope can hold a stream create. Each names
-// its issuers as every other entry does, and one that names none takes the first issuer alone. A
-// second entry of either kind, a machine id, the scope -, or an issuer the list does not hold is
-// refused, naming the entry.
+// command reach no project's messages, and no project scope can hold a stream create. A second
+// entry of either kind, a machine id, or the scope - is refused, naming the entry.
 func TestParseNATSServicesReadsTheOperatorKind(t *testing.T) {
 	const operator = "system:serviceaccount:envoy-operator:envoy-operator"
 	const probe = "system:serviceaccount:envoy-operator:envoy-hold-probe"
-	operatorText, probeText := "operator/-/*="+operator+"=second", "probe/-/*="+probe
-	services, err := ParseNATSServices(operatorText+" "+probeText, twoIssuers)
+	operatorText, probeText := "operator/-/*="+operator, "probe/-/*="+probe
+	services, err := ParseNATSServices(operatorText + " " + probeText)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSOperator, Account: operator, Issuers: []string{"second"}, AllProjects: true, Text: operatorText},
-		{Kind: NATSProbe, Account: probe, Issuers: []string{"first"}, AllProjects: true, Text: probeText},
+		{Kind: NATSOperator, Account: inCluster(operator), AllProjects: true, Text: operatorText},
+		{Kind: NATSProbe, Account: inCluster(probe), AllProjects: true, Text: probeText},
 	}, services)
 	require.Equal(t, "operator/"+operator, services[0].Name())
 	for raw, names := range map[string]string{
-		"operator/m1/*=" + operator:           "operator/m1/*=" + operator,
-		"operator/-/-=" + operator:            "operator/-/-=" + operator,
-		"operator/-/*=" + operator + "=third": "operator/-/*=" + operator + "=third",
+		"operator/m1/*=" + operator: "operator/m1/*=" + operator,
+		"operator/-/-=" + operator:  "operator/-/-=" + operator,
 		"operator/-/*=" + operator + " operator/-/*=system:serviceaccount:envoy-operator:second": "operator/-/*=system:serviceaccount:envoy-operator:second",
 		"probe/m1/*=" + probe: "probe/m1/*=" + probe,
 		"probe/-/-=" + probe:  "probe/-/-=" + probe,
 		"probe/-/*=" + probe + " probe/-/*=system:serviceaccount:envoy-operator:second": "probe/-/*=system:serviceaccount:envoy-operator:second",
 	} {
-		_, err := ParseNATSServices(raw, twoIssuers)
+		_, err := ParseNATSServices(raw)
 		require.ErrorContains(t, err, strconv.Quote(names), "ParseNATSServices(%q)", raw)
 	}
 }
@@ -235,8 +174,7 @@ func TestParseNATSServicesReadsTheOperatorKind(t *testing.T) {
 // The JetStream reader's entries are of their own kind, jsread, each with no machine id and the
 // whole grant (natsgrant.JSRead). A deployment runs its Legion pods under more than one account, so
 // it may list more than one jsread entry, each its own account, of either form, and each is named
-// jsread/<account>, as a server's connection listing reports it; a Kubernetes account's token is
-// taken from the one issuer of a bare BROKER_K8S_OIDC_ISSUER URL.
+// jsread/<account>, as a server's connection listing reports it.
 func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	const (
 		worker = "system:serviceaccount:example-ns:example-jsread"
@@ -244,12 +182,12 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 		google = "example-jsread@example-project.iam.gserviceaccount.com"
 	)
 	first, second, third := "jsread/-/*="+worker, "jsread/-/*="+other, "jsread/-/*=google:"+google
-	services, err := ParseNATSServices(first+" "+second+" "+third, oneIssuer)
+	services, err := ParseNATSServices(first + " " + second + " " + third)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{
-		{Kind: NATSJSRead, Account: worker, Issuers: []string{""}, AllProjects: true, Text: first},
-		{Kind: NATSJSRead, Account: other, Issuers: []string{""}, AllProjects: true, Text: second},
-		{Kind: NATSJSRead, Account: google, Google: true, AllProjects: true, Text: third},
+		{Kind: NATSJSRead, Account: inCluster(worker), AllProjects: true, Text: first},
+		{Kind: NATSJSRead, Account: inCluster(other), AllProjects: true, Text: second},
+		{Kind: NATSJSRead, Account: googleAccount(t, google), AllProjects: true, Text: third},
 	}, services)
 	for index, account := range []string{worker, other, google} {
 		require.Equal(t, "jsread/"+account, services[index].Name())
@@ -266,12 +204,102 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		"jsread/host-a/*=" + account: "names a machine id, which a jsread's grant does not take",
 		"jsread/-/-=" + account:      "holds the JetStream reader to its exchange projects",
 	} {
-		_, err := ParseNATSServices(raw, oneIssuer)
+		_, err := ParseNATSServices(raw)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
-	_, err := ParseNATSServices("relay/-/*="+account, oneIssuer)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, operator or probe")
+	_, err := ParseNATSServices("relay/-/*=" + account)
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, operator or probe")
+}
+
+// The leader step-down service's entries are of their own kind, stepdown, each with no machine id
+// and the whole grant (natsgrant.StepDown). The operator's step-down command may run under more
+// than one account, so a deployment may list more than one stepdown entry, each its own account,
+// of either form, and each is named stepdown/<account>, as a server's connection listing reports
+// it.
+func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
+	const (
+		worker = "system:serviceaccount:example-ns:example-stepdown"
+		other  = "system:serviceaccount:example-other-ns:example-stepdown"
+		vm     = "example-stepdown@example-project.iam.gserviceaccount.com"
+	)
+	first, second, third := "stepdown/-/*="+worker, "stepdown/-/*="+other, "stepdown/-/*=google:"+vm
+	services, err := ParseNATSServices(first + " " + second + " " + third)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSStepDown, Account: inCluster(worker), AllProjects: true, Text: first},
+		{Kind: NATSStepDown, Account: inCluster(other), AllProjects: true, Text: second},
+		{Kind: NATSStepDown, Account: googleAccount(t, vm), AllProjects: true, Text: third},
+	}, services)
+	for index, account := range []string{worker, other, vm} {
+		require.Equal(t, "stepdown/"+account, services[index].Name())
+	}
+}
+
+// A stepdown entry is refused at the broker's start, naming the entry, when it names a machine id,
+// which the service's grant does not take, or holds the service to anything narrower than every
+// project: its exchange projects (-), which its grant cannot be held to, since it holds the leader
+// step-down of the notification stream, which serves every project, or a list of projects, which
+// only an edge listener's entry writes.
+func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-stepdown"
+	for raw, why := range map[string]string{
+		"stepdown/host-a/*=" + account: "names a machine id, which a stepdown's grant does not take",
+		"stepdown/-/-=" + account:      "holds the leader step-down service to its exchange projects, which its grant cannot be held to",
+		"stepdown/-/ACME=" + account:   "must be <kind>/<machine id or ->/<* or ->=<account> entries",
+	} {
+		_, err := ParseNATSServices(raw)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// One account may be named in a jsread entry and in a stepdown entry, as a deployment names each
+// account its Legion pods run under in both, in either order: a client asks for the stepdown entry
+// with the CONNECT user stepdown (natscred.StepDownUser) and for the other with the user service
+// (natscred.ServiceUser), so each connection asks for one entry. Each entry is read with its own
+// kind, and User answers the user that asks for it.
+func TestParseNATSServicesTakesOneAccountInAJSReadAndAStepDownEntry(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-legion"
+	jsread, stepdown := "jsread/-/*="+account, "stepdown/-/*="+account
+	clusterAccount := inCluster(account)
+	jsreadEntry := NATSService{Kind: NATSJSRead, Account: clusterAccount, AllProjects: true, Text: jsread}
+	stepdownEntry := NATSService{Kind: NATSStepDown, Account: clusterAccount, AllProjects: true, Text: stepdown}
+	for raw, want := range map[string][]NATSService{
+		jsread + " " + stepdown: {jsreadEntry, stepdownEntry},
+		stepdown + " " + jsread: {stepdownEntry, jsreadEntry},
+	} {
+		services, err := ParseNATSServices(raw)
+		require.NoError(t, err, "ParseNATSServices(%q)", raw)
+		require.Equal(t, want, services, "ParseNATSServices(%q)", raw)
+	}
+	require.Equal(t, natscred.ServiceUser, jsreadEntry.User())
+	require.Equal(t, natscred.StepDownUser, stepdownEntry.User())
+}
+
+// An account is named once for each CONNECT user: two stepdown entries of one account, asked for
+// by the user stepdown, or two entries of one account of other kinds, a jsread and a daemon entry,
+// both asked for by the user service, are refused at the broker's start, naming both entries and
+// the user that asks for both, since the auth service could not tell which of the two a
+// connection asks for. An entry of the other user's kind listed between them changes nothing.
+func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUser(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-legion"
+	jsread, stepdown, daemon := "jsread/-/*="+account, "stepdown/-/*="+account, "daemon/-/*="+account
+	for name, row := range map[string]struct {
+		entries             []string
+		first, second, user string
+	}{
+		"two stepdown entries":                                {[]string{stepdown, stepdown}, stepdown, stepdown, natscred.StepDownUser},
+		"a jsread and a daemon entry":                         {[]string{jsread, daemon}, jsread, daemon, natscred.ServiceUser},
+		"a second stepdown entry beside a jsread entry":       {[]string{stepdown, jsread, stepdown}, stepdown, stepdown, natscred.StepDownUser},
+		"a daemon entry beside a jsread and a stepdown entry": {[]string{jsread, stepdown, daemon}, jsread, daemon, natscred.ServiceUser},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseNATSServices(strings.Join(row.entries, " "))
+			require.ErrorContains(t, err, fmt.Sprintf("names the account %s in both %s and %s", account, strconv.Quote(row.first), strconv.Quote(row.second)))
+			require.ErrorContains(t, err, "one account connects as one service for each CONNECT user, and both entries are asked for by the user "+strconv.Quote(row.user))
+		})
+	}
 }
 
 // An edge listener's entry that gives it every project (*) or its exchange's projects (-) is
@@ -279,7 +307,18 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 // list of project keys: an edge listener serves only the projects its entry names.
 func TestAnEdgeEntryOfEveryOrTheExchangeProjectsIsRefusedNamingWhy(t *testing.T) {
 	for _, scope := range []string{allProjectsScope, exchangeScope} {
-		_, err := ParseNATSServices("edge-listener/edge-a/"+scope+"="+edgeAccount, oneIssuer)
+		_, err := ParseNATSServices("edge-listener/edge-a/" + scope + "=" + edgeAccount)
 		require.ErrorContains(t, err, "an edge listener serves only the projects its entry names", "scope %q", scope)
 	}
+}
+
+// googleAccount is the account a google: entry of a setting parses to, read through the same
+// parse the broker reads its settings with, so this test names no kind of its own.
+func googleAccount(t *testing.T, address string) identity.Account {
+	t.Helper()
+	account, err := ParseAccount("BROKER_NATS_SERVICES", "measure/-/*=google:"+address, "google:"+address)
+	if err != nil {
+		t.Fatalf("ParseAccount(google:%s): %v", address, err)
+	}
+	return account
 }

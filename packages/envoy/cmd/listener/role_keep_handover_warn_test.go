@@ -70,7 +70,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			// of the holder fails whichever other reader of the registry reads the bucket first.
 			failure := errors.New("the session bucket's read did not answer")
 			if test.fail {
-				swapSessionBucket(t, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
+				swapSessionBucket(t, nil, harness.sessions, func(kv natsgo.KeyValue) natsgo.KeyValue {
 					return bucketThatFails{KeyValue: kv, err: failure}
 				})
 			}

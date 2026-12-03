@@ -17,8 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/github"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -26,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -372,8 +375,8 @@ func TestLoadReadsTheDrainSeconds(t *testing.T) {
 // TestLoadRefusesALeaseAnOutageCanRunOut pins the exact boundary of the lease refusal at the two
 // sweeps the documents and the tests name, from the model of the renewers' own retry schedules
 // (internal/cipher/leasetime): the largest refused lease is refused naming both settings, the
-// gap and the floor, and one second more is accepted. The defaults pass, and so does the pair
-// cmd/cipherd's outage test runs at, so no deployment and no test stops on this refusal.
+// gap and the floor, and one second more is accepted. The defaults pass, so no deployment stops on
+// this refusal.
 func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 	model := leasetime.Production()
 	for _, sweep := range []int{5, 60} {
@@ -403,12 +406,9 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 		}
 		t.Logf("lease %s at a sweep of %d is accepted", accepted, sweep)
 	}
-	// The defaults, and the lease and sweep TestABrokerOutageLongerThanALease runs at, which it
-	// takes from the same model.
-	outageLease := int(model.Shortest(time.Second) / time.Second)
+	// The defaults, and the default lease at the longest sweep.
 	for _, c := range []struct{ lease, sweep string }{
 		{"", ""},
-		{strconv.Itoa(outageLease), "1"},
 		{"900", "60"},
 	} {
 		e := validEnv()
@@ -421,6 +421,33 @@ func TestLoadRefusesALeaseAnOutageCanRunOut(t *testing.T) {
 			continue
 		}
 		t.Logf("lease %d at a sweep of %d is accepted", cfg.LeaseSeconds, cfg.SweepSeconds)
+	}
+}
+
+// TestLoadReadsTheLeaseTestSeconds pins BROKER_LEASE_TEST_SECONDS: unset it is 0, and
+// BROKER_LEASE_SECONDS holds; a whole number of seconds from 1 to 3600 is read, a lease the floor
+// refuses as BROKER_LEASE_SECONDS at the same sweep among them; anything else refuses the start
+// naming the variable.
+func TestLoadReadsTheLeaseTestSeconds(t *testing.T) {
+	if cfg, err := Load(env(validEnv())); err != nil || cfg.LeaseTestSeconds != 0 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load with BROKER_LEASE_TEST_SECONDS unset = (test %d, lease %d, %v), want 0 and the default 900", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	e := validEnv()
+	e["BROKER_LEASE_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_SECONDS (30) is too short") {
+		t.Fatalf("Load(BROKER_LEASE_SECONDS=30, BROKER_SWEEP_SECONDS=1) = %v, want the floor's refusal", err)
+	}
+	e = validEnv()
+	e["BROKER_LEASE_TEST_SECONDS"], e["BROKER_SWEEP_SECONDS"] = "30", "1"
+	if cfg, err := Load(env(e)); err != nil || cfg.LeaseTestSeconds != 30 || cfg.LeaseSeconds != 900 {
+		t.Fatalf("Load(BROKER_LEASE_TEST_SECONDS=30, BROKER_SWEEP_SECONDS=1) = (test %d, lease %d, %v), want 30 read beside the default lease", cfg.LeaseTestSeconds, cfg.LeaseSeconds, err)
+	}
+	for _, bad := range []string{"0", "3601", "thirty", "-1", "2.5"} {
+		e := validEnv()
+		e["BROKER_LEASE_TEST_SECONDS"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_LEASE_TEST_SECONDS") {
+			t.Errorf("BROKER_LEASE_TEST_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
+		}
 	}
 }
 
@@ -1240,7 +1267,9 @@ func TestLoadReadsTheRegisteredServices(t *testing.T) {
 const exampleVMServiceAccount = "example-fleet@example-project.iam.gserviceaccount.com"
 
 // validVMEnv is validEnv with one VM service fully configured: the Google audience, the service's
-// account, its project and its instance-name pattern.
+// account, its project and its instance-name pattern. The google provider's own tests hold what
+// each of those four settings parses to (identity/google's settings_test.go); here they stand for
+// a configuration that lists a machine.
 func validVMEnv() map[string]string {
 	e := validEnv()
 	e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "example-broker"
@@ -1250,169 +1279,9 @@ func validVMEnv() map[string]string {
 	return e
 }
 
-// TestLoadReadsTheVMServices pins the four VM settings: one entry gives the service, the project
-// and the instance pattern, each keyed by the account's email.
-func TestLoadReadsTheVMServices(t *testing.T) {
-	cfg, err := Load(env(validVMEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.GoogleOIDCAudience != "example-broker" {
-		t.Fatalf("GoogleOIDCAudience = %q, want example-broker", cfg.GoogleOIDCAudience)
-	}
-	if want := map[string]string{exampleVMServiceAccount: "example-service"}; !maps.Equal(cfg.VMServicesByAccount, want) {
-		t.Fatalf("VMServicesByAccount = %v, want %v", cfg.VMServicesByAccount, want)
-	}
-	pinned := []exchange.GoogleEntry{{Account: exampleVMServiceAccount, Service: "example-service", CloudProject: "example-project", Instance: "example-vm-*"}}
-	if !slices.Equal(cfg.ExchangeGoogleAccounts, pinned) {
-		t.Fatalf("ExchangeGoogleAccounts = %+v, want %+v: the two pins are read into the entry and nowhere else", cfg.ExchangeGoogleAccounts, pinned)
-	}
-
-	// Two accounts for one service, entries separated by any white space, and an audience with
-	// white space around it, which is trimmed, as a token's audience never carries it.
-	const second = "second-fleet@example-project.iam.gserviceaccount.com"
-	two := validVMEnv()
-	two["BROKER_GOOGLE_OIDC_AUDIENCE"] = " \texample-broker\n"
-	two["BROKER_VM_SERVICES"] += "\texample-service=" + second
-	two["BROKER_VM_PROJECTS"] += "\n" + second + "=example-other"
-	two["BROKER_VM_INSTANCES"] += "\t" + second + "=example-vm-[0-9]*"
-	cfg, err = Load(env(two))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.GoogleOIDCAudience != "example-broker" {
-		t.Fatalf("GoogleOIDCAudience = %q, want example-broker with its white space trimmed", cfg.GoogleOIDCAudience)
-	}
-	if want := map[string]string{exampleVMServiceAccount: "example-service", second: "example-service"}; !maps.Equal(cfg.VMServicesByAccount, want) {
-		t.Fatalf("VMServicesByAccount with two accounts = %v, want %v", cfg.VMServicesByAccount, want)
-	}
-	bothPinned := []exchange.GoogleEntry{
-		{Account: exampleVMServiceAccount, Service: "example-service", CloudProject: "example-project", Instance: "example-vm-*"},
-		{Account: second, Service: "example-service", CloudProject: "example-other", Instance: "example-vm-[0-9]*"},
-	}
-	if !slices.Equal(cfg.ExchangeGoogleAccounts, bothPinned) {
-		t.Fatalf("ExchangeGoogleAccounts with two accounts = %+v, want %+v", cfg.ExchangeGoogleAccounts, bothPinned)
-	}
-	// A second account pinned in one setting and not the other is half a pin, refused naming
-	// both settings and that account, not only the first's.
-	for _, missing := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
-		e := maps.Clone(two)
-		e[missing] = validVMEnv()[missing]
-		named := "BROKER_VM_INSTANCES"
-		if missing == "BROKER_VM_INSTANCES" {
-			named = "BROKER_VM_PROJECTS"
-		}
-		_, err := Load(env(e))
-		want := named + " names " + second + " but " + missing + ` does not, got "example-service=` + second + `"`
-		if err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("Load with the second account missing from %s = %v, want a refusal starting %q", missing, err, want)
-		}
-	}
-	// The pinned account with no BROKER_VM_EXCHANGE_ACCOUNTS entry is one machine entry of the
-	// exchange: its service and its two pins, and no person, no project and no session.
-	oneEntry, err := Load(env(validVMEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []exchange.GoogleEntry{{
-		Account: exampleVMServiceAccount, Service: "example-service",
-		CloudProject: "example-project", Instance: "example-vm-*",
-	}}
-	if !slices.Equal(oneEntry.ExchangeGoogleAccounts, want) {
-		t.Fatalf("ExchangeGoogleAccounts = %+v, want %+v", oneEntry.ExchangeGoogleAccounts, want)
-	}
-}
-
-// TestTheGoogleIssuerDefaultsToGooglesOwn: BROKER_GOOGLE_OIDC_ISSUER is Google's own issuer when
-// the environment names none, and a dev stack's stand-in when it does, which is the only reason
-// the variable exists.
-func TestTheGoogleIssuerDefaultsToGooglesOwn(t *testing.T) {
-	cfg, err := Load(env(validVMEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.GoogleOIDCIssuer != DefaultGoogleOIDCIssuer || DefaultGoogleOIDCIssuer != "https://accounts.google.com" {
-		t.Fatalf("GoogleOIDCIssuer = %q, want %q", cfg.GoogleOIDCIssuer, DefaultGoogleOIDCIssuer)
-	}
-	e := validVMEnv()
-	e["BROKER_GOOGLE_OIDC_ISSUER"] = " http://127.0.0.1:8080\n"
-	if cfg, err = Load(env(e)); err != nil || cfg.GoogleOIDCIssuer != "http://127.0.0.1:8080" {
-		t.Fatalf("GoogleOIDCIssuer with a stand-in issuer = %q, %v; want the issuer with its white space trimmed", cfg.GoogleOIDCIssuer, err)
-	}
-	// With no Google audience the issuer is still answered, since nothing reads it then: it is
-	// the audience that turns Google identity tokens on at all.
-	if cfg, err = Load(env(validEnv())); err != nil || cfg.GoogleOIDCIssuer != DefaultGoogleOIDCIssuer {
-		t.Fatalf("GoogleOIDCIssuer with no Google audience = %q, %v; want the default", cfg.GoogleOIDCIssuer, err)
-	}
-}
-
-// TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject pins BROKER_VM_EXCHANGE_ACCOUNTS: a
-// listed account it names writes that project, acts for that person and may fix its session,
-// while a listed account it does not name is its service and nothing else. Its refusals are each
-// its own: an entry that is not of the form, a blank field, an account no VM service lists, an
-// account named twice, an account no VM setting may name, and the setting with no Google
-// audience.
-func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
-	const second = "second-fleet@example-project.iam.gserviceaccount.com"
-	e := validVMEnv()
-	e["BROKER_VM_SERVICES"] += " example-other=" + second
-	e["BROKER_VM_PROJECTS"] += " " + second + "=example-other"
-	e["BROKER_VM_INSTANCES"] += " " + second + "=example-vm-*"
-	e["BROKER_VM_EXCHANGE_ACCOUNTS"] = exampleVMServiceAccount + "=EXAMPLE=ada@example.com=example-fleet-1"
-	cfg, err := Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []exchange.GoogleEntry{
-		{
-			Account: exampleVMServiceAccount, Service: "example-service",
-			CloudProject: "example-project", Instance: "example-vm-*",
-			Project: "EXAMPLE", Person: "ada@example.com", Session: "example-fleet-1",
-		},
-		{
-			Account: second, Service: "example-other",
-			CloudProject: "example-other", Instance: "example-vm-*",
-		},
-	}
-	if !slices.Equal(cfg.ExchangeGoogleAccounts, want) {
-		t.Fatalf("ExchangeGoogleAccounts = %+v, want %+v", cfg.ExchangeGoogleAccounts, want)
-	}
-	// An entry that fixes no session: everything after the third = is the session, so there is
-	// none to read.
-	noSession := validVMEnv()
-	noSession["BROKER_VM_EXCHANGE_ACCOUNTS"] = exampleVMServiceAccount + "=EXAMPLE=ada@example.com"
-	cfg, err = Load(env(noSession))
-	if err != nil || len(cfg.ExchangeGoogleAccounts) != 1 || cfg.ExchangeGoogleAccounts[0].Session != "" ||
-		cfg.ExchangeGoogleAccounts[0].Person != "ada@example.com" {
-		t.Fatalf("ExchangeGoogleAccounts with no session fixed = %+v, %v", cfg.ExchangeGoogleAccounts, err)
-	}
-	for _, row := range []struct{ value, want string }{
-		{exampleVMServiceAccount + "=EXAMPLE", "BROKER_VM_EXCHANGE_ACCOUNTS must be <service account email>=<project>=<person>[=<session>] entries"},
-		{exampleVMServiceAccount + "==ada@example.com", "BROKER_VM_EXCHANGE_ACCOUNTS must be <service account email>=<project>=<person>[=<session>] entries"},
-		{exampleVMServiceAccount + "=EXAMPLE=", "BROKER_VM_EXCHANGE_ACCOUNTS must be <service account email>=<project>=<person>[=<session>] entries"},
-		{"not-an-email=EXAMPLE=ada@example.com", "BROKER_VM_EXCHANGE_ACCOUNTS must name user-managed service accounts"},
-		{"system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com", "BROKER_VM_EXCHANGE_ACCOUNTS must name user-managed service accounts"},
-		{exampleVMServiceAccount + "=EXAMPLE=ada@example.com " + exampleVMServiceAccount + "=OTHER=bob@example.com",
-			"BROKER_VM_EXCHANGE_ACCOUNTS names the service account " + exampleVMServiceAccount + " twice"},
-		{second + "=EXAMPLE=ada@example.com", "BROKER_VM_EXCHANGE_ACCOUNTS names " + second},
-	} {
-		bad := validVMEnv()
-		bad["BROKER_VM_EXCHANGE_ACCOUNTS"] = row.value
-		_, err := Load(env(bad))
-		if err == nil || !strings.HasPrefix(err.Error(), row.want) {
-			t.Errorf("Load(BROKER_VM_EXCHANGE_ACCOUNTS=%q) = %v, want a refusal starting %q", row.value, err, row.want)
-		}
-	}
-	withoutAudience := validEnv()
-	withoutAudience["BROKER_VM_EXCHANGE_ACCOUNTS"] = exampleVMServiceAccount + "=EXAMPLE=ada@example.com"
-	_, err = Load(env(withoutAudience))
-	if want := "BROKER_VM_EXCHANGE_ACCOUNTS needs BROKER_GOOGLE_OIDC_AUDIENCE"; err == nil || !strings.HasPrefix(err.Error(), want) {
-		t.Fatalf("Load with the fleet grants and no Google audience = %v, want a refusal starting %q", err, want)
-	}
-}
-
 // TestTheVMSettingsLeaveEveryOtherFieldAlone pins requirement R4: a Kubernetes configuration loads
-// to the same Config with or without the four VM settings beside it, apart from the VM fields.
+// to the same Config with or without the four VM settings beside it, apart from the identity
+// providers' own settings, which the google provider's own tests hold (settings_test.go).
 func TestTheVMSettingsLeaveEveryOtherFieldAlone(t *testing.T) {
 	base := validEnv()
 	base["BROKER_K8S_OIDC_ISSUER"] = "https://oidc.eks.example.invalid/id/EXAMPLE"
@@ -1432,13 +1301,14 @@ func TestTheVMSettingsLeaveEveryOtherFieldAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.VMServicesByAccount == nil {
+	machines, _ := boot.ConfigOf[google.Config](got.Identity, google.Kind)
+	if len(machines.Machines) == 0 {
 		t.Fatal("the VM settings were not read")
 	}
-	got.GoogleOIDCAudience, got.VMServicesByAccount = "", nil
-	got.ExchangeGoogleAccounts = nil
+	// The providers' settings are the one field the VM settings change.
+	got.Identity, want.Identity = boot.Settings{}, boot.Settings{}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Config with the VM settings, VM fields cleared = %+v, want it equal to the Config without them, %+v", got, want)
+		t.Fatalf("the VM settings changed another field:\n got %+v\nwant %+v", got, want)
 	}
 }
 
@@ -1554,15 +1424,16 @@ func TestGoogleAPIAccountsAndVMServicesAreIndependent(t *testing.T) {
 			}
 			if row.api {
 				caller, _ := api.AccountFor("listener")
-				if want := map[string]api.Account{exampleListenerAccount: caller}; !reflect.DeepEqual(cfg.GoogleAPIAccounts, want) {
-					t.Fatalf("GoogleAPIAccounts = %v, want %v", cfg.GoogleAPIAccounts, want)
+				if want := map[identity.Account]api.Account{{Kind: google.Kind, Address: exampleListenerAccount}: caller}; !maps.Equal(cfg.APIAccounts, want) {
+					t.Fatalf("APIAccounts = %v, want %v", cfg.APIAccounts, want)
 				}
 			}
-			if !row.services && (cfg.VMServicesByAccount != nil || cfg.ExchangeGoogleAccounts != nil) {
-				t.Fatalf("VM services = %v, exchange entries = %v; want neither without BROKER_VM_SERVICES", cfg.VMServicesByAccount, cfg.ExchangeGoogleAccounts)
+			machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
+			if !row.services && machines.Machines != nil {
+				t.Fatalf("the google provider's machines = %v, want none without BROKER_VM_SERVICES", machines.Machines)
 			}
-			if row.services && len(cfg.ExchangeGoogleAccounts) != 1 {
-				t.Fatalf("exchange entries = %v, want the listed VM service", cfg.ExchangeGoogleAccounts)
+			if row.services && len(machines.Machines) != 1 {
+				t.Fatalf("the google provider's machines = %v, want the listed VM service", machines.Machines)
 			}
 		})
 	}
@@ -1593,122 +1464,6 @@ func TestVMCallerSettingsNeedVMServices(t *testing.T) {
 	}
 }
 
-// TestAVMAccountIsPinnedToBothOrToNeither pins the rule each pin follows: an account named in
-// BROKER_VM_PROJECTS and in BROKER_VM_INSTANCES is held to that project and those names, an
-// account named in neither takes its machines wherever they run, and an account named in one and
-// not the other is refused at boot naming both settings and the account, since half a pin says
-// nothing clear. It also pins that neither setting may name an account no VM service lists (the
-// first such entry as written is the one named), an account twice, or a malformed value; and that
-// an instance glob holds only an instance name's characters and path.Match's.
-func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
-	for _, missing := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
-		named := "BROKER_VM_INSTANCES"
-		if missing == "BROKER_VM_INSTANCES" {
-			named = "BROKER_VM_PROJECTS"
-		}
-		e := validVMEnv()
-		delete(e, missing)
-		_, err := Load(env(e))
-		want := named + " names " + exampleVMServiceAccount + " but " + missing + ` does not, got "example-service=` + exampleVMServiceAccount + `"`
-		if err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("Load with %s unset = %v, want a refusal starting %q", missing, err, want)
-		}
-	}
-	// Neither pin: the account is listed, and its entry takes a machine wherever it runs.
-	unpinned := validVMEnv()
-	delete(unpinned, "BROKER_VM_PROJECTS")
-	delete(unpinned, "BROKER_VM_INSTANCES")
-	cfg, err := Load(env(unpinned))
-	if err != nil {
-		t.Fatalf("Load with neither pin = %v, want an unpinned account", err)
-	}
-	// Neither pin reaches the entry, which is the only place a pin is read.
-	want := []exchange.GoogleEntry{{Account: exampleVMServiceAccount, Service: "example-service"}}
-	if !slices.Equal(cfg.ExchangeGoogleAccounts, want) {
-		t.Errorf("ExchangeGoogleAccounts with neither pin = %+v, want %+v", cfg.ExchangeGoogleAccounts, want)
-	}
-	const other, third = "other-fleet@example-project.iam.gserviceaccount.com", "third-fleet@example-project.iam.gserviceaccount.com"
-	for name, values := range map[string][2]string{
-		"BROKER_VM_PROJECTS":  {"example-project", "example-project"},
-		"BROKER_VM_INSTANCES": {"example-vm-*", "example-vm-*"},
-	} {
-		// Twenty loads, since a refusal that ranged over a map would name either account.
-		for range 20 {
-			e := validVMEnv()
-			e[name] += " " + other + "=" + values[0] + " " + third + "=" + values[1]
-			_, err := Load(env(e))
-			want := name + " names " + other + `, got "` + other + "=" + values[0] + `", but BROKER_VM_SERVICES does not list it`
-			if err == nil || !strings.HasPrefix(err.Error(), want) {
-				t.Fatalf("Load with %s naming two unlisted accounts = %v, want a refusal starting %q", name, err, want)
-			}
-		}
-	}
-	for _, row := range []struct{ name, value string }{
-		{"BROKER_VM_PROJECTS", "Example_Project"},
-		{"BROKER_VM_PROJECTS", "123456789012"},
-		{"BROKER_VM_PROJECTS", "example-project=x"},
-		{"BROKER_VM_INSTANCES", "example-vm-["},
-		{"BROKER_VM_INSTANCES", "[!t]*"},
-		{"BROKER_VM_INSTANCES", "example-vm-*/"},
-		{"BROKER_VM_INSTANCES", "Example-VM-*"},
-		{"BROKER_VM_INSTANCES", "example-vm-*=x"},
-		{"BROKER_VM_INSTANCES", "example.vm.*"},
-		{"BROKER_VM_INSTANCES", "example_vm_*"},
-		{"BROKER_VM_INSTANCES", "a{b,c}"},
-		{"BROKER_VM_INSTANCES", `example-vm-\*`},
-		{"BROKER_VM_INSTANCES", "example-vm^x"},
-		{"BROKER_VM_INSTANCES", "^example-vm-*"},
-		{"BROKER_VM_INSTANCES", ""},
-		{"BROKER_VM_PROJECTS", ""},
-		{"BROKER_VM_PROJECTS", "short"},
-		{"BROKER_VM_PROJECTS", strings.Repeat("a", 31)},
-		{"BROKER_VM_PROJECTS", "example-project-"},
-	} {
-		e := validVMEnv()
-		bad := exampleVMServiceAccount + "=" + row.value
-		e[row.name] = bad
-		_, err := Load(env(e))
-		if err == nil || !strings.HasPrefix(err.Error(), row.name+" must be <service account email>=<") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
-			t.Errorf("Load(%s=%q) = %v, want a refusal naming it and the entry", row.name, bad, err)
-		}
-	}
-	for _, glob := range []string{"example-vm-[0-9]*", "example-vm-[^x]?", "*"} {
-		e := validVMEnv()
-		e["BROKER_VM_INSTANCES"] = exampleVMServiceAccount + "=" + glob
-		cfg, err := Load(env(e))
-		if err != nil || len(cfg.ExchangeGoogleAccounts) != 1 || cfg.ExchangeGoogleAccounts[0].Instance != glob {
-			t.Errorf("Load(BROKER_VM_INSTANCES glob %q) = %+v, %v; want it accepted", glob, cfg.ExchangeGoogleAccounts, err)
-		}
-	}
-	for _, setting := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
-		e := validVMEnv()
-		bad := "not-an-email=" + strings.SplitN(validVMEnv()[setting], "=", 2)[1]
-		e[setting] = bad
-		_, err := Load(env(e))
-		if want := setting + " must name user-managed service accounts"; err == nil || !strings.HasPrefix(err.Error(), want) || !strings.Contains(err.Error(), strconv.Quote(bad)) {
-			t.Errorf("Load(%s=%q) = %v, want a refusal starting %q and naming the entry", setting, bad, err, want)
-		}
-	}
-	for setting, row := range map[string]struct {
-		kind   string
-		values []string
-	}{
-		"BROKER_VM_PROJECTS":  {"project id", []string{"example-other", "example-project"}},
-		"BROKER_VM_INSTANCES": {"instance-name glob", []string{"example-other", "example-vm-*"}},
-	} {
-		kind := row.kind
-		for _, other := range row.values {
-			e := validVMEnv()
-			e[setting] += " " + exampleVMServiceAccount + "=" + other
-			_, err := Load(env(e))
-			want := setting + " names the service account " + exampleVMServiceAccount + " twice; each account has one " + kind + ", so name it once"
-			if err == nil || err.Error() != want {
-				t.Errorf("Load with an account given twice in %s = %v, want %q", setting, err, want)
-			}
-		}
-	}
-}
-
 // TestAnAccountBoundByTheKubernetesServicesIsRefusedAsAVMAccount pins that the two account kinds
 // never overlap: BROKER_SERVICE_LOGINS refuses a Google email, so a VM's account cannot log in as a
 // Kubernetes service, and BROKER_VM_SERVICES refuses a Kubernetes subject, so a pod's account cannot
@@ -1725,6 +1480,9 @@ func TestAnAccountBoundByTheKubernetesServicesIsRefusedAsAVMAccount(t *testing.T
 		t.Fatalf("Load with a Google account in BROKER_SERVICE_LOGINS = %v, want a refusal starting %q and naming the account", err, want)
 	}
 
+	// BROKER_VM_SERVICES refusing a Kubernetes subject is the google provider's own
+	// (identity/google's TestAKubernetesSubjectIsRefusedAsAVMAccount), reached through Load here
+	// so that no other refusal of the broker's stands in front of it.
 	const subject = "system:serviceaccount:example:example-sa"
 	e = validVMEnv()
 	e["BROKER_SERVICES"] = "example-service=" + subject
@@ -1734,21 +1492,6 @@ func TestAnAccountBoundByTheKubernetesServicesIsRefusedAsAVMAccount(t *testing.T
 	_, err = Load(env(e))
 	if want := `BROKER_VM_SERVICES must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got "example-service=` + subject + `"`; err == nil || err.Error() != want {
 		t.Fatalf("Load with a Kubernetes subject in BROKER_VM_SERVICES = %v, want %q", err, want)
-	}
-}
-
-// TestWithNoGoogleAudienceEveryVMFieldIsEmpty pins requirement R4's configuration half: with no
-// Google audience and no VM setting, every VM field is empty, so nothing downstream can act on one.
-func TestWithNoGoogleAudienceEveryVMFieldIsEmpty(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.GoogleOIDCAudience != "" || cfg.VMServicesByAccount != nil {
-		t.Fatalf("VM configuration = audience %q, services %v; want empty with no Google audience", cfg.GoogleOIDCAudience, cfg.VMServicesByAccount)
-	}
-	if cfg.ExchangeGoogleAccounts != nil {
-		t.Fatalf("ExchangeGoogleAccounts = %+v, want none with no Google audience: the exchange then registers no Google subject token type", cfg.ExchangeGoogleAccounts)
 	}
 }
 
@@ -1776,12 +1519,11 @@ func TestLoadReadsTheServiceLogins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry names no issuer, so each takes BROKER_K8S_OIDC_ISSUER's one, unnamed issuer.
-	want := map[string]enroll.ServiceLogin{
-		"system:serviceaccount:legion-system:legion-daemon-a": {Service: "legion-daemon", Issuers: []string{""}},
-		"system:serviceaccount:legion-system:legion-daemon-b": {Service: "legion-daemon", Issuers: []string{""}},
+	want := map[string]string{
+		"system:serviceaccount:legion-system:legion-daemon-a": "legion-daemon",
+		"system:serviceaccount:legion-system:legion-daemon-b": "legion-daemon",
 	}
-	if !reflect.DeepEqual(cfg.ServiceLogins, want) {
+	if !maps.Equal(cfg.ServiceLogins, want) {
 		t.Fatalf("ServiceLogins = %v, want %v", cfg.ServiceLogins, want)
 	}
 
@@ -1839,8 +1581,105 @@ func TestLoadTakesOneAccountInBothServiceLists(t *testing.T) {
 	if !maps.Equal(cfg.ServicesByAccount, want) {
 		t.Errorf("ServicesByAccount = %v, want %v", cfg.ServicesByAccount, want)
 	}
-	if wantLogins := map[string]enroll.ServiceLogin{account: {Service: "legion-daemon", Issuers: []string{""}}}; !reflect.DeepEqual(cfg.ServiceLogins, wantLogins) {
-		t.Errorf("ServiceLogins = %v, want %v", cfg.ServiceLogins, wantLogins)
+	if !maps.Equal(cfg.ServiceLogins, want) {
+		t.Errorf("ServiceLogins = %v, want %v", cfg.ServiceLogins, want)
+	}
+}
+
+// TestTheEnrollersSettingIsRead pins BROKER_SERVICE_ENROLLERS: <enroller service>=<pod service>
+// entries separated by white space of any kind, read keyed by the enroller service, each answering
+// the pod services its entries list in the order given. Unset, empty and white space alone read
+// nil. Two enrollers read one pod service each, and one enroller with two entries reads both. The
+// value Legion's worker split sets, legion-daemon=legion-worker, loads where no account of
+// BROKER_SERVICES is bound to legion-daemon, since the enroller is read from BROKER_SERVICE_LOGINS,
+// and that row checks that its settings still model the split. Each bad entry follows a good one,
+// so a loader that reads the first entry alone does not pass, and is refused naming the setting
+// and the entry: one with no "=", a pod service that no BROKER_SERVICES entry binds an account to,
+// whose refusal names BROKER_SERVICES too, and an enroller that no BROKER_SERVICE_LOGINS entry logs
+// in as, whose refusal names BROKER_SERVICE_LOGINS too. The three negative controls it catches: a
+// loader that skips the pod service's check (the legion-daemon=nobody row loads), one that checks
+// the enroller against BROKER_SERVICES rather than the logins (the split's row is refused), and one
+// that splits entries on commas (the two-entry rows are refused).
+func TestTheEnrollersSettingIsRead(t *testing.T) {
+	const good = "legion-daemon=legion-worker"
+	// withEnrollers is the cluster issuer with two logins, legion-daemon's and other-launcher's,
+	// and two services whose pods run as accounts of their own, legion-worker and legion-cache, so
+	// no account BROKER_SERVICES binds is legion-daemon's: the shape of Legion's worker split.
+	withEnrollers := func(value string, set bool) map[string]string {
+		e := withK8sIssuer()
+		e["BROKER_SERVICE_LOGINS"] = "legion-daemon=system:serviceaccount:legion-system:legion-daemon-legion other-launcher=system:serviceaccount:other:other-daemon"
+		e["BROKER_SERVICES"] = "legion-worker=system:serviceaccount:legion:legion-worker legion-cache=system:serviceaccount:legion:legion-cache"
+		if set {
+			e["BROKER_SERVICE_ENROLLERS"] = value
+		}
+		return e
+	}
+	for _, row := range []struct {
+		name string
+		// value is BROKER_SERVICE_ENROLLERS, set only where set is true.
+		value string
+		set   bool
+		// refused is every text the refusal must name; none for a value that loads.
+		refused []string
+		// want is what a value that loads reads.
+		want map[string][]string
+		// split marks the row of the value Legion's worker split sets, which also checks that the
+		// row's settings still model that split.
+		split bool
+	}{
+		{name: "unset"},
+		{name: "empty", set: true},
+		{name: "white space alone", value: " \n\t ", set: true},
+		{
+			name: "two entries of two enrollers", value: " legion-daemon=legion-worker\n\tother-launcher=legion-cache ", set: true,
+			want: map[string][]string{"legion-daemon": {"legion-worker"}, "other-launcher": {"legion-cache"}},
+		},
+		{
+			name: "two entries of one enroller", value: "legion-daemon=legion-worker legion-daemon=legion-cache", set: true,
+			want: map[string][]string{"legion-daemon": {"legion-worker", "legion-cache"}},
+		},
+		{
+			name: "the worker split's value", value: good, set: true,
+			want:  map[string][]string{"legion-daemon": {"legion-worker"}},
+			split: true,
+		},
+		{
+			name: "an entry with no =", value: good + " legion-daemon", set: true,
+			refused: []string{"BROKER_SERVICE_ENROLLERS", strconv.Quote("legion-daemon")},
+		},
+		{
+			name: "a pod service BROKER_SERVICES binds no account to", value: good + " legion-daemon=nobody", set: true,
+			refused: []string{"BROKER_SERVICE_ENROLLERS", strconv.Quote("legion-daemon=nobody"), "BROKER_SERVICES"},
+		},
+		{
+			name: "an enroller no BROKER_SERVICE_LOGINS entry logs in as", value: good + " nobody=legion-worker", set: true,
+			refused: []string{"BROKER_SERVICE_ENROLLERS", strconv.Quote("nobody=legion-worker"), "BROKER_SERVICE_LOGINS"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cfg, err := Load(env(withEnrollers(row.value, row.set)))
+			for _, name := range row.refused {
+				if err == nil || !strings.Contains(err.Error(), name) {
+					t.Fatalf("Load = %v, want a refusal naming %s", err, strings.Join(row.refused, " and "))
+				}
+			}
+			if len(row.refused) > 0 {
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load = %v, want no refusal", err)
+			}
+			if row.split {
+				logsIn := slices.Contains(slices.Collect(maps.Values(cfg.ServiceLogins)), "legion-daemon")
+				bound := slices.Contains(slices.Collect(maps.Values(cfg.ServicesByAccount)), "legion-daemon")
+				if !logsIn || bound {
+					t.Fatalf("ServiceLogins = %v and ServicesByAccount = %v, want a login of legion-daemon and no account bound to it: the row no longer models Legion's worker split", cfg.ServiceLogins, cfg.ServicesByAccount)
+				}
+			}
+			if !reflect.DeepEqual(cfg.ServiceEnrollers, row.want) {
+				t.Fatalf("ServiceEnrollers = %#v, want exactly %#v", cfg.ServiceEnrollers, row.want)
+			}
+		})
 	}
 }
 
@@ -1914,8 +1753,8 @@ func TestRegistrarSettings(t *testing.T) {
 			refused: []string{"BROKER_POD_REGISTRARS", strconv.Quote("legion-daemon=" + worker)},
 		},
 		{
-			name: "a registrar that is a Google account", env: withAudiences(list(googleAPIAccountTag + exampleListenerAccount + "=" + worker)),
-			refused: []string{"BROKER_POD_REGISTRARS", strconv.Quote(googleAPIAccountTag + exampleListenerAccount + "=" + worker)},
+			name: "a registrar that is a Google account", env: withAudiences(list(google.AccountTag + exampleListenerAccount + "=" + worker)),
+			refused: []string{"BROKER_POD_REGISTRARS", strconv.Quote(google.AccountTag + exampleListenerAccount + "=" + worker)},
 		},
 		{
 			name: "a pod account that is no subject", env: withAudiences(list(daemonA + "=example-worker")),
@@ -1984,8 +1823,10 @@ func TestRegistrarSettings(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load = %v, want no refusal", err)
 			}
-			if !maps.Equal(cfg.PodRegistrars, row.registrars) || cfg.PodRegistrationAudience != row.audience {
-				t.Fatalf("Load read the pairs %v and the audience %q, want exactly %v and %q", cfg.PodRegistrars, cfg.PodRegistrationAudience, row.registrars, row.audience)
+			pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+			audience := pods.PodRegistrationAudience
+			if !maps.Equal(cfg.PodRegistrars, row.registrars) || audience != row.audience {
+				t.Fatalf("Load read the pairs %v and the audience %q, want exactly %v and %q", cfg.PodRegistrars, audience, row.registrars, row.audience)
 			}
 		})
 	}
@@ -2094,17 +1935,16 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load = %v, want no refusal", err)
 			}
+			// The cluster's issuer and every audience of its tokens are the pod provider's own
+			// settings now (boot.ConfigOf), and the broker's own Config holds none of them.
 			// reflect.DeepEqual tells a nil list from an empty one: with neither setting the
-			// broker holds no list at all. The issuer is the one bare URL, with no name.
-			var issuers []oidc.NamedIssuer
-			if row.issuer != "" {
-				issuers = []oidc.NamedIssuer{{URL: row.issuer}}
+			// broker holds no list at all.
+			pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+			if pods.Issuer != row.issuer || !reflect.DeepEqual(pods.Audiences, row.audiences) {
+				t.Fatalf("Load read the issuer %q and the audiences %#v, want exactly %q and %#v", pods.Issuer, pods.Audiences, row.issuer, row.audiences)
 			}
-			if !slices.Equal(cfg.K8sOIDCIssuers, issuers) || !reflect.DeepEqual(cfg.K8sOIDCAudiences, row.audiences) {
-				t.Fatalf("Load read the issuers %+v and the audiences %#v, want exactly %+v and %#v", cfg.K8sOIDCIssuers, cfg.K8sOIDCAudiences, issuers, row.audiences)
-			}
-			if cfg.ExchangeK8sAudience != row.exchange || cfg.PodRegistrationAudience != row.registration || cfg.NATS.K8sAudience != row.nats {
-				t.Fatalf("Load read the exchange audience %q, the registration audience %q and the NATS audience %q, want %q, %q and %q", cfg.ExchangeK8sAudience, cfg.PodRegistrationAudience, cfg.NATS.K8sAudience, row.exchange, row.registration, row.nats)
+			if pods.ExchangeAudience != row.exchange || pods.PodRegistrationAudience != row.registration || pods.NATSAudience != row.nats {
+				t.Fatalf("Load read the exchange audience %q, the registration audience %q and the NATS audience %q, want %q, %q and %q", pods.ExchangeAudience, pods.PodRegistrationAudience, pods.NATSAudience, row.exchange, row.registration, row.nats)
 			}
 		})
 	}
@@ -2640,14 +2480,6 @@ func withK8sIssuer() map[string]string {
 	return e
 }
 
-// withExchange is withK8sIssuer, whose issuer is one bare URL, with the audience of a token
-// exchange, which takes that issuer.
-func withExchange() map[string]string {
-	e := withK8sIssuer()
-	e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
-	return e
-}
-
 // exampleListenerAccount is the placeholder Google service account a listed caller on a VM runs
 // as, as BROKER_API_ACCOUNTS names it; this repository is public, so no real account appears.
 const exampleListenerAccount = "example-listener@example-project.iam.gserviceaccount.com"
@@ -2662,8 +2494,8 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.APIAccounts != nil || cfg.GoogleAPIAccounts != nil {
-		t.Fatalf("APIAccounts = %v and GoogleAPIAccounts = %v, want neither when BROKER_API_ACCOUNTS is unset", cfg.APIAccounts, cfg.GoogleAPIAccounts)
+	if cfg.APIAccounts != nil {
+		t.Fatalf("APIAccounts = %v, want none when BROKER_API_ACCOUNTS is unset", cfg.APIAccounts)
 	}
 	e := withK8sIssuer()
 	e["BROKER_API_ACCOUNTS"] = " dispatch=system:serviceaccount:example-ns:example-dispatch\nlistener=system:serviceaccount:example-ns:example-listener "
@@ -2671,17 +2503,14 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each entry names no issuer, so each takes BROKER_K8S_OIDC_ISSUER's one, unnamed issuer.
 	dispatchCaller, _ := api.AccountFor("dispatch")
-	dispatchCaller.Issuers = []string{""}
 	listenerCaller, _ := api.AccountFor("listener")
-	listenerCaller.Issuers = []string{""}
-	want := map[string]api.Account{
-		"system:serviceaccount:example-ns:example-dispatch": dispatchCaller,
-		"system:serviceaccount:example-ns:example-listener": listenerCaller,
+	want := map[identity.Account]api.Account{
+		{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-dispatch"}: dispatchCaller,
+		{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-listener"}: listenerCaller,
 	}
-	if !reflect.DeepEqual(cfg.APIAccounts, want) || cfg.GoogleAPIAccounts != nil {
-		t.Fatalf("APIAccounts = %v and GoogleAPIAccounts = %v, want %v and no Google caller", cfg.APIAccounts, cfg.GoogleAPIAccounts, want)
+	if !maps.Equal(cfg.APIAccounts, want) {
+		t.Fatalf("APIAccounts = %v, want %v and no Google caller", cfg.APIAccounts, want)
 	}
 	for _, bad := range []string{
 		"dispatch", "=system:serviceaccount:a:b", "Dispatch=system:serviceaccount:a:b",
@@ -2713,10 +2542,7 @@ func TestLoadReadsTheAPIAccounts(t *testing.T) {
 // prove is refused here as BROKER_VM_SERVICES refuses it; and the two kinds live side by side.
 func TestLoadReadsAGoogleAPIAccount(t *testing.T) {
 	listenerCaller, _ := api.AccountFor("listener")
-	// A Kubernetes entry naming no issuer takes BROKER_K8S_OIDC_ISSUER's one, unnamed issuer; a
-	// Google entry takes none.
 	dispatchCaller, _ := api.AccountFor("dispatch")
-	dispatchCaller.Issuers = []string{""}
 
 	e := validVMEnv()
 	e["BROKER_API_ACCOUNTS"] = "listener=google:" + exampleListenerAccount
@@ -2724,9 +2550,9 @@ func TestLoadReadsAGoogleAPIAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantGoogle := map[string]api.Account{exampleListenerAccount: listenerCaller}
-	if !reflect.DeepEqual(cfg.GoogleAPIAccounts, wantGoogle) || cfg.APIAccounts != nil {
-		t.Fatalf("GoogleAPIAccounts = %v and APIAccounts = %v, want %v and no Kubernetes caller: a Google entry needs no cluster at all", cfg.GoogleAPIAccounts, cfg.APIAccounts, wantGoogle)
+	wantGoogle := map[identity.Account]api.Account{{Kind: google.Kind, Address: exampleListenerAccount}: listenerCaller}
+	if !maps.Equal(cfg.APIAccounts, wantGoogle) {
+		t.Fatalf("APIAccounts = %v, want %v and no Kubernetes caller: a Google entry needs no cluster at all", cfg.APIAccounts, wantGoogle)
 	}
 
 	both := validVMEnv()
@@ -2737,9 +2563,12 @@ func TestLoadReadsAGoogleAPIAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantK8s := map[string]api.Account{"system:serviceaccount:example-ns:example-dispatch": dispatchCaller}
-	if !reflect.DeepEqual(cfg.APIAccounts, wantK8s) || !reflect.DeepEqual(cfg.GoogleAPIAccounts, wantGoogle) {
-		t.Fatalf("APIAccounts = %v, GoogleAPIAccounts = %v; want %v and %v: each entry goes to the list its own kind is verified from", cfg.APIAccounts, cfg.GoogleAPIAccounts, wantK8s, wantGoogle)
+	want := map[identity.Account]api.Account{
+		{Kind: kubernetes.Kind, Address: "system:serviceaccount:example-ns:example-dispatch"}: dispatchCaller,
+		{Kind: google.Kind, Address: exampleListenerAccount}:                                  listenerCaller,
+	}
+	if !maps.Equal(cfg.APIAccounts, want) {
+		t.Fatalf("APIAccounts = %v; want %v: each entry keyed by its own kind, which its token is verified as", cfg.APIAccounts, want)
 	}
 
 	noAudience := validEnv()
@@ -2793,526 +2622,6 @@ func TestLoadRefusesACallerTheBrokerDoesNotKnow(t *testing.T) {
 	}
 }
 
-// The two cluster issuers the named-issuer tests list, as namedIssuersEnv names them: placeholders,
-// as every host in a test is.
-var (
-	firstIssuer  = oidc.NamedIssuer{Name: "first", URL: "https://oidc.first.example"}
-	secondIssuer = oidc.NamedIssuer{Name: "second", URL: "https://oidc.second.example"}
-)
-
-// namedIssuersEnv is validEnv with the cluster issuers firstIssuer and secondIssuer, in that order,
-// and the audience their tokens carry.
-func namedIssuersEnv() map[string]string {
-	e := validEnv()
-	e["BROKER_K8S_OIDC_ISSUER"] = firstIssuer.Name + "=" + firstIssuer.URL + "," + secondIssuer.Name + "=" + secondIssuer.URL
-	e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets"
-	return e
-}
-
-// refusedNaming fails t unless Load refuses e with an error naming each of want, and answers that
-// error.
-func refusedNaming(t *testing.T, e map[string]string, want ...string) error {
-	t.Helper()
-	_, err := Load(env(e))
-	if err == nil {
-		t.Fatalf("Load = no error, want a refusal naming %q", want)
-	}
-	for _, w := range want {
-		if !strings.Contains(err.Error(), w) {
-			t.Fatalf("Load refused with %q, want a refusal naming %q", err, w)
-		}
-	}
-	return err
-}
-
-// TestTheK8sIssuerSettingTakesNamedIssuers pins BROKER_K8S_OIDC_ISSUER's list: one bare URL loads
-// one issuer with no name, with the audiences and the account maps a deployment of one cluster
-// holds; named entries load in their order; and the setting refuses, naming itself and the entry
-// by its place in the list and holding no URL of the value, a malformed entry, a repeated name, a
-// repeated URL, a bare URL beside named entries, and an entry's URL holding a credential
-// (oidc.IssuerRefusal). BROKER_EXCHANGE_K8S_ISSUER names the exchange's issuers, which load in its
-// order, may be left out beside one issuer, and refuses, naming itself, an exchange whose issuers
-// are unclear.
-func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
-	t.Run("one bare URL loads one issuer with no name", func(t *testing.T) {
-		e := validEnv()
-		maps.Copy(e, map[string]string{
-			"BROKER_K8S_OIDC_ISSUER":       " https://oidc.eks.example.invalid/id/EXAMPLE ",
-			"BROKER_K8S_OIDC_AUDIENCE":     "agent-secrets",
-			"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange",
-			"BROKER_API_ACCOUNTS":          "dispatch=system:serviceaccount:example-ns:example-dispatch",
-			"BROKER_SERVICE_LOGINS":        "legion-daemon=system:serviceaccount:legion-system:legion-daemon",
-		})
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// A deployment that names its one cluster by its URL alone keeps the meaning of its
-		// settings: the URL, trimmed, as the cluster's issuer and the exchange's, the two
-		// audiences, the dispatch caller for its subject and legion-daemon for its login. Each
-		// entry takes the list's one issuer, which has no name.
-		bare := oidc.NamedIssuer{URL: "https://oidc.eks.example.invalid/id/EXAMPLE"}
-		if want := []oidc.NamedIssuer{bare}; !slices.Equal(cfg.K8sOIDCIssuers, want) {
-			t.Errorf("K8sOIDCIssuers = %+v, want %+v", cfg.K8sOIDCIssuers, want)
-		}
-		if want := []string{"agent-secrets"}; !slices.Equal(cfg.K8sOIDCAudiences, want) {
-			t.Errorf("K8sOIDCAudiences = %q, want %q", cfg.K8sOIDCAudiences, want)
-		}
-		if !slices.Equal(cfg.ExchangeK8sIssuers, []oidc.NamedIssuer{bare}) || cfg.ExchangeK8sAudience != "dispatch-exchange" {
-			t.Errorf("the exchange's issuers and audience = %+v and %q, want %+v and dispatch-exchange", cfg.ExchangeK8sIssuers, cfg.ExchangeK8sAudience, bare)
-		}
-		dispatch, _ := api.AccountFor("dispatch")
-		dispatch.Issuers = []string{""}
-		if want := map[string]api.Account{"system:serviceaccount:example-ns:example-dispatch": dispatch}; !reflect.DeepEqual(cfg.APIAccounts, want) {
-			t.Errorf("APIAccounts = %+v, want %+v", cfg.APIAccounts, want)
-		}
-		if want := map[string]enroll.ServiceLogin{"system:serviceaccount:legion-system:legion-daemon": {Service: "legion-daemon", Issuers: []string{""}}}; !reflect.DeepEqual(cfg.ServiceLogins, want) {
-			t.Errorf("ServiceLogins = %+v, want %+v", cfg.ServiceLogins, want)
-		}
-	})
-
-	t.Run("two named entries load in their order", func(t *testing.T) {
-		e := validEnv()
-		maps.Copy(e, map[string]string{
-			"BROKER_K8S_OIDC_ISSUER":       "second=https://oidc.second.example, first=https://oidc.first.example",
-			"BROKER_K8S_OIDC_AUDIENCE":     "agent-secrets",
-			"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange",
-			"BROKER_EXCHANGE_K8S_ISSUER":   "first",
-		})
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := []oidc.NamedIssuer{secondIssuer, firstIssuer}; !slices.Equal(cfg.K8sOIDCIssuers, want) {
-			t.Errorf("K8sOIDCIssuers = %+v, want %+v", cfg.K8sOIDCIssuers, want)
-		}
-		if want := []oidc.NamedIssuer{firstIssuer}; !slices.Equal(cfg.ExchangeK8sIssuers, want) {
-			t.Errorf("ExchangeK8sIssuers = %+v, want the issuer BROKER_EXCHANGE_K8S_ISSUER names, %+v", cfg.ExchangeK8sIssuers, want)
-		}
-	})
-
-	t.Run("the exchange's issuers load in the setting's order", func(t *testing.T) {
-		e := namedIssuersEnv()
-		maps.Copy(e, map[string]string{
-			"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange",
-			"BROKER_EXCHANGE_K8S_ISSUER":   "second, first",
-		})
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := []oidc.NamedIssuer{secondIssuer, firstIssuer}; !slices.Equal(cfg.ExchangeK8sIssuers, want) {
-			t.Errorf("ExchangeK8sIssuers = %+v, want %+v", cfg.ExchangeK8sIssuers, want)
-		}
-	})
-
-	t.Run("beside one named issuer the exchange's issuer may be left out", func(t *testing.T) {
-		e := validEnv()
-		maps.Copy(e, map[string]string{
-			"BROKER_K8S_OIDC_ISSUER":       "first=https://oidc.first.example",
-			"BROKER_K8S_OIDC_AUDIENCE":     "agent-secrets",
-			"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange",
-		})
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(cfg.K8sOIDCIssuers, []oidc.NamedIssuer{firstIssuer}) || !slices.Equal(cfg.ExchangeK8sIssuers, []oidc.NamedIssuer{firstIssuer}) {
-			t.Errorf("K8sOIDCIssuers = %+v and ExchangeK8sIssuers = %+v, want %+v as both", cfg.K8sOIDCIssuers, cfg.ExchangeK8sIssuers, firstIssuer)
-		}
-	})
-
-	const issuerSetting, exchangeSetting = "BROKER_K8S_OIDC_ISSUER", "BROKER_EXCHANGE_K8S_ISSUER"
-	// The credentials are made up, and joined at run time as TestLoadRefusesAnIssuerHoldingACredential
-	// joins them.
-	const user, secret = "madeUpIssuerUser0123", "madeUpIssuerSecret0123"
-	userinfo := user + ":" + secret + "@"
-	for _, c := range []struct {
-		name     string
-		settings map[string]string
-		want     []string
-	}{
-		{
-			name:     "a malformed entry: a name in capitals",
-			settings: map[string]string{issuerSetting: "First=https://oidc.first.example,second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 1 must be <name>=<issuer URL>"},
-		},
-		{
-			name:     "a malformed entry: an empty name",
-			settings: map[string]string{issuerSetting: "=https://oidc.first.example,second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 1 must be <name>=<issuer URL>"},
-		},
-		{
-			name:     "a malformed entry: a name longer than 64",
-			settings: map[string]string{issuerSetting: strings.Repeat("a", 65) + "=https://oidc.first.example,second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 1 must be <name>=<issuer URL>"},
-		},
-		{
-			name:     "a malformed entry: a URL that is not absolute",
-			settings: map[string]string{issuerSetting: "first=oidc.first.example,second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 1 must be <name>=<issuer URL>"},
-		},
-		{
-			name:     "a malformed entry: an empty entry",
-			settings: map[string]string{issuerSetting: "first=https://oidc.first.example,,second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 2 must be <name>=<issuer URL>"},
-		},
-		{
-			name:     "a repeated name",
-			settings: map[string]string{issuerSetting: "first=https://oidc.first.example,first=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entries 1 and 2 give the name first to two issuers"},
-		},
-		{
-			name:     "a repeated URL",
-			settings: map[string]string{issuerSetting: "first=https://oidc.first.example,second=https://oidc.first.example"},
-			want:     []string{issuerSetting + " entries 1 and 2 name one issuer URL, as first and as second"},
-		},
-		{
-			name:     "a bare URL beside named entries",
-			settings: map[string]string{issuerSetting: "https://oidc.first.example,second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 1 gives its issuer no name beside other entries"},
-		},
-		{
-			name:     "an entry's URL holding a user name and a password",
-			settings: map[string]string{issuerSetting: "first=https://oidc.first.example,second=https://" + userinfo + "oidc.second.example"},
-			want:     []string{issuerSetting + " entry 2 cannot be read: it holds a user name or a password"},
-		},
-		{
-			name:     "an entry's URL holding a token in its query",
-			settings: map[string]string{issuerSetting: "first=https://oidc.first.example/?token=" + secret + ",second=https://oidc.second.example"},
-			want:     []string{issuerSetting + " entry 1 cannot be read: it holds a query or a fragment"},
-		},
-		{
-			// An empty value is an unset one to Load.
-			name:     "the list without its audience",
-			settings: map[string]string{"BROKER_K8S_OIDC_AUDIENCE": ""},
-			want:     []string{issuerSetting, "BROKER_K8S_OIDC_AUDIENCE"},
-		},
-		{
-			name:     "the exchange's issuer left out beside two issuers",
-			settings: map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange"},
-			want:     []string{exchangeSetting, "first, second"},
-		},
-		{
-			name:     "the exchange naming an issuer the list does not hold",
-			settings: map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange", exchangeSetting: "third"},
-			want:     []string{exchangeSetting, `"third"`, "first, second"},
-		},
-		{
-			name:     "the exchange naming an issuer beside one bare URL",
-			settings: map[string]string{issuerSetting: "https://oidc.first.example", "BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange", exchangeSetting: "first"},
-			want:     []string{exchangeSetting, `"first"`},
-		},
-		{
-			name:     "the exchange naming one issuer twice",
-			settings: map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange", exchangeSetting: "first,second,first"},
-			want:     []string{exchangeSetting, `"first"`, "twice"},
-		},
-		{
-			name:     "the exchange naming an empty name",
-			settings: map[string]string{"BROKER_EXCHANGE_K8S_AUDIENCE": "dispatch-exchange", exchangeSetting: "first,,second"},
-			want:     []string{exchangeSetting, `"first,,second"`},
-		},
-		{
-			name:     "the exchange's issuer set without the exchange's audience",
-			settings: map[string]string{exchangeSetting: "first"},
-			want:     []string{exchangeSetting, "BROKER_EXCHANGE_K8S_AUDIENCE"},
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := namedIssuersEnv()
-			maps.Copy(e, c.settings)
-			err := refusedNaming(t, e, c.want...)
-			// No refusal of the list quotes a URL of it, where a credential can be pasted.
-			if strings.Contains(err.Error(), "oidc.") || strings.Contains(err.Error(), "madeUp") {
-				t.Fatalf("Load refused with %q, which quotes the setting's value", err)
-			}
-		})
-	}
-}
-
-// TestAnAccountEntryNamesItsIssuers pins the issuer names a BROKER_API_ACCOUNTS,
-// BROKER_SERVICE_LOGINS or BROKER_EXCHANGE_ACCOUNTS entry may end with: an entry that names none
-// takes the first issuer of BROKER_K8S_OIDC_ISSUER alone, one that names some takes those in its
-// order, and a Google entry takes none. An exchange entry gives its names in a fifth
-// "="-separated field, after its session field (empty for none), which the broker reads after the
-// entry's last "=", so its session is everything between its third and its last "=", and an entry
-// naming no project names its issuers the same way, <service account>==<person>==<issuer names>.
-// Each setting refuses, naming itself and the entry, a name the list does not hold, one name
-// twice, an entry ending in "=" with no name, a name on a google: entry, and any name while the
-// list is one bare URL. BROKER_API_ACCOUNTS, and BROKER_NATS_SERVICES beside a NATS auth service
-// whose one audience is Google's, refuse, naming the setting and the entry, any name while
-// BROKER_K8S_OIDC_ISSUER is unset. BROKER_EXCHANGE_ACCOUNTS refuses as well, naming
-// BROKER_EXCHANGE_K8S_ISSUER, a name that setting does not name, an entry naming none while that
-// setting leaves out the list's first issuer, and, saying where the issuer field goes, a fixed
-// session holding "=" written with no issuer field; and, naming the session it would read, an
-// entry with no issuer field, whether it names a project or none, whose session is only issuer
-// names of the list, which beside one bare URL stays a session.
-// BROKER_SERVICES takes no names. A BROKER_EXCHANGE_READ_ACCOUNTS entry names its issuers the same
-// way, in a fourth field, after its session, so its session is everything between its second and
-// its last "=": one naming none takes the first issuer alone, even while the exchange takes a
-// second, and one naming the second alone loads while the exchange leaves out the first. It
-// refuses, naming itself and the entry, what BROKER_EXCHANGE_ACCOUNTS refuses of the issuer
-// field: a name the list does not hold and a name BROKER_EXCHANGE_K8S_ISSUER does not name, each
-// naming that setting, one name twice, an empty issuer field, an issuer field with no session
-// before it, any name while the list is one bare URL, a session holding "=" written with no issuer
-// field, saying where the issuer field goes, and an entry naming none while
-// BROKER_EXCHANGE_K8S_ISSUER leaves out the list's first issuer, naming that setting. A
-// BROKER_EXCHANGE_JOB_ACCOUNTS entry names its issuers in a fourth field too, after its session
-// field (empty for none): one naming none takes the first issuer alone, one naming some takes
-// those in its order, and a session holding "=" is kept before an issuer field. It refuses,
-// naming itself and the entry, what BROKER_EXCHANGE_ACCOUNTS refuses: a name the list does not
-// hold, one name twice and a name BROKER_EXCHANGE_K8S_ISSUER does not name, each naming that
-// setting, an entry naming none while that setting leaves out the list's first issuer, any name
-// while the list is one bare URL, a session holding "=" written with no issuer field, and issuer
-// names read as its session.
-func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
-	const (
-		dispatchSubject = "system:serviceaccount:example-ns:example-dispatch"
-		daemonSubject   = "system:serviceaccount:legion-system:legion-daemon"
-		workerSubject   = "system:serviceaccount:example-ns:example-worker"
-		readerEntry     = "system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session"
-		viewerSubject   = "system:serviceaccount:example-ns:example-viewer"
-		auditorSubject  = "system:serviceaccount:example-ns:example-auditor"
-		exchangeSetting = "BROKER_EXCHANGE_K8S_ISSUER"
-	)
-	// exchangeTaking is namedIssuersEnv with a token exchange that takes the issuers names names.
-	exchangeTaking := func(names string) func() map[string]string {
-		return func() map[string]string {
-			e := namedIssuersEnv()
-			e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
-			e[exchangeSetting] = names
-			return e
-		}
-	}
-	dispatchWith := func(issuers ...string) api.Account {
-		account, _ := api.AccountFor("dispatch")
-		account.Issuers = issuers
-		return account
-	}
-
-	googleWithIssuers := func() map[string]string {
-		e := validVMEnv()
-		e["BROKER_K8S_OIDC_ISSUER"] = namedIssuersEnv()["BROKER_K8S_OIDC_ISSUER"]
-		e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets"
-		return e
-	}
-
-	// natsGoogleOnly is validEnv, which sets no BROKER_K8S_OIDC_ISSUER, running the NATS auth
-	// service with BROKER_NATS_GOOGLE_AUDIENCE as its one audience.
-	natsUser, natsAccount, natsCurve, _ := natsSeeds(t)
-	natsGoogleOnly := func() map[string]string {
-		e := validEnv()
-		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
-		e["BROKER_NATS_SEED_FILE"] = natsUser
-		e["BROKER_NATS_ISSUER_SEED_FILE"] = natsAccount
-		e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
-		e["BROKER_NATS_GOOGLE_AUDIENCE"] = "envoy-nats-google"
-		return e
-	}
-
-	t.Run("an entry that names no issuer takes the first", func(t *testing.T) {
-		e := namedIssuersEnv()
-		e["BROKER_API_ACCOUNTS"] = "dispatch=" + dispatchSubject
-		e["BROKER_SERVICE_LOGINS"] = "legion-daemon=" + daemonSubject
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := map[string]api.Account{dispatchSubject: dispatchWith("first")}; !reflect.DeepEqual(cfg.APIAccounts, want) {
-			t.Errorf("APIAccounts = %+v, want %+v", cfg.APIAccounts, want)
-		}
-		if want := map[string]enroll.ServiceLogin{daemonSubject: {Service: "legion-daemon", Issuers: []string{"first"}}}; !reflect.DeepEqual(cfg.ServiceLogins, want) {
-			t.Errorf("ServiceLogins = %+v, want %+v", cfg.ServiceLogins, want)
-		}
-	})
-
-	t.Run("an entry names its issuers in its order and a Google entry none", func(t *testing.T) {
-		e := googleWithIssuers()
-		e["BROKER_API_ACCOUNTS"] = "dispatch=" + dispatchSubject + "=second,first listener=google:" + exampleListenerAccount
-		e["BROKER_SERVICE_LOGINS"] = "legion-daemon=" + daemonSubject + "=second"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := map[string]api.Account{dispatchSubject: dispatchWith("second", "first")}; !reflect.DeepEqual(cfg.APIAccounts, want) {
-			t.Errorf("APIAccounts = %+v, want %+v", cfg.APIAccounts, want)
-		}
-		listener, _ := api.AccountFor("listener")
-		if want := map[string]api.Account{exampleListenerAccount: listener}; !reflect.DeepEqual(cfg.GoogleAPIAccounts, want) {
-			t.Errorf("GoogleAPIAccounts = %+v, want %+v, which names no issuer", cfg.GoogleAPIAccounts, want)
-		}
-		if want := map[string]enroll.ServiceLogin{daemonSubject: {Service: "legion-daemon", Issuers: []string{"second"}}}; !reflect.DeepEqual(cfg.ServiceLogins, want) {
-			t.Errorf("ServiceLogins = %+v, want %+v", cfg.ServiceLogins, want)
-		}
-	})
-
-	t.Run("an exchange entry names its issuers after its session slot", func(t *testing.T) {
-		e := exchangeTaking("first,second")()
-		e["BROKER_EXCHANGE_ACCOUNTS"] = workerSubject + "=ACME=ada@example.com " +
-			daemonSubject + "=ACME=ada@example.com=legion-daemon:ACME=1=second,first " +
-			dispatchSubject + "=ACME=ada@example.com==second"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.AccountEntry{
-			{Account: workerSubject, Project: "ACME", Person: "ada@example.com", Issuers: []string{"first"}},
-			{Account: daemonSubject, Project: "ACME", Person: "ada@example.com", Session: "legion-daemon:ACME=1", Issuers: []string{"second", "first"}},
-			{Account: dispatchSubject, Project: "ACME", Person: "ada@example.com", Issuers: []string{"second"}},
-		}
-		if !reflect.DeepEqual(cfg.ExchangeAccounts, want) {
-			t.Errorf("ExchangeAccounts = %+v, want %+v", cfg.ExchangeAccounts, want)
-		}
-	})
-
-	t.Run("an exchange entry's issuers after an empty session load, and a session of other text stays a session", func(t *testing.T) {
-		e := exchangeTaking("first,second")()
-		e["BROKER_EXCHANGE_ACCOUNTS"] = workerSubject + "=ACME=ada@example.com==first,second " +
-			daemonSubject + "=ACME=ada@example.com=first,example-session"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.AccountEntry{
-			{Account: workerSubject, Project: "ACME", Person: "ada@example.com", Issuers: []string{"first", "second"}},
-			{Account: daemonSubject, Project: "ACME", Person: "ada@example.com", Session: "first,example-session", Issuers: []string{"first"}},
-		}
-		if !reflect.DeepEqual(cfg.ExchangeAccounts, want) {
-			t.Errorf("ExchangeAccounts = %+v, want %+v", cfg.ExchangeAccounts, want)
-		}
-	})
-
-	t.Run("an exchange entry naming no project and no session names its issuers", func(t *testing.T) {
-		e := exchangeTaking("first,second")()
-		e["BROKER_EXCHANGE_ACCOUNTS"] = workerSubject + "==ada@example.com==first,second"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.AccountEntry{{Account: workerSubject, Project: "", Person: "ada@example.com", Issuers: []string{"first", "second"}}}
-		if !reflect.DeepEqual(cfg.ExchangeAccounts, want) {
-			t.Errorf("ExchangeAccounts = %+v, want %+v", cfg.ExchangeAccounts, want)
-		}
-	})
-
-	t.Run("beside one bare URL an exchange session of issuer-like names stays a session", func(t *testing.T) {
-		e := withExchange()
-		e["BROKER_EXCHANGE_ACCOUNTS"] = workerSubject + "=ACME=ada@example.com=first,second"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.AccountEntry{{Account: workerSubject, Project: "ACME", Person: "ada@example.com", Session: "first,second", Issuers: []string{""}}}
-		if !reflect.DeepEqual(cfg.ExchangeAccounts, want) {
-			t.Errorf("ExchangeAccounts = %+v, want %+v", cfg.ExchangeAccounts, want)
-		}
-	})
-
-	t.Run("a read entry names its issuers after its session, and one naming none takes the first alone while the exchange takes two", func(t *testing.T) {
-		e := exchangeTaking("first,second")()
-		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = readerEntry + " " +
-			viewerSubject + "=example-viewer=example-viewer-session=second " +
-			auditorSubject + "=example-auditor=example-auditor:EXAMPLE=1=second,first"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.ReadEntry{
-			{Account: "system:serviceaccount:example-ns:example-reader", Service: "example-reader", Session: "example-reader-session", Issuers: []string{"first"}},
-			{Account: viewerSubject, Service: "example-viewer", Session: "example-viewer-session", Issuers: []string{"second"}},
-			{Account: auditorSubject, Service: "example-auditor", Session: "example-auditor:EXAMPLE=1", Issuers: []string{"second", "first"}},
-		}
-		if !reflect.DeepEqual(cfg.ExchangeReadAccounts, want) {
-			t.Errorf("ExchangeReadAccounts = %+v, want %+v", cfg.ExchangeReadAccounts, want)
-		}
-	})
-
-	t.Run("a read entry naming the second issuer alone loads while the exchange leaves out the first", func(t *testing.T) {
-		e := exchangeTaking("second")()
-		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = viewerSubject + "=example-viewer=example-viewer-session=second"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.ReadEntry{{Account: viewerSubject, Service: "example-viewer", Session: "example-viewer-session", Issuers: []string{"second"}}}
-		if !reflect.DeepEqual(cfg.ExchangeReadAccounts, want) {
-			t.Errorf("ExchangeReadAccounts = %+v, want %+v", cfg.ExchangeReadAccounts, want)
-		}
-	})
-
-	t.Run("a job entry names its issuers after its session slot, and one naming none takes the first alone", func(t *testing.T) {
-		e := exchangeTaking("first,second")()
-		e["BROKER_EXCHANGE_JOB_ACCOUNTS"] = jobAccount + "=ACME " +
-			workerSubject + "=public,PRIVA==second,first " +
-			daemonSubject + "=ACME=example-job:ACME=1=second"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := []exchange.AccountEntry{
-			{Account: jobAccount, Job: jobList(t, "ACME"), Issuers: []string{"first"}},
-			{Account: workerSubject, Job: jobList(t, "public,PRIVA"), Issuers: []string{"second", "first"}},
-			{Account: daemonSubject, Job: jobList(t, "ACME"), Session: "example-job:ACME=1", Issuers: []string{"second"}},
-		}
-		if !reflect.DeepEqual(cfg.ExchangeJobAccounts, want) {
-			t.Errorf("ExchangeJobAccounts = %+v, want %+v", cfg.ExchangeJobAccounts, want)
-		}
-	})
-
-	for _, c := range []struct {
-		name    string
-		base    func() map[string]string
-		setting string
-		entry   string
-		want    []string
-	}{
-		{"BROKER_API_ACCOUNTS: an issuer the list does not hold", namedIssuersEnv, "BROKER_API_ACCOUNTS", "dispatch=" + dispatchSubject + "=third", []string{`"third"`, "first, second"}},
-		{"BROKER_SERVICE_LOGINS: an issuer the list does not hold", namedIssuersEnv, "BROKER_SERVICE_LOGINS", "legion-daemon=" + daemonSubject + "=third", []string{`"third"`, "first, second"}},
-		{"BROKER_API_ACCOUNTS: one issuer twice", namedIssuersEnv, "BROKER_API_ACCOUNTS", "dispatch=" + dispatchSubject + "=first,second,first", []string{`"first"`}},
-		{"BROKER_SERVICE_LOGINS: one issuer twice", namedIssuersEnv, "BROKER_SERVICE_LOGINS", "legion-daemon=" + daemonSubject + "=second,second", []string{`"second"`}},
-		{"BROKER_API_ACCOUNTS: an entry ending in = with no name", namedIssuersEnv, "BROKER_API_ACCOUNTS", "dispatch=" + dispatchSubject + "=", nil},
-		{"BROKER_SERVICE_LOGINS: an entry ending in = with no name", namedIssuersEnv, "BROKER_SERVICE_LOGINS", "legion-daemon=" + daemonSubject + "=", nil},
-		{"BROKER_API_ACCOUNTS: an issuer name on a google: entry", googleWithIssuers, "BROKER_API_ACCOUNTS", "listener=google:" + exampleListenerAccount + "=first", []string{"Google"}},
-		{"BROKER_API_ACCOUNTS: an issuer name beside one bare URL", withK8sIssuer, "BROKER_API_ACCOUNTS", "dispatch=" + dispatchSubject + "=first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_SERVICE_LOGINS: an issuer name beside one bare URL", withK8sIssuer, "BROKER_SERVICE_LOGINS", "legion-daemon=" + daemonSubject + "=first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_API_ACCOUNTS: an issuer name while BROKER_K8S_OIDC_ISSUER is unset", validEnv, "BROKER_API_ACCOUNTS", "dispatch=" + dispatchSubject + "=first", []string{"BROKER_K8S_OIDC_ISSUER", "unset"}},
-		{"BROKER_NATS_SERVICES: an issuer name while BROKER_K8S_OIDC_ISSUER is unset", natsGoogleOnly, "BROKER_NATS_SERVICES", "listener/host-a/*=system:serviceaccount:envoy:host-a=cluster-a", []string{"BROKER_K8S_OIDC_ISSUER", "unset"}},
-		{"BROKER_SERVICES: an entry names no issuer", namedIssuersEnv, "BROKER_SERVICES", "legion-daemon=system:serviceaccount:legion:legion-worker=first", nil},
-		{"BROKER_EXCHANGE_ACCOUNTS: an issuer the list does not hold", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com==third", []string{`"third"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_ACCOUNTS: an issuer BROKER_EXCHANGE_K8S_ISSUER does not name", exchangeTaking("first"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com==second", []string{`"second"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_ACCOUNTS: one issuer twice", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=example-session=first,first", []string{`"first"`, "twice", exchangeSetting}},
-		{"BROKER_EXCHANGE_ACCOUNTS: an entry ending in = with no name", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=example-session=", nil},
-		{"BROKER_EXCHANGE_ACCOUNTS: an entry naming none while the exchange leaves out the first issuer", exchangeTaking("second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com", []string{`"first"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_ACCOUNTS: an issuer name beside one bare URL", withExchange, "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com==first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_EXCHANGE_ACCOUNTS: a fixed session holding = with no issuer field", withExchange, "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=legion-daemon:EXAMPLE=1", []string{"<session>=<issuer name>"}},
-		{"BROKER_EXCHANGE_ACCOUNTS: issuer names as the session of an entry with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=first,second", []string{`reads "first,second"`, "as its session", "<service account>=<project>=<person>==<issuer names>"}},
-		{"BROKER_EXCHANGE_ACCOUNTS: one issuer name as the session of an entry with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "=ACME=ada@example.com=second", []string{`reads "second"`, "as its session", "<service account>=<project>=<person>==<issuer names>"}},
-		{"BROKER_EXCHANGE_ACCOUNTS: issuer names as the session of an entry naming no project", exchangeTaking("first,second"), "BROKER_EXCHANGE_ACCOUNTS", workerSubject + "==ada@example.com=first,second", []string{`reads "first,second"`, "as its session", "<service account>=<project>=<person>==<issuer names>"}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an entry while the exchange leaves out the first issuer", exchangeTaking("second"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry, []string{`"first"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an issuer the list does not hold", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=third", []string{`"third"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an issuer BROKER_EXCHANGE_K8S_ISSUER does not name", exchangeTaking("first"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=second", []string{`"second"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: one issuer twice", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=second,second", []string{`"second"`, "twice", exchangeSetting}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an entry ending in = with no name", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=", []string{"fourth"}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an issuer field with no session before it", exchangeTaking("first,second"), "BROKER_EXCHANGE_READ_ACCOUNTS", viewerSubject + "=example-viewer==second", []string{"<session>"}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: an issuer name beside one bare URL", withExchange, "BROKER_EXCHANGE_READ_ACCOUNTS", readerEntry + "=first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_EXCHANGE_READ_ACCOUNTS: a session holding = with no issuer field", withExchange, "BROKER_EXCHANGE_READ_ACCOUNTS", viewerSubject + "=example-viewer=example-viewer=1", []string{"<service account>=<service>=<session>=<issuer name>"}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an issuer the list does not hold", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==third", []string{`"third"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an issuer BROKER_EXCHANGE_K8S_ISSUER does not name", exchangeTaking("first"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==second", []string{`"second"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: one issuer twice", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==second,second", []string{`"second"`, "twice", exchangeSetting}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an entry naming none while the exchange leaves out the first issuer", exchangeTaking("second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME", []string{`"first"`, exchangeSetting}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: an issuer name beside one bare URL", withExchange, "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME==first", []string{"BROKER_K8S_OIDC_ISSUER", "bare"}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: a fixed session holding = with no issuer field", withExchange, "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=ACME=example-job:ACME=1", []string{"<service account>=<projects>=<session>=<issuer name>"}},
-		{"BROKER_EXCHANGE_JOB_ACCOUNTS: issuer names as the session of an entry with no issuer field", exchangeTaking("first,second"), "BROKER_EXCHANGE_JOB_ACCOUNTS", jobAccount + "=public,PRIVA=first,second", []string{`reads "first,second"`, "as its session", "<service account>=<projects>==<issuer names>"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := c.base()
-			e[c.setting] = c.entry
-			refusedNaming(t, e, append([]string{c.setting, strconv.Quote(c.entry)}, c.want...)...)
-		})
-	}
-}
-
 // TestLoadReadsTheAccessTokenLifetime pins BROKER_ACCESS_TOKEN_SECONDS: whole seconds, 900 by
 // default, and a refusal naming the variable and its range for anything else.
 func TestLoadReadsTheAccessTokenLifetime(t *testing.T) {
@@ -3328,304 +2637,6 @@ func TestLoadReadsTheAccessTokenLifetime(t *testing.T) {
 		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_ACCESS_TOKEN_SECONDS") {
 			t.Errorf("BROKER_ACCESS_TOKEN_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
 		}
-	}
-}
-
-// TestLoadReadsTheExchangeAccounts pins BROKER_EXCHANGE_ACCOUNTS: whitespace-separated
-// <account>=<project>=<person>[=<session>] entries in order, each taking the list's one issuer,
-// none when unset, a session that may itself carry "=" when the issuer field follows it, an empty
-// project (the shared public-session account's entry, whose named tokens name no project), an empty
-// project and person (an account whose tokens act as the account itself), and refusals naming the
-// entry for one that is not of that form, has a blank account, names a project and no person,
-// names a namespace's default account or lists an account twice. It needs the cluster issuer and
-// the exchange audience, whose tokens its pods present.
-func TestLoadReadsTheExchangeAccounts(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ExchangeAccounts != nil {
-		t.Fatalf("ExchangeAccounts = %v, want nil when BROKER_EXCHANGE_ACCOUNTS is unset", cfg.ExchangeAccounts)
-	}
-	e := withExchange()
-	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com\n" +
-		" system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE " +
-		"system:serviceaccount:example-ns:example-public==ada@example.com " +
-		"system:serviceaccount:example-ns:example-job== system:serviceaccount:example-ns:example-probe===example-probe-session"
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
-	want := []exchange.AccountEntry{
-		{Account: "system:serviceaccount:example-ns:example-worker", Project: "EXAMPLE", Person: "ada@example.com", Issuers: []string{""}},
-		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE", Issuers: []string{""}},
-		{Account: "system:serviceaccount:example-ns:example-public", Project: "", Person: "ada@example.com", Issuers: []string{""}},
-		{Account: "system:serviceaccount:example-ns:example-job", Issuers: []string{""}},
-		{Account: "system:serviceaccount:example-ns:example-probe", Session: "example-probe-session", Issuers: []string{""}},
-	}
-	if !reflect.DeepEqual(cfg.ExchangeAccounts, want) {
-		t.Fatalf("ExchangeAccounts = %v, want %v", cfg.ExchangeAccounts, want)
-	}
-	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
-	// list's one issuer by its name.
-	e = withExchange()
-	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
-	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-daemon=EXAMPLE=ada@example.com=legion-daemon:EXAMPLE=1=first"
-	if cfg, err = Load(env(e)); err != nil {
-		t.Fatal(err)
-	}
-	want = []exchange.AccountEntry{
-		{Account: "system:serviceaccount:example-ns:example-daemon", Project: "EXAMPLE", Person: "ada@example.com", Session: "legion-daemon:EXAMPLE=1", Issuers: []string{"first"}},
-	}
-	if !reflect.DeepEqual(cfg.ExchangeAccounts, want) {
-		t.Fatalf("ExchangeAccounts = %v, want %v", cfg.ExchangeAccounts, want)
-	}
-	for _, bad := range []string{
-		"system:serviceaccount:example-ns:example-worker", "system:serviceaccount:example-ns:example-worker=EXAMPLE",
-		"system:serviceaccount:example-ns:example-worker=EXAMPLE=", "=EXAMPLE=ada@example.com",
-		"example-worker=EXAMPLE=ada@example.com", "system:serviceaccount:example-ns:default=EXAMPLE=ada@example.com",
-	} {
-		e := withExchange()
-		e["BROKER_EXCHANGE_ACCOUNTS"] = bad
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_ACCOUNTS") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
-			t.Errorf("BROKER_EXCHANGE_ACCOUNTS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
-		}
-	}
-	// An entry naming a project and no person is refused naming that rule, not only its form.
-	e = withExchange()
-	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=EXAMPLE="
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "names no person only when it names no project either") {
-		t.Errorf("BROKER_EXCHANGE_ACCOUNTS naming a project and no person: err = %v, want a refusal naming the rule", err)
-	}
-	e = withExchange()
-	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:x:y=A=ada@example.com system:serviceaccount:x:y=B=ada@example.com"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "system:serviceaccount:x:y") {
-		t.Errorf("BROKER_EXCHANGE_ACCOUNTS naming one account twice: err = %v, want a refusal naming the account", err)
-	}
-	e = withK8sIssuer()
-	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_K8S_AUDIENCE") {
-		t.Errorf("BROKER_EXCHANGE_ACCOUNTS with no exchange audience: err = %v, want a refusal naming BROKER_EXCHANGE_K8S_AUDIENCE", err)
-	}
-	e = validEnv()
-	e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_K8S_OIDC_ISSUER") {
-		t.Errorf("BROKER_EXCHANGE_K8S_AUDIENCE with no cluster issuer: err = %v, want a refusal naming BROKER_K8S_OIDC_ISSUER", err)
-	}
-}
-
-// TestLoadReadsTheExchangeReadAccounts pins BROKER_EXCHANGE_READ_ACCOUNTS: whitespace-separated
-// <account>=<service>=<session> entries in order, each taking the list's one issuer, none when
-// unset, a session that may itself carry "=" when the issuer field follows it, and refusals naming
-// the setting and the entry for one with fewer than three fields or a blank one, an account that
-// is not a service account's subject, a namespace's default account, a service that is not a
-// service's name or is the shared owner, and an account listed twice. An account
-// BROKER_EXCHANGE_ACCOUNTS lists too is refused naming both settings, and the setting needs the
-// cluster issuer and the exchange audience, whose tokens its pods present.
-func TestLoadReadsTheExchangeReadAccounts(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ExchangeReadAccounts != nil {
-		t.Fatalf("ExchangeReadAccounts = %v, want nil when BROKER_EXCHANGE_READ_ACCOUNTS is unset", cfg.ExchangeReadAccounts)
-	}
-	withExchange := func() map[string]string {
-		e := withK8sIssuer()
-		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
-		return e
-	}
-	e := withExchange()
-	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session\n" +
-		" system:serviceaccount:example-ns:example-viewer=example-viewer=example-viewer-session "
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Each entry takes the list's one issuer, which, written as a bare URL, has the empty name.
-	want := []exchange.ReadEntry{
-		{Account: "system:serviceaccount:example-ns:example-reader", Service: "example-reader", Session: "example-reader-session", Issuers: []string{""}},
-		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer-session", Issuers: []string{""}},
-	}
-	if !reflect.DeepEqual(cfg.ExchangeReadAccounts, want) {
-		t.Fatalf("ExchangeReadAccounts = %#v, want %#v", cfg.ExchangeReadAccounts, want)
-	}
-	// A session that holds "=" is fixed by an entry whose issuer field follows it, here naming the
-	// list's one issuer by its name.
-	e = withExchange()
-	e["BROKER_K8S_OIDC_ISSUER"] = "first=https://oidc.first.example"
-	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-viewer=example-viewer=example-viewer=1=first"
-	if cfg, err = Load(env(e)); err != nil {
-		t.Fatal(err)
-	}
-	want = []exchange.ReadEntry{
-		{Account: "system:serviceaccount:example-ns:example-viewer", Service: "example-viewer", Session: "example-viewer=1", Issuers: []string{"first"}},
-	}
-	if !reflect.DeepEqual(cfg.ExchangeReadAccounts, want) {
-		t.Fatalf("ExchangeReadAccounts = %#v, want %#v", cfg.ExchangeReadAccounts, want)
-	}
-	for _, bad := range []string{
-		"system:serviceaccount:example-ns:example-reader",
-		"system:serviceaccount:example-ns:example-reader=example-reader",
-		"=example-reader=example-reader-session",
-		"system:serviceaccount:example-ns:example-reader==example-reader-session",
-		"system:serviceaccount:example-ns:example-reader=example-reader=",
-		"example-reader=example-reader=example-reader-session",
-		"system:serviceaccount:example-ns:default=example-reader=example-reader-session",
-		"system:serviceaccount:example-ns:example-reader=Example_Reader=example-reader-session",
-		"system:serviceaccount:example-ns:example-reader=shared=example-reader-session",
-	} {
-		e := withExchange()
-		e["BROKER_EXCHANGE_READ_ACCOUNTS"] = bad
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_READ_ACCOUNTS") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
-			t.Errorf("BROKER_EXCHANGE_READ_ACCOUNTS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
-		}
-	}
-	e = withExchange()
-	const again = "system:serviceaccount:x:y=example-other=other-session"
-	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:x:y=example-reader=example-reader-session " + again
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_READ_ACCOUNTS") || !strings.Contains(err.Error(), strconv.Quote(again)) {
-		t.Errorf("BROKER_EXCHANGE_READ_ACCOUNTS naming one account twice: err = %v, want a refusal naming the setting and the entry", err)
-	}
-	e = withExchange()
-	e["BROKER_EXCHANGE_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com"
-	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-worker=example-reader=example-reader-session"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_READ_ACCOUNTS") ||
-		!strings.Contains(err.Error(), "BROKER_EXCHANGE_ACCOUNTS ") || !strings.Contains(err.Error(), "system:serviceaccount:example-ns:example-worker") {
-		t.Errorf("an account both exchange settings list: err = %v, want a refusal naming both settings and the account", err)
-	}
-	e = withK8sIssuer()
-	e["BROKER_EXCHANGE_READ_ACCOUNTS"] = "system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_READ_ACCOUNTS") || !strings.Contains(err.Error(), "BROKER_EXCHANGE_K8S_AUDIENCE") {
-		t.Errorf("BROKER_EXCHANGE_READ_ACCOUNTS with no exchange audience: err = %v, want a refusal naming the setting and BROKER_EXCHANGE_K8S_AUDIENCE", err)
-	}
-}
-
-// TestLoadReadsTheExchangeWorkflows pins BROKER_EXCHANGE_WORKFLOWS:
-// <repository>=<workflow>=<ref>=<project>=<person>[=<session>] entries in order, none when unset,
-// and refusals naming the entry for one that is not of that form or lists a workflow twice. It
-// needs GitHub's issuer and audience, whose tokens its runs present.
-func TestLoadReadsTheExchangeWorkflows(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ExchangeWorkflows != nil {
-		t.Fatalf("ExchangeWorkflows = %v, want nil when BROKER_EXCHANGE_WORKFLOWS is unset", cfg.ExchangeWorkflows)
-	}
-	withGitHub := func() map[string]string {
-		e := validEnv()
-		e["BROKER_EXCHANGE_GITHUB_ISSUER"] = "https://token.actions.githubusercontent.com"
-		e["BROKER_EXCHANGE_GITHUB_AUDIENCE"] = "dispatch-exchange"
-		return e
-	}
-	e := withGitHub()
-	e["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=EXAMPLE=ada@example.com=release=1"
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []exchange.WorkflowEntry{{
-		Repository: "example-org/example-repo", Workflow: ".github/workflows/release.yaml", Ref: "refs/heads/main",
-		Project: "EXAMPLE", Person: "ada@example.com", Session: "release=1",
-	}}
-	if !slices.Equal(cfg.ExchangeWorkflows, want) {
-		t.Fatalf("ExchangeWorkflows = %v, want %v", cfg.ExchangeWorkflows, want)
-	}
-	for _, bad := range []string{
-		"example-org/example-repo", "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=EXAMPLE",
-		"example-org/example-repo=.github/workflows/release.yaml==EXAMPLE=ada@example.com",
-	} {
-		e := withGitHub()
-		e["BROKER_EXCHANGE_WORKFLOWS"] = bad
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_WORKFLOWS") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
-			t.Errorf("BROKER_EXCHANGE_WORKFLOWS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
-		}
-	}
-	e = withGitHub()
-	entry := "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main"
-	e["BROKER_EXCHANGE_WORKFLOWS"] = entry + "=A=ada@example.com " + entry + "=B=ada@example.com"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), entry) {
-		t.Errorf("BROKER_EXCHANGE_WORKFLOWS naming one workflow twice: err = %v, want a refusal naming the workflow", err)
-	}
-	e = validEnv()
-	e["BROKER_EXCHANGE_WORKFLOWS"] = entry + "=EXAMPLE=ada@example.com"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_GITHUB_ISSUER") {
-		t.Errorf("BROKER_EXCHANGE_WORKFLOWS with no GitHub issuer: err = %v, want a refusal naming BROKER_EXCHANGE_GITHUB_ISSUER", err)
-	}
-}
-
-// TestLoadReadsTheExchangeResultWorkflows pins BROKER_EXCHANGE_RESULT_WORKFLOWS:
-// <repository>=<workflow>=<workflow ref>=<ref pattern>=<project>=<person> entries in order, none
-// when unset, one workflow under two patterns, and refusals naming the setting and the entry for
-// one that is not of that form, a workflow ref exchange.CheckWorkflowRef refuses, a ref pattern
-// exchange.CheckRefPattern refuses, and one workflow under one pattern twice. An entry of the old
-// five-field form, with no workflow ref, is refused naming the setting, the entry and the new
-// form: the defect it catches is a broker reading the old form's pattern as the workflow ref, or
-// taking the entry with no ref to take its workflow at, so a branch's own copy of the workflow
-// writes results again. It needs GitHub's issuer and audience, whose tokens its runs present.
-func TestLoadReadsTheExchangeResultWorkflows(t *testing.T) {
-	cfg, err := Load(env(validEnv()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.ExchangeResultWorkflows != nil {
-		t.Fatalf("ExchangeResultWorkflows = %v, want nil when BROKER_EXCHANGE_RESULT_WORKFLOWS is unset", cfg.ExchangeResultWorkflows)
-	}
-	withGitHub := func() map[string]string {
-		e := withResultsAirlock(validEnv())
-		e["BROKER_EXCHANGE_GITHUB_ISSUER"] = "https://token.actions.githubusercontent.com"
-		e["BROKER_EXCHANGE_GITHUB_AUDIENCE"] = "dispatch-exchange"
-		return e
-	}
-	const workflow = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main"
-	e := withGitHub()
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = workflow + "=refs/heads/*=EXAMPLE=ada@example.com\n " + workflow + "=refs/heads/*/*=EXAMPLE=ada@example.com "
-	cfg, err = Load(env(e))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []exchange.ResultWorkflowEntry{
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*", Project: "EXAMPLE", Person: "ada@example.com"},
-		{Repository: "example-org/example-repo", Workflow: ".github/workflows/ci-results.yaml", WorkflowRef: "refs/heads/main", RefPattern: "refs/heads/*/*", Project: "EXAMPLE", Person: "ada@example.com"},
-	}
-	if !slices.Equal(cfg.ExchangeResultWorkflows, want) {
-		t.Fatalf("ExchangeResultWorkflows = %v, want %v", cfg.ExchangeResultWorkflows, want)
-	}
-	for _, bad := range []string{
-		"example-org/example-repo", workflow + "=refs/heads/*=EXAMPLE",
-		workflow + "==EXAMPLE=ada@example.com", workflow + "=refs/heads/*=EXAMPLE=ada@example.com=a-session",
-		workflow + "=refs/*/main=EXAMPLE=ada@example.com", workflow + "=refs/heads/[x=EXAMPLE=ada@example.com",
-		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=refs/heads/*=EXAMPLE=ada@example.com",
-		"example-org/example-repo=.github/workflows/ci-results.yaml=main=refs/heads/*=EXAMPLE=ada@example.com",
-		"example-org/example-repo=.github/workflows/ci-results.yaml=refs/tags/v1=refs/heads/*=EXAMPLE=ada@example.com",
-	} {
-		e := withGitHub()
-		e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = bad
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), strconv.Quote(bad)) {
-			t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS = %q: err = %v, want a refusal naming the setting and the entry", bad, err)
-		}
-	}
-	const oldForm = "example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/*=EXAMPLE=ada@example.com"
-	e = withGitHub()
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = oldForm
-	_, err = Load(env(e))
-	for _, named := range []string{"BROKER_EXCHANGE_RESULT_WORKFLOWS", strconv.Quote(oldForm), "<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>"} {
-		if err == nil || !strings.Contains(err.Error(), named) {
-			t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS of the old form %q: err = %v, want a refusal naming %s", oldForm, err, named)
-		}
-	}
-	e = withGitHub()
-	const again = workflow + "=refs/heads/*=OTHER=ada@example.com"
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = workflow + "=refs/heads/*=EXAMPLE=ada@example.com " + again
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), strconv.Quote(again)) {
-		t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS naming one workflow and pattern twice: err = %v, want a refusal naming the setting and the entry", err)
-	}
-	e = validEnv()
-	e["BROKER_EXCHANGE_RESULT_WORKFLOWS"] = workflow + "=refs/heads/*=EXAMPLE=ada@example.com"
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_RESULT_WORKFLOWS") || !strings.Contains(err.Error(), "BROKER_EXCHANGE_GITHUB_ISSUER") {
-		t.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS with no GitHub issuer: err = %v, want a refusal naming the setting and BROKER_EXCHANGE_GITHUB_ISSUER", err)
 	}
 }
 
@@ -3677,12 +2688,6 @@ func jobList(t *testing.T, text string) exchange.JobProjects {
 	return job
 }
 
-// TestLoadReadsTheJobSettings pins the three job settings, one row for each identity kind: each
-// entry is read, in order, into an exchange entry that holds its identity, its projects as Job and
-// the session it fixes, if any, everything after the last separator, and that names no person and
-// no project. A pod's job entry takes the list's one issuer, and its session holds "=" only before
-// an issuer field (TestAnAccountEntryNamesItsIssuers). A VM job entry lands in its account's
-// machine entry, beside its service and its pins.
 func TestLoadReadsTheJobSettings(t *testing.T) {
 	const sweeper = "system:serviceaccount:example-ns:example-sweeper"
 	for _, row := range []struct {
@@ -3695,12 +2700,15 @@ func TestLoadReadsTheJobSettings(t *testing.T) {
 		{
 			setting: "BROKER_EXCHANGE_JOB_ACCOUNTS",
 			env:     jobPodEnv,
-			value:   jobAccount + "=EXAMPLE=example-job:EXAMPLE\n " + sweeper + "=public,PRIVB,PRIVA",
-			got:     func(cfg Config) any { return cfg.ExchangeJobAccounts },
+			value:   jobAccount + "=EXAMPLE=example-job:EXAMPLE=1\n " + sweeper + "=public,PRIVB,PRIVA",
+			got: func(cfg Config) any {
+				pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+				return pods.Accounts
+			},
 			want: func(t *testing.T) any {
-				return []exchange.AccountEntry{
-					{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE", Issuers: []string{""}},
-					{Account: sweeper, Job: jobList(t, "public,PRIVA,PRIVB"), Issuers: []string{""}},
+				return []kubernetes.AccountEntry{
+					{Account: jobAccount, Job: jobList(t, "EXAMPLE"), Session: "example-job:EXAMPLE=1"},
+					{Account: sweeper, Job: jobList(t, "public,PRIVA,PRIVB")},
 				}
 			},
 		},
@@ -3708,9 +2716,12 @@ func TestLoadReadsTheJobSettings(t *testing.T) {
 			setting: "BROKER_EXCHANGE_JOB_WORKFLOWS",
 			env:     jobWorkflowEnv,
 			value:   jobWorkflow + "=public=sweep=1\texample-org/example-repo=.github/workflows/triage.yaml=refs/heads/main=ACME",
-			got:     func(cfg Config) any { return cfg.ExchangeJobWorkflows },
+			got: func(cfg Config) any {
+				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
+				return runs.Workflows
+			},
 			want: func(t *testing.T) any {
-				return []exchange.WorkflowEntry{
+				return []github.WorkflowEntry{
 					{Repository: "example-org/example-repo", Workflow: ".github/workflows/sweep.yaml", Ref: "refs/heads/main", Job: jobList(t, "public"), Session: "sweep=1"},
 					{Repository: "example-org/example-repo", Workflow: ".github/workflows/triage.yaml", Ref: "refs/heads/main", Job: jobList(t, "ACME")},
 				}
@@ -3720,9 +2731,12 @@ func TestLoadReadsTheJobSettings(t *testing.T) {
 			setting: "BROKER_VM_EXCHANGE_JOB_ACCOUNTS",
 			env:     jobFleetEnv,
 			value:   exampleVMServiceAccount + "=EXAMPLE=example-fleet-job " + secondFleet + "=public,PRIVA",
-			got:     func(cfg Config) any { return cfg.ExchangeGoogleAccounts },
+			got: func(cfg Config) any {
+				machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
+				return machines.Machines
+			},
 			want: func(t *testing.T) any {
-				return []exchange.GoogleEntry{
+				return []google.GoogleEntry{
 					{
 						Account: exampleVMServiceAccount, Service: "example-service",
 						CloudProject: "example-project", Instance: "example-vm-*",
@@ -3750,8 +2764,7 @@ func TestLoadReadsTheJobSettings(t *testing.T) {
 // TestLoadRefusesAJobEntryItCannotServe: each job setting refuses the start over an entry it
 // cannot read, and the refusal names the setting, quotes the entry and says which rule it breaks.
 // For each setting: a wrong number of fields, a blank identity, an identity no entry of its kind
-// may name, an identity named twice, and projects exchange.ParseJobProjects refuses; and for a
-// pod's account, whose entry may end in an issuer field, an empty one.
+// may name, an identity named twice, and projects exchange.ParseJobProjects refuses.
 func TestLoadRefusesAJobEntryItCannotServe(t *testing.T) {
 	type refusal struct {
 		name, value string
@@ -3784,9 +2797,8 @@ func TestLoadRefusesAJobEntryItCannotServe(t *testing.T) {
 			name: "BROKER_EXCHANGE_JOB_ACCOUNTS",
 			env:  jobPodEnv,
 			rows: append([]refusal{
-				{name: "an entry with no =", value: jobAccount, says: "must be <service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries"},
-				{name: "a blank account", value: "=EXAMPLE", says: "must be <service account>=<projects>[=<session>] or <service account>=<projects>=[<session>]=<issuer name>[,<issuer name>…] entries"},
-				{name: "an empty issuer field", value: jobAccount + "=EXAMPLE=example-job=", says: `an entry names its issuers in a fourth "="-separated field`},
+				{name: "an entry with no =", value: jobAccount, says: "must be <service account>=<projects>[=<session>] entries"},
+				{name: "a blank account", value: "=EXAMPLE", says: "must be <service account>=<projects>[=<session>] entries"},
 				{name: "an account that is no ServiceAccount subject", value: "example-job=EXAMPLE", says: "must name system:serviceaccount:<namespace>:<name> accounts"},
 				{name: "a namespace's default account", value: "system:serviceaccount:example-ns:default=EXAMPLE", says: "names a namespace's default service account"},
 				{name: "an account named twice", value: jobAccount + "=EXAMPLE " + jobAccount + "=public", entry: jobAccount + "=public", says: "names the service account " + jobAccount + " twice"},
@@ -3818,7 +2830,10 @@ func TestLoadRefusesAJobEntryItCannotServe(t *testing.T) {
 				e[setting.name] = row.value
 				cfg, err := Load(env(e))
 				if err == nil {
-					t.Fatalf("Load(%s=%q) loaded, ExchangeJobAccounts = %+v, ExchangeJobWorkflows = %+v, ExchangeGoogleAccounts = %+v; want a refusal", setting.name, row.value, cfg.ExchangeJobAccounts, cfg.ExchangeJobWorkflows, cfg.ExchangeGoogleAccounts)
+					pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
+					runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
+					machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
+					t.Fatalf("Load(%s=%q) loaded, the exchange accounts = %+v, the exchange workflows = %+v, the machines = %+v; want a refusal", setting.name, row.value, pods.Accounts, runs.Workflows, machines.Machines)
 				}
 				entry := row.entry
 				if entry == "" {
@@ -4007,24 +3022,6 @@ func TestAPrivateProjectOnlyInItsPodsParsesTheSetting(t *testing.T) {
 		if !strings.Contains(err.Error(), "BROKER_PRIVATE_PROJECTS") || !strings.Contains(err.Error(), c.key) {
 			t.Errorf("BROKER_PRIVATE_PROJECTS = %q: err = %v, want a refusal naming the setting and %s", c.setting, err, c.key)
 		}
-	}
-}
-
-// TestLoadRefusesAHalfConfiguredGitHubIssuer pins that GitHub's issuer and audience are
-// both-or-neither, as the cluster's pair is: half a pair would register a token type whose tokens
-// could not be checked.
-func TestLoadRefusesAHalfConfiguredGitHubIssuer(t *testing.T) {
-	for _, half := range []string{"BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_GITHUB_AUDIENCE"} {
-		e := validEnv()
-		e[half] = "https://token.actions.githubusercontent.com"
-		_, err := Load(env(e))
-		if err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_GITHUB_ISSUER") || !strings.Contains(err.Error(), "BROKER_EXCHANGE_GITHUB_AUDIENCE") {
-			t.Errorf("Load(%s alone) = %v, want a refusal naming both halves", half, err)
-		}
-	}
-	cfg, err := Load(env(validEnv()))
-	if err != nil || cfg.ExchangeGitHubIssuer != "" || cfg.ExchangeGitHubAudience != "" {
-		t.Fatalf("Load with neither half = (%q, %q, %v), want no GitHub issuer and no error", cfg.ExchangeGitHubIssuer, cfg.ExchangeGitHubAudience, err)
 	}
 }
 

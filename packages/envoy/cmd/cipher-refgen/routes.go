@@ -83,6 +83,16 @@ func readRoutes(src *source, funcs funcTable) ([]route, error) {
 		if !ok || len(call.Args) == 0 {
 			return nil, fmt.Errorf("%s: a route's handler is adapter((*server).handler) or adapter((*pkg.Type).handler)", src.at(row))
 		}
+		// A route bounded below wire.RequestDeadline wraps its adapter in bounded(bound,
+		// adapter(…)), which sets how long the route may work and nothing else: the adapter inside
+		// is what fixes its authentication and names its handler.
+		if fun, isIdent := call.Fun.(*ast.Ident); isIdent && fun.Name == "bounded" {
+			inner, isCall := call.Args[len(call.Args)-1].(*ast.CallExpr)
+			if len(call.Args) != 2 || !isCall || len(inner.Args) == 0 {
+				return nil, fmt.Errorf("%s: a bounded route's handler is bounded(bound, adapter((*server).handler))", src.at(row))
+			}
+			call = inner
+		}
 		// The handler is the adapter's last argument: the two account adapters take the power
 		// the row declares before it (routes_table.go), and every other adapter takes the
 		// handler alone.
@@ -412,12 +422,15 @@ type funcInfo struct {
 	// assigned is every value each local variable is assigned, so a status chosen at run time
 	// (status := http.StatusCreated; if … { status = http.StatusOK }) reads as both.
 	assigned map[string][]ast.Expr
+	// declared is each local variable declared with a type of another package, by name, as
+	// pkg.Type, a pointer to one included (var none *identity.NoAccountError).
+	declared map[string]string
 }
 
 // collect lists the sites in body, a function whose parameters are params, refusing a call of the
 // package's own whose name more than one declaration shares (funcTable.decl).
 func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (funcInfo, error) {
-	info := funcInfo{assigned: map[string][]ast.Expr{}}
+	info := funcInfo{assigned: map[string][]ast.Expr{}, declared: map[string]string{}}
 	if params != nil {
 		for _, field := range params.List {
 			for _, n := range field.Names {
@@ -432,6 +445,11 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 			if t, ok := x.Type.(*ast.Ident); ok {
 				for _, name := range x.Names {
 					locals[name.Name] = t.Name
+				}
+			}
+			if t := qualifiedType(x.Type); t != "" {
+				for _, name := range x.Names {
+					info.declared[name.Name] = t
 				}
 			}
 		case *ast.AssignStmt:
@@ -691,6 +709,13 @@ func (g *graph) resolve(info funcInfo, params map[string][]string, visiting map[
 				return nil, fmt.Errorf("%s: cannot read this refusal's status and code", s.at)
 			}
 			messages := g.eval(s.call.Args[3], env, s.sentinels)
+			if len(messages) == 0 {
+				reasons, err := g.providerReasons(info, s.call.Args[3])
+				if err != nil {
+					return nil, fmt.Errorf("%s: %w", s.at, err)
+				}
+				messages = reasons
+			}
 			if len(messages) == 0 {
 				messages = []string{varies}
 			}
