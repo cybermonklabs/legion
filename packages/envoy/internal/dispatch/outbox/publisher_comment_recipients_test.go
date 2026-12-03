@@ -528,46 +528,41 @@ func seedThreadRuleIssue(t *testing.T, database *store.Store) threadRuleIssue {
 	return issue
 }
 
-// replyAndEdit appends the person's reply as the API writes it, and then its edit. It returns the
-// two events, and the comment as the reply's event names it, which the reply's delete names too.
-func (issue threadRuleIssue) replyAndEdit(t *testing.T, database *store.Store, broker *events.Broker, reply model.Comment) (model.Event, model.Event, model.Comment) {
+// posts appends the person's events of comment, one of each type the thread rule takes
+// (commentPostTypes) in that list's order - the reply as the API writes it, its edit and its
+// delete - each naming the comment as the reply's event names it, and returns them. A type added
+// to that list is built here, and held by every case below to what R6 asks of a reply.
+func (issue threadRuleIssue) posts(t *testing.T, database *store.Store, broker *events.Broker, comment model.Comment) []model.Event {
 	t.Helper()
-	created := appendCommentEvent(t, database, broker, "comment.created", issue.person, reply)
-	standing := reply
-	reply.Body = "Edited."
-	edited := appendCommentEvent(t, database, broker, "comment.edited", issue.person, reply)
-	return created, edited, standing
+	posted := make([]model.Event, 0, len(commentPostTypes))
+	for _, eventType := range commentPostTypes {
+		posted = append(posted, appendCommentEvent(t, database, broker, eventType, issue.person, comment))
+	}
+	return posted
 }
 
-// deleteOf appends the person's delete of reply, as the same file's other delete cases build it: a
-// comment.deleted event naming the comment the reply's event names.
-func (issue threadRuleIssue) deleteOf(t *testing.T, database *store.Store, broker *events.Broker, reply model.Comment) model.Event {
-	t.Helper()
-	return appendCommentEvent(t, database, broker, "comment.deleted", issue.person, reply)
-}
-
-// inIssueThread is the person's reply, and its edit, in a comment thread on the issue whose root
-// B wrote, and the comment they name.
-func (issue threadRuleIssue) inIssueThread(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event, model.Comment) {
+// inIssueThread is the person's events of a reply (posts) in a comment thread on the issue whose
+// root B wrote.
+func (issue threadRuleIssue) inIssueThread(t *testing.T, database *store.Store, broker *events.Broker) []model.Event {
 	t.Helper()
 	root := seedThreadComment(t, database, "T-1", "", issue.b, nil)
 	reply := seedThreadComment(t, database, "T-1", "", issue.person, &root)
-	return issue.replyAndEdit(t, database, broker, model.Comment{ID: reply, ReplyTo: &root})
+	return issue.posts(t, database, broker, model.Comment{ID: reply, ReplyTo: &root})
 }
 
-// inNotesThread is the person's reply, and its edit, in a comment thread anchored on D's
-// document, where a person wrote the root and B replied, and the comment they name.
-func (issue threadRuleIssue) inNotesThread(t *testing.T, database *store.Store, broker *events.Broker) (model.Event, model.Event, model.Comment) {
+// inNotesThread is the person's events of a reply (posts) in a comment thread anchored on D's
+// document, where a person wrote the root and B replied.
+func (issue threadRuleIssue) inNotesThread(t *testing.T, database *store.Store, broker *events.Broker) []model.Event {
 	t.Helper()
 	root := seedThreadComment(t, database, "T-1", issue.notes, model.Actor{Kind: "user", ID: "alice"}, nil)
 	seedThreadComment(t, database, "T-1", "", issue.b, &root)
 	reply := seedThreadComment(t, database, "T-1", "", issue.person, &root)
-	return issue.replyAndEdit(t, database, broker, model.Comment{ID: reply, ReplyTo: &root})
+	return issue.posts(t, database, broker, model.Comment{ID: reply, ReplyTo: &root})
 }
 
-// inAskThread is the person's comment, and its edit, in the thread of an ask B asked, which B
-// follows as its asker unless unfollow says it stopped, and the comment they name.
-func (issue threadRuleIssue) inAskThread(t *testing.T, database *store.Store, broker *events.Broker, unfollow bool) (model.Event, model.Event, model.Comment) {
+// inAskThread is the person's events of a comment (posts) in the thread of an ask B asked, which
+// B follows as its asker unless unfollow says it stopped.
+func (issue threadRuleIssue) inAskThread(t *testing.T, database *store.Store, broker *events.Broker, unfollow bool) []model.Event {
 	t.Helper()
 	askID := seedAsk(t, database, "T-1", issue.b, "Ship it?")
 	if unfollow {
@@ -582,53 +577,37 @@ func (issue threadRuleIssue) inAskThread(t *testing.T, database *store.Store, br
 			t.Fatalf("commit the unfollow of ask %s for %s: %v", askID, issue.b.ID, err)
 		}
 	}
-	return issue.replyAndEdit(t, database, broker, model.Comment{ID: "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b", AskID: &askID})
+	return issue.posts(t, database, broker, model.Comment{ID: "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b", AskID: &askID})
 }
 
-// inEveryThread appends the person's reply and its edit in each of the three threads, and checks
-// each against the sessions it must reach: inIssueThread's and inAskThread's against onIssue,
-// inNotesThread's against onNotes.
+// inEveryThread appends the person's events of a reply (posts) in each of the three threads, and
+// checks each against the sessions it must reach: inIssueThread's and inAskThread's against
+// onIssue, inNotesThread's against onNotes.
 func (issue threadRuleIssue) inEveryThread(t *testing.T, database *store.Store, broker *events.Broker, onIssue, onNotes []string) []recipientCheck {
-	t.Helper()
-	return issue.everyThread(t, database, broker, onIssue, onNotes, false)
-}
-
-// inEveryThreadAndDeleted is inEveryThread with the person's delete of each reply after its edit,
-// checked against the sessions its reply must reach.
-func (issue threadRuleIssue) inEveryThreadAndDeleted(t *testing.T, database *store.Store, broker *events.Broker, onIssue, onNotes []string) []recipientCheck {
-	t.Helper()
-	return issue.everyThread(t, database, broker, onIssue, onNotes, true)
-}
-
-// everyThread is inEveryThread, and inEveryThreadAndDeleted where deleted is set: each thread's
-// reply, its edit and, if deleted, the delete of the reply, in that order, against the sessions
-// the thread's reply must reach.
-func (issue threadRuleIssue) everyThread(t *testing.T, database *store.Store, broker *events.Broker, onIssue, onNotes []string, deleted bool) []recipientCheck {
 	t.Helper()
 	var checks []recipientCheck
 	for _, thread := range []struct {
-		events func() (model.Event, model.Event, model.Comment)
+		posted []model.Event
 		want   []string
 	}{
-		{func() (model.Event, model.Event, model.Comment) { return issue.inIssueThread(t, database, broker) }, onIssue},
-		{func() (model.Event, model.Event, model.Comment) { return issue.inNotesThread(t, database, broker) }, onNotes},
-		{func() (model.Event, model.Event, model.Comment) { return issue.inAskThread(t, database, broker, false) }, onIssue},
+		{issue.inIssueThread(t, database, broker), onIssue},
+		{issue.inNotesThread(t, database, broker), onNotes},
+		{issue.inAskThread(t, database, broker, false), onIssue},
 	} {
-		created, edited, reply := thread.events()
-		checks = append(checks, recipientCheck{event: created, want: thread.want}, recipientCheck{event: edited, want: thread.want})
-		if deleted {
-			checks = append(checks, recipientCheck{event: issue.deleteOf(t, database, broker, reply), want: thread.want})
+		for _, event := range thread.posted {
+			checks = append(checks, recipientCheck{event: event, want: thread.want})
 		}
 	}
 	return checks
 }
 
 // A person's reply in a thread whose session B is live, or unresponsive, answers the thread: the
-// reply, its edit and its delete reach B and none of the sessions that only a document credits - A
-// and C, which the issue's primary document credits, and D, which the document the thread is
-// anchored on credits - in a thread on the issue, in a thread on D's document and in the thread
-// of an ask B asked and follows (takesThreadRule, threadHearing.hear, creditFilter). The batch
-// reads B once for all nine events, and reads no session that only a document credits.
+// reply, its edit and its delete (posts: an event of each type of commentPostTypes) reach B and
+// none of the sessions that only a document credits - A and C, which the issue's primary document
+// credits, and D, which the document the thread is anchored on credits - in a thread on the issue,
+// in a thread on D's document and in the thread of an ask B asked and follows (takesThreadRule,
+// threadHearing.hear, creditFilter). The batch reads B once for every event of the three threads,
+// and reads no session that only a document credits.
 func TestAPersonsReplyInAThreadOfALiveOrUnresponsiveSessionReachesTheThreadAndNotTheCredits(t *testing.T) {
 	for _, state := range []string{envoy.StateLive, envoy.StateUnresponsive} {
 		t.Run("B "+state, func(t *testing.T) {
@@ -637,7 +616,7 @@ func TestAPersonsReplyInAThreadOfALiveOrUnresponsiveSessionReachesTheThreadAndNo
 			issue := seedThreadRuleIssue(t, database)
 			registry := newFakeRegistry(map[string]registryAnswer{issue.b.ID: {state: state}})
 			onlyB := []string{issue.b.ID}
-			checkSessionRecipientsReading(t, database, registry, issue.inEveryThreadAndDeleted(t, database, broker, onlyB, onlyB))
+			checkSessionRecipientsReading(t, database, registry, issue.inEveryThread(t, database, broker, onlyB, onlyB))
 			if reads := registry.readsOf(issue.b.ID); reads != 1 {
 				t.Fatalf("the batch read %s %d times, want once for every thread it is in", issue.b.ID, reads)
 			}
@@ -651,10 +630,11 @@ func TestAPersonsReplyInAThreadOfALiveOrUnresponsiveSessionReachesTheThreadAndNo
 }
 
 // A person's reply in a thread none of whose sessions counts - B gone, stopped, or unknown to the
-// registry - reaches whom it reaches without the thread rule: B, A and C in the thread on the issue
-// and in the ask's thread, and B, A, C and D in the thread on D's document. The primary
-// document's sessions come first (addPrimaryDocumentAuthors), then the thread's and its document's
-// (addAuthorRoutes), then the ask's followers (addFollowerRoutes).
+// registry - reaches whom it reaches without the thread rule, and so do its edit and its delete
+// (posts; R6 applies to a person's delete of a reply as it applies to the reply): B, A and C in
+// the thread on the issue and in the ask's thread, and B, A, C and D in the thread on D's
+// document. The primary document's sessions come first (addPrimaryDocumentAuthors), then the
+// thread's and its document's (addAuthorRoutes), then the ask's followers (addFollowerRoutes).
 func TestAPersonsReplyInAThreadWithNoLiveSessionReachesTheCredits(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -685,10 +665,11 @@ func TestAPersonsReplyInAThreadWithNoLiveSessionReachesTheCredits(t *testing.T) 
 	}
 }
 
-// Where Envoy's registry does not answer, a person's reply reaches the credits of its documents as
-// it does without the thread rule, whatever B's state: a listener that answers 503, a read the
-// client's own window ends, and an outbox with no registry client at all. The first two read
-// through envoy.Client, so its own timeout is what bounds the batch's wait.
+// Where Envoy's registry does not answer, a person's reply, its edit and its delete (posts) reach
+// the credits of their documents as they do without the thread rule, whatever B's state: a
+// listener that answers 503, a read the client's own window ends, and an outbox with no registry
+// client at all. The first two read through envoy.Client, so its own timeout is what bounds the
+// batch's wait.
 func TestAFailedRegistryReadSendsTheCreditCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -750,17 +731,17 @@ func (r *hungRegistry) Session(ctx context.Context, sessionID string) (envoy.Ses
 
 // A registry that does not answer costs the person's reply whose thread it is asked about its
 // wait, and holds no other event of the batch: the issue.released of T-2, in the same batch as the
-// reply and its edit in a thread on T-1 whose session B the batch reads, is published to the
-// session that lost the claim and recorded while the read of B is still open, and the reply waits.
-// Once the read fails, as the client's timeout fails it, the reply and its edit reach the credits
-// of their documents, as they do where the registry does not answer
+// reply, its edit and its delete (posts) in a thread on T-1 whose session B the batch reads, is
+// published to the session that lost the claim and recorded while the read of B is still open,
+// and the reply's events wait. Once the read fails, as the client's timeout fails it, each of them
+// reaches the credits of their documents, as they do where the registry does not answer
 // (TestAFailedRegistryReadSendsTheCreditCopy).
 func TestAHungRegistryHoldsNoIssueReleasedOfAnotherIssue(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	issue := seedThreadRuleIssue(t, database)
 	seedSecondIssue(t, database, "T-2")
-	created, edited, _ := issue.inIssueThread(t, database, broker)
+	posted := issue.inIssueThread(t, database, broker)
 	released := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "issue.released", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{
@@ -807,8 +788,10 @@ func TestAHungRegistryHoldsNoIssueReleasedOfAnotherIssue(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	for _, item := range publisher.all() {
-		if item.SourceEventID == fmt.Sprint(created.ID) || item.SourceEventID == fmt.Sprint(edited.ID) {
-			t.Fatalf("event %s went to %s before the registry answered for %s", item.SourceEventID, item.Topic, issue.b.ID)
+		for _, event := range posted {
+			if item.SourceEventID == fmt.Sprint(event.ID) {
+				t.Fatalf("%s event %s went to %s before the registry answered for %s", event.Type, item.SourceEventID, item.Topic, issue.b.ID)
+			}
 		}
 	}
 
@@ -822,28 +805,27 @@ func TestAHungRegistryHoldsNoIssueReleasedOfAnotherIssue(t *testing.T) {
 		t.Fatal("the batch did not end once the registry read failed")
 	}
 	credits := []string{issue.a.ID, issue.c.ID, issue.b.ID}
-	checkSentRecipients(t, database, publisher, []recipientCheck{
-		{event: created, want: credits},
-		{event: edited, want: credits},
-		{event: released, want: []string{"session-one"}},
-	})
+	checks := []recipientCheck{{event: released, want: []string{"session-one"}}}
+	for _, event := range posted {
+		checks = append(checks, recipientCheck{event: event, want: credits})
+	}
+	checkSentRecipients(t, database, publisher, checks)
 }
 
 // The thread rule takes copies away and adds none. B asked an ask and stopped following it, so no
 // rule reaches B, and B does not count as the ask thread's session although the registry reads it
-// live: the person's comment in that thread, and its edit, reach A and C, as they do without the
-// rule, and not B. The registry is not asked about B at all.
+// live: the person's comment in that thread, its edit and its delete (posts) reach A and C, as they
+// do without the rule, and not B. The registry is not asked about B at all.
 func TestAnAskerThatStoppedFollowingDoesNotCount(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	issue := seedThreadRuleIssue(t, database)
 	registry := newFakeRegistry(map[string]registryAnswer{issue.b.ID: {state: envoy.StateLive}})
-	created, edited, _ := issue.inAskThread(t, database, broker, true)
-	credits := []string{issue.a.ID, issue.c.ID}
-	checkSessionRecipientsReading(t, database, registry, []recipientCheck{
-		{event: created, want: credits},
-		{event: edited, want: credits},
-	})
+	var checks []recipientCheck
+	for _, event := range issue.inAskThread(t, database, broker, true) {
+		checks = append(checks, recipientCheck{event: event, want: []string{issue.a.ID, issue.c.ID}})
+	}
+	checkSessionRecipientsReading(t, database, registry, checks)
 	if reads := registry.readsOf(issue.b.ID); reads != 0 {
 		t.Fatalf("the batch read %s, which no rule reaches, %d times", issue.b.ID, reads)
 	}
@@ -853,10 +835,11 @@ func TestAnAskerThatStoppedFollowingDoesNotCount(t *testing.T) {
 // primary document credits, and C's mention fails. C still gets the copy that the author route
 // sends, under the key of the failed mention, so a host the send reached before it failed drops
 // it (dispatch://INFRA-1368's R2; creditFilter, addPrimaryDocumentAuthors). A, which only the
-// document credits, does not, and B does. The person's delete of the reply follows the reply
-// (dispatch://INFRA-3686's R6): it reads the reply's mentions from the store, as an edit does
-// (newCreditFilter, mentionDeliveries.editCreditCopyOf), so C and B get it and A does not, and
-// C's copy of it carries the delete's own key, since no mention sent the delete.
+// document credits, does not, and B does. The person's edit of the reply, and their delete of it,
+// follow the reply (dispatch://INFRA-3686's R6): each reads the reply's mentions from the store,
+// whose own payload names none (newCreditFilter, mentionDeliveries.editCreditCopyOf), so C and B
+// get each and A does not, and C's copy of each carries the event's own key, since no mention sends
+// an edit or a delete.
 func TestAReplyThatNamesACreditedSessionWhoseMentionFailedStillReachesIt(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -866,13 +849,16 @@ func TestAReplyThatNamesACreditedSessionWhoseMentionFailedStillReachesIt(t *test
 	reply := seedThreadComment(t, database, "T-1", "", issue.person, &root)
 	seedMentionDelivery(t, database, reply, issue.c.ID, "failed")
 	created := appendCommentEvent(t, database, broker, "comment.created", issue.person, model.Comment{ID: reply, ReplyTo: &root}, issue.c.ID)
+	edited := appendCommentEvent(t, database, broker, "comment.edited", issue.person, model.Comment{ID: reply, ReplyTo: &root, Body: "Edited."})
 	deleted := appendCommentEvent(t, database, broker, "comment.deleted", issue.person, model.Comment{ID: reply, ReplyTo: &root})
 	items := checkSessionRecipientsReading(t, database, registry, []recipientCheck{
 		{event: created, want: []string{issue.c.ID, issue.b.ID}},
+		{event: edited, want: []string{issue.c.ID, issue.b.ID}},
 		{event: deleted, want: []string{issue.c.ID, issue.b.ID}},
 	})
 	wantKeys := map[string]string{
 		fmt.Sprint(created.ID): contracts.AgentSendDedupeKey(issue.c.ID, model.CommentMentionIdempotencyKey(reply, "session:"+issue.c.ID, "steer")),
+		fmt.Sprint(edited.ID):  fmt.Sprintf("dispatch-%d", edited.ID),
 		fmt.Sprint(deleted.ID): fmt.Sprintf("dispatch-%d", deleted.ID),
 	}
 	for _, item := range items {

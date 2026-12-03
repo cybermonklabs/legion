@@ -1826,9 +1826,9 @@ func readThreadLeave(event model.Event, look lookup, d *destinations) (threadLea
 // never learn of the human's reply, resolution, reopening, edit or delete, and the agent that
 // wrote a document never learns of a new comment on it or of a person's edit to it.
 //
-// A reply (reply_to set), its edit and its delete reach every session that wrote a comment in
-// the thread, its root and each reply, or follows it, and has not left it, and, where the claim
-// below does not leave them out, every
+// A reply (reply_to set), its edit and its delete (commentPostTypes) reach every session that
+// wrote a comment in the thread, its root and each reply, or follows it, and has not left it, and,
+// where the claim below does not leave them out, every
 // session the thread's document credits, which the batch reads for all its replies in one query
 // (loadLookups, loadCommentRecipients); when that query failed, its error ends the event's
 // destinations here. A new comment on a document (no reply_to and no ask_id), its edit and its
@@ -1940,8 +1940,8 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		}
 	}
 
-	switch event.Type {
-	case "comment.created", "comment.edited", "comment.deleted":
+	switch eventType := event.Type; {
+	case slices.Contains(commentPostTypes, eventType):
 		switch replyTo := payloadString(event.Payload, "reply_to"); {
 		case payloadString(event.Payload, "ask_id") != "":
 			// An ask's thread reaches the ask's followers (addFollowerRoutes).
@@ -1995,7 +1995,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				})
 			}
 		}
-	case "comment.resolved", "comment.reopened":
+	case eventType == "comment.resolved", eventType == "comment.reopened":
 		// New threads persist a reply's reply_to as the thread root. Walking from the comment
 		// still finds the root for legacy nested rows. A root author that left the thread hears
 		// neither (threadLeave).
@@ -2012,20 +2012,22 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				consider(author.ID)
 			}
 		}
-	case "message.created", "message.answered", "message.edited", "message.deleted":
+	case eventType == "message.created", eventType == "message.answered",
+		eventType == "message.edited", eventType == "message.deleted":
 		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
 			if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
 				return err
 			}
 		}
-	case "subscription.removed", "ask.follower_added", "ask.follower_removed",
-		"thread.follower_added", "thread.follower_removed":
+	case eventType == "subscription.removed",
+		eventType == "ask.follower_added", eventType == "ask.follower_removed",
+		eventType == "thread.follower_added", eventType == "thread.follower_removed":
 		// The target is the unsubscribed, added, or removed session itself, carried directly
 		// in the payload — there is no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
 			consider(sessionID)
 		}
-	case "artifact.human_edited":
+	case eventType == "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {
 			authors, err := look.documentAuthors(document)
 			if err != nil {

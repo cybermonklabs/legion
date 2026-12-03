@@ -224,16 +224,22 @@ func loadThreadRecipients(ctx context.Context, db queryer, what, query string, a
 	return recipients, nil
 }
 
+// commentPostTypes are the event types of a comment, its edit and its delete, in that order. Both
+// rules that reach the sessions a document credits read this list (takesPrimaryAuthors,
+// addAuthorRoutes), and so does the thread rule, which takes a person's event of these types in a
+// thread (takesThreadRule; R6 of dispatch://INFRA-3686). The tests of that rule build an event of
+// each type.
+var commentPostTypes = []string{"comment.created", "comment.edited", "comment.deleted"}
+
 // takesPrimaryAuthors reports whether a person's comment event reaches the sessions of its issue's
-// primary document (addPrimaryDocumentAuthors): it is a comment.created, a comment.edited or a
-// comment.deleted, it notifies (only a person's comment does, events.Broker.Notify), it names an
+// primary document (addPrimaryDocumentAuthors): it is a comment, its edit or its delete
+// (commentPostTypes), it notifies (only a person's comment does, events.Broker.Notify), it names an
 // issue, and that issue has no route and no session claimant (routing), either of which hears it
 // in their place. A reply in a thread whose session counts reaches only those of them a mention of
 // the reply decides: the thread rule leaves out every other session that only a document credits
 // (takesThreadRule, creditFilter.copyOf).
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
-	kind := event.Type
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
+	if !event.Notify || !slices.Contains(commentPostTypes, event.Type) {
 		return false
 	}
 	if event.IssueKey == nil || routing.claimant != "" {

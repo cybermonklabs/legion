@@ -365,16 +365,20 @@ func TestRunPublishesAskAnswerEnvelope(t *testing.T) {
 	}
 }
 
-// urgencyCheck is one event of an urgency test, the urgency every copy of it must carry ("" for the
-// default) and the topics its copies must reach.
+// urgencyCheck is one event of an urgency test and the urgency every copy of it must carry ("" for
+// the default). topics, where set, are the topics its copies must reach and no other; reaches are
+// topics its copies must reach among any others, for an event whose type the test reads from the
+// contract's list (dispatchEventTypes) and whose every route it does not name.
 type urgencyCheck struct {
 	event   model.Event
 	urgency string
 	topics  []string
+	reaches []string
 }
 
 // checkUrgencies runs the outbox over the checks' events, which an issue's owner chain publishes in
-// order, and fails unless each event's copies reached exactly its topics, each at its urgency.
+// order, and fails unless each event's copies reached exactly its topics, or its reaches among
+// others, each copy at its urgency. It returns every copy the outbox sent.
 func checkUrgencies(t *testing.T, database *store.Store, broker *events.Broker, checks []urgencyCheck) []contracts.Envelope {
 	t.Helper()
 	publisher := &recordingPublisher{}
@@ -389,24 +393,40 @@ func checkUrgencies(t *testing.T, database *store.Store, broker *events.Broker, 
 		return true
 	})
 	items := publisher.all()
+	copies := map[string][]contracts.Envelope{}
+	for _, item := range items {
+		copies[item.SourceEventID] = append(copies[item.SourceEventID], item)
+	}
 	for _, check := range checks {
 		var topics []string
-		for _, item := range items {
-			if item.SourceEventID != fmt.Sprint(check.event.ID) {
-				continue
-			}
+		for _, item := range copies[fmt.Sprint(check.event.ID)] {
 			topics = append(topics, item.Topic)
 			if item.Urgency != check.urgency {
 				t.Errorf("%s by %s reached %s at urgency %q, want %q", check.event.Type, check.event.Actor.ID, item.Topic, item.Urgency, check.urgency)
 			}
 		}
 		slices.Sort(topics)
-		want := slices.Sorted(slices.Values(check.topics))
-		if !slices.Equal(topics, want) {
-			t.Errorf("%s by %s reached %v, want %v", check.event.Type, check.event.Actor.ID, topics, want)
+		if check.topics != nil {
+			if want := slices.Sorted(slices.Values(check.topics)); !slices.Equal(topics, want) {
+				t.Errorf("%s by %s reached %v, want %v", check.event.Type, check.event.Actor.ID, topics, want)
+			}
+		}
+		for _, topic := range check.reaches {
+			if !slices.Contains(topics, topic) {
+				t.Errorf("%s by %s reached %v, not %s", check.event.Type, check.event.Actor.ID, topics, topic)
+			}
 		}
 	}
 	return items
+}
+
+// lowByR5 is R5 of dispatch://INFRA-3686 in the test's own words: Dispatch sends an event of
+// eventType whose actor is the Legion daemon's session at urgency low, apart from an ask.* event, an
+// issue.released and an issue.closed, which go at the default. The tests hold the outbox's rule
+// (daemonEventGoesLow) to it for every type of the contract, so a type the rule sends at the
+// default by mistake fails them by name.
+func lowByR5(eventType string) bool {
+	return !strings.HasPrefix(eventType, "ask.") && eventType != "issue.released" && eventType != "issue.closed"
 }
 
 // The Legion daemon's session (legion-daemon:<PROJECT>) tells each role that must act on an
@@ -416,6 +436,20 @@ func checkUrgencies(t *testing.T, database *store.Store, broker *events.Broker, 
 // another session go at the default, to the route where they notify. An issue.released by the
 // daemon's session goes at the default to every destination, the copy to the session that lost
 // the claim among them, and so does an issue.closed by it (daemonEventGoesLow).
+//
+// Then every event type of the contract's DispatchEvent union (dispatchEventTypes), so that a type
+// added there is held to R5 with no edit here (lowByR5): an event of each type by the daemon's
+// session, by another session and by a person, built on the issue as the events above are, reaches
+// its issue's topic, and each of its copies carries low where the daemon's session wrote it and R5
+// sends that type at low, and the default everywhere else. Its payload names an ask session-asker
+// follows and a comment, as an ask's event and a comment in that ask's thread name them
+// (addFollowerRoutes), and the claim session-one held, as a claim's change names it
+// (addPreviousClaimant), so each type that a rule of the outbox takes to a session's own topic is
+// sent there too; an ask.* event carries the ask itself, as the broker requires of ask.opened. The
+// daemon's events of every type reach the role route, the session that lost a claim and the ask's
+// asker among them. No type is skipped: the outbox sends every event of an owner to that owner's
+// topic whatever its type (eventDestinations), so each type built on the issue has a route, and the
+// rule reads the event's actor and type alone.
 func TestAnEventOfTheDaemonsSessionGoesAtLow(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -428,6 +462,10 @@ func TestAnEventOfTheDaemonsSessionGoesAtLow(t *testing.T) {
 	roleTopic := contracts.RoleTopicPrefix + role
 	appendIssueEvent := func(eventType string, actor model.Actor, payload any) model.Event {
 		return appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: eventType, Actor: actor, Payload: payload})
+	}
+	previousClaim := map[string]any{
+		"actor": map[string]any{"kind": "session", "id": "session-one"},
+		"at":    "2026-11-18T05:00:00Z",
 	}
 	var checks []urgencyCheck
 	for _, actor := range []model.Actor{daemon, person, other} {
@@ -460,31 +498,66 @@ func TestAnEventOfTheDaemonsSessionGoesAtLow(t *testing.T) {
 			},
 		)
 	}
-	released := appendIssueEvent("issue.released", daemon, map[string]any{
-		"reason": "released",
-		"previous_claim": map[string]any{
-			"actor": map[string]any{"kind": "session", "id": "session-one"},
-			"at":    "2026-11-18T05:00:00Z",
-		},
-	})
+	released := appendIssueEvent("issue.released", daemon, map[string]any{"reason": "released", "previous_claim": previousClaim})
 	closed := appendIssueEvent("issue.closed", daemon, map[string]any{"status": "done"})
 	checks = append(checks,
 		urgencyCheck{event: released, topics: []string{issueTopic("issue.released"), contracts.LegacyAgentSubject("session-one")}},
 		urgencyCheck{event: closed, topics: []string{issueTopic("issue.closed")}},
 	)
-	checkUrgencies(t, database, broker, checks)
+
+	asker := model.Actor{Kind: "session", ID: "session-asker"}
+	askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
+	ask := model.AskEventPayload{Ask: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Which region goes first?"}}
+	payload := map[string]any{
+		"id":             seedComment(t, database, "T-1", person, "East first.", nil),
+		"ask_id":         askID,
+		"previous_claim": previousClaim,
+	}
+	daemonsEvents := map[string]bool{}
+	for _, eventType := range dispatchEventTypes(t) {
+		var carried any = payload
+		if strings.HasPrefix(eventType, "ask.") {
+			carried = ask
+		}
+		for _, actor := range []model.Actor{daemon, person, other} {
+			urgency := ""
+			if actor.ID == daemon.ID && lowByR5(eventType) {
+				urgency = "low"
+			}
+			event := appendIssueEvent(eventType, actor, carried)
+			if actor.ID == daemon.ID {
+				daemonsEvents[fmt.Sprint(event.ID)] = true
+			}
+			checks = append(checks, urgencyCheck{event: event, urgency: urgency, reaches: []string{issueTopic(eventType)}})
+		}
+	}
+	reached := map[string]bool{}
+	for _, item := range checkUrgencies(t, database, broker, checks) {
+		if daemonsEvents[item.SourceEventID] {
+			reached[item.Topic] = true
+		}
+	}
+	for _, topic := range []string{roleTopic, contracts.LegacyAgentSubject("session-one"), contracts.LegacyAgentSubject(asker.ID)} {
+		if !reached[topic] {
+			t.Errorf("no event of the daemon's session of the contract's types reached %s, so no copy on that route was held to R5", topic)
+		}
+	}
 }
 
 // An ask's own urgency is for the person it asks, so no ask.* event carries it: an ask asked at
 // urgency low and answered by a person reaches the issue's topic and the asker at the default,
 // while each copy carries the ask with its own urgency in the event's payload. An ask.resolved by
 // the Legion daemon's session goes at the default too, since every ask.* event does
-// (daemonEventGoesLow).
+// (daemonEventGoesLow). So does every ask.* type of the contract's DispatchEvent union
+// (dispatchEventTypes), by a person and by the daemon's session, each carrying the ask at its own
+// low, and each actor's events reach the asker among them.
 func TestAnAskEventGoesAtTheDefaultUrgency(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	asker := model.Actor{Kind: "session", ID: "session-asker"}
+	person := model.Actor{Kind: "user", ID: "alice"}
+	daemon := model.Actor{Kind: "session", ID: model.LegionDaemonSessionPrefix + "TT"}
 	askID := seedAsk(t, database, "T-1", asker, "Which region goes first?")
 	if _, err := database.Pool.Exec(context.Background(), `update asks set urgency = 'low' where id = $1`, askID); err != nil {
 		t.Fatalf("ask %s at urgency low: %v", askID, err)
@@ -494,20 +567,33 @@ func TestAnAskEventGoesAtTheDefaultUrgency(t *testing.T) {
 	answeredAsk.State = "answered"
 	answeredAsk.Answer = &model.AskAnswer{User: "alice", Selected: []string{"East"}}
 	answered := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: answeredAsk,
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: person, Payload: answeredAsk,
 	})
 	resolvedAsk := ask
 	resolvedAsk.State = "resolved"
 	resolved := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "ask.resolved",
-		Actor: model.Actor{Kind: "session", ID: model.LegionDaemonSessionPrefix + "TT"}, Payload: resolvedAsk,
+		IssueKey: new("T-1"), Type: "ask.resolved", Actor: daemon, Payload: resolvedAsk,
 	})
 	askerTopic := contracts.LegacyAgentSubject(asker.ID)
-	items := checkUrgencies(t, database, broker, []urgencyCheck{
+	checks := []urgencyCheck{
 		{event: answered, topics: []string{"notifications.dispatch.issue.T-1.ask.answered", askerTopic}},
 		{event: resolved, topics: []string{"notifications.dispatch.issue.T-1.ask.resolved", askerTopic}},
-	})
-	for _, item := range items {
+	}
+	actorOf := map[string]string{}
+	for _, eventType := range dispatchEventTypes(t) {
+		if !strings.HasPrefix(eventType, "ask.") {
+			continue
+		}
+		for _, actor := range []model.Actor{person, daemon} {
+			event := appendEvent(t, database, broker, model.Event{
+				IssueKey: new("T-1"), Type: eventType, Actor: actor, Payload: model.AskEventPayload{Ask: ask},
+			})
+			actorOf[fmt.Sprint(event.ID)] = actor.ID
+			checks = append(checks, urgencyCheck{event: event, reaches: []string{"notifications.dispatch.issue.T-1." + eventType}})
+		}
+	}
+	reachedTheAsker := map[string]bool{}
+	for _, item := range checkUrgencies(t, database, broker, checks) {
 		var event struct {
 			Payload struct {
 				Urgency string `json:"urgency"`
@@ -518,6 +604,14 @@ func TestAnAskEventGoesAtTheDefaultUrgency(t *testing.T) {
 		}
 		if event.Payload.Urgency != "low" {
 			t.Fatalf("the copy to %s carries the ask at urgency %q, want the ask's own low", item.Topic, event.Payload.Urgency)
+		}
+		if actor, ranged := actorOf[item.SourceEventID]; ranged && item.Topic == askerTopic {
+			reachedTheAsker[actor] = true
+		}
+	}
+	for _, actor := range []model.Actor{person, daemon} {
+		if !reachedTheAsker[actor.ID] {
+			t.Errorf("no ask.* event of the contract's types by %s reached the asker, so no copy to a session of it was held to the default", actor.ID)
 		}
 	}
 }
