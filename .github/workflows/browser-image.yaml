@@ -51,15 +51,17 @@ jobs:
     # of run 45689869465, 126 s, the recipe with build-essential. Each step's maximum over the
     # three: 2 s set-up, 17 s checkout, 1 s crane, 0 s row, 1 s decide, 14 s buildx, 1 s login,
     # 71 s build and push, 2 s tag and record, 5 s the second checkout, 0 s the ci-ok report and
-    # 6 s the post steps. Three steps carry a budget of their own: the build, at 71 s x 1.15 = 82 s
-    # -> 2 min, the floor; the image target's run of the same build before it, cold as the build
-    # was, 2 min, and a minute more for Bazel's start and analysis; and the Bazel set-up, 2 min.
-    # The last two are not measured yet: the build that follows the target's reads its layers
-    # from the builder's cache, so the 2 min of the build stay a ceiling. The job's is those
-    # budgets plus the measured maximum of every step without one, 49 s: 7 min + 49 s -> 8 min. A
-    # run whose row already names a served digest skips the buildx, login, Bazel and build steps
-    # and their post steps, and is left with 28 s of work at those maxima.
-    timeout-minutes: 8
+    # 6 s the post steps. The build carries a budget of its own, at 71 s x 1.15 = 82 s -> 2 min,
+    # the floor, where it builds cold. A run whose ci.yaml call lists this job's unit runs the
+    # image target's build first (job 143915066277 of run 47006401693, cold, no Bazel cache: the
+    # Bazel set-up 2 s, the target 54 s), and the build that follows reads its layers from the
+    # builder's cache: 12 s there, 12 s x 1.15 = 14 s -> 1 min, its budget after the target
+    # passed. The two Bazel steps carry none, and count at those maxima. The job's is the larger
+    # of the two paths, with the measured maximum of every other step, 49 s: 49 + 2 + 54 + 60 =
+    # 165 s, and 49 + 120 = 169 s -> 3 min, the ceiling R7 of dispatch://INFRA-4858's spec holds.
+    # A run whose row already names a served digest skips the buildx, login, Bazel and build
+    # steps and their post steps, and is left with 28 s of work at those maxima.
+    timeout-minutes: 3
     # Job-level (not workflow-level): this file is a called workflow, and job-level concurrency
     # behaves identically for its two triggers, `workflow_call` and `workflow_dispatch`.
     # A pull request's runs share one group per PR number. A new head's run cancels the build of
@@ -268,13 +270,12 @@ jobs:
       # reads its layers from that builder's cache.
       - name: Set up Bazel
         if: steps.decide.outputs.publish == 'true' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
-        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: browser-image
       - name: Check the build reads only what the image target declares
+        id: image-target
         if: steps.decide.outputs.publish == 'true' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
-        timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         with:
           job: browser-image
@@ -308,10 +309,12 @@ jobs:
         if: steps.decide.outputs.publish == 'true'
         # 71 s at most over the three builds the job's comment names, cold: no cache entry to
         # read, the whole apt set and the Playwright base fetched. 71 s x 1.15 = 82 s -> 2 min,
-        # the floor. A mirror slower than that fails this step by name, which
-        # .github/docker/browser.Dockerfile's header accepts of a stalled mirror. A run at the
-        # next head, or `gh run rerun --failed`, builds the image again.
-        timeout-minutes: 2
+        # the floor. After the image target passed, the build reads its layers from the
+        # builder's cache, and its budget is 1 min (the job's comment). A mirror slower than that
+        # fails this step by name, which .github/docker/browser.Dockerfile's header accepts of a
+        # stalled mirror. A run at the next head, or `gh run rerun --failed`, builds the image
+        # again.
+        timeout-minutes: ${{ steps.image-target.outcome == 'success' && 1 || 2 }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           # provenance: false below only stops the attestation attaching to the pushed image: the

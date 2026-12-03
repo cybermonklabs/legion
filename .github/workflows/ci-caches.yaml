@@ -1007,8 +1007,13 @@ jobs:
         include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     # Not measured: a first fill builds every target of the job from nothing (envoy-go's legs,
-    # the race units), a later one mostly reads its restored entry. The longest fill above has 90.
-    timeout-minutes: 90
+    # the race units), on one runner where the job's legs build their shares on several, and
+    # tests nothing; a later one mostly reads its restored entry. 45, the most R7 of
+    # dispatch://INFRA-4858's spec lets a new job hold: in run 47006401693, cold, the longest step
+    # that built and tested one unit's leg took 32.6 min (dispatch-two-builds-go, its tests the
+    # most of it). A fill this limit cancels saves nothing, so the restore keeps main's last good
+    # fill, as it does after a fill that fails.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

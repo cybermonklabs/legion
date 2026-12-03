@@ -133,9 +133,10 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16e6495391a60059507d0a0d9e5e1a27d48e59c263311361694848734b5c9dab
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-    # 1,080 + 120 + 120 + 120 + 120 + 486 + 180 + 120 = 2,346 s, 39 min 6 s, rounded up to the 40 minutes below,
-    # and 120 + 240 s for the two Bazel steps' ceilings, not yet measured: 2,706 s, 45 min 6 s -> 46.
-    timeout-minutes: 46
+    # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
+    # 1,020 + 120 + 120 + 120 + 120 + 486 + 4 + 59 + 180 + 120 = 2,349 s, 39 min 9 s, rounded up to the 40 minutes
+    # below, which R7 of dispatch://INFRA-4858's spec holds; the slowest leg of run 47006401693 took 15.97 min.
+    timeout-minutes: 40
     # One unit for each job of ci.yaml that calls this file: its lane's six leg targets. They hold
     # the same data, so ci.yaml's first job lists all six legs of a unit or none, and leg <n> runs
     # //packages/dispatch:e2e_<lane>_shard_<n>, whose Playwright --shard=<n>/6 splits the lane's
@@ -229,8 +230,9 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
+      # No budget of its own, here and in the step below: the job counts each at its maximum over
+      # run 47006401693 (why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step).
       - name: Set up Bazel
-        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
@@ -238,7 +240,6 @@ jobs:
       # this package's files, the web app's target, the install, and the sources of the Go
       # binaries the binaries job built and this job placed.
       - name: Build the legs' data with Bazel
-        timeout-minutes: 4
         run: bazel build //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-shard-jobs-postgresql-reading-records-and-why-it-is-a-script
       - name: Read the lanes' PostgreSQL and time its provider
@@ -260,15 +261,11 @@ jobs:
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-shard-job-calls-playwright-directly-and-what-its-browser-steps-budget-is
-        # A hang guard, read from a p90 and not a bound on a healthy leg: 529 s x 1.75 x 1.115 =
-        # 1,032 s -> 18 min. 529 s is the p90 of the 72 six-leg legs of 12 dispatched full-lane runs
-        # of 2026-11-27 at this placement, 502 s, grown with the lane's row time by 1.055 to the
-        # size of main's newest full-lane runs of 2026-11-28; 1.75 is the slowest runner seen (run
-        # 44985914477 ran its rows 1.75 times slower, per-row median, than a runner of the same
-        # minute); 1.115 is the worst share of the mean the heaviest of six legs took under a
-        # row-time table up to 7 days old. A cut is not by itself a hang: the leg's log says whether
-        # rows had stopped.
-        timeout-minutes: 18
+        # What the job's 40 minutes leave once the two Bazel steps above are counted: 17 minutes.
+        # The step took 793 s at most over the six legs of run 47006401693, and 793 x 1.15 = 912 s
+        # -> 16 min; the hang guard it replaces, 18 minutes, is in the section the line above names.
+        # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
+        timeout-minutes: 17
         uses: ./.github/actions/bazel-test
         # why: .github/ci-notes/dispatch-browser.md#why-the-file-stores-address-is-set-on-the-step-and-not-in-the-environment
         env:
@@ -292,7 +289,7 @@ jobs:
             --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH --test_env=LC_ALL --test_env=LANG
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
-        timeout-minutes: 18
+        timeout-minutes: 17
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
           DISPATCH_E2E_FILE_STORE_ENDPOINT: http://127.0.0.1:18333
@@ -344,9 +341,11 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16e6495391a60059507d0a0d9e5e1a27d48e59c263311361694848734b5c9dab
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#the-alone-jobs-measured-steps-and-its-budget
-    # 180 + 120 + 120 + 120 + 120 + 408 = 1,068 s, 17 min 48 s, rounded up to the 18 minutes below,
-    # and 120 + 240 s for the two Bazel steps' ceilings, not yet measured: 1,428 s -> 24.
-    timeout-minutes: 24
+    # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
+    # 180 + 120 + 120 + 120 + 120 + 408 + 5 + 62 = 1,135 s, 18 min 55 s: 55 s above the 18 minutes
+    # below, which R7 of dispatch://INFRA-4858's spec holds until a person approves a raise to 19
+    # (the Bazel steps' 5 and 62 s are what the sum gains); the slowest leg of run 47006401693 took 3.88 min.
+    timeout-minutes: 18
     # The four projects' targets, which hold the same data, so ci.yaml's first job lists all four
     # legs or none; each project runs the leg its target is at in the unit's sorted labels.
     env:
@@ -423,14 +422,13 @@ jobs:
             exit 1
           fi
           mv "$from" packages/dispatch/web/dist
+      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
-        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        timeout-minutes: 4
         run: bazel build //packages/dispatch:e2e_data
       # why: .github/ci-notes/dispatch-browser.md#what-the-alone-jobs-postgresql-reading-records
       - name: Read the lanes' PostgreSQL and time its provider
@@ -438,7 +436,10 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#why-the-alone-job-runs-one-stack-and-no-file-store-and-what-its-browser-steps-budget-is
-        # 141 x 1.15 = 162 s -> 3 min.
+        # 141 x 1.15 = 162 s -> 3 min, as before the Bazel steps: a lower bound would cut a leg as
+        # slow as webkit-alone's 141 s. Run 47006401693's legs took 55 s at most, main's 72 green
+        # legs of 2026-12-02 and 03 64 s.
+        # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
         timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
@@ -490,9 +491,10 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#the-two-process-jobs-measured-steps-and-its-budgets
-    # 4 + 4 + 2 + 2 + 2 + 2 min plus 181 s and 120 s = 21 min 1 s -> 22 min, and 2 + 4 min for the
-    # two Bazel steps' ceilings, not yet measured: 27 min 1 s -> 28.
-    timeout-minutes: 28
+    # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
+    # 6 + 4 + 2 + 2 + 2 min plus 181 s, 120 s, 2 s and 43 s = 21 min 46 s -> 22 min, which R7 of
+    # dispatch://INFRA-4858's spec holds; run 47006401693's job took 3.92 min.
+    timeout-minutes: 22
     env:
       BAZEL_UNIT: dispatch-browser/multiprocess
       BAZEL_TARGETS: //packages/dispatch:e2e_multiprocess
@@ -571,20 +573,20 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
-        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        timeout-minutes: 4
         run: bazel build //packages/dispatch:e2e_data
       # The target runs both rows, "Browser-test dispatch dashboard against two server processes"
       # (`bun run e2e:multiprocess:run`, 202 s x 1.15 = 232 s -> 4 min) and then "Browser-test a
       # sign-in across two server processes" (13 s x 1.15 = 15 s -> the two-minute floor): their
-      # budgets add up to this step's. The Chromium the step above installed is under the runner's
-      # HOME.
+      # budgets add up to this step's, which the job's 22 minutes still leave once the two Bazel
+      # steps above are counted (the step took 73 s in run 47006401693). The Chromium the step
+      # above installed is under the runner's HOME.
       # why: .github/ci-notes/dispatch-browser.md#what-the-two-process-dashboard-step-runs-against
       # why: .github/ci-notes/dispatch-browser.md#what-the-sign-in-row-across-two-processes-reads
       - name: Browser-test dispatch dashboard and a sign-in against two server processes
@@ -623,13 +625,14 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-embedder-job-the-lanes-it-runs-on-and-its-budgets
-  # 4 + 4 + 2 + 2 + 2 min plus 136 s and 120 s = 18 min 16 s -> 19 min, and 2 + 4 min for the two
-  # Bazel steps' ceilings, not yet measured: 24 min 16 s -> 25.
+  # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
+  # 4 + 3 + 2 + 2 + 2 min plus 136 s, 120 s, 3 s and 47 s = 18 min 6 s -> 19 min, which R7 of
+  # dispatch://INFRA-4858's spec holds; run 47006401693's job took 4.00 min.
   embedder:
     needs: dashboard
     if: (inputs.lane == 'pull-request' || inputs.lane == 'full') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 19
     # The one target, a unit of each of the two jobs whose lanes run it, and each job's own step
     # files (//.github/ci/jobs:<job>_steps, which a change to one of its actions or scripts
     # reaches, running the job whole). They stand in this unit and not in the first, the shard
@@ -716,19 +719,20 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
-        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        timeout-minutes: 4
         run: bazel build //packages/dispatch:e2e_data
-      # The Chromium the step above installed is under the runner's HOME.
+      # What the job's 19 minutes leave once the two Bazel steps above are counted: 3 minutes. The
+      # step took 89 s in run 47006401693: 89 x 1.15 = 102 s -> 2 min. The Chromium the step above
+      # installed is under the runner's HOME.
       - name: Browser-test the bar's two tiers against a counting embedder
         if: inputs.ci-ok-changes != ''
-        timeout-minutes: 4
+        timeout-minutes: 3
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -742,7 +746,7 @@ jobs:
             --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=LC_ALL --test_env=LANG
       - name: Browser-test the bar's two tiers against a counting embedder, the target by name
         if: inputs.ci-ok-changes == ''
-        timeout-minutes: 4
+        timeout-minutes: 3
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}
@@ -759,13 +763,15 @@ jobs:
           path: packages/dispatch/e2e/test-results
 
   # why: .github/ci-notes/dispatch-browser.md#the-visual-review-its-docker-run-and-its-budgets
-  # 240 + 120 + 120 + 297 + 120 = 897 s -> 15 min, and 120 + 240 s for the two Bazel steps'
-  # ceilings, not yet measured: 1,257 s -> 21.
+  # why: .github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-r7-leaves-each-browser-step
+  # 240 + 120 + 120 + 297 + 120 + 2 + 45 = 944 s, 15 min 44 s: 44 s above the 15 minutes below, which
+  # R7 of dispatch://INFRA-4858's spec holds until a person approves a raise to 16 (the Bazel steps'
+  # 2 and 45 s are what the sum gains); run 47006401693's job took 4.52 min.
   visual:
     needs: dashboard
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
     runs-on: ubuntu-24.04
-    timeout-minutes: 21
+    timeout-minutes: 15
     env:
       BAZEL_UNIT: dispatch-browser/visual
       BAZEL_TARGETS: //packages/dispatch:e2e_visual
@@ -834,20 +840,21 @@ jobs:
           [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
           echo "connections=$connections" >> "$GITHUB_OUTPUT"
         working-directory: packages/envoy
+      # No budget of its own, here and in the step below, as the shard job's two.
       - name: Set up Bazel
-        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: ${{ inputs.job }}
       # The legs' data, built before the browser step, as the shard job builds it.
       - name: Build the legs' data with Bazel
-        timeout-minutes: 4
         run: bazel build //packages/dispatch:e2e_data
       # The suite runs Playwright in the pinned copy pulled above, through the runner's Docker,
       # whose configuration is under the runner's HOME.
       - name: Browser-test dispatch dashboard against its baselines
         if: inputs.ci-ok-changes != ''
-        # 183 x 1.15 = 211 s -> 4 min.
+        # 183 x 1.15 = 211 s -> 4 min, as before the Bazel steps: a lower bound would cut a run as
+        # slow as the 183 s one. Run 47006401693's took 120 s, main's 18 green runs of 2026-12-02
+        # and 03 130 s at most.
         timeout-minutes: 4
         uses: ./.github/actions/bazel-test
         env:

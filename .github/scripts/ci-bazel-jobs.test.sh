@@ -120,6 +120,69 @@ def query(expression):
     return [line for line in run.stdout.splitlines() if line.strip()], None
 
 
+class Graph:
+    """Labels of the main repository, indexed by package, so a target pattern is read against them
+    here rather than asked of Bazel once a pattern: each `bazel query` costs a second or two of
+    its own on a runner, and the cases below would ask hundreds."""
+
+    def __init__(self, labels):
+        self.labels = set(labels)
+        self.packages = {}
+        for label in self.labels:
+            if label.startswith("//"):
+                self.packages.setdefault(label[2:].partition(":")[0], set()).add(label)
+
+    def names(self, pattern):
+        """The labels a target pattern names, read as a command line reads it: //p/... and //...
+        (with :all, :* or :all-targets or without), //p:all, //p:*, //p:all-targets, //p:name and
+        //p, which is //p:<its last part>. None for a pattern of another shape."""
+        if not pattern.startswith("//"):
+            return None
+        path, colon, target = pattern[2:].partition(":")
+        if path == "..." or path.endswith("/..."):
+            if target not in ("", "all", "*", "all-targets"):
+                return None
+            root = path[: -len("...")].rstrip("/")
+            return {
+                label
+                for package, labels in self.packages.items()
+                if not root or package == root or package.startswith(root + "/")
+                for label in labels
+            }
+        if "..." in path:
+            return None
+        if not colon:
+            target = path.rsplit("/", 1)[-1]
+        if target in ("all", "*", "all-targets"):
+            return set(self.packages.get(path, ()))
+        label = f"//{path}:{target}"
+        return {label} & self.labels
+
+
+def graph(expression):
+    """A Graph of the labels bazel query prints for an expression, or None when it fails."""
+    found, _ = query(expression)
+    return None if found is None else Graph(found)
+
+
+def unit_targets(units, rules):
+    """The rules the patterns of a job's units name, each unit's read left to right as
+    expression() reads them (a leading - subtracts); None where rules is None or a pattern is of
+    a shape Graph.names does not read."""
+    if rules is None:
+        return None
+    held = set()
+    for _, entry in sorted(units.items()):
+        unit = set()
+        for pattern in entry["patterns"]:
+            named = rules.names(pattern[1:] if pattern.startswith("-") else pattern)
+            if named is None:
+                return None
+            unit = unit - named if pattern.startswith("-") else unit | named
+        held |= unit
+    return held
+
+
 def path_of(label):
     """package/name for //package:name; None for a label of another repository."""
     if not label.startswith("//"):
@@ -380,6 +443,10 @@ def step_files(name):
 def every_job_has_a_class():
     configs = bazelrc_configs()
     named = set()
+    # Two queries read every pattern of every unit: the tests and the rules of the whole graph. A
+    # pattern they hold nothing for is asked of Bazel on its own, so what this case says of it is
+    # what `bazel query` says (a test_suite's tests, a file, an error).
+    every_test, every_rule = graph("tests(//...)"), graph("//...")
     for name, outputs in sorted(CLASSES["unclassified"].items()):
         problems.append(f"{name}: ci-ok reads no one class off its if:, which tests the outputs {', '.join(outputs) or 'none'}")
     for name in modelled:
@@ -403,8 +470,12 @@ def every_job_has_a_class():
             for pattern in entry["patterns"]:
                 if pattern.startswith("-"):
                     continue
-                found, error = query(f'tests("{pattern}")' if tested and pattern != steps_target else f'"{pattern}"')
-                what = "test target" if tested and pattern != steps_target else "target"
+                wants_tests = tested and pattern != steps_target
+                universe = every_test if wants_tests else every_rule
+                if universe is not None and universe.names(pattern):
+                    continue
+                found, error = query(f'tests("{pattern}")' if wants_tests else f'"{pattern}"')
+                what = "test target" if wants_tests else "target"
                 if found is None:
                     problems.append(f"{name}/{unit}: its pattern {pattern} fails: {error}")
                 elif not found:
@@ -413,21 +484,54 @@ def every_job_has_a_class():
         problems.append(f".bazelrc: no bazel-test step of a unit names the config {config} in its flags, so no job runs the tests it builds")
 
 
+def closures(roots):
+    """{root: the labels kind("source file", deps(root)) prints} for each target of roots, read
+    off two queries, the graph of deps(roots) and the source files in it, rather than one query a
+    root. None when a query fails."""
+    if not roots:
+        return {}
+    run = subprocess.run([BAZEL, "query", "--output=graph", "--nograph:factored", f"deps({' + '.join(roots)})"], capture_output=True, text=True)
+    files, _ = query(f'kind("source file", deps({" + ".join(roots)}))')
+    if run.returncode != 0 or files is None:
+        return None
+    edges = {}
+    for line in run.stdout.splitlines():
+        match = re.match(r'\s*"([^"]+)"\s*->\s*"([^"]+)"', line)
+        if match:
+            edges.setdefault(match.group(1), []).append(match.group(2))
+    files = set(files)
+    held = {}
+    for root in roots:
+        seen, stack = {root}, [root]
+        while stack:
+            for child in edges.get(stack.pop(), ()):
+                if child not in seen:
+                    seen.add(child)
+                    stack.append(child)
+        held[root] = seen & files
+    return held
+
+
 def every_step_file_declared():
     package, error = query("//.github/ci/jobs:all")
     declared = set(package or [])
     # A job ci-ok exempts may still be modelled (dispatch-references, plan D9): its _steps target,
     # where one exists, holds its steps' files as a selected job's does.
     others = [name for name in jobs if name not in modelled and f"//.github/ci/jobs:{name}_steps" in declared]
+    targets = [f"//.github/ci/jobs:{name}_steps" for name in modelled + others]
+    reached = closures([target for target in targets if target in declared])
     for name in modelled + others:
         target = f"//.github/ci/jobs:{name}_steps"
         if target not in declared:
             problems.append(f"{name}: no target {target} holds the files its own steps read ({error or 'no such target'})")
             continue
-        sources, error = query(f'kind("source file", deps({target}))')
-        if sources is None:
-            problems.append(f"{name}: bazel query of {target} fails: {error}")
-            continue
+        if reached is not None:
+            sources = reached[target]
+        else:
+            sources, query_error = query(f'kind("source file", deps({target}))')
+            if sources is None:
+                problems.append(f"{name}: bazel query of {target} fails: {query_error}")
+                continue
         held = {path_of(label) for label in sources}
         for path, reason in sorted(step_files(name).items()):
             if path not in held:
@@ -446,13 +550,23 @@ def bun_targets():
 
 
 def held_by(inputs, universe, what):
-    """Each path of inputs is an input of every target of universe."""
+    """Each path of inputs is an input of every target of universe. One query asks it of every
+    path at once; only where some target misses one does a query a path say which."""
+    tracked = []
     for path in inputs:
         if path not in TRACKED:
             problems.append(f"{path}: git tracks no such file")
             continue
+        tracked.append(path)
+    if not tracked:
+        return
+    # Quoted: a file's name may hold a character the query language does not read bare (%).
+    every = " intersect ".join(f'rdeps($u, "{label_of(path)}")' for path in tracked)
+    missing, _ = query(f"let u = {universe} in $u except ({every})")
+    if missing == []:
+        return
+    for path in tracked:
         label = label_of(path)
-        # Quoted: a file's name may hold a character the query language does not read bare (%).
         missing, error = query(f'({universe}) except rdeps({universe}, "{label}")')
         if missing is None:
             problems.append(f"{path}: rdeps of {label} fails: {error}")
@@ -510,7 +624,13 @@ def pin_inputs():
     held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
     if bun_targets() is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
+    # Each pin's holders among the targets of every unit of the jobs that read it, in one query a
+    # pin; each job's targets are its patterns read against the rules of the graph, so a job with
+    # a holder costs no query. A job they find none for is asked of Bazel on its own, as the
+    # message it gets says.
+    rules = graph("//...")
     for pin in SHELL_PINS:
+        readers = {}
         for name in modelled:
             if pin not in step_files(name):
                 continue
@@ -518,7 +638,14 @@ def pin_inputs():
             if not units:
                 problems.append(f"{name}: its steps read {pin}, and it has no unit whose target could hold it")
                 continue
-            targets = " + ".join(expression(entry["patterns"]) for _, entry in sorted(units.items()))
+            readers[name] = " + ".join(expression(entry["patterns"]) for _, entry in sorted(units.items()))
+        if not readers:
+            continue
+        holders, _ = query(f'rdeps({" + ".join(readers.values())}, "{label_of(pin)}")')
+        for name, targets in readers.items():
+            held = unit_targets(UNITS[name], rules)
+            if holders is not None and held and held & set(holders):
+                continue
             found, error = query(f'({targets}) intersect rdeps({targets}, "{label_of(pin)}")')
             if found is None:
                 problems.append(f"{name}: rdeps of {pin} fails: {error}")

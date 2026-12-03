@@ -93,7 +93,9 @@ The bazelisk, bazel and target-determinator rows add one faulted install, the he
 versions), about 78 MB from the package, under the fault.
 Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
 cost is those bytes, less than one of the two Bun tarballs: the bytes item goes from 3
-minutes to 4, the sum to 13, and the limit to 23.
+minutes to 4 and the sum to 13.
+The limit stays 22: R7 of dispatch://INFRA-4858's spec holds a job's ceiling where it stood unless a
+person approves a raise, so the headroom over the sum is nine minutes here, not ten.
 The action's two restores of this job's Bazel caches read the Actions cache, which the
 fault does not hold, and take seconds.
 

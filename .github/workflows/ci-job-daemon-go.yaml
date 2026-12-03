@@ -516,11 +516,18 @@ jobs:
   # The other four race-tested packages (intake, launcher, sessionproxy, shimwire) — with
   # PostgreSQL 18 + pgvector for launcher's TestPGDisk — followed by internal/api's stamped
   # merge-order shape gate (daemon-go/merge-order, BAZEL_UNIT_2).
+  # Its limit, as daemon-go-race-legs' adds a step's measured duration to its own timeout: the
+  # setup, 100 s in run 47006401693 (cold, no Bazel cache), with the PostgreSQL 18 install at its
+  # own 5 minutes in place of its 9 s; the race step's 470 s there and its --test_timeout of 15
+  # minutes, 4.6 times launcher's 195.9 s under the detector (job 141467141200); the connections
+  # report's minute; the fetch's 3 and the merge-order gate's 8, its cold build and its 60 s:
+  # 1.5 + 5 + 7.8 + 15 + 1 + 3 + 8 = 41.3, under 45, the most R7 of dispatch://INFRA-4858's spec
+  # lets a new job hold.
   daemon-go-race-rest:
     name: daemon-go-race (rest and merge-order)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -539,7 +546,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
@@ -639,7 +646,7 @@ jobs:
           job: daemon-go
           unit: race
           startup-flags: --host_jvm_args=-Xmx1g
-          flags: --config=race --test_timeout=1800 --test_env=LEGION_KEPT_PROPERTY_RUNS
+          flags: --config=race --test_timeout=900 --test_env=LEGION_KEPT_PROPERTY_RUNS
       - name: Report the service's peak connections
         if: always() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         timeout-minutes: 1
@@ -654,12 +661,14 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
       - name: Fetch history for HEAD's contract entries in main's merge order
+        timeout-minutes: 3
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
         run: |
           head=$(git rev-parse HEAD)
           git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
       - name: Test the shape gate in main's merge order
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['merge-order'] != null
+        timeout-minutes: 8
         uses: ./.github/actions/bazel-test
         with:
           job: daemon-go

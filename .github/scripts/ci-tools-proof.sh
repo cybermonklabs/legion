@@ -14,7 +14,9 @@
 # THE VERBS, in the order the `tool-fallback` job runs them; `tool-fallback-arm` runs
 # `installed-bun` and `version-answers` before the fault, then `start-fault`, `probe`,
 # `installed-bun`, `shorten-ladder`, and one `probe`, `version-answers` and `refusals` per
-# faulted install, then `stop-fault`.
+# faulted install, then `stop-fault`; its second job, `tool-fallback-arm-bazel`, runs
+# `version-answers` before the fault, then `start-fault`, `probe`, `shorten-ladder`, `probe`,
+# `version-answers`, `refusals` and `stop-fault`.
 #
 #   origin-start
 #       Writes a small python3 HTTP origin to $RUNNER_TEMP/ci-tools-proof/origin.py, starts it on

@@ -15,10 +15,11 @@ jobs:
   tool-fallback:
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/ci-job-tool-fallback.md#the-jobs-budget-and-the-bound-every-install-step-carries
-    # 1 + 2 + 1 + 1 + 2 + 1 + 4 + 1 = 13 min + 10 = 23 min; an install step's 2 x 326 s -> 11 min.
-    timeout-minutes: 23
+    # 1 + 2 + 1 + 1 + 2 + 1 + 4 + 1 = 13 min + 9 = 22 min, the ceiling R7 of dispatch://INFRA-4858's
+    # spec holds; an install step's 2 x 326 s -> 11 min.
+    timeout-minutes: 22
     env:
-      JOB_TIMEOUT_MINUTES: 23 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 22 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       # The proof's one target is its step files' own, so ci.yaml's first job starts this job when
       # a change reaches them. No step runs that target: the proof runs actions, and the target
       # checks only that their files parse, which the steps prove by running.

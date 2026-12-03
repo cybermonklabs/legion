@@ -146,7 +146,11 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The other race-lane packages of packages/envoy (2 legs).
+  # The other race-lane packages of packages/envoy (2 legs). Its limit, as main's race legs added
+  # theirs up: about 1 minute of setup, up to 5 minutes to compile the leg's race binaries, the 30
+  # minutes each target's --test_timeout allows, and the connections report's own minute: 37,
+  # under 45, the most R7 of dispatch://INFRA-4858's spec lets a new job hold. Run 47006401693's
+  # two legs, cold (no Bazel cache): every other step 41 and 42 s, the race step 646 and 351 s.
   envoy-go-race-packages:
     name: envoy-go-race (packages ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['packages'] != null
@@ -155,7 +159,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['packages'] }}
-    timeout-minutes: 50
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -174,7 +178,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go-race/packages[2]
@@ -261,7 +265,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs).
+  # The Dispatch store's race test groups (2 legs). Its limit is the packages legs' 37 minutes,
+  # under 45, for the same reason. Run 47006401693's two legs, cold: every other step 43 and 44 s,
+  # the race step 519 and 803 s.
   envoy-go-race-store:
     name: envoy-go-race (store ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
@@ -270,7 +276,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] }}
-    timeout-minutes: 50
+    timeout-minutes: 45
     services:
       postgres:
         # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml)
@@ -289,7 +295,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 50 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BAZEL_UNIT: envoy-go-race/store[2]
@@ -344,19 +350,20 @@ jobs:
 
   # The forced-order tests on the hooked nats-server (linked, v2.15.3 and v2.10.29) and
   # forced-order.sh's own refusal harness. Needs no Postgres service. Each forced-order run compiles
-  # a hooked nats-server and the packages above it under the detector, up to 5 minutes, and runs
-  # under forced-order.sh's -timeout of 10 minutes, 15 each, so 45 for the three; the linked and
-  # v2.15.3 runs also compile cmd/listener, the heaviest race package, against their hooked
-  # server, 5 minutes more each, so 55; the harness compiles two more hooked builds, up to 5
-  # minutes each, so 65, and the setup's minute makes 66, under 70, should Bazel run the four one
-  # after another.
+  # a hooked nats-server and the packages above it under the detector and runs under
+  # forced-order.sh's -timeout of 10 minutes, and Bazel ends each of the four targets at its
+  # --test_timeout of 900 s, its compile included. No tag holds them apart, so Bazel runs the four
+  # side by side on the runner's four CPUs: the step ends 15 minutes past its own start and
+  # analysis at the latest, two at a time 30, and with the setup's minute that is under 45, the
+  # most R7 of dispatch://INFRA-4858's spec lets a new job hold. Run 47006401693 (cold, no Bazel
+  # cache): every other step 24 s, the step 124 s.
   envoy-go-race-forced-order:
     name: envoy-go-race (forced-order)
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['forced-order'] != null
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 70
+    timeout-minutes: 45
     env:
-      JOB_TIMEOUT_MINUTES: 70 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: envoy-go-race/forced-order
       BAZEL_TARGETS: >-
         //packages/envoy/scripts:forced_order_test

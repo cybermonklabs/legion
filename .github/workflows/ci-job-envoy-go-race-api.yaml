@@ -181,9 +181,12 @@ jobs:
     needs: envoy-go-race-api-legs
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 5, the ceiling R7 of dispatch://INFRA-4858's spec holds: after the restate below, setup-go
+    # (8 s in run 47006401693's lint job), the legs' BEP artifacts (0.6 to 1.5 MB each there) and
+    # one test2json pass over the api logs are seconds of work.
+    timeout-minutes: 5
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

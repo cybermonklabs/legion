@@ -63,12 +63,14 @@ jobs:
     if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
-    # Above the sum of its steps' own timeouts, 65 minutes: the query's 10 (D11's bound on
-    # target-determinator), the Gazelle diff's and the test inventory's 10 each, 5 each for the
-    # Bazel setup and the answer, 3 each for the cache restore, the checkout, the base, the plan
-    # and the three uploads, and 1 each for the ref, the scope, the event fields and the
-    # statement of what decided each slow suite.
-    timeout-minutes: 66
+    # Above the sum of its steps' own timeouts, 38 minutes: the query's 10 (D11's bound on
+    # target-determinator), the Gazelle diff's 4, 3 each for the cache restore, the checkout, the
+    # base and the answer, 2 each for the Bazel setup and the test inventory, and 1 each for the
+    # ref, the scope, the event fields, the plan, the three uploads and the statement of what
+    # decided each slow suite. Run 47006401693 (cold, no Bazel cache) took 2.10 min: the Gazelle
+    # diff 84 s, the inventory 14 s, the setup 2 s, each other step 15 s or less. 40 is the
+    # ceiling R7 of dispatch://INFRA-4858's spec holds.
+    timeout-minutes: 40
     outputs:
       # why, for each output below with a `lane:` term: .github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request
       # and .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
@@ -211,7 +213,7 @@ jobs:
       - name: Decide how this run answers
         id: plan
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 1
         env:
           EVENT_FIELDS: ${{ runner.temp }}/event-fields/event-fields.json
           BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}
@@ -225,7 +227,7 @@ jobs:
       - id: setup
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.checks == 'true' }}
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 2
         uses: ./.github/actions/setup-bazel
         with:
           job: changes
@@ -245,7 +247,7 @@ jobs:
         id: gazelle
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.checks == 'true' }}
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 4
         run: |
           bazel run //:gazelle -- -mode=diff ||
             { echo "::error::a BUILD.bazel is not the one Gazelle writes; run bazel run //:gazelle and commit what it changes" >&2; exit 1; }
@@ -253,16 +255,16 @@ jobs:
         id: inventory
         if: ${{ !steps.scope.outputs.every_job && !steps.scope.outputs.two_builds_alone && steps.plan.outputs.checks == 'true' }}
         continue-on-error: true
-        timeout-minutes: 10
+        timeout-minutes: 2
         run: bazel/test-inventory.sh
       - name: Answer which jobs and units run, and on which targets
         id: select
-        timeout-minutes: 5
+        timeout-minutes: 3
         env:
           OUTCOMES: plan=${{ steps.plan.outcome }} setup=${{ steps.setup.outcome }} affected=${{ steps.affected.outcome }} gazelle=${{ steps.gazelle.outcome }} inventory=${{ steps.inventory.outcome }}
         run: bazel/bazel-select.sh answer
       - name: Keep the targets each unit's leg runs
-        timeout-minutes: 3
+        timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-reached
@@ -270,7 +272,7 @@ jobs:
           retention-days: 7
       - name: Keep target-determinator's answer
         if: ${{ steps.affected.outcome == 'success' || steps.affected.outcome == 'failure' }}
-        timeout-minutes: 3
+        timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-affected
@@ -278,7 +280,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Keep the event fields
-        timeout-minutes: 3
+        timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: event-fields

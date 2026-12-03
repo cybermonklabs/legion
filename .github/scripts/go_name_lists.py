@@ -269,11 +269,54 @@ def units(workflows: Path) -> list:
     return found
 
 
-def reached(patterns: list) -> set:
-    """The go_test labels the patterns reach (a leading - subtracts)."""
+def pattern_labels(pattern: str, labels: set):
+    """The labels of `labels` a target pattern names, as a command line reads it: //p/... and //...
+    (with :all, :* or :all-targets or without), //p:all, //p:*, //p:all-targets, //p:name, and //p
+    for //p:<its last part>. None for a pattern of another shape."""
+    if not pattern.startswith("//"):
+        return None
+    path, colon, target = pattern[2:].partition(":")
+    if path == "..." or path.endswith("/..."):
+        if target not in ("", "all", "*", "all-targets"):
+            return None
+        root = path[: -len("...")].rstrip("/")
+        return {label for label in labels
+                if not root or label[2:].partition(":")[0] == root or label[2:].startswith(root + "/")}
+    if "..." in path:
+        return None
+    if not colon:
+        target = path.rsplit("/", 1)[-1]
+    if target in ("all", "*", "all-targets"):
+        return {label for label in labels if label[2:].partition(":")[0] == path}
+    return {f"//{path}:{target}"} & labels
+
+
+def reached(patterns: list, rules: dict) -> set:
+    """The go_test labels of `rules` the patterns reach (a leading - subtracts). The patterns are
+    read against the go_test rules themselves, which is what `kind("go_test rule", tests(...))`
+    answers here: no test_suite widens a pattern (this tree declares none), and only a label of
+    `rules` is read below. A pattern of another shape is asked of Bazel, one query a unit, as
+    before; one query a unit cost minutes over the workflows' units."""
     plus = [p for p in patterns if not p.startswith("-")]
     if not plus:
         return set()
+    labels = set(rules)
+    found = set()
+    for pattern in plus:
+        named = pattern_labels(pattern, labels)
+        if named is None:
+            break
+        found |= named
+    else:
+        for pattern in patterns:
+            if not pattern.startswith("-"):
+                continue
+            named = pattern_labels(pattern[1:], labels)
+            if named is None:
+                break
+            found -= named
+        else:
+            return found
     expression = " + ".join(plus) + "".join(f" - {p[1:]}" for p in patterns if p.startswith("-"))
     return set(bazel_query(f'kind("go_test rule", tests({expression}))').split())
 
@@ -328,8 +371,8 @@ def main():
         problems.append(f"no step of {workflows} runs {BAZEL_TEST_ACTION} with --config=race, so the rule of the "
                         "tests only a plain run covers reads no race unit")
     plain = [u for u in every if "--config=race" not in u[2] and not any(f.startswith("--test_filter") for f in u[2])]
-    race_reached = set().union(*(reached(u[1]) for u in race)) if race else set()
-    plain_reached = set().union(*(reached(u[1]) for u in plain)) if plain else set()
+    race_reached = set().union(*(reached(u[1], rules) for u in race)) if race else set()
+    plain_reached = set().union(*(reached(u[1], rules) for u in plain)) if plain else set()
     for package in sorted({rules[label][0] for label in race_reached if label in rules}):
         try:
             only_plain = set()

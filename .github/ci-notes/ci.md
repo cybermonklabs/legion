@@ -2975,6 +2975,8 @@ release asset and once under the fault, where each must read its ghcr copy and e
 own 504 is read after a probe of its own (the called file's comments say how). Those faulted
 installs read the copies the ci-images job fills, so this job needs that job for order and
 carries `!cancelled()`, as tool-fallback does and for the reason #the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red gives.
+setup-bazel's three arm64 rows, bazelisk-aarch64, bazel-aarch64 and target-determinator-aarch64, are proved the same way by a second job of the called file, tool-fallback-arm-bazel, which reports ci-ok under this job's name.
+They have a job of their own because this job's budget is 44 of the 45 minutes R7 of dispatch://INFRA-4858's spec holds it to, and their six fetches would add 12.4 minutes; the called file's comment on that job adds up its 17.
 
 ## Why the tool-fallback-arm job needs no other scope
 
