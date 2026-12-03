@@ -158,6 +158,12 @@ func wantRefusal(code, message string, changed ...wantChange) map[string]any {
 	return map[string]any{"code": code, "error": message, "changed": entries(changed)}
 }
 
+func wantIssueChanged(key string, changed ...wantChange) map[string]any {
+	body := wantRefusal("ISSUE_CHANGED", "issue changed since the hand-over read", changed...)
+	body["issue_key"] = key
+	return body
+}
+
 // wantConflict is a 409 PARENT_STATUS_CONFLICT's whole body: the rule's refusal that names holders
 // (ruleRefusalBody), and the committed steps' entries.
 func wantConflict(holders []ruleHolder, changed ...wantChange) map[string]any {
@@ -1719,7 +1725,6 @@ const reopenNotes = "Notes context\n\n:::ask{#reopen-decision urgency=\"med\" mu
 // step, and an issue that another writer moved first is left as that writer left it.
 func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 	t.Parallel()
-	const changedSince = "issue changed since the hand-over read"
 
 	t.Run("a stale expected_sequence refuses each option and its dry run", func(t *testing.T) {
 		for _, on := range []bool{true, false} {
@@ -1737,7 +1742,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 					before := rig.quiet(t)
 					for _, dry := range []bool{false, true} {
 						write := statusChangeOf(named, withMembers(body, map[string]any{"expected_sequence": stale, "dry_run": dry}))
-						requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantRefusal("ISSUE_CHANGED", changedSince))
+						requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantIssueChanged(named))
 						after := databaseFingerprint(t, rig.database)
 						assertUnchanged(t, write.String(), before, after)
 						before = after
@@ -1759,7 +1764,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		stale := issueLastSeq(t, rig.database, named)
 		setIssueStatus(t, rig.handler, named, "done")
 		write := statusChangeOf(named, map[string]any{"status": "done", "unlink_children": true, "expected_sequence": stale})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantRefusal("ISSUE_CHANGED", changedSince))
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantIssueChanged(named))
 		unfenced := statusChangeOf(named, map[string]any{"status": "done", "unlink_children": true})
 		requireStatusChange(t, unfenced.String(), rig.send(t, unfenced), http.StatusConflict, wantRefusal("ISSUE_CLOSED", "issue is closed"))
 	})
@@ -1904,7 +1909,7 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 			}
 		})
 		write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true, "expected_sequence": seq[named]})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantRefusal("ISSUE_CHANGED", changedSince,
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantIssueChanged(named,
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{first, "todo", named, seq[first], seq[first] + 2},
 		))
@@ -1924,51 +1929,43 @@ func TestTheStatusChangeRouteTakesThePatchFence(t *testing.T) {
 		child := rig.file(t, "Child in work", "in_progress", named)
 		first := rig.file(t, "First grandchild", "todo", child)
 		second := rig.file(t, "Grandchild closed by another writer", "todo", child)
-		seq := map[string]int{
-			named: issueLastSeq(t, rig.database, named), child: issueLastSeq(t, rig.database, child), first: issueLastSeq(t, rig.database, first),
-		}
+		seq := issueLastSeq(t, rig.database, first)
 		rig.afterStep(t, func(ctx context.Context, step int) {
 			if step == 0 {
 				setIssueStatus(t, rig.handler, second, "done")
 			}
 		})
 		write := statusChangeOf(named, map[string]any{"status": "backlog", "include_children": true})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
-			wantChange{named, "backlog", "", seq[named] + 1, seq[named] + 2},
-			wantChange{first, "backlog", child, seq[first], seq[first] + 2},
-			wantChange{child, "backlog", named, seq[child] + 2, seq[child] + 4},
-			wantChange{named, "backlog", "", seq[named] + 1, seq[named] + 2},
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantIssueChanged(second,
+			wantChange{first, "backlog", child, seq, seq + 2},
 		))
 		rig.requireIssue(t, second, "done", child)
+		rig.requireIssue(t, child, "in_progress", named)
+		rig.requireIssue(t, named, "in_progress", "")
 		moved := func(key, from string) string {
 			return optionComment(key, fmt.Sprintf("Dispatch moved this issue from `%s` to `backlog` with %s, because alice's status change of %s passed `include_children`.", from, named, named))
 		}
-		requireComments(t, rig.database, []string{named, child, first, second}, moved(first, "todo"), moved(child, "in_progress"),
-			namedComment(named, "alice", "`include_children`", movedLine(first, "todo", "backlog", optionIncludeChildren),
-				movedLine(child, "in_progress", "backlog", optionIncludeChildren)))
+		requireComments(t, rig.database, []string{named, child, first, second}, moved(first, "todo"))
 	})
 
 	t.Run("an ancestor another writer moved into work between two steps keeps that status", func(t *testing.T) {
 		upper := rig.file(t, "Upper ancestor", "backlog", "")
 		lower := rig.file(t, "Lower ancestor moved by another writer", "backlog", upper)
 		named := rig.file(t, "Issue started", "backlog", lower)
-		seq := map[string]int{upper: issueLastSeq(t, rig.database, upper), named: issueLastSeq(t, rig.database, named)}
+		seq := issueLastSeq(t, rig.database, upper)
 		rig.afterStep(t, func(ctx context.Context, step int) {
 			if step == 0 {
 				setIssueStatus(t, rig.handler, lower, "todo")
 			}
 		})
 		write := statusChangeOf(named, map[string]any{"status": "todo", "include_parent": true})
-		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusOK, wantAnswer(
-			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
-			wantChange{upper, "in_progress", "", seq[upper], seq[upper] + 2},
-			wantChange{named, "todo", lower, seq[named], seq[named] + 1},
+		requireStatusChange(t, write.String(), rig.send(t, write), http.StatusConflict, wantIssueChanged(lower,
+			wantChange{upper, "in_progress", "", seq, seq + 2},
 		))
 		rig.requireIssue(t, lower, "todo", upper)
-		// The comment on the named issue lists the one ancestor the call moved, not the plan's two.
-		requireComments(t, rig.database, []string{upper, lower, named}, optionComment(upper,
-			fmt.Sprintf("Dispatch moved this issue from `backlog` to `in_progress`, because alice's status change of %s passed `include_parent`.", named)),
-			namedComment(named, "alice", "`include_parent`", movedLine(upper, "backlog", "in_progress", optionIncludeParent)))
+		rig.requireIssue(t, named, "backlog", lower)
+		requireComments(t, rig.database, []string{upper, lower, named},
+			optionComment(upper, fmt.Sprintf("Dispatch moved this issue from `backlog` to `in_progress`, because alice's status change of %s passed `include_parent`.", named)))
 	})
 }
 
@@ -2296,7 +2293,7 @@ func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.
 	t.Parallel()
 	members := map[string]string{
 		"Changed": pointChanged, "Events": pointEvents, "Withdrawn": pointWithdrawn, "Moved": pointMoved, "Finished": pointFinished,
-		"Issue": pointIssue,
+		"Issue": pointIssue, "Plan": pointPlan, "StepEvents": pointStepEvents,
 	}
 	fields := reflect.VisibleFields(reflect.TypeFor[statusChangeRecovery]())
 	if len(fields) != len(members) {
@@ -2392,7 +2389,6 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 // (answerDrainedRepeat) is judged the same way.
 func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 	t.Parallel()
-	const changedSince = "issue changed since the hand-over read"
 	rig := newRepeatRig(t)
 
 	t.Run("a fenced unlink whose process died before the named issue's step is finished by its repeat", func(t *testing.T) {
@@ -2631,7 +2627,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			t.Fatalf("retitle %s: status=%d body=%s", named, retitled.Code, retitled.Body.String())
 		}
 		before := lastEventID(t, rig.database)
-		want := wantRefusal("ISSUE_CHANGED", changedSince,
+		want := wantIssueChanged(named,
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
 		)
@@ -2674,7 +2670,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 					{named, "done", "", seq[named] + 1, closed},
 				}
 				if refused {
-					requireStatusChange(t, write.String()+" repeated", repeat, http.StatusConflict, wantRefusal("ISSUE_CHANGED", changedSince, changed...))
+					requireStatusChange(t, write.String()+" repeated", repeat, http.StatusConflict, wantIssueChanged(named, changed...))
 				} else {
 					requireStatusChange(t, write.String()+" repeated", repeat, http.StatusOK, wantAnswer(changed[1], changed...))
 				}
@@ -2697,17 +2693,15 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 				seq := rig.seqs(t, named, first, second)
 				key := fmt.Sprintf("repeat-closed-by-another-%t", fenced)
 				body := map[string]any{"status": "done", "unlink_children": true}
-				code, message := "ISSUE_CLOSED", "issue is closed"
 				if fenced {
 					body["expected_sequence"] = seq[named]
-					code, message = "ISSUE_CHANGED", changedSince
 				}
 				write := statusChangeOf(named, body)
 				resume := rig.stopAfterStep(t, write, key, 1)
 				rig.lapse(t, key)
 				setIssueStatus(t, rig.handler, named, "done")
 				before := lastEventID(t, rig.database)
-				want := wantRefusal(code, message,
+				want := wantIssueChanged(named,
 					wantChange{first, "todo", "", seq[first], seq[first] + 2},
 					wantChange{second, "todo", "", seq[second], seq[second] + 2},
 				)
@@ -2738,6 +2732,8 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		write := statusChangeOf(named, map[string]any{"status": "done", "include_children": true})
 		resume := rig.stopAfterStep(t, write, key, 0)
 		rig.lapse(t, key)
+		// Creating a child adds an event to the new issue, not to third. The saved
+		// sequence still matches, so the live parent-status check must refuse the close.
 		var late string
 		var once sync.Once
 		rig.afterStep(t, func(_ context.Context, step int) {
@@ -2750,6 +2746,10 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 					t.Fatalf("file an issue under %s: status=%d body=%s", third, created.Code, created.Body.String())
 				}
 				late = decodeBody[model.Issue](t, created).Key
+				rig.requireIssue(t, late, model.IssueStatusTriage, third)
+				if got := issueLastSeq(t, rig.database, third); got != seq[third] {
+					t.Fatalf("create under %s changed its sequence to %d from %d", third, got, seq[third])
+				}
 			})
 		})
 		repeat := rig.keyedStatusChange(t, write, key)
@@ -2766,7 +2766,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		rig.requireIssue(t, named, "in_progress", "")
 	})
 
-	t.Run("a call whose last step writes nothing still leaves the mark", func(t *testing.T) {
+	t.Run("a call whose last issue changed replays the refusal without finishing the plan", func(t *testing.T) {
 		named := rig.file(t, "Issue started whose last child moved first", "backlog", "")
 		child := rig.file(t, "Child started by the call", "backlog", named)
 		last := rig.file(t, "Child another writer started", "backlog", named)
@@ -2779,21 +2779,16 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 			}
 		})
 		write := statusChangeOf(named, map[string]any{"status": "todo", "include_children": true})
-		requireStatusChange(t, write.String(), rig.keyedStatusChange(t, write, key), http.StatusOK, wantAnswer(
-			wantChange{named, "todo", "", seq[named], seq[named] + 1},
+		want := wantIssueChanged(last,
 			wantChange{named, "todo", "", seq[named], seq[named] + 1},
 			wantChange{child, "todo", named, seq[child], seq[child] + 2},
-		))
-		if held := rig.keyRow(t, key); !held.point.Finished {
-			t.Fatalf("the call left the point %+v, want it marked", held.point)
+		)
+		requireStatusChange(t, write.String(), rig.keyedStatusChange(t, write, key), http.StatusConflict, want)
+		if held := rig.keyRow(t, key); held.point.Finished {
+			t.Fatalf("the refused call left the point marked finished: %+v", held.point)
 		}
-		loseAnswer(t, rig.database, key)
 		again := rig.keyedStatusChange(t, write, key)
-		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, wantAnswer(
-			wantChange{named, "todo", "", seq[named], seq[named] + 1},
-			wantChange{named, "todo", "", seq[named], seq[named] + 1},
-			wantChange{child, "todo", named, seq[child], seq[child] + 2},
-		))
+		requireStatusChange(t, write.String()+" repeated", again, http.StatusConflict, want)
 		if held := rig.keyRow(t, key); !replayed(again) || held.attempt != 1 {
 			t.Errorf("the repeat is replayed %t under attempt %d, want replayed from the point under the first", replayed(again), held.attempt)
 		}
@@ -2884,7 +2879,7 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		holdSettled(t, staleWrite, "repeat-settled-stale", stale)
 		before := rig.quiet(t)
 		requireStatusChange(t, staleWrite.String()+" repeated", rig.keyedStatusChange(t, staleWrite, "repeat-settled-stale"), http.StatusConflict,
-			wantRefusal("ISSUE_CHANGED", changedSince))
+			wantIssueChanged(stale))
 		after := databaseFingerprint(t, rig.database)
 		delete(before, "request_keys")
 		delete(after, "request_keys")
@@ -3015,10 +3010,10 @@ var statusChangeFixtures = filepath.Join("testdata", "status-change")
 // /api/v1/issues/{key}/status-change that the CLI's and the web app's tests answer their stubs
 // with, to what the real server answers: a call that moves a parent and unlinks a child
 // (changed.json), a dry run (dry-run.json), a refusal by the rule before any step (conflict.json)
-// and after one (conflict-midway.json), the refusal of a token's close of the issues under an
-// issue (browser-only.json), and a stale expected_sequence (stale.json). Each file is the answer's
-// status and body, every value that differs between runs written as a placeholder
-// (normalizeAskReplyFixture).
+// and after one (conflict-midway.json), a foreign event after the first step (issue-changed-midway.json),
+// the refusal of a token's close (browser-only.json), and a stale expected_sequence (stale.json).
+// Each file keeps the answer's status and body, with placeholders for values that differ between
+// runs (normalizeAskReplyFixture).
 // `go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
 // rewrites them.
 func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
@@ -3041,7 +3036,7 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 
 	closing := rig.file(t, "Parent closed with its tree", "in_progress", "")
 	middle := rig.file(t, "Child in work", "todo", closing)
-	rig.file(t, "Grandchild in work", "todo", middle)
+	grandchild := rig.file(t, "Grandchild in work", "todo", middle)
 	answers = append(answers, answer{"dry-run.json", rig.send(t, statusChangeOf(closing, map[string]any{
 		"status": "done", "include_children": true, "dry_run": true,
 	})), http.StatusOK})
@@ -3053,13 +3048,19 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	refused := rig.file(t, "Parent refused midway", "in_progress", "")
 	rig.file(t, "First child closed", "todo", refused)
 	second := rig.file(t, "Second child refused", "todo", refused)
-	var once sync.Once
+	secondSeq := issueLastSeq(t, rig.database, second)
 	rig.afterStep(t, func(_ context.Context, step int) {
-		once.Do(func() {
-			if created := rig.send(t, createUnder(second, "Filed between two steps")); created.Code != http.StatusCreated {
-				t.Fatalf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())
-			}
-		})
+		if step != 0 {
+			return
+		}
+		if created := rig.send(t, createUnder(second, "Filed between two steps")); created.Code != http.StatusCreated {
+			t.Fatalf("file an issue under %s: status=%d body=%s", second, created.Code, created.Body.String())
+		}
+		// The parent-status check reads the new child. The create appends no event on
+		// second, so that issue still passes its planned sequence check.
+		if got := issueLastSeq(t, rig.database, second); got != secondSeq {
+			t.Fatalf("create under %s changed its sequence to %d from %d", second, got, secondSeq)
+		}
 	})
 	answers = append(answers, answer{"conflict-midway.json", rig.send(t, statusChangeOf(refused, map[string]any{
 		"status": "done", "include_children": true,
@@ -3073,6 +3074,23 @@ func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	answers = append(answers, answer{"stale.json", rig.send(t, statusChangeOf(stale, map[string]any{
 		"status": "done", "expected_sequence": staleSeq,
 	})), http.StatusConflict})
+
+	grandchildSeq := issueLastSeq(t, rig.database, grandchild)
+	rig.afterStep(t, func(_ context.Context, step int) {
+		if step != 0 {
+			return
+		}
+		if retitled := rig.send(t, patchOf(middle, map[string]any{"title": "Retitled between two steps"})); retitled.Code != http.StatusOK {
+			t.Fatalf("retitle %s: status=%d body=%s", middle, retitled.Code, retitled.Body.String())
+		}
+	})
+	write := statusChangeOf(closing, map[string]any{"status": "done", "include_children": true})
+	midway := rig.send(t, write)
+	requireStatusChange(t, write.String(), midway, http.StatusConflict,
+		wantIssueChanged(middle, wantChange{grandchild, "done", middle, grandchildSeq, grandchildSeq + 2}))
+	rig.requireIssue(t, middle, "todo", closing)
+	rig.requireIssue(t, closing, "in_progress", "")
+	answers = append(answers, answer{"issue-changed-midway.json", midway, http.StatusConflict})
 
 	for _, answered := range answers {
 		if answered.response.Code != answered.status {

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch stops a status change with `409 ISSUE_CHANGED` if another writer changes an issue before its planned step.
+  The refusal gives the affected issue's key in `issue_key` and lists the steps that already committed in `changed`.
+time: 2026-12-03T08:59:10Z
+custom:
+    Issue: pr4596

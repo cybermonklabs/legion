@@ -3,6 +3,7 @@
   "body": {
     "code": "ISSUE_CHANGED",
     "error": "issue changed since the hand-over read",
-    "changed": []
+    "changed": [],
+    "issue_key": "ACME-11"
   }
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,6 +26,10 @@ const (
 	pointChanged = "changed"
 	// pointEvents is the ids of the events the steps appended on the issue the call names.
 	pointEvents = "events"
+	// pointStepEvents holds cross-issue events on issues other than the named issue.
+	pointStepEvents = "step_events"
+	// pointPlan holds the order and sequences read by the original plan.
+	pointPlan = "plan"
 	// pointWithdrawn is the ids of the asks the named issue's own close withdrew.
 	pointWithdrawn = "withdrawn"
 	// pointMoved is what each step of an option changed, which the comment on the named issue
@@ -53,7 +58,9 @@ type statusChangeRecovery struct {
 	Changed []statusChangeEntry `json:"changed"`
 	// Events is the ids of every event the steps appended on the issue the call names, which the
 	// fence of a resumed attempt counts as the call's own.
-	Events []int64 `json:"events"`
+	Events     []int64                `json:"events"`
+	StepEvents []int64                `json:"step_events,omitempty"`
+	Plan       []statusChangePlanRead `json:"plan,omitempty"`
 	// Withdrawn is the ids of the asks that the close of the issue the call names withdrew, which
 	// that close's ask sweep takes.
 	Withdrawn []string `json:"withdrawn"`
@@ -82,16 +89,104 @@ func (point *statusChangeRecovery) closes(named string) bool {
 	})
 }
 
-// fence is the fence of a call that sent expected_sequence sequence, with every event the point
-// holds counted as the call's own. A nil point holds none.
-func (point *statusChangeRecovery) fence(sequence int64) *issueWriteFence {
+// ownEventIDs is shared by every fence of the attempt. Only committed steps add to it.
+func (point *statusChangeRecovery) ownEventIDs() map[int64]bool {
 	own := map[int64]bool{}
 	if point != nil {
 		for _, id := range point.Events {
 			own[id] = true
 		}
+		for _, id := range point.StepEvents {
+			own[id] = true
+		}
 	}
-	return &issueWriteFence{sequence: sequence, own: own}
+	return own
+}
+
+// statusChangePlanRead is all a takeover needs to run one planned step. The request body
+// supplies its target status, and writeIssue reads the current issue under lock as usual.
+type statusChangePlanRead struct {
+	Key     string `json:"key"`
+	Option  string `json:"option,omitempty"`
+	LastSeq int    `json:"last_seq"`
+}
+
+func (point *statusChangeRecovery) hasPlan() bool {
+	return point != nil && point.Plan != nil
+}
+
+func encodeStatusChangePlan(steps []statusChangeStep) (json.RawMessage, error) {
+	plan := make([]statusChangePlanRead, 0, len(steps))
+	for _, step := range steps {
+		plan = append(plan, statusChangePlanRead{Key: step.key, Option: step.option, LastSeq: step.lastSeq})
+	}
+	return json.Marshal(map[string][]statusChangePlanRead{pointPlan: plan})
+}
+
+// remainingSteps uses the original plan, rather than resetting its fences to the issues' new
+// sequences. It rechecks which issues the caller can see. A visible issue no longer in the
+// cascade is refused when its step comes up, instead of being written or silently skipped.
+func (point *statusChangeRecovery) remainingSteps(
+	ctx context.Context, tx pgx.Tx, read statusChangeRead, change statusChange, credential access.Credential, callerProject string,
+) ([]statusChangeStep, error) {
+	done := make(map[string]bool, len(point.Changed))
+	for _, entry := range point.Changed {
+		done[entry.Key] = true
+	}
+	walked := read.walked()
+	inCascade := make(map[string]bool, len(walked))
+	for _, key := range walked {
+		inCascade[key] = true
+	}
+	var hidden func(string) bool
+	var leftOut map[string]bool
+	if callerProject != "" {
+		for _, saved := range point.Plan {
+			if !inCascade[saved.Key] && !done[saved.Key] {
+				walked = append(walked, saved.Key)
+			}
+		}
+		rows, err := readIssueWriteRows(ctx, tx, walked)
+		if err != nil {
+			return nil, err
+		}
+		hidden = func(key string) bool {
+			row := rows[key]
+			return !access.CredentialCovers(credential, row.project, row.private)
+		}
+		leftOut = read.leftOut(hidden)
+	}
+	steps := make([]statusChangeStep, 0, len(point.Plan))
+	inProgress := "in_progress"
+	for _, saved := range point.Plan {
+		if done[saved.Key] || leftOut[saved.Key] || (hidden != nil && hidden(saved.Key)) {
+			continue
+		}
+		step := statusChangeStep{
+			option: saved.Option, lastSeq: saved.LastSeq, disconnected: !inCascade[saved.Key],
+			issueWriteStep: issueWriteStep{key: saved.Key, statusAfter: &change.status},
+		}
+		switch saved.Option {
+		case optionIncludeParent:
+			step.statusAfter = &inProgress
+		case optionUnlinkChildren:
+			step.reparent = true
+		}
+		steps = append(steps, step)
+	}
+	return steps, nil
+}
+
+// otherStatusChangeEventIDs records only events that can affect a later fence. Each issue
+// has one step, and the named issue's events have their own existing recovery member.
+func otherStatusChangeEventIDs(named, key string, appended []*model.Event) []int64 {
+	var ids []int64
+	for _, event := range appended {
+		if event.IssueKey != nil && *event.IssueKey != named && *event.IssueKey != key {
+			ids = append(ids, event.ID)
+		}
+	}
+	return ids
 }
 
 // resumedStatusChange is the recovery point that an earlier attempt of the keyed request ctx
@@ -177,7 +272,7 @@ func markStatusChangeFinished(ctx context.Context, tx pgx.Tx, issue model.Issue)
 // rolls back (errRequestKeyTakenOver).
 func queueStatusChangeStep(
 	b *store.WriteBatch, step *issueWriteCallStep, entry statusChangeEntry, moved *statusChangeMove, namedLastSeq int,
-	holdsNamed bool, withdrawn []string, events *[]int64,
+	holdsNamed bool, withdrawn []string, otherEvents []int64, events *[]int64,
 ) error {
 	encoded, err := json.Marshal(entry)
 	if err != nil {
@@ -195,9 +290,11 @@ func queueStatusChangeStep(
 			select coalesce(array_agg(id order by id), '{}') as ids from events
 			where $4 and issue_key = $5 and seq > $6
 		), head as (
-			update request_keys set recovery = jsonb_build_object(
+			update request_keys set recovery = coalesce(recovery, '{}') || jsonb_build_object(
 				'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids),
+				'`+pointStepEvents+`', coalesce(recovery -> '`+pointStepEvents+`', '[]') || coalesce(to_jsonb($10::bigint[]), '[]'),
 				'`+pointWithdrawn+`', coalesce(recovery -> '`+pointWithdrawn+`', '[]') || coalesce(to_jsonb($8::text[]), '[]'))
+				|| coalesce($11::jsonb, '{}')
 			from named
 			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
 			returning named.ids
@@ -205,7 +302,7 @@ func queueStatusChangeStep(
 			insert into request_key_steps (login, idempotency_key, entry, moved) select $1, $2, $7::jsonb, $9::jsonb from head
 		)
 		select ids from head
-	`, claim.login, claim.key, claim.attempt, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove,
+	`, claim.login, claim.key, claim.attempt, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove, otherEvents, step.savedPlan,
 	).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(events)
 		if errors.Is(err, pgx.ErrNoRows) {

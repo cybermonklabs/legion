@@ -5554,6 +5554,8 @@ Neither send route takes a body `idempotency_key` any more.
 A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery point beside its key as well (Routes, below).
 A repeat of one that finished answers its `200` from the point, with each entry's `issue`, and the answer's `issue`, as its step's write answered it.
 A repeat that claims the key of one that stopped before it marked the point finished runs only the writes that the point does not hold, and its `changed` lists the point's entries first.
+The first committed step saves the plan's order and each issue's sequence.
+The repeat uses those sequences and treats only the stored event IDs of committed steps as the call's own.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
@@ -7126,7 +7128,7 @@ Each item below names a path with its method and identity, then its purpose.
   Then it writes one issue at a time, each through the `PATCH`'s own write in a transaction of its own, in an order where each write keeps the rule.
   That order is the ancestors that `include_parent` moves, highest first, then the children that `unlink_children` removes, then the issue itself.
   `include_children` moves the issues under it before the issue itself, deepest first, for a status that is `done` or not started, and after it, highest first, for a status in work.
-  Each write decides what it writes from what it reads under its own lock, so a write that another writer made unneeded writes nothing and has no entry in `changed`.
+  Each step checks under its issue's lock for events from another writer since the plan read that issue, even without `expected_sequence`.
 
   - The answer is `200 {issue, changed}`, and `issue` is the issue as the `PATCH` answers it.
     The answer's `issue` is read at the issue's own write, so later events of the same call can follow it on the stored issue: a `child.status` for each direct child that `include_children` moves after it, for a status in work, and the `comment.created` of the comment on the issue the call names.
@@ -7142,20 +7144,22 @@ Each item below names a path with its method and identity, then its purpose.
   With the setting off, the options, `dry_run` and the `403`s below work as they do with it on.
   The refusals are these:
 
-  - `409 ISSUE_CHANGED`: `expected_sequence` is not the issue's last event.
-    The route decides this before `ISSUE_CLOSED`, the `403`s and `PARENT_STATUS_CONFLICT`, also for a dry run.
-    Each write checks it again, so an event on the issue that the call did not write stops the call.
+  - `409 ISSUE_CHANGED`: another writer changed a step's issue after the plan read it, or `expected_sequence` no longer matches the issue the call names.
+    The refusal gives that issue's key in `issue_key` and lists the steps that committed in `changed`.
+    The route checks an explicit `expected_sequence` before `ISSUE_CLOSED`, the `403`s below and `PARENT_STATUS_CONFLICT`, also for a dry run.
+    Each step checks for other writers' events again, both on its own issue and, when `expected_sequence` was sent, on the issue the call names.
 
   - `409 PARENT_STATUS_CONFLICT` `{code, error, issues, changed}`: the call breaks the rule.
     Each entry of `issues` is `{key, title, status, relation}`: an issue that holds the rule against the write, with its status as the write would leave it, and `relation` `parent` or `child`.
     `error` names each of them with its status, so a client that reads no `issues` still shows them.
     `issues` and `error` leave out an issue of a private project that the request's credential does not name, so `issues` can be empty.
     The route refuses this with `DISPATCH_PARENT_STATUS_RULE` on, and refuses a dry run of it whatever the setting.
+    A later step can still receive this refusal if its parent or children no longer satisfy the rule after the proposed write, even when the step's own sequence has not changed.
 
   - `403 LEGION_STATUS_SCOPE_REQUIRED`, with an `insufficient_scope` challenge naming `legion-status`: with `DISPATCH_LEGION_STATUS_SCOPE` on, a step writes the status of a Legion issue or moves one out from under every labelled issue, and the request's credential holds neither the `person` scope nor `legion-status`.
     The one exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above each issue whose status the call writes, of that issue's own project, before the call and after it, writes `done`, `backlog`, `icebox` or `triage`, with neither `unlink_children` nor `include_parent`, and not `done` with `include_children`.
     The route decides this before the first write, also for a dry run, and before `PARENT_STATUS_CONFLICT`.
-    Each step's write decides it again, so a step whose issue another caller made a Legion issue after the plan stops the call there, after the steps before it.
+    Each step's write decides it again, after checking the step's own sequence.
 
   - `403 BROWSER_SIGN_IN_REQUIRED`: `include_children` with `done` from a request that presents a token, whatever the setting.
     Only a person who is signed in at a browser closes the open issues under an issue together with it.

@@ -135,6 +135,7 @@ interface ErrorPayload {
   refusal?: string;
   issues?: readonly ParentStatusConflictIssue[] | null;
   changed?: readonly StatusChangeEntry[] | null;
+  issue_key?: string;
 }
 
 export class ApiError extends Error {
@@ -153,6 +154,8 @@ export class ApiError extends Error {
    *  entry of each step that committed, in the order the steps ran. Empty when no step did, and
    *  undefined for a refusal of any other route. */
   readonly changed: readonly StatusChangeEntry[] | undefined;
+  /** The issue whose sequence stopped an `ISSUE_CHANGED` status change, when Dispatch names it. */
+  readonly issueKey: string | undefined;
   /** How long the server asked the caller to wait before trying again (`Retry-After` in
    *  delta-seconds, as Dispatch sends with a 503 refusing excess load), in milliseconds;
    *  undefined when the response carried none. */
@@ -174,6 +177,7 @@ export class ApiError extends Error {
     this.candidates = payload.candidates;
     this.issues = payload.issues ?? undefined;
     this.changed = payload.changed ?? undefined;
+    this.issueKey = payload.issue_key;
     this.retryAfterMs = retryAfterMs;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
