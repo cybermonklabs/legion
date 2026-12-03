@@ -4,10 +4,13 @@ body: |-
     the role's topic, through the listener's role publish that keeps it for an hour and wakes the
     role, where the role's project does not answer, where its newest registry entry's project does
     not answer, where the registry read fails, and for a project controller's role. A role whose
-    project answers still goes to its newest session. A role token that is no Legion role's (a
-    role name that is neither one of Legion's six roles nor one the daemon recorded a claim of on
-    the issue, or an issue, for a controller's role a project, that Dispatch does not hold) fails
-    at once with the listener's no-holder text, as before, and nothing is published. Before the
+    project answers still goes to its newest session, and a publish the listener hands to the
+    role's stopped newest agent records that agent's session. A role of a private project the
+    post's author does not see, and a role token that is no Legion role's (a token whose project
+    part is not its issue's daemon's project token, a role name that is neither one of Legion's
+    six roles nor one the daemon recorded a claim of on the issue, or an issue, for a controller's
+    role a project, that Dispatch does not hold), fail at once with the listener's no-holder text,
+    as before, and nothing is read for the role or published. Before the
     keep, Dispatch reads the hold of the role's claim from the daemon's state: a role whose agent
     the daemon suspended at a person's or the controller's request fails at once with a reason
     that names who asked and ends `The Dispatch server sent nothing.`, nothing is published, and
