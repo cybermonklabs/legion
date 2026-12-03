@@ -37,6 +37,10 @@ const (
 	caughtUpEvery = time.Minute
 )
 
+// StandbyRetryBound is standbyRetry, the interval a deployment's standby tries for the hold at,
+// for a caller that bounds Config.StandbyRetry by it: a test shortens the retry, never lengthens it.
+const StandbyRetryBound = standbyRetry
+
 // The lease pool's callers the fill reserves (ReserveLeases): its own goroutine, which takes and
 // releases its hold and runs its batches and its reads one at a time, and the hold's renewal
 // goroutine, which renews the hold beside them.
@@ -74,21 +78,24 @@ type Config struct {
 	// first of each hold and the horizon's own re-reads.
 	Events <-chan struct{}
 	// Released is signalled after a hold is released (the listener hub's wake on
-	// duty.HoldReleasedChannel): a standby tries for the hold on it, as well as every
-	// standbyRetry. Nil leaves the retry alone.
+	// duty.HoldReleasedChannel): a standby tries for the hold on it, as well as on its retry
+	// ticker. Nil leaves the retry alone.
 	Released <-chan struct{}
+	// StandbyRetry sets the interval between a standby's tries for the hold, the ticker standBy
+	// runs on the fill's clock. Zero keeps standbyRetry (10 s).
+	StandbyRetry time.Duration
 	// Logger is where the fill logs; nil is slog.Default.
 	Logger *slog.Logger
 
 	// Clock is what the fill's timers run on and its times are read from: the standby's ticker of
-	// standbyRetry, the bounds of its take and release of the hold, the hold's renewals and its loss
-	// deadline (duty.HoldOptions.Clock), the passes' waits (await), the check of the hold's loss
-	// deadline (lost), the caught-up line's pace, the filler's re-reads of the horizon and its rest
-	// after a batch, and the pause before each batch: the times it asks whether the answers reads
-	// are slow at and its waits between asks (newPauser), so any read Latency records must be timed
-	// on this clock too. Nil is the wall clock (clock.Real), and no deployment sets it: cmd/dispatch
-	// passes none, as it passes no Logger. A test sets a clocktest.Fake, so the waits it asserts
-	// come at the moments it moves the fake to.
+	// StandbyRetry or standbyRetry, the bounds of its take and release of the hold, the hold's
+	// renewals and its loss deadline (duty.HoldOptions.Clock), the passes' waits (await), the check
+	// of the hold's loss deadline (lost), the caught-up line's pace, the filler's re-reads of the
+	// horizon and its rest after a batch, and the pause before each batch: the times it asks whether
+	// the answers reads are slow at and its waits between asks (newPauser), so any read Latency
+	// records must be timed on this clock too. Nil is the wall clock (clock.Real), and no deployment
+	// sets it: cmd/dispatch passes none, as it passes no Logger. A test sets a clocktest.Fake, so the
+	// waits it asserts come at the moments it moves the fake to.
 	Clock clock.Clock
 	// waiting, when set, is called in await before it waits for the next pass, with the wait due
 	// then, zero for none, on the fill's own goroutine. awaitingServing, when set, is called in run
@@ -103,8 +110,8 @@ type Config struct {
 // for cfg.Serving first, and takes nothing and writes nothing before.
 //
 // A process that does not hold the hold stands by: it tries for it at once, each time
-// cfg.Released is signalled and every standbyRetry, so it takes a released hold at once and a dead
-// holder's within 25 s. The holder runs a pass at once, and then each time cfg.Events is
+// cfg.Released is signalled and every standbyRetry by default, so it takes a released hold at once
+// and a dead holder's within 25 s. The holder runs a pass at once, and then each time cfg.Events is
 // signalled, each up to one read of the horizon (filler.pass); while the horizon stands below an
 // id a read of it saw, it reads it again 1 s and then up to 8 s later, and otherwise it holds no
 // timer, so a fill caught up with nothing written sends no statement but its hold's renewal.
@@ -205,10 +212,14 @@ func (r *runner) run(ctx context.Context) {
 
 // standBy tries for the hold until it takes it, and answers it, or until ctx ends, and answers
 // nil: at once, then each time cfg.Released is signalled and at each tick of a ticker of
-// standbyRetry on the fill's clock, whose next tick is armed once the try of the last is done. It
-// says it stands by once, at the first refusal.
+// cfg.StandbyRetry, or standbyRetry where it is zero, on the fill's clock, whose next tick is
+// armed once the try of the last is done. It says it stands by once, at the first refusal.
 func (r *runner) standBy(ctx context.Context) *duty.Hold {
-	ticker := clock.NewTicker(r.fill.clock, standbyRetry, false)
+	interval := standbyRetry
+	if r.cfg.StandbyRetry > 0 {
+		interval = r.cfg.StandbyRetry
+	}
+	ticker := clock.NewTicker(r.fill.clock, interval, false)
 	defer ticker.Stop()
 	said, ticked := false, false
 	for {
