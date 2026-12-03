@@ -2,11 +2,13 @@ package graphstore
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -72,17 +74,62 @@ func TestAReadRefusesANullAttribute(t *testing.T) {
 	requireAttributeRefusal[testNodeAttributes](t, KindSession, KindSession, `{"title":null}`, "title", true)
 }
 
+type nestedTestAttribute struct {
+	Label string `json:"label"`
+}
+
+type nestedTestNodeAttributes struct {
+	Nested   nestedTestAttribute            `json:"nested"`
+	ByName   map[string]nestedTestAttribute `json:"by_name"`
+	Labels   [1]string                      `json:"labels"`
+	Optional *nestedTestAttribute           `json:"optional"`
+	List     []string                       `json:"list"`
+	Flexible any                            `json:"flexible"`
+	Custom   jsontext.Value                 `json:"custom"`
+	When     time.Time                      `json:"when"`
+}
+
+func (nestedTestNodeAttributes) HasSupertag(name string) bool { return name == KindSession }
+
+func TestAReadRefusesANestedNullAttribute(t *testing.T) {
+	for _, c := range []struct {
+		name, attributes, path string
+	}{
+		{"nested field", `{"nested":{"label":null}}`, "/nested/label"},
+		{"map value", `{"by_name":{"a/b~":null}}`, "/by_name/a~1b~0"},
+		{"field in map value", `{"by_name":{"a":{"label":null}}}`, "/by_name/a/label"},
+		{"array element", `{"labels":[null]}`, "/labels/0"},
+		{"field behind pointer", `{"optional":{"label":null}}`, "/optional/label"},
+		{"slice element", `{"list":[null]}`, "/list/0"},
+		{"null custom struct", `{"when":null}`, "/when"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			requireAttributeRefusal[nestedTestNodeAttributes](t, KindSession, KindSession, c.attributes, c.path, false)
+		})
+	}
+	for _, c := range []struct {
+		name, attributes string
+	}{
+		{"no nulls", `{"nested":{"label":"nested"},"by_name":{"a":{"label":"mapped"}},"labels":["array"],"optional":{"label":"pointed"},"list":["slice"]}`},
+		{"nullable types", `{"optional":null,"list":null,"by_name":null,"flexible":null}`},
+		{"opaque values", `{"custom":[null],"flexible":{"untyped":[null]}}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			ctx := context.Background()
+			id := insertAttributeNode(t, ctx, database, KindSession, KindSession, c.attributes)
+			if _, held, err := ReadNode[nestedTestNodeAttributes](ctx, database.Pool, KindSession, id); err != nil || !held {
+				t.Fatalf("read attributes %s: held %t, err %v; want a successful read", c.attributes, held, err)
+			}
+		})
+	}
+}
+
 func requireAttributeRefusal[A Attributes](t *testing.T, kind, supertag, attributes, key string, list bool) {
 	t.Helper()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const id = "attribute-decode"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ($1, $2, $3, 'project', 'live', $4::jsonb, now(), '{"kind":"system","id":"test"}', 0)
-	`, kind, id, supertag, attributes); err != nil {
-		t.Fatal(err)
-	}
+	id := insertAttributeNode(t, ctx, database, kind, supertag, attributes)
 	var err error
 	if list {
 		_, err = NodesOfKind[A](ctx, database.Pool, kind)
@@ -92,4 +139,16 @@ func requireAttributeRefusal[A Attributes](t *testing.T, kind, supertag, attribu
 	if err == nil || !strings.Contains(err.Error(), key) {
 		t.Fatalf("read attributes %s: %v, want an error naming %q", attributes, err, key)
 	}
+}
+
+func insertAttributeNode(t *testing.T, ctx context.Context, database *store.Store, kind, supertag, attributes string) string {
+	t.Helper()
+	const id = "attribute-decode"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ($1, $2, $3, 'project', 'live', $4::jsonb, now(), '{"kind":"system","id":"test"}', 0)
+	`, kind, id, supertag, attributes); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

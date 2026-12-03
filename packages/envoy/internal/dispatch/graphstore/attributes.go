@@ -2,6 +2,7 @@ package graphstore
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
@@ -56,37 +57,86 @@ func decodeAttributes[A Attributes](raw []byte, into *A, allowUnknown bool) erro
 }
 
 // JSON v2 would turn null into the zero value even for a string, number or bool.
-// Inspect only top-level members; JSON v2 handles their names and all other type checks.
+// Walk the stored object by type; JSON v2 handles unknown keys and other type errors.
 func refuseNullAttributes(raw []byte, shape reflect.Type) error {
 	dec := jsontext.NewDecoder(bytes.NewBuffer(raw))
-	start, err := dec.ReadToken()
-	if err != nil {
-		return err
-	}
-	if start.Kind() != jsontext.KindBeginObject {
-		return fmt.Errorf("attributes must be a JSON object")
-	}
-	for dec.PeekKind() != jsontext.KindEndObject {
+	if dec.PeekKind() != jsontext.KindBeginObject {
 		if _, err := dec.ReadToken(); err != nil {
 			return err
 		}
-		value, err := dec.ReadValue()
-		if err != nil {
+		return fmt.Errorf("attributes must be a JSON object")
+	}
+	return walkAttributeNulls(dec, shape)
+}
+
+func walkAttributeNulls(dec *jsontext.Decoder, shape reflect.Type) error {
+	if shape == nil {
+		return dec.SkipValue()
+	}
+	kind := dec.PeekKind()
+	switch kind {
+	case jsontext.KindNull:
+		if _, err := dec.ReadToken(); err != nil {
 			return err
 		}
-		if value.Kind() != jsontext.KindNull {
-			continue
+		switch shape.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
+			return nil
+		default:
+			return fmt.Errorf("attribute %q cannot be null", dec.StackPointer())
 		}
-		name := dec.StackPointer().LastToken()
-		if field, _ := attributeField(shape, name, nil); field != nil {
-			switch field.Kind() {
-			case reflect.Pointer, reflect.Slice, reflect.Map:
-			default:
-				return fmt.Errorf("attribute %q cannot be null", name)
+	case jsontext.KindBeginObject, jsontext.KindBeginArray:
+	default:
+		return dec.SkipValue()
+	}
+
+	for shape.Kind() == reflect.Pointer {
+		shape = shape.Elem()
+	}
+	var end jsontext.Kind
+	var element reflect.Type
+	switch {
+	case kind == jsontext.KindBeginObject && shape.Kind() == reflect.Struct:
+		end = jsontext.KindEndObject
+	case kind == jsontext.KindBeginObject && shape.Kind() == reflect.Map:
+		end, element = jsontext.KindEndObject, shape.Elem()
+	case kind == jsontext.KindBeginArray && (shape.Kind() == reflect.Slice || shape.Kind() == reflect.Array):
+		end, element = jsontext.KindEndArray, shape.Elem()
+	default:
+		return dec.SkipValue()
+	}
+	// Custom decoders own the JSON shape below this value. A pointer has
+	// both value and pointer receiver methods; both JSON packages use UnmarshalJSON.
+	ptr := reflect.PointerTo(shape)
+	if ptr.Implements(reflect.TypeFor[json.UnmarshalerFrom]()) ||
+		ptr.Implements(reflect.TypeFor[json.Unmarshaler]()) ||
+		ptr.Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
+		return dec.SkipValue()
+	}
+
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	for dec.PeekKind() != end {
+		child := element
+		if kind == jsontext.KindBeginObject {
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			if element == nil {
+				// Scalar values other than null cannot contain a null.
+				switch dec.PeekKind() {
+				case jsontext.KindNull, jsontext.KindBeginObject, jsontext.KindBeginArray:
+					child, _ = attributeField(shape, dec.StackPointer().LastToken(), nil)
+				}
 			}
 		}
+		if err := walkAttributeNulls(dec, child); err != nil {
+			return err
+		}
 	}
-	return nil
+	_, err := dec.ReadToken()
+	return err
 }
 
 type attributeEmbedding struct {

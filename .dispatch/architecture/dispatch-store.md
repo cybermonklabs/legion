@@ -77,7 +77,7 @@ Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_gr
 
 `graphstore.ReadNode` and `graphstore.NodesOfKind` decode the stored JSON into the caller's attribute struct and refuse a supertag that the struct does not declare.
 `graphstore.NoAttributes` is the struct for nodes whose attributes object is empty.
-The decoder rejects unknown or mis-cased keys, values of the wrong type, and `null` in fields that are not pointers, slices or maps.
+The decoder rejects unknown or mis-cased keys, values of the wrong type, and a `null` at any depth whose Go type is not a pointer, slice, map or interface, reporting the JSON pointer of the `null`.
 Only the block schema reader can ignore unknown keys when it reads type nodes from a newer schema (`dispatch-pmdoc`).
 
 Priority nodes use the same strict decoder with `prioritystore.Attributes`.
