@@ -583,11 +583,21 @@ var ownerEdgeStops = map[string]string{
 // handler however often the handler names it.
 //
 // A function that names a package-level variable reaches what the variable's initializer calls,
-// and what the initializer of each variable that initializer names calls: a statement assembled
-// at initialization (var issueMovedJoin = backlogMoveLateral(...)) sends the text those calls
-// built, which the constants the walk reads a statement through hold no part of. It reaches too
-// each lookup a statement text of that initializer calls (initializerLookups), as a table of arms
-// a count assembles its statement from holds them.
+// what each value an assignment of the module stores in it calls (a func init() filling a
+// variable its declaration leaves empty), and what the initializer of each variable those name
+// calls: a statement assembled at initialization (var issueMovedJoin = backlogMoveLateral(...))
+// sends the text those calls built, which the constants the walk reads a statement through hold
+// no part of. It reaches too each lookup a statement text of those values calls
+// (initializerLookups), as a table of arms a count assembles its statement from holds them.
+//
+// A package-level variable may hold functions as values, at any depth of what it holds: refs'
+// nodeRegistry is a map of loaders a func init() fills, which a read calls by kind. Each such
+// function runs where a call through a value of the type of the slot it sits at runs
+// (heldFunctions, functionSlots), so once a walk reads the variable and reaches a call of one of
+// those types through a value - a variable, a field, an element of a map or a slice - it follows
+// every function the variable holds, and what each reaches in turn. A read that only tests or
+// counts what the variable holds (refs.VisibleKind's `_, held := nodeRegistry[kind]`) makes no
+// such call, so it follows none.
 //
 // A rule a function takes as a parameter of type store.OwnerRule is read where its caller binds
 // it: the walk carries, into each function a call names, the rule each such parameter is bound to
@@ -600,13 +610,16 @@ type ownerEdgeWalk struct {
 	lookups map[string]bool
 	// bodies is what each body the walk has read makes and calls, read once.
 	bodies map[*lockFunction]*ownerBody
-	// initializers is the initializer of each package-level variable of the module, and each value
-	// a composite literal or an assignment of the module sets a struct field to; initialized what
-	// each runs (initializerCalls), and held the lookups the statement texts it holds call
-	// (initializerLookups), each read once.
+	// initializers is the initializer of each package-level variable of the module, each value an
+	// assignment of the module stores in one, whole or at an index, and each value a composite
+	// literal or an assignment of the module sets a struct field to; initialized what each runs
+	// (initializerCalls), held the lookups the statement texts it holds call
+	// (initializerLookups), and functions the functions a package-level variable holds as values
+	// (heldFunctions), each read once.
 	initializers map[*types.Var][]ownerHeldValue
 	initialized  map[*types.Var][]*lockFunction
 	held         map[*types.Var][]string
+	functions    map[*types.Var][]*lockFunction
 	// reached is what each set of handlers reaches, walked once: a row's /api/v1 and /api/v2
 	// mounts share their handler.
 	reached map[string][]ownerEdge
@@ -619,10 +632,14 @@ type ownerHeldValue struct {
 	pkg        string
 }
 
-// ownerBody is what one function's own body makes and calls, as the walk reads it.
+// ownerBody is what one function's own body makes and calls, as the walk reads it: holding is
+// each package-level variable it reads that holds a function as a value (heldFunctions), and
+// valueCalls the type of each call it makes through a value (valueCall).
 type ownerBody struct {
 	operations []ownerEdge
 	calls      []ownerCall
+	holding    []*types.Var
+	valueCalls []*types.Signature
 }
 
 // ownerCall is one call a body makes: the bodies of the function it names, whose parameters its
@@ -640,7 +657,8 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 	walk := &ownerEdgeWalk{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, lookups: map[string]bool{},
 		bodies: map[*lockFunction]*ownerBody{}, initializers: map[*types.Var][]ownerHeldValue{},
-		initialized: map[*types.Var][]*lockFunction{}, held: map[*types.Var][]string{}, reached: map[string][]ownerEdge{},
+		initialized: map[*types.Var][]*lockFunction{}, held: map[*types.Var][]string{},
+		functions: map[*types.Var][]*lockFunction{}, reached: map[string][]ownerEdge{},
 	}
 	for object, fn := range graph.declared {
 		walk.objects[fn] = object
@@ -670,13 +688,16 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 					if len(value.Values) == len(value.Names) {
 						initializer = value.Values[index]
 					}
-					walk.initializers[variable] = []ownerHeldValue{{initializer, pkg}}
+					walk.initializers[variable] = append(walk.initializers[variable], ownerHeldValue{initializer, pkg})
 				}
 			}
 		}
-		// The values a struct field is set to: a statement a constructor builds into a field
-		// (delivery's Attributor, whose reads hold their texts in fields) is sent by whichever
-		// function reads the field.
+		// The values a struct field or a package-level variable is set to, in any function, a
+		// func init() among them, whole or at an index: a statement a constructor builds into a
+		// field (delivery's Attributor, whose reads hold their texts in fields) is sent by
+		// whichever function reads the field, and a function a func init() stores in a registry
+		// (refs' nodeRegistry) runs where a call through a value of its slot's type runs
+		// (heldFunctions).
 		ast.Inspect(source.file, func(node ast.Node) bool {
 			switch node := node.(type) {
 			case *ast.KeyValueExpr:
@@ -690,10 +711,8 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 					return true
 				}
 				for index, target := range node.Lhs {
-					if selector, ok := target.(*ast.SelectorExpr); ok {
-						if field, ok := graph.info.Uses[selector.Sel].(*types.Var); ok && field.IsField() {
-							walk.initializers[field] = append(walk.initializers[field], ownerHeldValue{node.Rhs[index], pkg})
-						}
+					if held := heldTarget(graph, target); held != nil {
+						walk.initializers[held] = append(walk.initializers[held], ownerHeldValue{node.Rhs[index], pkg})
 					}
 				}
 			}
@@ -703,11 +722,38 @@ func newOwnerEdgeWalk(graph *lockGraph) *ownerEdgeWalk {
 	return walk
 }
 
-// initializerCalls is what the initializer of the package-level variable runs, or each value a
-// struct field is set to, the initializer of each package-level variable and the values of each
-// field it names included; nothing for any other variable. A function literal in an initializer
-// runs where the initializer hands it on or calls it, which the call graph reads
-// (lockGraph.calleesAndPassed).
+// heldTarget is what an assignment to target stores into, where the walk follows it: a struct
+// field, or a package-level variable, assigned whole or at an index (registry[kind] = load); nil
+// for a local variable or anything else.
+func heldTarget(graph *lockGraph, target ast.Expr) *types.Var {
+	target = ast.Unparen(target)
+	if indexed, ok := target.(*ast.IndexExpr); ok {
+		target = ast.Unparen(indexed.X)
+	}
+	var object types.Object
+	switch target := target.(type) {
+	case *ast.Ident:
+		object = graph.info.Uses[target]
+	case *ast.SelectorExpr:
+		object = graph.info.Uses[target.Sel]
+	}
+	if variable, ok := object.(*types.Var); ok && (variable.IsField() || packageLevel(variable)) {
+		return variable
+	}
+	return nil
+}
+
+// packageLevel reports whether variable is declared at its package's scope.
+func packageLevel(variable *types.Var) bool {
+	return variable.Pkg() != nil && variable.Parent() == variable.Pkg().Scope()
+}
+
+// initializerCalls is what the initializer of the package-level variable runs, and what each
+// value an assignment stores in it or in a struct field runs, the initializer and the values of
+// each variable and field it names included; nothing for any other variable. A function literal
+// in such a value runs where the value hands it on or calls it, which the call graph reads
+// (lockGraph.calleesAndPassed), or, held in a package-level variable, where a call through a
+// value of its slot's type runs, which heldFunctions reads.
 func (w *ownerEdgeWalk) initializerCalls(variable *types.Var) []*lockFunction {
 	values := w.initializers[variable]
 	if len(values) == 0 {
@@ -738,10 +784,163 @@ func (w *ownerEdgeWalk) initializerCalls(variable *types.Var) []*lockFunction {
 	return calls
 }
 
+// heldFunctions is every function the package-level variable holds as a value, named or a
+// literal, at any depth of each value the module stores in it (initializers), with the functions
+// each package-level variable such a value names holds (var all = append(base, more...));
+// nothing for any other variable. What a call in such a value names is no value the variable
+// holds, only what the call is handed: a func init() that runs a builder stores what it answers,
+// and sync.OnceValue(load) answers a function that runs load.
+func (w *ownerEdgeWalk) heldFunctions(variable *types.Var) []*lockFunction {
+	if !packageLevel(variable) {
+		return nil
+	}
+	if functions, ok := w.functions[variable]; ok {
+		return functions
+	}
+	// A value that names its own variable again, through another, adds nothing further.
+	w.functions[variable] = nil
+	var functions []*lockFunction
+	hold := func(expression ast.Expr) bool {
+		held := w.graph.functionValue(expression)
+		functions = append(functions, held...)
+		return len(held) > 0
+	}
+	var visit func(node ast.Node) bool
+	visit = func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CallExpr:
+			for _, argument := range node.Args {
+				ast.Inspect(argument, visit)
+			}
+			return false
+		case *ast.FuncLit:
+			hold(node)
+			return false
+		case *ast.SelectorExpr:
+			return !hold(node)
+		case *ast.Ident:
+			if named, ok := w.graph.info.Uses[node].(*types.Var); ok {
+				functions = append(functions, w.heldFunctions(named)...)
+			} else {
+				hold(node)
+			}
+		}
+		return true
+	}
+	for _, value := range w.initializers[variable] {
+		ast.Inspect(value.expression, visit)
+	}
+	w.functions[variable] = functions
+	return functions
+}
+
+// functionSlots is each function type at which a value of type t holds a function: t itself, or
+// the element of a map, a slice, an array, a channel or a pointer, or a field of a struct, at any
+// depth. A function a package-level variable holds sits at one of its type's slots and runs where
+// a call through a value of that slot's type runs. The walk matches the slot, not the function's
+// own type, since the graph's type information records the object each identifier names and no
+// expression's type, a literal's among them; a function held at a slot of interface type runs
+// only past a type assertion, which the walk does not read.
+func functionSlots(t types.Type, seen map[types.Type]bool) []*types.Signature {
+	if t == nil || seen[t] {
+		return nil
+	}
+	seen[t] = true
+	switch held := t.Underlying().(type) {
+	case *types.Signature:
+		return []*types.Signature{held}
+	case *types.Map:
+		return functionSlots(held.Elem(), seen)
+	case *types.Slice:
+		return functionSlots(held.Elem(), seen)
+	case *types.Array:
+		return functionSlots(held.Elem(), seen)
+	case *types.Chan:
+		return functionSlots(held.Elem(), seen)
+	case *types.Pointer:
+		return functionSlots(held.Elem(), seen)
+	case *types.Struct:
+		var slots []*types.Signature
+		for index := range held.NumFields() {
+			slots = append(slots, functionSlots(held.Field(index).Type(), seen)...)
+		}
+		return slots
+	}
+	return nil
+}
+
+// valueCall is the type of the function call, which names no function or method
+// (calledFunction), runs through a value - a variable, a field, an element of a map or a slice,
+// what another call answers (valueType) - or nil for a call of a literal, of a builtin, or a
+// conversion.
+func (w *ownerEdgeWalk) valueCall(call *ast.CallExpr) *types.Signature {
+	called := w.valueType(call.Fun)
+	if called == nil {
+		return nil
+	}
+	signature, _ := called.Underlying().(*types.Signature)
+	return signature
+}
+
+// valueType is the type of the value expression reads, where the graph's type information, which
+// records the object each identifier names and each selector's selection, gives it: a variable's
+// or a field's, an element of what it indexes, what a pointer it dereferences points to, or the
+// one result of a call; nil for anything else, a function or a type it names among them.
+func (w *ownerEdgeWalk) valueType(expression ast.Expr) types.Type {
+	switch expression := ast.Unparen(expression).(type) {
+	case *ast.Ident:
+		if variable, ok := w.graph.info.Uses[expression].(*types.Var); ok {
+			return variable.Type()
+		}
+	case *ast.SelectorExpr:
+		if selection, ok := w.graph.info.Selections[expression]; ok {
+			if selection.Kind() == types.FieldVal {
+				return selection.Type()
+			}
+		} else if variable, ok := w.graph.info.Uses[expression.Sel].(*types.Var); ok {
+			return variable.Type()
+		}
+	case *ast.IndexExpr:
+		indexed := w.valueType(expression.X)
+		if indexed == nil {
+			return nil
+		}
+		switch container := indexed.Underlying().(type) {
+		case *types.Map:
+			return container.Elem()
+		case *types.Slice:
+			return container.Elem()
+		case *types.Array:
+			return container.Elem()
+		case *types.Pointer:
+			if array, ok := container.Elem().Underlying().(*types.Array); ok {
+				return array.Elem()
+			}
+		}
+	case *ast.StarExpr:
+		if pointed := w.valueType(expression.X); pointed != nil {
+			if pointer, ok := pointed.Underlying().(*types.Pointer); ok {
+				return pointer.Elem()
+			}
+		}
+	case *ast.CallExpr:
+		var signature *types.Signature
+		if named := calledFunction(w.graph, expression); named != nil {
+			signature = named.Signature()
+		} else if called := w.valueType(expression.Fun); called != nil {
+			signature, _ = called.Underlying().(*types.Signature)
+		}
+		if signature != nil && signature.Results().Len() == 1 {
+			return signature.Results().At(0).Type()
+		}
+	}
+	return nil
+}
+
 // initializerLookups is each lookup of store.OwnerLookups that a statement text the initializer of
-// the package-level variable, or a value a struct field is set to, holds calls, a constant it hands
-// a call included, and the initializer of each variable and the values of each field it names;
-// nothing for any other variable. A statement assembled from a table of texts - refs'
+// the package-level variable, a value an assignment stores in it, or a value a struct field is set
+// to, holds calls, a constant it hands a call included, and the values of each variable and field
+// it names; nothing for any other variable. A statement assembled from a table of texts - refs'
 // backlinkArms, whose arms a count reads by kind - or from a filter handed to its builder (api's
 // askAnswersStatement) holds its lookups in such a value, which no function body spells and no
 // call of the initializer builds.
@@ -795,7 +994,9 @@ func (w *ownerEdgeWalk) lookupsIn(text string) []string {
 }
 
 // reach is every owner operation running handlers reaches, each with its rule bound, by site and
-// then rule.
+// then rule: what the handlers call, and the functions each package-level variable they read
+// holds, once they make a call through a value of a type it holds them at (functionSlots),
+// followed the same way.
 func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 	key := fmt.Sprint(handlers)
 	if reached, ok := w.reached[key]; ok {
@@ -807,6 +1008,9 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 	}
 	visited := map[visit]bool{}
 	found := map[string]ownerEdge{}
+	var holding []*types.Var
+	holds := map[*types.Var]bool{}
+	valueCalls := map[*types.Signature]bool{}
 	var step func(fn *lockFunction, bound ownerBindings)
 	step = func(fn *lockFunction, bound ownerBindings) {
 		at := visit{fn, bound.key()}
@@ -815,6 +1019,15 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 		}
 		visited[at] = true
 		read := w.body(fn)
+		for _, variable := range read.holding {
+			if !holds[variable] {
+				holds[variable] = true
+				holding = append(holding, variable)
+			}
+		}
+		for _, signature := range read.valueCalls {
+			valueCalls[signature] = true
+		}
 		for _, operation := range read.operations {
 			operation.rule = bound.resolve(operation.rule)
 			found[operation.site()+"\x00"+string(operation.rule.value)+"\x00"+operation.rule.why] = operation
@@ -835,6 +1048,24 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 	for _, handler := range handlers {
 		step(handler, nil)
 	}
+	// A function a variable holds runs only through a call of the type of the slot it sits at
+	// (functionSlots), so a variable the walk read is followed once a call the walk reached is
+	// one; what its functions reach may read another such variable, or make another call through
+	// a value, so the variables are read again until no more of them is followed.
+	followed := map[*types.Var]bool{}
+	for more := true; more; {
+		more = false
+		for _, variable := range holding {
+			if followed[variable] || !callsThrough(valueCalls, functionSlots(variable.Type(), map[types.Type]bool{})) {
+				continue
+			}
+			followed[variable] = true
+			more = true
+			for _, fn := range w.heldFunctions(variable) {
+				step(fn, nil)
+			}
+		}
+	}
 	reached := slices.Collect(maps.Values(found))
 	slices.SortFunc(reached, func(left, right ownerEdge) int {
 		return strings.Compare(left.site()+"\x00"+string(left.rule.value)+left.rule.why, right.site()+"\x00"+string(right.rule.value)+right.rule.why)
@@ -843,10 +1074,25 @@ func (w *ownerEdgeWalk) reach(handlers []*lockFunction) []ownerEdge {
 	return slices.Clone(reached)
 }
 
+// callsThrough reports whether one of the types of calls through a value is one of slots, the
+// function types a package-level variable holds its functions at.
+func callsThrough(valueCalls map[*types.Signature]bool, slots []*types.Signature) bool {
+	for _, slot := range slots {
+		for called := range valueCalls {
+			if types.Identical(called, slot) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // body reads what fn's own body makes and calls, once: each call of the three helpers, with the
 // rule it names, and each statement that calls a lookup of store.OwnerLookups, with the lookup's
-// name as its rule; each call, but a helper's own body and asof.Bind's, which are not followed;
-// and what the initializer of each package-level variable it names runs (initializerCalls).
+// name as its rule; each call, but a helper's own body and asof.Bind's, which are not followed,
+// and the type of each call through a value (valueCall); what the initializer of each
+// package-level variable it names runs (initializerCalls); and each such variable that holds a
+// function as a value (heldFunctions).
 func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 	if read, ok := w.bodies[fn]; ok {
 		return read
@@ -873,6 +1119,8 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 			var targets []*lockFunction
 			if named != nil {
 				targets = w.graph.funcTargets(named)
+			} else if signature := w.valueCall(call); signature != nil {
+				read.valueCalls = append(read.valueCalls, signature)
 			}
 			passed := slices.DeleteFunc(w.graph.calleesAndPassed(call), func(callee *lockFunction) bool {
 				return slices.Contains(targets, callee)
@@ -881,9 +1129,10 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 		}
 	}
 	// What a package-level variable's initializer runs, for each such variable the body names, and
-	// each lookup the statement texts it holds call; and each function literal the body holds,
-	// whatever it does with it: one it returns or stores runs where its caller calls it, which no
-	// call of this body names (a settle's queue of the session it reached, returned to the settle).
+	// each lookup the statement texts it holds call, and whether it holds functions; and each
+	// function literal the body holds, whatever it does with it: one it returns or stores runs
+	// where its caller calls it, which no call of this body names (a settle's queue of the session
+	// it reached, returned to the settle).
 	ast.Inspect(fn.body, func(node ast.Node) bool {
 		switch node := node.(type) {
 		case *ast.FuncLit:
@@ -893,6 +1142,9 @@ func (w *ownerEdgeWalk) body(fn *lockFunction) *ownerBody {
 			if variable, ok := w.graph.info.Uses[node].(*types.Var); ok {
 				if calls := w.initializerCalls(variable); len(calls) > 0 {
 					read.calls = append(read.calls, ownerCall{passed: calls})
+				}
+				if len(w.heldFunctions(variable)) > 0 {
+					read.holding = append(read.holding, variable)
 				}
 				for _, name := range w.initializerLookups(variable) {
 					read.operations = append(read.operations, ownerEdge{

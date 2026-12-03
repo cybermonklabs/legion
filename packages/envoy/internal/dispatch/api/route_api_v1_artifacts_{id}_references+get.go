@@ -12,7 +12,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/artifacts/{id}/references",
 	Caller:      callerRule{Kind: callerSignedIn},
-	OwnerRules:  []store.OwnerRule{store.OwnerLookupBlockRefsBySource, store.OwnerLookupOpenApprovalAsks},
+	OwnerRules:  []store.OwnerRule{store.OwnerLookupAskEditEvents, store.OwnerLookupBlockRefsBySource, store.OwnerLookupOpenApprovalAsks},
 	Description: "Cross-references to and from a document.",
 	Handler:     (*server).getArtifactReferences,
 	Successor:   successorIs(http.MethodGet, "/artifacts/{id}/references"),

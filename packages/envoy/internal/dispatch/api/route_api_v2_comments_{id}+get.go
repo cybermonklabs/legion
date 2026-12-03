@@ -10,7 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/comments/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupCommentRewriteAfter, store.OwnerLookupCommentStateAt, store.OwnerLookupOwnerWindows, store.OwnerReferenceRows, store.OwnerSessionProject},
+		OwnerRules: []store.OwnerRule{store.OwnerActorFacts, store.OwnerBareKeyExistence, store.OwnerCitedTuples, store.OwnerLookupAskEditEvents, store.OwnerLookupCommentRewriteAfter, store.OwnerLookupCommentStateAt, store.OwnerLookupOwnerWindows, store.OwnerReferenceRows, store.OwnerSessionProject},
 		Read:       declaredRead("GET /api/v1/comments/{id}"),
 		Description: "Read one comment: its own fields at top level, " +
 			"and replies, every comment replying to it, oldest first (a reply or an ask thread's " +
