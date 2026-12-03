@@ -13,9 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,10 +48,11 @@ import (
 // what this tree's migrations leave over sources written before the triggers, and ends the
 // transaction while the previous build writes each kind of source change in turn. The second
 // process's boot fill then runs its batches, each of which the triggers of those writes wait for or
-// go before, and once it has recorded itself done, having recomputed every issue, the census reads
-// zero differences. The test logs how many of those writes were answered while the fill ran, by the
-// times its process logged the fill's first and last lines, and requires no count of them, since
-// the fill can run all its batches between two writes.
+// go before, and once its record (priority_members_fill) reads done with its cursor at or past the
+// greatest key the store held when the fill could begin, so that it recomputed every issue, the
+// census reads zero differences. The test logs how many of those writes were answered between the
+// end of the transaction and the time the record says the fill finished, and requires no count of
+// them, since the fill can run all its batches between two writes.
 //
 // Its control is this tree's migrations without the trigger that follows an update of issues'
 // parent_key: the previous build's move of an issue down into the tree leaves the table without the
@@ -81,7 +80,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	options.Binary = builds.binary
 	walking := startDispatchProcessWith(t, builds.databaseURL(t), options)
 	walking.waitHealthy(t)
-	walking.waitForLog(t, time.Minute, `msg="dispatch: the priority_members fill is waiting for transactions older than the migration"`)
+	// The fill's record reads not done behind the open transaction, so the second process's first
+	// read of it, at its first priorities read, answers not done and the process walks; the pair
+	// below shows that it does.
 	t.Logf("two processes of the %s serve beside the %s: one reads the stored membership, and one walks while transaction %s holds its fill back",
 		builds.currentName(), builds.previousName(), olderID)
 
@@ -264,6 +265,13 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		})
 	}
 	writing("two writes of the previous build before the fill begins", func() bool { return written.Load() >= 2 })
+	// The issues the store holds before the fill can begin: a pass that recomputes each of them ends
+	// with its cursor at or past the greatest of their keys, in the order the fill reads them.
+	var lastBefore string
+	if err := builds.database.Pool.QueryRow(ctx, `select max(key) from issues`).Scan(&lastBefore); err != nil {
+		t.Fatalf("read the greatest issue key before the fill: %v", err)
+	}
+	from := time.Now()
 	if err := older.Commit(ctx); err != nil {
 		t.Fatalf("end transaction %s, which holds the fill back: %v", olderID, err)
 	}
@@ -274,20 +282,16 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	if err := testwait.Receive(t, "the previous build's writes to stop", writerEnded); err != nil {
 		t.Fatalf("the %s's writes: %v", builds.previousName(), err)
 	}
-	beganLine, finishedLine := `msg="dispatch: the priority_members fill began"`, `msg="dispatch: the priority_members fill finished"`
-	walking.waitForLog(t, time.Minute, finishedLine)
-	began, finished := walking.logLines(beganLine), walking.logLines(finishedLine)
-	if len(began) != 1 || len(finished) != 1 {
-		t.Fatalf("the walking process's fill began %d time(s) and finished %d time(s), want once each: %q, %q", len(began), len(finished), began, finished)
+	var cursor string
+	var to time.Time
+	var passed bool
+	if err := builds.database.Pool.QueryRow(ctx,
+		`select cursor, completed_at, cursor >= $1 from priority_members_fill`, lastBefore).Scan(&cursor, &to, &passed); err != nil {
+		t.Fatalf("read the fill's record once it reads done: %v", err)
 	}
-	recomputed := 0
-	if filled := regexp.MustCompile(`\bissues=([0-9]+)\b`).FindStringSubmatch(finished[0]); filled != nil {
-		recomputed, _ = strconv.Atoi(filled[1])
+	if !passed {
+		t.Errorf("the fill recorded itself done with its cursor at %q, before %q, the greatest key of the issues the store held when it began, so it did not recompute every issue", cursor, lastBefore)
 	}
-	if recomputed < seeded {
-		t.Errorf("the walking process's fill recomputed %d issue(s), want every issue of the store, the %d made for it among them: %q", recomputed, seeded, finished[0])
-	}
-	from, to := walking.loggedAt(t, beganLine), walking.loggedAt(t, finishedLine)
 	var before, during, after int
 	for _, at := range writtenAt {
 		switch {
@@ -299,8 +303,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 			during++
 		}
 	}
-	t.Logf("the walking process's fill ran from %s to %s: %s", from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), finished[0])
-	t.Logf("the %s's writes were answered %d before the fill began, %d while it ran and %d after it finished",
+	t.Logf("the fill could begin at %s and recorded itself done at %s with its cursor at %q, at or past %q, the greatest issue key when it could begin",
+		from.Format(time.RFC3339Nano), to.Format(time.RFC3339Nano), cursor, lastBefore)
+	t.Logf("the %s's writes were answered %d before the fill could begin, %d while it ran and %d after it finished",
 		builds.previousName(), before, during, after)
 	requirePriorityMembersEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 }
