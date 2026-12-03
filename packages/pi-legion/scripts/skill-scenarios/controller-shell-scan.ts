@@ -63,7 +63,8 @@ const WORD_END = /[ \t\r\n;&|()<>]/;
 const EXPANSION_CHAR = /[\w#?*!@$-]/;
 const PARAMETER_ARM = /(?:[a-zA-Z_]\w*|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
 const GLOB_CHAR = /[*?[]/;
-const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]+|'[^']*'|"[^"$`\\]*")+$/;
+// A single unquoted character keeps the repeated alternatives unambiguous.
+const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]|'[^']*'|"[^"$`\\]*")+$/;
 const COMPOUNDS: Readonly<Record<string, string>> = {
   if: "fi",
   for: "done",
@@ -410,7 +411,8 @@ class Scanner {
           input = { text: word.value, quoted: quotedText(word.raw), expand: false, word };
         } else {
           const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
-          command.targets.push({ word, writes: !descriptor && /[>]/.test(op) });
+          const stdout = fd === "" ? !op.startsWith("<") : /^0*1$/.test(fd);
+          command.targets.push({ word, writes: stdout && !descriptor && op.includes(">") });
         }
         if (input !== undefined) command.inputs.push(input);
         if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;

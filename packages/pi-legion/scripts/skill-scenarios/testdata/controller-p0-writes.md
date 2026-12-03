@@ -101,7 +101,7 @@ Direct usage and identity reads may pipe only into `grep`, `cut`, `sort`, `head`
 `tail`, `wc`, or `jq` with literal arguments. Brace groups and subshells are not filters.
 The separate rule for programs that never run their arguments applies at any
 pipeline stage. That list includes `[`, `[[ … ]]`, `test`, and `printenv`.
-Words or here-text naming a credential tool are not exempt when their output goes
+Words or here-text naming a credential tool are not exempt when standard output goes
 to a file, becomes a command word, or reaches a receiver outside the allowed list.
 The allowed receivers are those same read-only programs, `jq`, `cut`, `sort`, `uniq`,
 a Dispatch write, and a narrow `sed` with only `-E`, `-r`, or `-e` and one `s`
