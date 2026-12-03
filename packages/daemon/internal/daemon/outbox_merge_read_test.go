@@ -377,7 +377,7 @@ func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 		r.productionCheck(0, productionMerge)
 		r.board.links = []dispatch.IssueLink{{URL: "https://github.com/acme/widgets/pull/70", Kind: "github_pr"}, {URL: "https://tracker.example/ACME-1"}}
 		r.board.results = dispatch.IssueResults{Issue: mergeReadIssue, Checks: []dispatch.CheckBlock{{BlockID: "k1", When: dispatch.CheckAfterMerge,
-			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: resultsMerge}}}}}
+			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: resultsMerge}}}}}
 		r.github.pages["acme/widgets@"+resultsMerge] = [][]int{{72}}
 		r.github.pages["acme/widgets@"+productionMerge] = [][]int{{73}}
 		r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41"}
@@ -460,10 +460,10 @@ func TestAMergeReadResumesItsPageAndBudget(t *testing.T) {
 		full[i] = 1000 + i
 	}
 	r.board.results = dispatch.IssueResults{Issue: mergeReadIssue, Checks: []dispatch.CheckBlock{
-		{BlockID: "k1", When: dispatch.CheckAfterMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: first},
-			{Kind: dispatch.BasisBranch, Branch: "release", MergeCommit: first}}},
-		{BlockID: "k2", When: dispatch.CheckAfterMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: first},
-			{Kind: dispatch.BasisBranch, Branch: "main", MergeCommit: second}}},
+		{BlockID: "k1", When: dispatch.CheckAfterMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: first},
+			{Kind: dispatch.CheckBasisBranch, Branch: "release", MergeCommit: first}}},
+		{BlockID: "k2", When: dispatch.CheckAfterMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: first},
+			{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: second}}},
 	}}
 	r.github.pages["acme/widgets@"+first] = [][]int{full, {2000}}
 	r.github.pages["acme/widgets@"+second] = [][]int{{3000}}
@@ -772,4 +772,45 @@ func TestALinkElsewhereNamesNoMerge(t *testing.T) {
 			t.Fatalf("the read posted %+v, want acme/gadgets#91's merge", got)
 		}
 	})
+}
+
+// A merge read that stands at its results stage after the upgrade, and whose progress decodes no
+// resolved repository, reads the issue's links again before its results, rather than failing or
+// ending. Every links read keeps the repository Dispatch resolves the issue to
+// (record.MergeReadProgress.Resolved), so such a row was saved before the links stage kept it. Read
+// with no resolved repository, its results would drop every basis outside the issue's own
+// repository (linkOfIssue). Here Dispatch resolves the issue to acme/gadgets, and its results
+// compare a check with a merge commit there, whose one pull request merged on the issue's branch.
+// The row's stored progress names the results stage and nothing else. The read asks Dispatch for
+// the issue once, keeps acme/gadgets, and posts that merge. Without the rule (nextMergeRequest's
+// results case with no resolved repository), the read asks for no links, finds no base and ends
+// unread.
+func TestAResultsStageSavedWithNoResolvedRepositoryReadsTheLinksFirst(t *testing.T) {
+	t.Parallel()
+	const gadgetsMerge = "3333333333333333333333333333333333333333"
+	r := newMergeReadRig(t)
+	r.board.resolved = "acme/gadgets"
+	r.board.results = dispatch.IssueResults{Issue: mergeReadIssue, Checks: []dispatch.CheckBlock{{BlockID: "k1", When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", Repo: "acme/gadgets", MergeCommit: gadgetsMerge}}}}}
+	r.github.pages["acme/gadgets@"+gadgetsMerge] = [][]int{{92}}
+	r.github.pulls["acme/gadgets#92"] = mergeReadPull{branch: "legion/ACME-1", head: "h92", merge: gadgetsMerge, merged: true, at: mergeReadStart}
+	r.queue()
+	r.exec(fmt.Sprintf(`update outbox set payload = jsonb_set(payload, '{progress}', '{"stage": "%s"}'::jsonb)
+		where issue = '%s' and kind = 'merge_read'`, record.MergeReadStageResults, mergeReadIssue))
+	if progress, _, standing := r.pending(); !standing || progress.Stage != record.MergeReadStageResults || progress.Resolved != "" {
+		t.Fatalf("the stored row = %+v (standing %v), want it at the results stage with no resolved repository", progress, standing)
+	}
+
+	r.drain(20)
+	if n := r.board.counted("issue"); n != 1 {
+		t.Fatalf("the read asked Dispatch for the issue %d times, want once: a results stage with no resolved repository reads the links first", n)
+	}
+	want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 92, Head: "h92", SHA: gadgetsMerge, Base: "main",
+		Repo: "acme/gadgets", MergedAt: mergeReadStart}}}
+	if got := r.facts(); !slices.Equal(got, want) {
+		t.Fatalf("the read posted %+v, want %+v: the merge commit Dispatch compares the check with, in the repository it resolves the issue to", got, want)
+	}
+	if _, _, standing := r.pending(); standing {
+		t.Fatal("the merge_read row still stands after its fact, want it finished")
+	}
 }

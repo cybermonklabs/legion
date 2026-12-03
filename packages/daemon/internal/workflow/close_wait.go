@@ -173,16 +173,16 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		stored.Checks = append(stored.Checks, item)
 	}
 	if wait.Production != "" {
-		item := record.WaitProduction{State: wait.Production, Generation: issue.Generation, Merge: issue.Merge.SHA, Since: now}
+		item := record.WaitProduction{State: wait.Production, Generation: issue.Generation, MergeSHA: issue.Merge.SHA, Since: now}
 		if check := view.facts.Production; check != nil && check.Generation == issue.Generation && check.Generation != 0 {
-			item.Merge = check.MergeSHA
+			item.MergeSHA = check.MergeSHA
 			if check.Open() {
 				item.NextLookAt = check.WakeAt
 			} else {
-				item.Outcome = string(check.Outcome)
+				item.Outcome = check.Outcome
 			}
 		}
-		if was := old.Production; was != nil && was.State == item.State && was.Generation == item.Generation && was.Merge == item.Merge {
+		if was := old.Production; was != nil && was.State == item.State && was.Generation == item.Generation && was.MergeSHA == item.MergeSHA {
 			item.Since = was.Since
 		}
 		stored.Production = &item
@@ -1013,11 +1013,11 @@ func standingTerms(issue record.Issue, stored record.StoredWait, lingers bool) [
 		state := production.State
 		switch {
 		case production.Outcome != "":
-			state = "closed as " + production.Outcome
+			state = "closed as " + string(production.Outcome)
 		case production.NextLookAt != nil:
 			state = "open, its next look at " + since(*production.NextLookAt)
 		}
-		terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.Merge, state, since(production.Since)),
+		terms = append(terms, fmt.Sprintf("Its production check of generation %d at merge commit %s is %s since %s.", production.Generation, production.MergeSHA, state, since(production.Since)),
 			"Its way out is a pass at its look, one more look after a late result or after a read in which each check passes, or the next change of a fail.")
 	}
 	for _, defect := range stored.Defects {

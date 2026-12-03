@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +33,9 @@ const unknownCount = "UNKNOWN"
 // newMergeHistoryReportCommand is `legion merge-history-report`, the operator's census of what the
 // record shows of each issue's merge. It reads the database --config's postgres_dsn names, in one
 // read-only transaction over one snapshot, through the evidence projection every door reads
-// (record.Store.MergeHistoryRows), and migrates and writes nothing: it is run against a deployment's
-// database, whose schema may be the release before this one. It prints the selection, the
-// snapshot's time, the keys it counted, and for each class the issues, the done ones, those a
+// (record.Postgres.MergeHistoryRows), and migrates and writes nothing: it is run against a
+// deployment's database, whose schema may be the release before this one. It prints the selection,
+// the snapshot's time, the keys it counted, and for each class the issues, the done ones, those a
 // request stands on and those whose known merge misses branch metadata.
 func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
@@ -48,7 +50,7 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd.Flags().BoolVar(&candidates.read, "read-candidates", false, "also read the merge candidates of each PARTIAL and NONE issue, as the daemon's merge read does, applying nothing")
 	cmd.Flags().StringVar(&candidates.progress, "progress", "", "the private file the candidate reads save their progress in, and resume from (required with --read-candidates)")
 	cmd.Flags().StringVar(&candidates.githubAPI, "github-api", "", "GitHub's REST root the candidate reads ask (default: https://api.github.com)")
-	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GETs this run's candidate reads send, at most one pass's eight (default: eight)")
+	cmd.Flags().IntVar(&candidates.maxGets, "max-gets", 0, "the most GET attempts this run's candidate reads make, at most one pass's eight (default: eight); a count is one attempt, and a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		return runMergeHistoryReport(ctx, *configPath, *project, *repos, candidates, stdout, stderr)
 	})
@@ -56,7 +58,8 @@ func newMergeHistoryReportCommand(stdout, stderr io.Writer) *cobra.Command {
 }
 
 // mergeCandidateFlags is the census's candidate mode: whether it reads candidates, the private
-// file their progress is saved in, GitHub's REST root, and the GETs this run may send.
+// file their progress is saved in, GitHub's REST root, and the GET attempts this run may make
+// (daemon.MergeReadPassGETs says what one attempt sends).
 type mergeCandidateFlags struct {
 	read      bool
 	progress  string
@@ -70,7 +73,7 @@ type mergeCandidateFlags struct {
 // (the selection holds no issue). The refusal of the first three goes to stderr, through the URL
 // rule (printRefusal), since a DSN can carry a credential. With --read-candidates it then reads
 // the candidates of each PARTIAL and NONE issue (readMergeCandidates), and a candidate read it
-// could not make prints its lines UNKNOWN and exits 1 (candidates).
+// could not make prints its lines UNKNOWN and exits 1.
 func runMergeHistoryReport(ctx context.Context, configPath, project string, repos []string, candidates mergeCandidateFlags, stdout, stderr io.Writer) int {
 	const name = "legion merge-history-report"
 	report := mergeHistoryReport{Project: project, Repos: repos}
@@ -84,6 +87,11 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	}
 	if candidates.read && candidates.progress == "" {
 		return fail("config", errors.New("--read-candidates needs --progress, the private file its reads resume from"))
+	}
+	if candidates.read && candidates.githubAPI != "" {
+		if err := checkGitHubAPIRoot(candidates.githubAPI); err != nil {
+			return fail("config", err)
+		}
 	}
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
@@ -123,7 +131,7 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 	if !candidates.read {
 		return 0
 	}
-	read, err := readMergeCandidates(ctx, configPath, st.Pool(), rows, candidates)
+	read, err := readMergeCandidates(ctx, configPath, report.Project, repos, st.Pool(), rows, candidates)
 	if err != nil {
 		printRefusal(stderr, name, err)
 		read.Unknown = true
@@ -137,9 +145,11 @@ func runMergeHistoryReport(ctx context.Context, configPath, project string, repo
 
 // readMergeCandidates runs one pass of the candidate reads of each PARTIAL and NONE row
 // (daemon.ReadMergeCandidates), with the configuration's Dispatch and GitHub Apps, resuming from
-// and saving to the progress file, which it keeps private (0600). It writes nothing to the
-// database: the reads take the database's one merge read slot and apply no fact.
-func readMergeCandidates(ctx context.Context, configPath string, pool *store.Pool, rows []record.MergeHistoryRow, flags mergeCandidateFlags) (mergeCandidateReport, error) {
+// and saving to the progress file, which it keeps private (0600). The file carries a header of what
+// it was read against (censusHeaderOf), and a resume refuses a file of another project, database or
+// selection (loadCensusProgress). It writes nothing to the database: the reads take the database's
+// one merge read slot and apply no fact.
+func readMergeCandidates(ctx context.Context, configPath, project string, repos []string, pool *store.Pool, rows []record.MergeHistoryRow, flags mergeCandidateFlags) (mergeCandidateReport, error) {
 	report := mergeCandidateReport{}
 	for _, row := range rows {
 		if row.Class != record.MergeHistoryAnswered {
@@ -157,7 +167,11 @@ func readMergeCandidates(ctx context.Context, configPath string, pool *store.Poo
 	if err != nil {
 		return report, err
 	}
-	progress, err := loadCensusProgress(flags.progress)
+	header, err := censusHeaderOf(cfg.PostgresDSN, project, repos)
+	if err != nil {
+		return report, err
+	}
+	progress, err := loadCensusProgress(flags.progress, header)
 	if err != nil {
 		return report, err
 	}
@@ -166,36 +180,104 @@ func readMergeCandidates(ctx context.Context, configPath string, pool *store.Poo
 		Tokens:    appauth.New(cfg.GitHubApps, appauth.Options{BaseURL: flags.githubAPI}),
 		GitHubAPI: flags.githubAPI,
 		Pool:      pool,
-		Now:       time.Now,
+		Now:       mergeHistoryNow,
 		MaxGets:   flags.maxGets,
-		Save:      func(progress daemon.CensusProgress) error { return saveCensusProgress(flags.progress, progress) },
+		Save: func(progress daemon.CensusProgress) error {
+			return saveCensusProgress(flags.progress, header, progress)
+		},
 	}
 	progress, outcomes, err := daemon.ReadMergeCandidates(ctx, read, report.issues, progress)
 	report.progress, report.outcomes = progress, outcomes
 	return report, err
 }
 
-// loadCensusProgress reads the progress file, and answers an empty progress where it does not
-// exist yet: a census's first run.
-func loadCensusProgress(path string) (daemon.CensusProgress, error) {
-	var progress daemon.CensusProgress
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return progress, nil
-	}
-	if err != nil {
-		return progress, fmt.Errorf("read the census's progress file %s: %w", path, err)
-	}
-	if err := json.Unmarshal(data, &progress); err != nil {
-		return progress, fmt.Errorf("decode the census's progress file %s: %w", path, err)
-	}
-	return progress, nil
+// mergeHistoryNow is the clock the candidate reads run on (daemon.CensusRead.Now): the real clock
+// in a run, and a clock a test pins so a retry's due time does not turn on the machine's speed.
+var mergeHistoryNow = time.Now
+
+// censusHeader names what a progress file was read against, so a resume refuses a file of another
+// run (loadCensusProgress). It holds no credential: the database is named by its host, port and
+// name alone, never the DSN's user or password.
+type censusHeader struct {
+	Project string   `json:"project"`
+	DBHost  string   `json:"dbHost"`
+	DBPort  string   `json:"dbPort"`
+	DBName  string   `json:"dbName"`
+	Repos   []string `json:"repos"`
 }
 
-// saveCensusProgress writes progress over the progress file whole: to a private file beside it,
-// renamed over it, so a run stopped mid-write leaves the last progress it saved.
-func saveCensusProgress(path string, progress daemon.CensusProgress) error {
-	data, err := json.Marshal(progress)
+// censusProgressFile is the private file the candidate reads save and resume from: the header of
+// what it was read against, and the census's progress.
+type censusProgressFile struct {
+	Header   censusHeader          `json:"header"`
+	Progress daemon.CensusProgress `json:"progress"`
+}
+
+// censusHeaderOf is the header of a run against the database dsn names, for project and the
+// repository selection repos. It reads the DSN as pgx does, a URL or key=value pairs alike, and
+// takes only the database's host, port and name, so the header the file holds carries no
+// credential; a DSN pgx cannot read is refused with no part of the DSN in the error, which could
+// quote its password.
+func censusHeaderOf(dsn, project string, repos []string) (censusHeader, error) {
+	parsed, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return censusHeader{}, errors.New("read the database the progress file is read against: the DSN does not parse")
+	}
+	// The record matches the selection lowercased and unordered (record.Postgres.MergeHistoryRows),
+	// so the header holds a copy lowercased and sorted: the same selection in another order or case
+	// resumes. repos, the slice the report prints, is left as it is.
+	lowered := make([]string, len(repos))
+	for i, repo := range repos {
+		lowered[i] = strings.ToLower(repo)
+	}
+	sort.Strings(lowered)
+	return censusHeader{Project: project, DBHost: parsed.Host, DBPort: strconv.Itoa(int(parsed.Port)),
+		DBName: parsed.Database, Repos: lowered}, nil
+}
+
+// diff names each field of h a file's header other spells differently, with both values and no
+// credential, or "" where they match: what loadCensusProgress refuses a mismatched file by.
+func (h censusHeader) diff(other censusHeader) string {
+	var diffs []string
+	add := func(name, want, got string) {
+		if want != got {
+			diffs = append(diffs, fmt.Sprintf("%s is %q, the file's is %q", name, want, got))
+		}
+	}
+	add("project", h.Project, other.Project)
+	add("database host", h.DBHost, other.DBHost)
+	add("database port", h.DBPort, other.DBPort)
+	add("database name", h.DBName, other.DBName)
+	add("repositories", strings.Join(h.Repos, ","), strings.Join(other.Repos, ","))
+	return strings.Join(diffs, "; ")
+}
+
+// loadCensusProgress reads the progress file and answers its saved progress, and an empty progress
+// where the file does not exist yet: a census's first run. It refuses a file whose header differs
+// from want's, naming each field that differs and both values (diff), so a file of another project,
+// database or selection is never resumed; a file with no header differs the same way.
+func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return daemon.CensusProgress{}, nil
+	}
+	if err != nil {
+		return daemon.CensusProgress{}, fmt.Errorf("read the census's progress file %s: %w", path, err)
+	}
+	var file censusProgressFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
+	}
+	if names := want.diff(file.Header); names != "" {
+		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
+	}
+	return file.Progress, nil
+}
+
+// saveCensusProgress writes header and progress over the progress file whole: to a private file
+// beside it, renamed over it, so a run stopped mid-write leaves the last progress it saved.
+func saveCensusProgress(path string, header censusHeader, progress daemon.CensusProgress) error {
+	data, err := json.Marshal(censusProgressFile{Header: header, Progress: progress})
 	if err != nil {
 		return err
 	}
@@ -219,6 +301,21 @@ func saveCensusProgress(path string, progress daemon.CensusProgress) error {
 	return nil
 }
 
+// checkGitHubAPIRoot refuses a --github-api root that would send the App's tokens in the clear: one
+// whose scheme is not https, unless its host is loopback (localhost, 127.0.0.0/8 or ::1), which a
+// test's stand-in uses. The token mint and every read go to this root, so a key-mode App's JWT and
+// each installation token would cross it.
+func checkGitHubAPIRoot(root string) error {
+	parsed, err := url.Parse(root)
+	if err != nil {
+		return fmt.Errorf("--github-api %q is no URL: %w", root, err)
+	}
+	if parsed.Scheme == "https" || config.IsLoopbackHost(parsed.Hostname()) {
+		return nil
+	}
+	return fmt.Errorf("--github-api must be an https root, except on a loopback host; its scheme is %q", parsed.Scheme)
+}
+
 // mergeCandidateReport is what one run of the candidate reads came to: the candidate issues, the
 // progress saved, each issue's outcome, and whether the run could not read (Unknown).
 type mergeCandidateReport struct {
@@ -231,10 +328,10 @@ type mergeCandidateReport struct {
 // write prints the candidate reads, one fact a line: for PARTIAL, NONE and their total, the
 // candidates, those answering, those completed and unread, and those unfinished, split into those
 // whose automatic retries go on (unfinished_active) and those that stopped (unfinished_wait); and
-// what the reads cost: the GETs, the retries, the attempts whose answer was never saved
-// (uncertain), the passes observed and their lower bound (ceil(gets/8)), the token requests, and
-// Dispatch's downstream work, which the daemon cannot see (UNKNOWN). A run that could not read
-// prints each count UNKNOWN.
+// what the reads cost: the GET attempts (daemon.MergeReadPassGETs says what one attempt sends),
+// the retries, the attempts whose answer was never saved (uncertain), the passes observed and
+// their lower bound (ceil(gets/8)), the token requests, and Dispatch's downstream work, which the
+// daemon cannot see (UNKNOWN). A run that could not read prints each count UNKNOWN.
 func (r mergeCandidateReport) write(w io.Writer) {
 	type tally struct{ candidates, answering, unread, active, wait int }
 	tallies := map[record.MergeHistoryClass]*tally{record.MergeHistoryPartial: {}, record.MergeHistoryNone: {}}
@@ -274,7 +371,8 @@ func (r mergeCandidateReport) write(w io.Writer) {
 	}
 	gets := r.progress.Gets
 	fmt.Fprintf(w, "read_cost gets %s retries %s uncertain %s passes %s passes_lower_bound %s token_requests %s dispatch_downstream UNKNOWN\n",
-		count(gets), count(r.progress.Retries), count(uncertain), count(r.progress.Passes), count((gets+7)/8), count(r.progress.TokenRequests))
+		count(gets), count(r.progress.Retries), count(uncertain), count(r.progress.Passes),
+		count((gets+daemon.MergeReadPassGETs-1)/daemon.MergeReadPassGETs), count(r.progress.TokenRequests))
 }
 
 // mergeHistoryReport is what one census read: the selection (Project, Repos), the snapshot's time,

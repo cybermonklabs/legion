@@ -717,8 +717,8 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 			t.Fatalf("the check after a read made before its close = %+v, want it closed not_run: only a read after the close opens a look", check)
 		}
 		stored := rig.stored(waitRoot)
-		if stored.Production == nil || stored.Production.Generation != waitGeneration || stored.Production.Merge != waitRootMerge ||
-			stored.Production.Outcome != string(record.CheckNotRun) || len(stored.Checks) != 0 {
+		if stored.Production == nil || stored.Production.Generation != waitGeneration || stored.Production.MergeSHA != waitRootMerge ||
+			stored.Production.Outcome != record.CheckNotRun || len(stored.Checks) != 0 {
 			t.Fatalf("the stored wait = %+v, want the production check alone, not_run, at generation %d and %s", stored, waitGeneration, waitRootMerge)
 		}
 		document, err := record.CloseWaitDocument(rig.issue(waitRoot))

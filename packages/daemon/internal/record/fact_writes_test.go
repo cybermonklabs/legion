@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -136,15 +137,15 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a clear of its tree's generation", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, forgetNothing)
+			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
 			must(t, err)
 		}, marks: true},
 		{name: "a clear of its tree's generation that raises the tree's run alone", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, key, forgetNothing)
+			_, err := store.ClearTreeGeneration(ctx, tx, key, issueFixture(key).Generation, forgetNothing)
 			must(t, err)
 		}, marks: true},
 		{name: "control: a clear of the tree of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			_, err := store.ClearTreeGeneration(ctx, tx, "LEGION-999", forgetNothing)
+			_, err := store.ClearTreeGeneration(ctx, tx, "LEGION-999", 1, forgetNothing)
 			must(t, err)
 		}},
 		{name: "a clear that deletes a gate alone", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -162,17 +163,17 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPullRequest(ctx, tx, merged))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearChangeGeneration(ctx, tx, key))
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}, marks: true, issue: true},
 		{name: "a next change's clear of its phase rows", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, phaseRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearChangeGeneration(ctx, tx, key))
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}, marks: true},
 		{name: "control: a next change's clear of a root's architect row, which it keeps", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPhase(ctx, tx, architectRow))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearChangeGeneration(ctx, tx, key))
+			must(t, store.ClearChangeGeneration(ctx, tx, key, issueFixture(key).Generation))
 		}},
 		{name: "a handout", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.StartHandout(ctx, tx, key))
@@ -240,6 +241,17 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
+		}},
+		{name: "a withdrawal cleared from the stored wait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			encoded, err := json.Marshal(StoredWait{Entered: at, Withdrawn: []WaitWithdrawal{{ID: 1, Text: "a defect", Reason: "the architect withdrew it", At: at}}})
+			must(t, err)
+			_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", key, encoded)
+			must(t, err)
+		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearWaitWithdrawals(ctx, tx, key, []WaitWithdrawal{{ID: 1, At: at}}))
+		}, marks: true},
+		{name: "control: the wait cleared of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
+			must(t, store.ClearWaitWithdrawals(ctx, tx, "LEGION-999", []WaitWithdrawal{{ID: 1, At: at}}))
 		}},
 		{name: "control: the repository backfill, outside any fact",
 			seed: sql(`update issues set github_repo = '' where key = 'LEGION-310'`),

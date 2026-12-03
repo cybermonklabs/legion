@@ -25,11 +25,15 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // such notice), so a row left queued would fail at every attempt. The migration also writes
 // outbox_kind_check again without merge_holds_changed. The negative control is the store before
 // the migration, which holds both rows and admits the kind. Every other row stays: a notice of
-// another kind and a merge-queue removal, the merger's other held message. After 20261129041016
-// the check admits every kind the outbox's lanes run (record.OutboxLanes) except the three added
-// above it (close_read and close_wait_publish of 20261201223437, and merge_read of 20261201223438),
-// and once Migrate applies those migrations too the check admits exactly record.OutboxLanes and
-// still refuses merge_holds_changed. Its way back, the last paragraph of the migration's header
+// another kind and a merge-queue removal, the merger's other held message. After it the check
+// admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except
+// project_controller_publish (admitted by the later 20261201022639), task_branch (admitted by
+// the task copies' later 20261202072600) and the three added above it (close_read and
+// close_wait_publish of 20261201223437, and merge_read of 20261201223438): no other kind this
+// release queues is refused, and no kind it cannot run is admitted; migrating through
+// 20261201022639 then admits project_controller_publish too, and once Migrate applies every
+// migration above it the check admits exactly record.OutboxLanes and still refuses
+// merge_holds_changed. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the
 // roll-forward applies the file again and deletes what that release queued.
@@ -85,7 +89,9 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	var lanes []string
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
-			lanes = append(lanes, string(kind))
+			if kind != record.OutboxKindTaskBranch {
+				lanes = append(lanes, string(kind))
+			}
 		}
 	}
 	slices.Sort(lanes)
@@ -99,11 +105,18 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	if len(lanes)-len(atMigration) != len(addedAbove) {
 		t.Fatalf("record.OutboxLanes() = %v, want it to include every kind added above 20261129041016 (%v)", lanes, addedAbove)
 	}
-	admitted := admittedOutboxKinds(t, store)
-	slices.Sort(admitted)
-	if !slices.Equal(admitted, atMigration) {
-		t.Fatalf("after 20261129041016 the kind check admits %v, want the %d kinds of that list (%v)", admitted, len(atMigration), atMigration)
+	requireAdmittedKinds := func(when string, want []string) {
+		t.Helper()
+		admitted := admittedOutboxKinds(t, store)
+		slices.Sort(admitted)
+		if !slices.Equal(admitted, want) {
+			t.Fatalf("%s the kind check admits %v, want %v", when, admitted, want)
+		}
 	}
+	historicalLanes := slices.DeleteFunc(slices.Clone(atMigration), func(kind string) bool {
+		return kind == string(record.OutboxKindProjectControllerPublish)
+	})
+	requireAdmittedKinds("after the merge holds migration", historicalLanes)
 
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, dropMergeHoldsVersion, dropMergeHoldsRelease)); err != nil {
 		t.Fatalf("run the way back of %s: %v", dropMergeHoldsRelease, err)
@@ -120,14 +133,16 @@ func TestTheMergeHoldsRowsGoAndTheCheckAdmitsTheLanesKindsAlone(t *testing.T) {
 	}
 	refused("after the roll-forward")
 
+	const projectControllerPublishVersion = 20261201022639
+	migrateThrough(t, store, projectControllerPublishVersion)
+	requireAdmittedKinds("after the project controller publication migration", atMigration)
+
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through every migration above 20261129041016: %v", err)
 	}
-	admitted = admittedOutboxKinds(t, store)
-	slices.Sort(admitted)
-	if !slices.Equal(admitted, lanes) {
-		t.Fatalf("after every migration the kind check admits %v, want the kinds the outbox's lanes run, %v", admitted, lanes)
-	}
+	every := append(slices.Clone(lanes), string(record.OutboxKindTaskBranch))
+	slices.Sort(every)
+	requireAdmittedKinds("after every migration", every)
 	refused("after every migration")
 }
 

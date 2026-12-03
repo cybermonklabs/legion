@@ -47,7 +47,7 @@ func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 	verifying = withStoredWait(t, verifying, record.StoredWait{
 		Entered:      entered,
 		Checks:       []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: read}},
-		Production:   &record.WaitProduction{State: "open", Generation: 1, Merge: "c0ffee", NextLookAt: &nextLook, Since: entered},
+		Production:   &record.WaitProduction{State: "open", Generation: 1, MergeSHA: "c0ffee", NextLookAt: &nextLook, Since: entered},
 		OpenChildren: []record.WaitIssue{{Key: "LEGION-850", Status: "backlog", Since: read}},
 		Defects:      []record.WaitReason{reason},
 	})
@@ -98,5 +98,115 @@ func TestTheStateNamesWhatTheCloseWaitsFor(t *testing.T) {
 		if got := got.Issues[key].CloseWait; got != nil {
 			t.Errorf("%s's closeWait = %+v, want none", key, got)
 		}
+	}
+}
+
+// A close wait whose unapproved checks are nil marshals no `null` at the keys the contracts' schema
+// reads: `api.CloseWaitUnapprovedView.Checks` carries `omitempty`, so the projection leaves a nil
+// list off the wire rather than writing `"checks":null`, which legion-api.ts reads as a
+// `z.array(z.string())` and refuses, and with it the whole state body.
+func TestACloseWaitWithNilChecksMarshalsNoNull(t *testing.T) {
+	since := projectedAt.Add(-time.Hour)
+	issue := lineIssue("LEGION-820", "LEGION-820", "testing", phase.Verifying, "A")
+	issue.CloseWaitSince = &since
+	issue = withStoredWait(t, issue, record.StoredWait{Entered: since, Unapproved: &record.WaitUnapproved{Since: since}})
+	store := projectionStore{issues: []record.Issue{issue}, lifecycles: []string{"LEGION-820"}}
+
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	wait := got.Issues["LEGION-820"].CloseWait
+	if wait == nil || wait.Unapproved == nil {
+		t.Fatalf("LEGION-820's closeWait = %+v, want an unapproved wait", wait)
+	}
+	encoded, err := json.Marshal(wait)
+	if err != nil {
+		t.Fatalf("marshal the close wait: %v", err)
+	}
+	if strings.Contains(string(encoded), "null") {
+		t.Errorf("the close wait marshals %s, want no null at any key the contracts read", encoded)
+	}
+}
+
+// closeWaitReason reads a whole sentence for every stored wait, including one whose words the
+// daemon wrote empty: each item's clause is left off when its value is empty (closeWaitItem), so
+// an unread cause, an unapproved check list, a production state, an issue's status or a defect's
+// role that is empty drops its clause rather than trailing a bare "." or ": .".
+func TestCloseWaitReasonReadsWholeWithEmptyFields(t *testing.T) {
+	const prefix = "It waits in verifying, and its close waits for "
+	for _, tc := range []struct {
+		name string
+		wait *api.CloseWaitView
+		want string
+	}{
+		{
+			name: "a defect with no role",
+			wait: &api.CloseWaitView{Defects: []api.CloseWaitDefectView{{ID: "7"}}},
+			want: prefix + "defect 7, which its next change carries.",
+		},
+		{
+			name: "a check with no answer and no reason",
+			wait: &api.CloseWaitView{Checks: []api.CloseWaitCheckView{{ID: "c-after"}}},
+			want: prefix + "check c-after, which has no answer yet.",
+		},
+		{
+			name: "a check with no answer but a reason",
+			wait: &api.CloseWaitView{Checks: []api.CloseWaitCheckView{{ID: "c-after", Reason: "the run did not finish"}}},
+			want: prefix + "check c-after, which has no answer yet: the run did not finish.",
+		},
+		{
+			name: "an unread cause that is empty",
+			wait: &api.CloseWaitView{Unread: &api.CloseWaitUnreadView{}},
+			want: prefix + "a read of its checks that counts.",
+		},
+		{
+			name: "an unapproved wait with no checks",
+			wait: &api.CloseWaitView{Unapproved: &api.CloseWaitUnapprovedView{}},
+			want: prefix + "a person's approval of its Verification document.",
+		},
+		{
+			name: "a production check with no state",
+			wait: &api.CloseWaitView{Production: &api.CloseWaitProductionView{Generation: 3}},
+			want: prefix + "its production check of generation 3.",
+		},
+		{
+			name: "an issue beneath with no status",
+			wait: &api.CloseWaitView{Beneath: []api.CloseWaitIssueView{{Key: "LEGION-9"}}},
+			want: prefix + "LEGION-9 beneath it.",
+		},
+		{
+			name: "an open child with no status",
+			wait: &api.CloseWaitView{OpenChildren: []api.CloseWaitIssueView{{Key: "LEGION-9"}}},
+			want: prefix + "its open child LEGION-9.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := closeWaitReason(tc.wait); got != tc.want {
+				t.Errorf("closeWaitReason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A verifying issue under a parked tree reads its tree's held word, not what its close waits for:
+// the park holds every member of the tree, so that nothing of it will move is what a reader of
+// such an issue asks about, and the verifying arm of `why` that names the close stands after the
+// held and blocked arms, so a tree or link word wins over it (why.go).
+func TestAVerifyingIssueUnderAParkedTreeReadsItsHeldWord(t *testing.T) {
+	expired := projectedAt.Add(-time.Hour)
+	parkedRoot := treeRoot("LEGION-100", "backlog", phase.Admitted)
+	parkedRoot.LingerUntil = &expired
+	child := treeMember("LEGION-101", "LEGION-100", "LEGION-100", "testing", phase.Verifying)
+	store := projectionStore{issues: []record.Issue{parkedRoot, child}}
+
+	got, err := Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project: %v", err)
+	}
+	want := &api.WhyView{State: api.WhyUnlisted,
+		Reason: "Its tree is parked: LEGION-100 stands in backlog or icebox, and the daemon starts no issue of that tree until that root is put back at todo."}
+	if why := got.Issues["LEGION-101"].Why; why == nil || *why != *want {
+		t.Errorf("LEGION-101's why = %+v, want %+v", got.Issues["LEGION-101"].Why, want)
 	}
 }

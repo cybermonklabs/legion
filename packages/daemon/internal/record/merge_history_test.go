@@ -66,10 +66,10 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 	before := testdb.TableRows(t, st.Pool())
 	histories := map[string]MergeHistoryRow{}
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, key := range keys {
-			history, err := records.MergeHistoryOf(ctx, tx, key)
-			must(t, err)
-			histories[key] = history
+		rows, err := records.MergeHistoryRows(ctx, tx, "ACME", nil)
+		must(t, err)
+		for _, history := range rows {
+			histories[history.Key] = history
 		}
 	})
 	if changed := testdb.ChangedTables(before, testdb.TableRows(t, st.Pool())); len(changed) != 0 {

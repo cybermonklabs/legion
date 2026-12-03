@@ -69,20 +69,21 @@ func (p passRoles) any() bool {
 // without subjects, so a read at one commit (`?at=`) gives the same answer.
 //
 // A `before_merge` check read at one commit a reader named (`?at=`) answers as a subject at that
-// commit does (namedCommitStands). So a reader of one head, such as the close of an issue read at
-// its newest merge's final head, tells a fail there from no result there.
+// commit does (namedCommitStands), a check CI proves from its check runs read at that commit. So
+// a reader of one head, such as a read of an issue at its newest merge's final head, tells a fail
+// there from no result there.
 //
 // A check whose repository Dispatch could not read answers unknown, since it could compare
-// nothing at all. So does a check CI proves with no subjects whose check runs GitHub could not be
-// read for, for model.PassStandsReasonReadFailed: it holds no result, and the read that would have
-// made one failed. A check CI proves with subjects asks that of each subject alone, at its own head
-// (subjectState). So does a check whose standing pass is held up only by a commit Dispatch could
-// not place. A `before_merge` check of an issue whose merged pull requests Dispatch cannot order
-// (comparison.unordered) answers unknown for model.PassStandsReasonReadFailed too: it names no
-// subject, since it cannot tell which merged head is the newest, and a pass at any of them is no
-// pass that stands. A check that compared with nothing because there is no pull request and no
-// branch answers no: there is nothing for a pass to stand at, and that is a fact about the work
-// rather than a failed read.
+// nothing at all. So does a check CI proves with no subjects, on a read that names no commit,
+// whose check runs GitHub could not be read for, for model.PassStandsReasonReadFailed: it holds
+// no result, and the read that would have made one failed. A check CI proves with subjects asks
+// that of each subject alone, at its own head (subjectState). So does a check whose standing pass
+// is held up only by a commit Dispatch could not place. A `before_merge` check of an issue whose
+// merged pull requests Dispatch cannot order (comparison.unordered) answers unknown for
+// model.PassStandsReasonReadFailed too: it names no subject, since it cannot tell which merged
+// head is the newest, and a pass at any of them is no pass that stands. A check that compared with
+// nothing because there is no pull request and no branch answers no: there is nothing for a pass
+// to stand at, and that is a fact about the work rather than a failed read.
 func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassStands {
 	if compared.live {
 		return liveResultStands(check, compared)
@@ -93,17 +94,15 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 	if compared.reason == model.ReasonRepositoryUnreadable {
 		return model.CheckPassStands{Answer: model.PassStandsUnknown}
 	}
+	if named, ok := compared.namedCommit(); ok && check.When == docs.CheckWhenBeforeMerge {
+		return namedCommitStands(check, compared, named, passAndFailCommits(check))
+	}
 	if (len(compared.subjects) == 0 && check.CI != nil && check.CI.State == model.CIStateUnread) || compared.unordered {
 		return model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
 	}
 	conflicted := passAndFailCommits(check)
-	if check.When == docs.CheckWhenBeforeMerge {
-		if named, ok := compared.namedCommit(); ok {
-			return namedCommitStands(check, named, conflicted)
-		}
-		if len(compared.subjects) > 0 {
-			return eachSubjectStands(check, compared, conflicted)
-		}
+	if check.When == docs.CheckWhenBeforeMerge && len(compared.subjects) > 0 {
+		return eachSubjectStands(check, compared, conflicted)
 	}
 	var roles passRoles
 	unknown, conflict := false, false
@@ -142,11 +141,28 @@ func passStandsOf(check model.CheckBlock, compared comparison) model.CheckPassSt
 // model.PassStandsReasonPassAndFail where a pass and a fail count there (R4). Results names the
 // results that decide it, as the subject names them, and Commit is the named commit, absent where
 // Results is empty. A read at one commit places each result at that commit or at another
-// (commitStands), so no pass there is held up by a commit Dispatch could not place. The check's
-// `ci` is read at the heads a read naming no commit selects, not at the named commit, so the
-// subject takes none: a result derived from a run counts there only where its head is that commit.
-func namedCommitStands(check model.CheckBlock, basis model.CheckBasis, conflicted map[string]bool) model.CheckPassStands {
-	subject := subjectState(check, basis, conflicted, nil)
+// (commitStands), so no pass there is held up by a commit Dispatch could not place. A check CI
+// proves is read at the named commit in each repository where that commit heads an open or a
+// merged pull request of the issue (ciHeadsOf), each read in compared.ci. Where any of those
+// reads did not answer (unread), the commit is unknown for model.PassStandsReasonReadFailed with
+// no result named, whichever head comes first: the run that read missed may be a fail, and a fail
+// in one repository is never hidden by a pass in another. It is asked before the subject's state,
+// so it stands even where a pass and a fail count there. Otherwise the check answers from its
+// `ci`, the read at the first head that commit is, which the subject takes as a head takes its
+// own read: the result it derived counts there, and an unread `ci` that names no head, where
+// Dispatch cannot order the merged pull requests, is unknown for
+// model.PassSubjectReasonReadFailed. Where the commit heads no pull request its `ci` is
+// not_derived_at, or no_head where the issue holds no open or merged pull request head at all:
+// Dispatch read no run there, and only recorded results decide it. The runs of heads at other
+// commits do not decide it, though a run at the same commit in another repository counts there as
+// at any head.
+func namedCommitStands(check model.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) model.CheckPassStands {
+	for head, ci := range compared.ci {
+		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
+			return model.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+		}
+	}
+	subject := subjectState(check, basis, conflicted, check.CI)
 	stands := model.CheckPassStands{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles, NoRole: subject.NoRole, Results: subject.Results}
 	if len(stands.Results) > 0 {
 		stands.Commit = basis.Commit
@@ -214,13 +230,16 @@ func eachSubjectStands(check model.CheckBlock, compared comparison, conflicted m
 // walks every result that counts at the commit, newest first, so a yes names each role whose pass
 // counts there and the newest pass of each, and a no for a fail names the newest fail
 // (model.PassStandsSubject). ci is the read of a check CI proves at the subject's head, in the
-// repository of that head (deriveCIResults), nil for every other check and for a head it was not
-// read at: the subject carries it, and where GitHub could not be read there, the subject's state is
-// unknown (model.PassSubjectReasonReadFailed), since the run it would have read may decide either
-// way. The results that count at the commit count whatever repository derived them: a commit
-// holds one answer (R4), so a pass of one repository and a fail of another at one commit make it
-// not known. A yes or a no names, of the results another head's run derived at the commit, none
-// of the verdict this head's own run derived (derivedAtAnotherHead): the head names its own.
+// repository of that head (deriveCIResults), or, where a named commit is such a head, the read at
+// the first head that commit is (namedCommitStands); not_derived_at where the named commit heads
+// no pull request and no_head where the issue holds no head at all, nil for every other check and
+// for a head it was not read at: the subject carries it, and where
+// GitHub could not be read there, the subject's state is unknown
+// (model.PassSubjectReasonReadFailed), since the run it would have read may decide either way. The
+// results that count at the commit count whatever repository derived them: a commit holds one
+// answer (R4), so a pass of one repository and a fail of another at one commit make it not known.
+// A yes or a no names, of the results another head's run derived at the commit, none of the
+// verdict this head's own run derived (derivedAtAnotherHead): the head names its own.
 func subjectState(check model.CheckBlock, basis model.CheckBasis, conflicted map[string]bool, ci *model.CheckCI) model.PassStandsSubject {
 	state := model.PassStandsSubject{Basis: basis, Answer: model.PassStandsNo, Reason: model.PassSubjectReasonNoResult, CI: ci}
 	if conflicted[basis.Commit] {

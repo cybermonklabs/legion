@@ -62,17 +62,16 @@ type WaitCheck struct {
 	Since  time.Time `json:"since"`
 }
 
-// WaitProduction is the production check where it holds the close: its state as the close reads
-// it (CloseWait.Production: awaiting_change, opening, open, not_run, defect, earlier_merge), the
-// generation and the merge commit it is of, and its outcome, or the time of its next look while it
-// has none.
+// WaitProduction is the production check where it holds the close: its state (awaiting_change,
+// opening, open, not_run, defect, earlier_merge), the generation and the merge commit it is of,
+// and its outcome, or the time of its next look while it has none.
 type WaitProduction struct {
-	State      string     `json:"state"`
-	Generation uint64     `json:"generation"`
-	Merge      string     `json:"merge,omitempty"`
-	Outcome    string     `json:"outcome,omitempty"`
-	NextLookAt *time.Time `json:"nextLookAt,omitempty"`
-	Since      time.Time  `json:"since"`
+	State      string       `json:"state"`
+	Generation uint64       `json:"generation"`
+	MergeSHA   string       `json:"merge,omitempty"`
+	Outcome    CheckOutcome `json:"outcome,omitempty"`
+	NextLookAt *time.Time   `json:"nextLookAt,omitempty"`
+	Since      time.Time    `json:"since"`
 }
 
 // WaitIssue is an issue the close waits for: one beneath it in the workflow, or a child Dispatch
@@ -212,8 +211,8 @@ func CloseWaitDocument(issue Issue) (string, error) {
 	if production := wait.Production; production != nil {
 		section("Production check")
 		fmt.Fprintf(&doc, "The production check of generation %d", production.Generation)
-		if production.Merge != "" {
-			fmt.Fprintf(&doc, " at merge `%s`", production.Merge)
+		if production.MergeSHA != "" {
+			fmt.Fprintf(&doc, " at merge `%s`", production.MergeSHA)
 		}
 		fmt.Fprintf(&doc, " is %s, since %s.", production.State, waitTime(production.Since))
 		switch {

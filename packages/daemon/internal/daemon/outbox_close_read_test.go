@@ -89,7 +89,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 	}
 	beforeMerge := func(head string) dispatch.CheckBlock {
 		return dispatch.CheckBlock{BlockID: "k1", When: dispatch.CheckBeforeMerge, PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo,
-			Subjects: []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Kind: dispatch.BasisPullRequest, Commit: head}, Answer: dispatch.PassStandsNo,
+			Subjects: []dispatch.PassStandsSubject{{Basis: dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head}, Answer: dispatch.PassStandsNo,
 				Reason: dispatch.PassStandsReasonNoResult}}}}
 	}
 	check := []dispatch.DocumentBlock{{ID: "k1", Type: "check", Attributes: map[string]string{"when": "before_merge"}, Text: "The change answers."}}
@@ -100,7 +100,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		},
 		results: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{beforeMerge(openHead)}},
 		atHead: dispatch.IssueResults{Issue: "LEGION-208", VerificationArtifactID: "verification-208", Checks: []dispatch.CheckBlock{{BlockID: "k1",
-			When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.BasisNamed, Commit: mergeHead}},
+			When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisNamed, Commit: mergeHead}},
 			PassStands: dispatch.PassStands{Answer: dispatch.PassStandsYes}}}},
 		children: []dispatch.IssueChild{{Key: "LEGION-209", Status: "backlog"}},
 		approved: 2,

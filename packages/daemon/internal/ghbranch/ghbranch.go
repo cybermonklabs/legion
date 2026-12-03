@@ -1,7 +1,8 @@
 // Package ghbranch creates a branch on GitHub through its REST API, the way the daemon makes an
 // issue's branch exist before any role of the issue pushes to it, moves that branch to the head of
-// its base for the issue's next change (Reset), and reads the repository's default branch, the
-// base every issue's branch starts at.
+// its base for the issue's next change (Reset), merges one branch into another on GitHub, the way a
+// task's branch takes the work of the tasks it needs, and reads the repository's default branch,
+// the base every issue's branch starts at.
 package ghbranch
 
 import (

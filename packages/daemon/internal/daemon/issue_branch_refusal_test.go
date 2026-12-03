@@ -126,7 +126,7 @@ func (r *nextBranchRig) refusedInState() *api.BranchRefusedView {
 // wantRefusedOnce fails the test unless branch row id is gone from the outbox, the issue's
 // architect holds exactly one branch-refused notice, and the state names row id with write and
 // kind and a reason that carries carries.
-func (r *nextBranchRig) wantRefusedOnce(id int64, write string, kind ghbranch.RefusalKind, carries string) {
+func (r *nextBranchRig) wantRefusedOnce(id int64, write record.BranchWrite, kind ghbranch.RefusalKind, carries string) {
 	r.t.Helper()
 	if attempts, lastError, held := r.branchRow(id); held {
 		r.t.Fatalf("branch row %d is still queued after %d attempts (last error %q), want it ended as refused for good", id, attempts, lastError)
@@ -158,7 +158,7 @@ func TestABranchRowGitHubRefusesForGoodEndsAndTellsItsArchitect(t *testing.T) {
 		refs    map[string]string
 		from    *record.BranchFrom
 		answer  func(*http.Request) (int, string, bool)
-		write   string
+		write   record.BranchWrite
 		kind    ghbranch.RefusalKind
 		carries string
 	}{

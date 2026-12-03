@@ -45,8 +45,8 @@ type Client interface {
 	// read it makes as IssueRow does. Before each of those reads it logs one Warn line, "Dispatch
 	// does not serve the issue children read; reading the issue's whole detail", with the issue,
 	// the refusal (`refused`) and the read it makes next (`read`). An answer with no `children`
-	// member is an error naming the issue and the read, so a read that lists none is never taken
-	// for an issue with no child; `"children": []` is an issue with none, an empty slice.
+	// member is an error naming the read, so a read that lists none is never taken for an issue
+	// with no child; `"children": []` is an issue with none, an empty slice.
 	IssueChildren(ctx context.Context, key string) ([]IssueChild, error)
 	// IssueResults is Dispatch's computed state of each check of the issue's Verification
 	// document (GET /api/v1/issues/{key}/results, with no query), and IssueResultsAt the same
@@ -360,15 +360,16 @@ type Issue struct {
 }
 
 // IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
-// model.IssueChild): its key and its status, which is all the read of the children for the close
-// keeps, since record.ChildOpen reads the status alone. The JSON names are Dispatch's, so the
-// close's stored read (record.CheckRead.Answer) keeps a child as Dispatch answered it.
+// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps, since
+// record.ChildOpen reads the status alone. The JSON names are Dispatch's own, which the read
+// decodes a child by, so the close's stored read (record.CheckRead.Answer) keeps a child as
+// Dispatch answered it.
 type IssueChild struct {
 	Key    string `json:"key"`
 	Status string `json:"status"`
 }
 
-// IssueLink is one external link of an issue as Dispatch's issue read lists it (its
+// IssueLink is one external link of an issue as Dispatch's issue row read lists it (its
 // model.ExternalLink): the URL, and the kind Dispatch names it by, "" for none.
 type IssueLink struct {
 	URL  string `json:"url"`
@@ -403,7 +404,8 @@ func (c *Claim) Holder() string {
 // model.CheckBlock, model.CheckBasis, model.CheckPassStands and model.PassStandsSubject), and the
 // close's stored read (record.CheckRead.Answer) keeps the answer in them, so a stored read decodes
 // as the read did. No mechanism shares a value between this module and Dispatch's, so the
-// spellings change together. A field the close does not read is not decoded.
+// spellings change together. A field of Dispatch's answer that these types do not name is not
+// decoded.
 type IssueResults struct {
 	Issue                  string       `json:"issue"`
 	VerificationArtifactID string       `json:"verification_artifact_id"`
@@ -429,10 +431,11 @@ type CheckBlock struct {
 	PassStands      PassStands   `json:"pass_stands"`
 }
 
-// CheckBasis is one commit or branch a check's results are compared with. Kind is BasisNamed (the
-// commit a read's ?at= names), BasisPullRequest (a pull request's head, Merged where that pull
-// request merged and the commit is its final head) or BasisBranch. Repo is the `owner/repo` of a
-// basis in a repository the issue links a pull request in, and "" for the issue's own repository.
+// CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed
+// (the commit a read's ?at= names), CheckBasisPullRequest (a pull request's head, Merged where that
+// pull request merged and the commit is its final head) or CheckBasisBranch. Repo is the
+// `owner/repo` of a basis in a repository the issue links a pull request in, and "" for the
+// issue's own repository.
 // MergeCommit is set on a branch basis where Dispatch holds the merge of the issue's work on that
 // branch: a result stands at the branch only at a commit whose history holds it. A branch basis
 // names none where no merge is asked of its commits, where no commit of it can count, and where
@@ -450,11 +453,12 @@ type CheckBasis struct {
 // PassStands is Dispatch's answer for one check: whether a pass of it stands (PassStandsYes,
 // PassStandsNo, PassStandsUnknown) and, for an answer that is not yes, why (the PassStandsReason
 // values). Results is the ids of the results that decide the answer, where the rule that answers
-// names them, newest first, and Commit is their commit, "" where Results is empty. A before_merge
-// check carries a subject for each head a pass must stand at: each open pull request's head, or,
-// where none is open, the newest merged one's final head. Deploy is the current deploy of the
-// program a live check reads (subject production or graph), nil for a check of code and for a live
-// check whose program Dispatch holds no deploy of.
+// names them, the pass before the fail for PassStandsReasonPassAndFail, and Commit is their
+// commit, "" where Results is empty. A before_merge check carries a subject for each head a pass
+// must stand at: each open pull request's head, or, where none is open, the newest merged one's
+// final head. Deploy is the current deploy of the program a live check reads (subject
+// production or graph), nil for a check of code and for a live check whose program Dispatch holds
+// no deploy of.
 type PassStands struct {
 	Answer   string              `json:"answer"`
 	Reason   string              `json:"reason,omitempty"`
@@ -508,11 +512,12 @@ const (
 	PassStandsReasonNoResultFromDeploy = "no_result_from_deploy"
 )
 
-// The kinds of CheckBasis, as Dispatch spells them.
+// The kinds of CheckBasis, as Dispatch names and spells them (its model.CheckBasisNamed,
+// model.CheckBasisPullRequest and model.CheckBasisBranch).
 const (
-	BasisNamed       = "named"
-	BasisPullRequest = "pull_request"
-	BasisBranch      = "branch"
+	CheckBasisNamed       = "named"
+	CheckBasisPullRequest = "pull_request"
+	CheckBasisBranch      = "branch"
 )
 
 // The values of a check's `when`, and of its `subject`, as Dispatch's block schema spells them

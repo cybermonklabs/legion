@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // referenceTargetsMax is how many references one batched read may name. Its value is
@@ -246,6 +247,8 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 // document defines outside it (registerBlockTree), as the coverage and the results reads register
 // a typed block's, and one whose text holds a call (`[^`) is handed to calledFootnotes, which
 // reads its document for them; every other block registers its text as it stands.
+// A block of a comment's or a message's body is read in the body mode its post is read in, and a
+// document's block and a part of an ask in the latest mode (blockTextMode).
 //
 // A document's block that stands in a list item, a quote or a footnote definition, a list or a
 // quote among them, has the prefix its containers write before each of its lines after the
@@ -377,10 +380,20 @@ func (s *server) blockTrees(ctx context.Context, answers []model.ReferenceTarget
 	}
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone {
-			registerBlockTree(trees, &answers[index].TextTree, contents[target], called[target])
+			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], called[target])
 		}
 	}
 	return nil
+}
+
+// blockTextMode is the display mode the text of block target is read in: the mode of the item
+// whose block it is (texttrees.ModeOfKind), read off its node id (refs.ParseItemBlockNode), and
+// the latest mode for a document's block, whose node id names no item.
+func blockTextMode(target refs.Target) pmdoc.DisplayMode {
+	if item, _, _, ok := refs.ParseItemBlockNode(target.ID); ok {
+		return texttrees.ModeOfKind(string(item))
+	}
+	return pmdoc.DisplayLatest
 }
 
 // blockTextContent is the markdown a block's text_tree is read from, given the block's whole

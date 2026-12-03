@@ -87,7 +87,7 @@ jobs:
 `;
 /** The refs the entry takes: every branch of two segments, such as `refs/heads/topic/one`. */
 const REF_PATTERN = "refs/heads/*/*";
-/** The person the entry acts for, which a result entry needs (`exchange.checkGrant`) and which no
+/** The person the entry acts for, which a result entry needs (`exchange.CheckGrant`) and which no
  *  stored result, no answer of Dispatch and no output of `dispatch result --project` names. */
 const PERSON = "ada@example.com";
 /** The audience a job asks its runner to mint its token for, which the broker requires. */

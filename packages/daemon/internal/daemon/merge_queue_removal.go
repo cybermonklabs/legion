@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -34,10 +35,10 @@ import (
 // that read with what it came to. The row's context has no deadline, and a running row renews its
 // lease, so a read GitHub never answered would hold the issue's role-message lane without end; a
 // read that runs out of issueRead is a failed read. A merged answer applies the merge as the
-// webhook's merge would, at the head GitHub answers for (intake.PullRequestMerged, which closes the
-// issue, and changes nothing when the merge is already recorded), and nothing is sent to the
-// merger. A failed read is read again after the runtime's wait (workflowRuntime.mergeStateWait),
-// or after GitHub's Retry-After when that is longer (readAgainAfter), as the merge-state ladder
+// webhook's merge would (workflow's merged), at the head and base GitHub answers for, and nothing
+// is sent to the merger. A failed read is read again after the runtime's wait
+// (workflowRuntime.mergeStateWait), or after GitHub's Retry-After when that is longer
+// (readAgainAfter), as the merge-state ladder
 // reads a state GitHub has not computed yet, up to mergeStateLadderReads attempts in all. The
 // bound is on attempts, and each attempt makes at most one read: the row's tries
 // (record.OutboxRow.Attempts) count an attempt that a database error or a failed apply ended too,
@@ -81,7 +82,8 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	case failed == nil && pull.Merged:
 		r.log.Info("outbox merge-queue read: GitHub answered merged; the merge is applied", append(attributes, "mergeCommit", pull.MergeCommitSHA)...)
 		if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-queue-merged:%s:%d", row.Issue, row.ID),
-			intake.PullRequestMerged{Repo: pr.Repo, Number: payload.Number, MergeSHA: pull.MergeCommitSHA, HeadSHA: pull.Head.SHA, MergedAt: pull.MergedAt.UTC()}, r.handlers...); err != nil {
+			intake.PullRequestMerged{Repo: pr.Repo, Number: payload.Number, MergeSHA: pull.MergeCommitSHA,
+				HeadSHA: pull.Head.SHA, Base: pull.Base.Ref, MergedAt: pull.MergedAt}, r.handlers...); err != nil {
 			return fmt.Errorf("apply the merge of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}
 		return nil
@@ -205,12 +207,11 @@ type heldMessage struct {
 // its session, whatever the listener would answer, since a publish before it reaches no session of
 // the claim and a listener that takes it names no launch told.
 //
-// It reads, in this order, what ends or holds the row. The row finishes undelivered, logging
-// m.claimEnded, once the role's claim has failed or retired, since that launch will not hold its
-// role again. A reviewer whose issue pod is below the contract floor is told nothing in that pod
-// (supervise's Deps.DeliveryWaits, reviewerPods.waits): the row waits, routinely, for the pod's
-// update round, which the sweep opens at once, and the reviewer is told in the pod that replaces
-// it. A released merger is held by the rule that holds its start
+// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
+// retired. A reviewer whose issue pod is below the contract floor receives nothing there
+// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
+// A released reviewer goes through the design gate and wake before the row waits for replacement.
+// A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
@@ -251,9 +252,11 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
+	var reviewerWait error
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		if err := r.supervisor.deps.DeliveryWaits(held.Claim); err != nil {
-			return err
+		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
+		if reviewerWait != nil && !held.Released() {
+			return reviewerWait
 		}
 	}
 	if held.Released() {
@@ -271,13 +274,21 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
 	// whichever comes first (parkedWait).
+	// A released reviewer still needs this wake: its launch can record the pod that must
+	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
+		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
+			return reviewerWait
+		}
 		return err
 	} else if !turn.IsZero() {
 		return r.parkedWait(turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.what, m.role, turn.UTC().Format(time.RFC3339)))
 	} else if waits {
 		return wait.Errorf("%s waits for its %s's released pod to come back", m.what, m.role)
+	}
+	if reviewerWait != nil {
+		return reviewerWait
 	}
 	launch := r.supervisedClaim(m.token)
 	if launch.Generation == 0 {

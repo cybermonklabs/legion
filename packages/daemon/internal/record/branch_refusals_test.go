@@ -10,10 +10,9 @@ import (
 )
 
 // A branch row's refusal for good is recorded once for its issue's generation: the first refusal
-// stands, and a second of the same generation records nothing, which is what tells the architect
-// once. The state's read names the refusal of the generation each issue of its project stands in
-// now, and no refusal of an earlier generation or of another project. A clear deletes the issue's
-// refusals.
+// stands, and a second of the same generation records nothing. The state's read names the refusal
+// of the generation each issue of its project stands in now, and no refusal of an earlier
+// generation or of another project. A clear deletes the issue's refusals.
 func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -61,4 +60,26 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 	if got := named(); len(got) != 0 {
 		t.Fatalf("LEGION's refusals after the clear of %s = %+v, want none", issue.Key, got)
 	}
+}
+
+// A refusal whose kind is blanks is refused by the guard, with its own message, before any insert.
+// The column's check trims the kind and refuses it empty, so a kind of blanks that reached the
+// insert would fail the check (SQLSTATE 23514) and abort the transaction, whose next statement
+// answers 25P02; the guard refuses what the table refuses.
+func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 27, 21, 0, 0, 0, time.UTC)
+	issue := issueFixture("LEGION-301")
+	blanks := BranchRefusal{Issue: issue.Key, Generation: issue.Generation, Row: 121, Write: BranchWriteMove, Kind: "   ",
+		Reason: "read the node id of acme/widgets: GitHub named none", RefusedAt: at}
+	const want = "record a refused branch of LEGION-301: it names the refusal's kind and when it came"
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		recorded, err := records.RefuseBranch(ctx, tx, blanks)
+		if recorded || err == nil || err.Error() != want {
+			t.Fatalf("a refusal of %s whose kind is blanks = %t, %v; want it refused by the guard with %q", issue.Key, recorded, err, want)
+		}
+	})
 }

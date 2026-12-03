@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
 // CheckLookBound bounds every look of a production check: a check_look row due this long after
@@ -119,6 +120,18 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 		return issue.Merge
 	}
 	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
+}
+
+// carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
+// carries issue's change to the default branch (stackedCheckPath.carrier): the issue's own merge
+// (mergeOf) where carrier is the issue's own pull request, which merged into the default branch,
+// and carrier's merge where a later merge of a base the issue merged into carried it there.
+func carriedMerge(issue record.Issue, carrier record.PullRequest) record.Merge {
+	if carrier.Issue == issue.Key {
+		return mergeOf(issue, carrier)
+	}
+	return record.Merge{Number: carrier.Number, Head: carrier.HeadSHA, SHA: carrier.MergeSHA, Base: carrier.Base, Repo: carrier.Repo,
+		MergedAt: carrier.MergedAt}
 }
 
 // checksMerge says whether check is the check of merge: the same pull request of the same
@@ -377,16 +390,18 @@ func wokenBy(cause, detail string) string {
 	}
 }
 
-// boundText is the check's bound as the bound's look is told it: whole days or hours as such, any
-// other duration as Go prints it.
+// boundText is the check's bound as the bound's look is told it, in the words a sentence says it
+// in, since an agent reads the look's task: one day as "1 day", any other whole number of days as
+// "<n> days", and every other bound through timewords.Words ("36 hours", "60 minutes", "90
+// minutes"), since production_check_hours takes a decimal number of hours.
 func boundText(bound time.Duration) string {
 	switch {
+	case bound == 24*time.Hour:
+		return "1 day"
 	case bound > 0 && bound%(24*time.Hour) == 0:
 		return fmt.Sprintf("%d days", bound/(24*time.Hour))
-	case bound > 0 && bound%time.Hour == 0:
-		return fmt.Sprintf("%d hours", bound/time.Hour)
 	default:
-		return bound.String()
+		return timewords.Words(bound)
 	}
 }
 

@@ -82,9 +82,11 @@ Two decisions stay with people:
 
 - **The design gate.** Before implementation starts, a person approves the root issue's spec at a
   specific version in Dispatch. A later version of the spec closes the gate again until someone
-  approves it, unless that version is the person's own answer to a decision block and the answer is
-  the whole change since the version they approved: then Dispatch records their approval at the new
-  version and the gate reopens. The gate is on by default; a deployment can turn it off.
+  approves it, unless every change since the approved version is one that Dispatch carries an
+  approval over, such as an answer to a decision block
+  ([Documents](/legion/dispatch/documents/#approvals) lists them): then Dispatch records the
+  approval at the new version and the gate reopens. The gate is on by default; a deployment can
+  turn it off.
 - **The merge.** The merger reads the pull request and merges it itself, at the head it read and
   under a message it writes. The repository's own rules decide
   whether and when it lands, so a check it requires, or a review a person must give, stays

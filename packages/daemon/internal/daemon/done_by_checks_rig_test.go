@@ -945,7 +945,7 @@ func (read doneByChecksRead) String() string {
 // mainMergeCommit is the merge_commit block's branch basis of main names, "" for none.
 func mainMergeCommit(block dispatch.CheckBlock) string {
 	for _, basis := range block.ComparedWith {
-		if basis.Kind == dispatch.BasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
+		if basis.Kind == dispatch.CheckBasisBranch && basis.Branch == "main" && (basis.Repo == "" || basis.Repo == liveRepo) {
 			return basis.MergeCommit
 		}
 	}

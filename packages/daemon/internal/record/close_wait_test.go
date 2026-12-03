@@ -43,7 +43,7 @@ func cwMerge() Merge {
 // cwBranch is a branch basis of the issue's own repository, as Dispatch names one: with the merge
 // commit it holds of the issue's work there, "" for none.
 func cwBranch(branch, mergeCommit string) dispatch.CheckBasis {
-	return dispatch.CheckBasis{Kind: dispatch.BasisBranch, Branch: branch, MergeCommit: mergeCommit}
+	return dispatch.CheckBasis{Kind: dispatch.CheckBasisBranch, Branch: branch, MergeCommit: mergeCommit}
 }
 
 // cwLinkedBranch is a branch basis of a repository the issue links a pull request in.
@@ -96,7 +96,7 @@ func cwBeforeMerge(id string, subjects ...dispatch.PassStandsSubject) dispatch.C
 // cwSubject is a before_merge check's state at the head of pull request number.
 func cwSubject(head string, number int, merged bool, answer, reason string, results ...string) dispatch.PassStandsSubject {
 	return dispatch.PassStandsSubject{
-		Basis:  dispatch.CheckBasis{Kind: dispatch.BasisPullRequest, Commit: head, PullRequest: &number, Merged: merged},
+		Basis:  dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head, PullRequest: &number, Merged: merged},
 		Answer: answer, Reason: reason, Results: results,
 	}
 }
@@ -446,7 +446,8 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 }
 
 // cwFixtures is the directory of Dispatch's answers of the results read, each captured from a real
-// Dispatch of the branch by TestTheResultsReadOfEachState (packages/envoy/internal/dispatch/api).
+// Dispatch of the branch by TestTheResultsReadOfEachCodeState or TestTheResultsReadOfEachLiveState
+// (packages/envoy/internal/dispatch/api).
 var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-results")
 
 // TestCloseCheckOfReadsOnlyDispatchsState holds the one mapping of a check's state to each answer

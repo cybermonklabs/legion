@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
@@ -23,14 +23,15 @@ import (
 const (
 	ScopePerson  = "person"
 	ScopeApprove = "approve"
-	// ScopeP0 is the right to make work P0. A write that names a priority of 0 on an issue whose
-	// own priority is not 0 needs it. A move under another parent, and a clear of an issue's own
-	// priority, need it where they make the issue, or an issue under it that takes its priority
-	// from it, go to P0 by the priority it takes from an issue above it (api's
-	// refuseResolvedP0WithoutScope). A new issue with no priority of its own under a parent that
-	// reads P0 needs it too, unless the writer's session is that parent's architect (api's
-	// refuseNewChildP0WithoutScope). A move that sets no parent needs none, since a detach makes
-	// no issue P0. A person's own sign-in holds it. A personal token holds it only where its maker
+	// ScopeP0 is the right to make work P0. Setting an issue's own priority to 0 needs it unless
+	// that priority is already 0. A move under another parent or a clear of the issue's own
+	// priority needs it if the issue, or a descendant that inherits its priority, goes to P0
+	// (api's decidePatchP0). A detach never makes an issue P0.
+	// A new issue with no priority of its own under a parent that reads P0 needs the scope too,
+	// unless the writer's session is that parent's architect (api's refuseNewChildP0WithoutScope).
+	// A broker credential that proves the controller session of the written issue's project can
+	// make these P0 writes without the scope, subject to the credential's project restriction.
+	// A person's own sign-in holds it. A personal token holds it only where its maker
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
 )
@@ -45,8 +46,9 @@ const (
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
 // broker token's alone. A person-scoped broker token holds ScopePerson alone
-// (brokerPersonScopes), the approve-only token ScopePerson and ScopeApprove
-// (brokerApproveOnlyScopes), and a Dispatch sign-in's token the ones of ScopePerson and ScopeP0
+// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
+// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
+// sign-in's token holds the ones of ScopePerson and ScopeP0
 // its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
 // check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
 // is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
@@ -109,8 +111,8 @@ type Credential struct {
 	// Scopes are the OAuth scopes the credential holds, any of ScopePerson, ScopeApprove and
 	// ScopeP0: a browser holds all three, and a personal token the set its row names, which may be
 	// none. A broker-issued token acting for its person holds ScopePerson alone
-	// (brokerPersonScopes), except an approve-only token, which holds ScopePerson and ScopeApprove
-	// (brokerApproveOnlyScopes), and a Dispatch sign-in's token, which holds the ones of
+	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
+	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
 	// ScopePerson and ScopeP0 its person approved, possibly none (ciphertoken.Caller.Consented);
 	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
 	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
@@ -144,6 +146,9 @@ type Credential struct {
 	// other (refuseLimitedToken), before anything else the route does. False for every other
 	// credential.
 	ApproveOnly bool
+	// SignInApprove marks a box sign-in's broker token that holds approve, not the broker's
+	// approve-only proxy token. It cannot create or approve credentials.
+	SignInApprove bool
 	// Cut is the past time a read-only credential reads at (ciphertoken.Caller.Cut), in UTC, and
 	// the zero time for a credential that names no cut. Only a read-only credential carries one.
 	Cut time.Time
@@ -991,7 +996,11 @@ type Issue struct {
 	// ResolvedRepo is the repository the issue targets, resolved on read: its own Repo, else its
 	// nearest ancestor's in its own project, else its project's default repository
 	// (Project.DefaultRepo), else nil.
-	ResolvedRepo      *string    `json:"resolved_repo"`
+	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is the optional calendar day the issue is due, formatted as YYYY-MM-DD, or nil when
+	// no day is set. It is always written, null included, so a client can tell a Dispatch server
+	// that predates due dates by the member's absence.
+	DueDate           *string    `json:"due_date"`
 	CreatedBy         *Actor     `json:"created_by"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
@@ -1102,6 +1111,8 @@ type IssueSummary struct {
 	// Repo and ResolvedRepo are Issue's.
 	Repo         *string `json:"repo"`
 	ResolvedRepo *string `json:"resolved_repo"`
+	// DueDate is Issue's.
+	DueDate *string `json:"due_date"`
 	IssueRouteReach
 	CreatedBy         *Actor        `json:"created_by"`
 	CreatedAt         time.Time     `json:"created_at"`
@@ -1268,6 +1279,11 @@ type SearchResponse struct {
 	// search applied (api's searchReading, api.searchAppliedFilters).
 	Query   SearchQueryReading `json:"query"`
 	Filters SearchFilters      `json:"filters"`
+	// SearchID is the id of the search's record, made when the route took the search
+	// and before it ran, so the command bar can name the search a person opened a hit of. It is
+	// optional and additive: a client built before it ignores it, and an answer of a build before
+	// it carries none. Set by the search routes alone (api's searchAnswer).
+	SearchID string `json:"search_id,omitempty"`
 }
 
 // SearchCoverage is how much of what meaning search covers has a current vector from the
@@ -1929,7 +1945,13 @@ type BasisLearnedAt struct {
 // one commit a reader named (`?at=`), a `before_merge` check has no subjects and answers as a
 // subject at that commit does: PassStandsReasonFail where only a fail stands there,
 // PassStandsReasonNoResult where nothing does and PassStandsReasonPassAndFail where both count
-// there, with Results and Commit as below.
+// there, with Results and Commit as below; a check CI proves is read there only where the named
+// commit is the head of an open or a merged pull request of the issue (ciHeadsOf), in each
+// repository whose pull request it heads: PassStandsReasonReadFailed where any of those reads
+// did not answer, whatever the others read, and otherwise it answers from the read at the first
+// head that commit is. Where the commit heads no pull request (not_derived_at), or the issue holds
+// no open or merged pull request head at all (no_head), Dispatch reads no run there and it
+// answers from the results recorded at that commit alone.
 //
 // An `after_merge` or a `default_branch` check is decided by its newest result that counts
 // (R19): Reason is PassStandsReasonFail where that result is a fail, PassStandsReasonNoResult
@@ -2248,16 +2270,18 @@ const (
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one. A check's own `ci` is the read of the open
-// pull request of the highest number, or in a read at a commit (?at=) the read at the head that
-// commit is; each subject of the check carries the read at its head.
+// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
+// commit too, in each repository where it heads an open or a merged pull request of the issue. A
+// check's own `ci` is the read of the open pull request of the highest number, or in a read at a
+// commit the read at the first head that commit is, and the check's pass_stands, not its `ci`, is
+// the verdict there; each subject of the check carries the read at its head.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
 // each with runs of its own there, so a reader tells the reads of one head apart by both. Neither
 // is set where Dispatch read no head (the cases no_head and read_failed). In a read at a commit
-// that is none of the heads the check is derived at (the case not_derived_at), Commit is that
-// commit and Repo is not set: Dispatch read no check run there. Result is the id of the
+// that heads no open or merged pull request of the issue (the case not_derived_at), Commit is
+// that commit and Repo is not set: Dispatch read no check run there. Result is the id of the
 // result the read derived from the run (CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
 // this id, never by the words of Line.
@@ -2860,13 +2884,11 @@ type AskAnsweredEventPayload struct {
 // creating transaction, so `issue.created` names the nodes that body cited.
 //
 // issue.created, issue.updated and issue.closed also say what the write changed, read in its own
-// transaction: Changed names each field whose value the write moved (title, status, closed_at
-// for a close or a reopen, rank, priority, resolved_priority, priority_from, assignee, parent,
-// labels, route, repo, components, blocked_by, external_links; for issue.created every field the
-// new issue holds a value in), Ancestors the issue's parent chain,
-// parent first up to the root ([] for a root), and ThreadLogins, only when the status or the
-// assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for a close
-// or a reopen every login with a Replies row on one of the issue's open asks, read by the
+// transaction: Changed names each field whose value the write moved, as api's issueChangedFields
+// names them (for issue.created every field the new issue holds a value in), Ancestors the
+// issue's parent chain, parent first up to the root ([] for a root), and ThreadLogins, only when
+// the status or the assignee moved, whose Inbox rows the write can move (api/issue_patch.go): for
+// a close or a reopen every login with a Replies row on one of the issue's open asks, read by the
 // event's own insert, after the ask writes the transaction queued before it
 // (events.IssueLoginsOf), for an assignee move the assignee the issue was taken from and the
 // one it was given to, for the two together the sorted union of both, and for any other status
@@ -2889,6 +2911,8 @@ type IssueEventPayload struct {
 	Ancestors    []string      `json:"ancestors,omitzero"`
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
+	// P0Role is present only on the main event of a write that needed the controller's authority.
+	P0Role string `json:"p0_role,omitempty"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -4016,27 +4040,14 @@ type ChangedReference struct {
 // A body of at most that many units rides whole and answers false. A longer one is cut at the
 // last blank line inside the bound, else at the last line break inside it, else at the last
 // character boundary, and answers true; a cut that would leave nothing falls through to the rule
-// after it. The walk reads whole characters, so a character whose UTF-16 form is a surrogate
-// pair is carried whole or not at all. A byte that is not valid UTF-8 reads as U+FFFD and counts
-// as the one unit the JSON encoder writes for it, as itemblocks counts it.
+// after it. The head is text.HeadUnits16's, of whole characters, so a character whose UTF-16 form
+// is a surrogate pair is carried whole or not at all, and a byte that is not valid UTF-8 reads as
+// U+FFFD and counts as the one unit the JSON encoder writes for it.
 func EventBody(body string) (string, bool) {
-	// A rune never takes more UTF-16 units than UTF-8 bytes, so a body inside the bound in bytes
-	// is inside it in units and rides whole.
-	if len(body) <= contracts.DispatchEventBodyMax {
+	head, cut := text.HeadUnits16(body, contracts.DispatchEventBodyMax)
+	if !cut {
 		return body, false
 	}
-	units, end := 0, -1
-	for index, r := range body {
-		if units+utf16.RuneLen(r) > contracts.DispatchEventBodyMax {
-			end = index
-			break
-		}
-		units += utf16.RuneLen(r)
-	}
-	if end < 0 {
-		return body, false
-	}
-	head := body[:end]
 	if cut := strings.LastIndex(head, "\n\n"); cut > 0 {
 		return head[:cut], true
 	}
@@ -4396,7 +4407,10 @@ type HandoffRecordedEventPayload struct {
 // write them). Experiment and Variant are the experiment a draw put the issue in and the variant it
 // drew there, each null where the record holds none (PUT
 // /api/v1/issues/{key}/steps/{id}/experiment, and PUT /api/v2/issues/{key}/steps/{id}/experiment,
-// write them).
+// write them). StartCommit and EndCommit are the commits the task's head was at when the run
+// started and when it ended, and FixCheck, a step's alone, the block id of the CI check a fix run
+// fixes, each null where the record holds none (PUT /issues/{key}/steps/{id}/commit-set, one row
+// /api/v1 and /api/v2 both serve, writes them).
 type StepRecord struct {
 	ID           string       `json:"id"`
 	Issue        string       `json:"issue"`
@@ -4421,6 +4435,9 @@ type StepRecord struct {
 	RatingReason *string      `json:"rating_reason"`
 	Experiment   *string      `json:"experiment"`
 	Variant      *string      `json:"variant"`
+	StartCommit  *string      `json:"start_commit"`
+	EndCommit    *string      `json:"end_commit"`
+	FixCheck     *string      `json:"fix_check"`
 }
 
 // StepAnswer is one model that answered a step's agent, named as StepRecord.Model names one, with
@@ -4514,9 +4531,10 @@ type PlanRating struct {
 // ran), the rating of each of its retros in the order they ran, the earliest start and the latest
 // end of its step records and the whole seconds between them (each null where no record holds one,
 // and the seconds null too where that end is before that start), its count of step records of kind
-// step that failed, and the experiment a draw put it in and the variant it drew there, as the step
-// records of its newest run name them (each null where they name none). SetModelSteps counts its
-// step records that name an agent against their set model.
+// step that failed, the experiment a draw put it in and the variant it drew there, as the step
+// records of its newest run name them (each null where they name none), and its count of fixes,
+// the step records that name a fix_check. SetModelSteps counts its step records that name an agent
+// against their set model.
 type FinishedIssue struct {
 	Issue           string        `json:"issue"`
 	Title           string        `json:"title"`
@@ -4530,6 +4548,7 @@ type FinishedIssue struct {
 	Experiment      *string       `json:"experiment"`
 	Variant         *string       `json:"variant"`
 	SetModelSteps   SetModelSteps `json:"set_model_steps"`
+	Fixes           int           `json:"fixes"`
 }
 
 // SetModelSteps counts the step records of one finished issue that name an agent, each record in

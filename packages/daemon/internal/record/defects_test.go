@@ -111,6 +111,57 @@ func TestADefectRoundTrips(t *testing.T) {
 	}
 }
 
+// ClearWaitWithdrawals takes out of the stored wait only the withdrawals a stored version already
+// said, matched by id and time, and leaves the rest of the wait whole. A wait holds three
+// withdrawals: one shown by its id and its time goes, one shown by its id at another time stays,
+// and one named in no shown withdrawal stays; the wait's entry and its checks are untouched.
+func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("ACME-1")
+	entered := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
+	first, second, third := entered.Add(time.Hour), entered.Add(2*time.Hour), entered.Add(3*time.Hour)
+	stored := StoredWait{
+		Entered: entered,
+		Checks:  []WaitCheck{{ID: "c-done", When: "merge", Answer: "no", Reason: "it failed", Since: entered}},
+		Withdrawn: []WaitWithdrawal{
+			{ID: 1, Text: "shown by id and time", Reason: "the architect withdrew it", At: first},
+			{ID: 2, Text: "shown by id at another time", Reason: "the architect withdrew it", At: second},
+			{ID: 3, Text: "named in no shown withdrawal", Reason: "the architect withdrew it", At: third},
+		},
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutIssue(ctx, tx, issue))
+		encoded, err := json.Marshal(stored)
+		must(t, err)
+		_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue.Key, encoded)
+		must(t, err)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.ClearWaitWithdrawals(ctx, tx, issue.Key, []WaitWithdrawal{{ID: 1, At: first}, {ID: 2, At: third}}))
+	})
+	var got StoredWait
+	inTx(t, st, func(tx pgx.Tx) {
+		var encoded []byte
+		must(t, tx.QueryRow(ctx, "select close_wait from issues where key = $1", issue.Key).Scan(&encoded))
+		must(t, json.Unmarshal(encoded, &got))
+	})
+	want := []WaitWithdrawal{stored.Withdrawn[1], stored.Withdrawn[2]}
+	if len(got.Withdrawn) != len(want) {
+		t.Fatalf("the withdrawals left = %+v, want the two the clear did not match: %+v", got.Withdrawn, want)
+	}
+	for i, w := range want {
+		g := got.Withdrawn[i]
+		if g.ID != w.ID || g.Text != w.Text || g.Reason != w.Reason || !g.At.Equal(w.At) {
+			t.Fatalf("the withdrawal left at %d = %+v, want %+v: its id, text, reason and time stay", i, g, w)
+		}
+	}
+	if !got.Entered.Equal(entered) || !reflect.DeepEqual(got.Checks, stored.Checks) {
+		t.Fatalf("the wait's entry and checks = %v and %+v, want them unchanged: %v and %+v", got.Entered, got.Checks, entered, stored.Checks)
+	}
+}
+
 // A person's done closes the issue whatever holds it (D16, door 6), and each defect still open
 // then is ended as closed by that person, with the moment of the done: a reported defect and a
 // check's reason alike. A defect a withdrawal already ended keeps its own reason and time, one a

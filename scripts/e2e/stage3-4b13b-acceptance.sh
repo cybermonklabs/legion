@@ -13,8 +13,7 @@
 #   - phase-finished carrying the worker's summary and verdict;
 #   - the merger merging its own pull request, under the squash message it writes itself, and a
 #     design gate re-closed in merging holding that merge until the person approves the new version;
-#   - pr-merged / pr-closed-unmerged, and a merge the merger did not make moving the issue to
-#     verifying, where its close waits for its checks.
+#   - pr-merged-into-base / pr-closed-unmerged, and a merge into a scratch base leaving its issue open.
 # Nothing here merges into sjawhar/legion-smoke's main: each proof PR is retargeted to a scratch base
 # branch before any merge, and the scratch base is deleted at the end.
 #
@@ -121,7 +120,7 @@ soft() {
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source=/dev/null
 . "$root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source=/dev/null
+# shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/operator-dispatch.sh
 . "$root/scripts/e2e/lib/operator-dispatch.sh"
@@ -1106,43 +1105,46 @@ done
 pass
 
 begin retros
-# The instructor holds each merger at its assignment, so no merge below is the agent's own: every
-# merge the sections after this one see is the proof human's, made while the merger stands still.
+# The instructor holds each merger at its assignment. The proof human merges the first pull
+# request below; the other two mergers are released by their own checks.
 merging_and_held() { issue_phase "$1" merging && instructed "$1" merger merging; }
 for issue in "$root1" "$root2" "$root3"; do until_true 1800 "$issue in merging with its merger held" merging_and_held "$issue"; done
 note "each merger held at its assignment: $({ grep ' merger merging' "$evidence/instructor.log" || true; } | tr '\n' ';')"
 pass
 
-# ---- 6. a merge the merger did not make moves the issue to verifying -------------------------------
-begin a-merge-in-merging-moves-the-issue-to-verifying
-# $root2's merger is held at its assignment and never released, so the merge below is the proof
-# human's and the merger completes nothing: what moves $root2 is the daemon's own reading of the
-# merged pull request. $root2's pull request targets $scratch_base, which carries no ruleset, so
-# merge_when_clean's wait here is only for GitHub to finish computing this head's own mergeability
+# ---- 6. a merge into a scratch base tells the architect and leaves the issue open -------------------
+# These are roots, so each issue's own architect is its owning architect. Wait for its notice
+# before checking the phase, so the assertion cannot read the issue before Legion saw the merge.
+assert_scratch_merge() {
+  local issue=$1 pr=$2 base=$3 quiet=${4:-0} needle n kind=pr-merged-into-base
+  needle=$(notice_needle "$kind" "$issue")
+  until_true 600 "the owning architect of $issue to get $kind for $repo#$pr" notice_delivered "$issue" architect "$needle"
+  if [ "$quiet" -gt 0 ]; then sleep "$quiet"; fi
+  issue_phase "$issue" merging >/dev/null || soft "$issue did not stay in merging after the merge into $base"
+  dispatch_status_is "$issue" retro >/dev/null || soft "$issue did not stay at status retro in Dispatch after the merge into $base"
+  n=$(notice_deliveries "$issue" architect "$needle")
+  [ "$n" = 1 ] || soft "the owning architect of $issue got $n $kind notices, want 1"
+  notice_line "$issue" architect "$needle" >"$evidence/notice-$kind-$issue.jsonl"
+  grep -qF -- "Pull request #$pr merged into \`$base\`." "$evidence/notice-$kind-$issue.jsonl" ||
+    soft "the $kind notice for $issue did not name pull request #$pr and base $base"
+  note "$repo#$pr merged into $base: $issue stays in merging; its owning architect got $n $kind notice(s)"
+}
+
+begin a-merge-into-a-scratch-base-leaves-the-issue-open
+# $root2's merger is held at its assignment and never released, so the merge is the proof human's.
+# Its pull request targets $scratch_base, which carries no ruleset, so merge_when_clean's wait
+# here is only for GitHub to finish computing this head's own mergeability
 # (mergeStateStatus settles off its own UNKNOWN moments after a push; nothing here is gated on a
 # required check). CLEAN still means more than "no ruleset is blocking it": GitHub's UNSTABLE is
 # "mergeable despite a non-passing commit status", so waiting for CLEAN rather than settling for
 # UNSTABLE also confirms every check on this head actually passed — which matters here, since
 # $root2's retro push (this check's own last push to it) runs the project's full CI.
 merge_when_clean "$repo" "${pr_of[$root2]}" --squash --delete-branch
-# A merge closes nothing by itself: the daemon's read of the merged pull request moves $root2 from
-# merging to verifying, where its close waits for the checks of its goal, its production check among
-# them (this project names no production_check, so the tester works it). So its architect is told no
-# pr-merged, which is for a merge that lands before the issue reaches merging, and nothing closes
-# $root2 in this run: its production check finds no production, and its bound is 14 days.
-wait_for_phase "$root2" verifying 600
-phase_change_logged "$root2" merging verifying pull_request_merged ||
-  fail "the daemon log has no \"workflow: phase changed\" line moving $root2 from merging to verifying on pull_request_merged"
-sleep 30
-n=$(notice_deliveries "$root2" architect "$(notice_needle pr-merged "$root2")")
+assert_scratch_merge "$root2" "${pr_of[$root2]}" "$scratch_base" 30
 c=$(notice_deliveries "$root2" architect "$(notice_needle pr-closed-unmerged "$root2")")
-[ "$n" = 0 ] || soft "$root2's architect got $n pr-merged notices for a merge of the issue in merging, want 0"
+note "the proof human merged $repo#${pr_of[$root2]} while its merger was held in merging, with no merger completion"
 [ "$c" = 0 ] || soft "$root2's merged PR also produced $c pr-closed-unmerged notices"
-daemon_state | jq -e --arg i "$root2" '.issues[$i] | .phase == "verifying" and .closeWait != null' >/dev/null ||
-  fail "$root2 reads $(daemon_state | jq -c --arg i "$root2" '.issues[$i] | {phase, closeWait}') 30 s after its merge, want it in verifying with a closeWait: the merge closes nothing"
-dispatch_status_is "$root2" testing >/dev/null ||
-  fail "the board shows $root2 $(dispatch_get "issues/$root2" | jq -r .status) after its merge, want testing"
-note "merged $repo#${pr_of[$root2]} while its merger was held in merging: $root2 → verifying on the daemon's read of the merge, with no merger completion, the board testing and its closeWait $(daemon_state | jq -c --arg i "$root2" '.issues[$i].closeWait'); pr-merged $n, pr-closed-unmerged $c (controls)"
+note "pr-closed-unmerged notices for $root2: $c (control)"
 pass
 
 # ---- 7a. the merger's pane: no grant file, and no `legion` run from bash ----------------------------
@@ -1195,16 +1197,8 @@ case "$merge_message" in
   *"Omp-Session:"* | *"Legion-Role:"* | *"skip-checks: true"* | *"Dispatch: $root1"*)
     soft "the squash commit message of $repo#${pr_of[$root1]} carries the branch's own commit messages: $merge_message" ;;
 esac
-# A merge closes nothing by itself: the daemon's read of it moves $root1 to verifying, where its close
-# waits for its checks, and its architect is told no pr-merged, which is for a merge that lands before
-# the issue reaches merging.
-wait_for_phase "$root1" verifying 600
-sleep 60
-n=$(notice_deliveries "$root1" architect "$(notice_needle pr-merged "$root1")")
-[ "$n" = 0 ] || soft "the merge of $root1 in merging still told its architect pr-merged ($n)"
-issue_phase "$root1" verifying >/dev/null ||
-  fail "$root1 left verifying within a minute of its merge, reading $(daemon_state | jq -c --arg i "$root1" '.issues[$i].phase'): its production check finds no production, so nothing closes it"
-note "the merger merged $repo#${pr_of[$root1]} at $merge_when_clean_commit under its own message ('$merge_message'); $root1 → verifying on the daemon's read of that merge, still there a minute later, pr-merged notices $n (negative control)"
+assert_scratch_merge "$root1" "${pr_of[$root1]}" "$merge_base" 60
+note "the merger merged $repo#${pr_of[$root1]} at $merge_when_clean_commit under its own message ('$merge_message')"
 pass
 
 # ---- 8. a design gate that re-closes in merging holds the merge until a person approves ------------
@@ -1269,9 +1263,9 @@ until_true 600 "the opening of version $reclosed to reach $root3's merger" sessi
 how="a task"
 ! notice_delivered "$root3" merger "$opening" || how="the opened role message"
 await_merger_merge "$repo" "${pr_of[$root3]}"
-wait_for_phase "$root3" verifying 600
+assert_scratch_merge "$root3" "${pr_of[$root3]}" "$gate_base"
 daemon_state >"$evidence/state-after-gated-merge.json" || true
-note "the closed gate held the merge: $repo#${pr_of[$root3]} stayed open while version $reclosed was with the person, the opening reached the merger as $how, and the merger merged at $merge_when_clean_commit; $root3 reached verifying, where its close waits for its checks"
+note "the closed gate held the merge: $repo#${pr_of[$root3]} stayed open while version $reclosed was with the person, the opening reached the merger as $how, and the merger merged at $merge_when_clean_commit"
 pass
 
 begin production-untouched

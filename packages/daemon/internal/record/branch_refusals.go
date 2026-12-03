@@ -4,33 +4,36 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// BranchRefusal is the refusal for good of an issue_branch row (IssueBranch): GitHub, or the
-// deployment's rules, refused the create or the move of the issue's branch in a way the same write
-// meets again, so the row was finished rather than retried (internal/daemon's permanentRefusal).
-// Generation is the generation the row served, Row the row's id, Write what the row did
-// (BranchWriteCreate or BranchWriteMove), Kind the refusal's kind (ghbranch.RefusalKind), Reason
+// BranchRefusal is the refusal for good of an issue_branch row (IssueBranch): the create or the
+// move of the issue's branch was refused in a way the same write meets again, so the row was
+// finished rather than retried. Generation is the generation the row served, Row the row's id,
+// Write what the row did (BranchWriteCreate or BranchWriteMove), Kind the refusal's kind, Reason
 // the row's error as the row kept it (storetext.FarSideError), and RefusedAt when it was refused.
 // A row of branch_refusals, keyed by its issue and generation.
 type BranchRefusal struct {
 	Issue      string
 	Generation uint64
 	Row        int64
-	Write      string
+	Write      BranchWrite
 	Kind       string
 	Reason     string
 	RefusedAt  time.Time
 }
 
-// The two writes of an issue's branch a BranchRefusal names: the create of a branch at the default
-// branch, and the move of a next change's branch to the head of its base (IssueBranch.From).
+// BranchWrite is what an issue_branch row did, which branch_write stores: the create of a branch at
+// the default branch, or the move of a next change's branch to the head of its base.
+type BranchWrite string
+
+// The two writes of an issue's branch a BranchRefusal names.
 const (
-	BranchWriteCreate = "create"
-	BranchWriteMove   = "move"
+	BranchWriteCreate BranchWrite = "create"
+	BranchWriteMove   BranchWrite = "move"
 )
 
 // branchRefusalColumns is the columns of branch_refusals a read scans (scanBranchRefusal), in its
@@ -46,7 +49,7 @@ func (s *Postgres) RefuseBranch(ctx context.Context, tx pgx.Tx, refusal BranchRe
 		return false, fmt.Errorf("record a refused branch of %s: generation %d is no generation a row serves", refusal.Issue, refusal.Generation)
 	case refusal.Write != BranchWriteCreate && refusal.Write != BranchWriteMove:
 		return false, fmt.Errorf("record a refused branch of %s: write %q is neither %s nor %s", refusal.Issue, refusal.Write, BranchWriteCreate, BranchWriteMove)
-	case refusal.Kind == "" || refusal.RefusedAt.IsZero():
+	case strings.TrimSpace(refusal.Kind) == "" || refusal.RefusedAt.IsZero():
 		return false, fmt.Errorf("record a refused branch of %s: it names the refusal's kind and when it came", refusal.Issue)
 	}
 	tag, err := tx.Exec(ctx, `insert into branch_refusals (issue, generation, row_id, branch_write, kind, reason, refused_at)
@@ -74,16 +77,8 @@ func (s *Postgres) BranchRefusals(ctx context.Context, tx pgx.Tx, project string
 	if err != nil {
 		return nil, fmt.Errorf("list the refused branches of %s: %w", project, err)
 	}
-	defer rows.Close()
-	var refusals []BranchRefusal
-	for rows.Next() {
-		refusal, err := scanBranchRefusal(rows)
-		if err != nil {
-			return nil, fmt.Errorf("read a refused branch of %s: %w", project, err)
-		}
-		refusals = append(refusals, refusal)
-	}
-	if err := rows.Err(); err != nil {
+	refusals, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (BranchRefusal, error) { return scanBranchRefusal(row) })
+	if err != nil {
 		return nil, fmt.Errorf("list the refused branches of %s: %w", project, err)
 	}
 	return refusals, nil
@@ -95,9 +90,6 @@ func scanBranchRefusal(row scanner) (BranchRefusal, error) {
 	var generation int64
 	if err := row.Scan(&refusal.Issue, &generation, &refusal.Row, &refusal.Write, &refusal.Kind, &refusal.Reason, &refusal.RefusedAt); err != nil {
 		return BranchRefusal{}, err
-	}
-	if generation < 1 {
-		return BranchRefusal{}, fmt.Errorf("the refused branch of %s has generation %d", refusal.Issue, generation)
 	}
 	refusal.Generation, refusal.RefusedAt = uint64(generation), refusal.RefusedAt.UTC()
 	return refusal, nil

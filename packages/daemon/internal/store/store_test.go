@@ -810,26 +810,13 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
-// migrateAllBut applies every embedded migration but versions, in version order: the database of
-// the release before the one that adds versions, with each migration that sorts above them and
-// landed beside it. A caller names each version of one release that depends on another of them,
-// as the merged-new-work migration depends on the done-by-checks one's table of defects.
-func migrateAllBut(t *testing.T, store *Store, versions ...int) {
-	t.Helper()
-	ctx := context.Background()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if slices.Contains(versions, migration.Version) {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
-}
+// aboveEveryOther is the six migration versions that stand above every other embedded migration,
+// in version order: 20261201223437_done_by_checks, 20261201223438_merged_new_work,
+// 20261202072600_task_copies, 20261202072700_pull_requests_by_task,
+// 20261202160500_branch_refusals and 20261203040055_tree_run. A test that leaves them out builds a
+// database of every migration below 20261201223437.
+var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion,
+	treeRunVersion}
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
@@ -1110,41 +1097,43 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // 20261114031356, the role-holders publication's 20261116165926, the step record's
 // 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
 // (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047 (design_changes),
-// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), cybermonklabs/legion#4065's
-// 20261126110259 (merge_holds_changed), dispatch://INFRA-3931's state events' 20261126163320
-// (state_change, state_admission and state_boot), dispatch://INFRA-5602's 20261126164240
-// (retro_bound), the done-by-checks migration's 20261201223437 (close_read and close_wait_publish)
-// and the merged-new-work migration's 20261201223438 (merge_read) do: the case of a database main
-// migrated applies a version left out of the list before the list's own rewrites of that check,
-// which do not name the later kind, so the row seeded of that kind fails the upgrade. So does the
-// removal of the merge holds' 20261129041016, whose list names every kind a lane ran then: applied
-// as main's, the seeds take a row of each later kind, and the upgrade fails on those rows at an
-// earlier rewrite (20261105081500). So does one that reads a column or a table a version of the
-// list adds, as t-e-54's 20261116144907 reads claims.abandoned_session (20261029121200),
-// dispatch://INFRA-5463's 20261123212127 reads claims.last_start_failure (20261029121000) and
-// 20261126164240 fills run_retros from step_starts (20261117004117) and phases.step_task
-// (20261117034837): applied before that version, it fails on the missing column or table. So does
-// one that changes a table a version of the list creates, as the givers of a plan version
-// (20261124033010) and the parent of a plan task (20261124022547) add a column to
-// 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
+// dispatch://INFRA-3320's 20261122154643 (the two basis seeds), 20261126110259,
+// dispatch://INFRA-3931's state events' 20261126163320 (state_change, state_admission and
+// state_boot), dispatch://INFRA-5602's 20261126164240 (retro_bound), controller publication's
+// 20261201022639 (project_controller_publish) and the task copies' 20261202072600 (task_branch)
+// do: the case of a database main migrated applies a version left out of the list before the
+// list's own rewrites of that check, which do not name the later kind, so the row seeded of that
+// kind fails the upgrade. So does the removal of the merge holds' 20261129041016, whose list
+// names every kind a lane runs but project_controller_publish and task_branch: applied as main's, the
+// seeds take a row of each later kind, and the upgrade fails on those rows at an earlier rewrite
+// (20261105081500). So does one that reads a column or a table a version of the list adds, as
+// t-e-54's 20261116144907 reads claims.abandoned_session (20261029121200), dispatch://INFRA-5463's
+// 20261123212127 reads claims.last_start_failure (20261029121000) and 20261126164240 fills
+// run_retros from step_starts (20261117004117) and phases.step_task (20261117034837): applied
+// before that version, it fails on the missing column or table. So does one that changes a table
+// a version of the list creates, as the givers of a plan version (20261124033010), the parent of a
+// plan task (20261124022547) and the task copies (20261202072600) add a column to
+// 20261117034837's issue_plans and plan_tasks, and the design news agents' 20261201070351 adds
+// three to 20261119203047's design_news_told: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
-// columns' 20261128211638, which alter step_starts (20261117004117). The merged-new-work
-// migration's 20261201223438 is the last migration that writes outbox_kind_check: it stands above
-// the done-by-checks 20261201223437, the removal of the merge holds' 20261129041016, the run
-// retros' 20261126164240, the state events' 20261126163320, the merge holds' 20261126110259,
-// main's 20261122154643, the design news's 20261119203047 and main's 20261119003157, which write
-// it too, and main's 20261111090000, 20261111091500, 20261116144907 and 20261123212127 write none.
-// 20261201223437 also replaces the design news's design_news_current, which it could not drop
-// before 20261119203047 made it. The cache trimmer's two, 20261111090000 and 20261111091500, read
-// no column a version of the list adds either, so neither is in the list, and nor are the four of
-// main's cybermonklabs/legion#3712 (20261112012123, 20261112215432, 20261118073048 and
-// 20261122212816): none writes outbox_kind_check, and each changes only tables and columns that
-// versions outside the list create (issues, claims, pending_task_deliveries, parked_decisions,
-// phases.entry_verbatim and readmitted_approvals). The project pause's 20261115194357 is in it as
-// well, though it rewrites no kind list: a database migrated before the pause takes it in the
-// upgrade, over a row of every kind the schema admits, and its held_by_pause column on the outbox
-// must take them all. Any other version left out makes the cases below weaker, never red, which is
-// why the comment says where the list comes from.
+// columns' 20261128211638, which alter step_starts (20261117004117).
+// 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
+// close wait's 20261201223438 and 20261201223437, which stand above main's 20261201022639, which
+// stands above main's 20261129041016, which stands above 20261126164240, which stands above
+// main's 20261126163320, which stands above 20261126110259, and those, 20261122154643,
+// 20261119203047 and 20261119003157 write it too, while main's 20261111090000, 20261111091500,
+// 20261116144907, 20261123212127, 20261129151407, 20261130050204, 20261130114611,
+// 20261130141605, 20261130141611 and 20261201022640 write none. The cache
+// trimmer's two, 20261111090000 and 20261111091500, read no column a version of the list adds
+// either, so neither is in the list, and nor are the four of main's cybermonklabs/legion#3712
+// (20261112012123, 20261112215432, 20261118073048 and 20261122212816): none writes
+// outbox_kind_check, and each changes only tables and columns that versions outside the list
+// create (issues, claims, pending_task_deliveries, parked_decisions, phases.entry_verbatim and
+// readmitted_approvals). The project pause's 20261115194357 is in it as well, though it rewrites
+// no kind list: a database migrated before the pause takes it in the upgrade, over a row of every
+// kind the schema admits, and its held_by_pause column on the outbox must take them all. Any
+// other version left out makes the cases below weaker, never red, which is why the comment says
+// where the list comes from.
 var thisRelease = map[int]bool{
 	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
 	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
@@ -1160,10 +1149,22 @@ var thisRelease = map[int]bool{
 	20261128145833: true, 20261128211638: true,
 	20261129041016: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
-	// plan_tasks and plan_steps: applied as main's, before those tables exist, it fails on the
-	// missing table.
-	20261130141611: true,
-	20261201223437: true, 20261201223438: true, 20261201223439: true,
+	// plan_tasks and plan_steps: applied as one outside the list, before those tables exist, it
+	// fails on the missing table.
+	20261130141611:        true,
+	20261201022639:        true,
+	20261201022640:        true,
+	20261201070351:        true,
+	20261201223437:        true,
+	20261201223438:        true,
+	migrations.TaskCopies: true,
+	// The branch refusals (20261202160500) write no kind list.
+	20261202160500: true,
+	// The tree run (20261203040055) writes no kind list either. It reads 20261201223437's
+	// issues.tree_generation and writes again 20261201070351's design news functions and
+	// 20261117004117's step_run_witness: applied as one outside the list, before those exist, it
+	// fails on the missing column.
+	treeRunVersion: true,
 }
 
 const idleRelease = 20261101222956
@@ -1187,15 +1188,20 @@ var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable"
 // fresh database the rewrite with the highest version is the last word, so a kind that only a
 // lower one names is refused there: design_changes would be, had its 20261119203047 stood below
 // the role-holders kind's 20261116165926 or the merge forward's 20261119003157, whose lists leave
-// it out, and the three state kinds would be, had the state events' 20261126163320 stood below
-// 20261126110259, whose list leaves them out. step_record, plan_record, conflict_confirm,
-// merge_forward, design_changes, the two basis seeds of 20261122154643 (pending_basis_seed,
-// reparent_seed), the three state kinds of 20261126163320 (state_change, state_admission,
-// state_boot) and retro_bound of 20261126164240 are refused too, unless the list of
-// 20261129041016 and then the done-by-checks lists of 20261201223437 and 20261201223438, which
-// run after each list that names them, name them too: 20261201223438 is now the last migration
-// that writes outbox_kind_check, standing above 20261201223437, 20261129041016, 20261126164240,
-// main's 20261126163320 and 20261126110259.
+// it out, the three state kinds would be, had the state events' 20261126163320 stood below
+// 20261126110259, whose list leaves them out, retro_bound would be, had the run retros'
+// 20261126164240 stood below 20261126163320, and task_branch would be, had the task copies'
+// 20261202072600 stood below the close wait's 20261201223437 or 20261201223438, controller
+// publication's 20261201022639 or the merge holds' removal 20261129041016. step_record,
+// plan_record, conflict_confirm, merge_forward, design_changes, the two basis seeds of
+// 20261122154643 (pending_basis_seed, reparent_seed), the three state kinds of 20261126163320
+// (state_change, state_admission, state_boot), retro_bound of 20261126164240 and
+// project_controller_publish of 20261201022639 are refused too, unless the task copies' list
+// (20261202072600), which runs after each list that names them, preserves them beside its own
+// task_branch, as it preserves the three kinds of the close wait's two migrations, which no lane
+// runs (verifying_schema_test.go): 20261202072600 is the last migration that writes
+// outbox_kind_check, standing above the close wait's 20261201223438 and 20261201223437 and above
+// 20261201022639, 20261129041016, 20261126164240, 20261126163320 and 20261126110259.
 func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()
@@ -1219,32 +1225,21 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 		{"a fresh database", func(migrations.Migration) bool { return false }},
 		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
 		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		// A database the release this branch merged had already migrated, which is every
-		// deployment running main: it recorded main's versions, so this branch's binary applies
-		// only the versions it adds, and each of main's is skipped for ever. That is the shape
-		// `Store.apply` makes possible at all — it asks whether each migration's own version is
-		// recorded rather than comparing against the highest — and it is the one a filter on a
-		// version number cannot build, because the versions this release adds are spread on
-		// either side of main's newest. A rewrite of a CHECK also validates the rows the table
-		// holds, so a release whose list forgets a kind another release queues cannot be applied
-		// at all: the daemon fails its boot on every restart until someone deletes the row. That
-		// is what this case holds, and the seeds below are what make it bite.
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
-		// The same database one release earlier, at the idle release's own newest migration: this
-		// release's binary then applies its own versions and main's later ones together.
+		// A database of every migration outside thisRelease: it recorded those versions, so the
+		// upgrade applies only the versions of thisRelease, and each version outside it is skipped
+		// for ever. That is the shape `Store.apply` makes possible at all — it asks whether each
+		// migration's own version is recorded rather than comparing against the highest — and it
+		// is the one a filter on a version number cannot build, because the versions of thisRelease
+		// are spread on either side of the newest version outside it. A rewrite of a CHECK also
+		// validates the rows the table holds, so a release whose list forgets a kind another
+		// release queues cannot be applied at all: the daemon fails its boot on every restart until
+		// someone deletes the row. That is what this case holds, and the seeds below are what make
+		// it bite.
+		{"a database of every migration outside thisRelease", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
+		// The same database cut at idleRelease (20261101222956): the upgrade then applies the
+		// versions of thisRelease and the ones outside it above idleRelease together.
 		{"a database at the idle release", func(m migrations.Migration) bool {
 			return !thisRelease[m.Version] && m.Version <= idleRelease
-		}},
-		// A database main migrated once it took the removal of the merge holds (20261129041016)
-		// and the observed step role (20261130141611), which is every deployment running main now.
-		// It lacks this release's three migrations — 20261201223437_done_by_checks,
-		// 20261201223438_merged_new_work and 20261201223439_branch_refusals — which stand above
-		// both, so the upgrade applies all three after main's lists, as a fresh database does. The
-		// last list (20261201223438) is the last word: it must name every kind main's
-		// 20261129041016 keeps plus close_read, close_wait_publish and merge_read, and it must not
-		// name merge_holds_changed.
-		{"a database main migrated through 20261130141611", func(m migrations.Migration) bool {
-			return m.Version != doneByChecksVersion && m.Version != mergedNewWorkVersion && m.Version != branchRefusalsVersion
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1296,9 +1291,6 @@ func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.
 				if _, err := store.pool.Exec(ctx, insert, string(kind)); err != nil {
 					t.Errorf("an outbox row of kind %s: %v", kind, err)
 				}
-			}
-			if _, err := store.pool.Exec(ctx, insert, "merge_holds_changed"); err == nil {
-				t.Errorf("an outbox row of kind merge_holds_changed was admitted, want it refused: 20261129041016 and the lists above it leave it out")
 			}
 		})
 	}

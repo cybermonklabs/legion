@@ -333,7 +333,7 @@ func (f CloseFacts) mergeBranchBasis(check dispatch.CheckBlock, onBase bool) (di
 		if repo == "" {
 			repo = f.Repo
 		}
-		if basis.Kind != dispatch.BasisBranch || !strings.EqualFold(repo, f.Merge.Repo) || onBase && basis.Branch != f.Merge.Base {
+		if basis.Kind != dispatch.CheckBasisBranch || !strings.EqualFold(repo, f.Merge.Repo) || onBase && basis.Branch != f.Merge.Base {
 			continue
 		}
 		return basis, true
@@ -364,7 +364,7 @@ func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dis
 			continue
 		}
 		for _, basis := range read.ComparedWith {
-			if basis.Kind == dispatch.BasisNamed && sameCommit(basis.Commit, f.Merge.Head) {
+			if basis.Kind == dispatch.CheckBasisNamed && sameCommit(basis.Commit, f.Merge.Head) {
 				return CloseCheckOf(read), true
 			}
 		}
