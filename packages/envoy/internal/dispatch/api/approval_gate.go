@@ -68,12 +68,12 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 		}
 		return model.ApprovalGateLine{}
 	}
-	if len(steps) == 0 {
-		return approvalGate(steps, approvalGateDocuments{primary: line(issue.PrimaryArtifactID)})
+	documents := approvalGateDocuments{primary: line(issue.PrimaryArtifactID)}
+	if len(steps) != 0 {
+		documents.verification = line(issue.VerificationArtifactID)
+		documents.decisions = line(issue.DecisionsArtifactID)
 	}
-	return approvalGate(steps, approvalGateDocuments{
-		primary: line(issue.PrimaryArtifactID), verification: line(issue.VerificationArtifactID), decisions: line(issue.DecisionsArtifactID),
-	})
+	return approvalGate(steps, documents)
 }
 
 // gateArtifactsTerms resolves only the artifacts selected by the stored steps, using the

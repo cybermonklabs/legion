@@ -1185,8 +1185,16 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		}
 		events = append(events, event)
 	}
+	if comment.AskID != nil || comment.ReplyTo != nil {
+		if login := directPersonLogin(comment.Author); login != "" {
+			if err := queueExec(ledger, ownReplyDismissal, login, commentThread(comment), comment.CreatedAt); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	event, err := s.queueCommentCreated(
-		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored, true,
+		r.Context(), tx, ledger, owner, &comment, artifactName, threadTarget, waitingOn, referenceChanges, start.commentResolution, stored,
 	)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1290,7 +1298,7 @@ func (s *server) queueIssueComment(
 	if err != nil {
 		return nil, "", err
 	}
-	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, false)
+	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored)
 	return created, body, err
 }
 
@@ -1405,14 +1413,8 @@ func (s *server) queueCommentReferences(ctx context.Context, tx pgx.Tx, ledger *
 func (s *server) queueCommentCreated(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, owner owner, comment *model.Comment, artifactName string,
 	thread commentThreadTarget, waitingOn string, references model.ReferenceChanges, resolved commentResolution,
-	stored commentStoreWrite, own bool,
+	stored commentStoreWrite,
 ) (*model.Event, error) {
-	threadID := commentThread(*comment)
-	if login := ownAnswerOrReplyLogin(comment.Author, own, comment.AskID != nil || comment.ReplyTo != nil); login != "" {
-		if err := queueExec(ledger, ownReplyDismissal, login, threadID, comment.CreatedAt); err != nil {
-			return nil, err
-		}
-	}
 	payload, err := s.commentEventPayload(ctx, tx, comment, artifactName, thread.eventThread(waitingOn), references)
 	if err != nil {
 		return nil, err
@@ -1427,7 +1429,7 @@ func (s *server) queueCommentCreated(
 	// The comment's thread_logins are read by its event's insert, after the comment's own insert
 	// and the user_threads trigger it fires.
 	event, err := s.queueLoggedEvent(ledger, owner.event("comment.created", comment.Author, payload),
-		events.ThreadLoginsOf(threadID), "comment", comment.ID)
+		events.ThreadLoginsOf(commentThread(*comment)), "comment", comment.ID)
 	if err != nil {
 		return nil, err
 	}

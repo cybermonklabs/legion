@@ -111,8 +111,6 @@ func (s *server) loadReviews(ctx context.Context, q queryer, artifactID string) 
 	return reviews, nil
 }
 
-// latestReviewsStatement reads the newest review of every document in $1, one row each
-// (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
 const latestReviewsSelect = `
 		select distinct on (artifact_id) ` + docs.ReviewColumns + `
 		from artifact_reviews where artifact_id = any(`
@@ -121,6 +119,8 @@ const latestReviewsOrder = `)
 		order by artifact_id, ` + docs.ReviewOrder + `
 	`
 
+// latestReviewsStatement reads the newest review of every document in $1, one row each
+// (docs.ReviewOrder decides which); scanLatestReviews reads its rows.
 const latestReviewsStatement = latestReviewsSelect + `$1::uuid[]` + latestReviewsOrder
 
 // openApprovalAsksHead is the select list, the from and the head of the lateral join that both

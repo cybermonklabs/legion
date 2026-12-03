@@ -10,7 +10,9 @@ The largest package in the server and the one every Dispatch feature touches. It
 
 An Inbox thread leaves the writer's Inbox when a person sends their own eligible answer or reply (`own_dismiss.go`).
 The ask transition, comment writer and message writer set the dismissal mark at the write's timestamp in the same transaction.
-A Reply dismissal updates only the writer's `user_threads` row and only if another actor has already replied on it.
+A Reply dismissal updates only the writer's `user_threads` row, and only if another actor has replied and the row is no longer unread after the write's trigger.
+An answer or issue-message reply can carry a transaction timestamp older than a reply that committed while it waited for the owner lock.
+In that case it sets no dismissal mark, so the thread stays in the Inbox, unread.
 An Agent dismissal takes the shared person marks lock, then locks a distinct block parent `FOR NO KEY UPDATE` before locking the root `FOR UPDATE`, in the same parent-before-root order as a session's reply.
 When the block parent is the root, the root lock covers both.
 After it inserts the reply, the writer checks for a session reply on a fresh snapshot and marks the thread and its unread replies without moving the session's read mark.

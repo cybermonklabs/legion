@@ -36,9 +36,11 @@ import (
 // user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
 // carry one.
 //
-// A thread stays in the Inbox, read or not, until the person dismisses it (api/inbox_dismiss.go):
-// state=inbox answers what is in it, state=dismissed what has been taken out of it, and
-// state=unread, the default, answers the unread rows the Inbox's count reads.
+// Marking a thread read changes its unread state, not its Inbox membership. Dismissing it removes
+// it from the Inbox, whether the person presses Dismiss (inbox_dismiss.go) or sends an eligible
+// answer or reply (own_dismiss.go). state=inbox lists threads still in the Inbox, state=dismissed
+// lists threads taken out, and state=unread, the default, answers the unread rows the Inbox's
+// count reads.
 //
 // The Agent half's statements and row scan are in replies_agent.go. This file holds the
 // /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply

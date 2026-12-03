@@ -522,33 +522,39 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	const (
+		noDismissal = iota
+		dismissReply
+		dismissAgent
+	)
+	dismissal := noDismissal
+	var login string
 	// A system post supplies its own id and is not the person's own write.
-	dismissing := ownAnswerOrReplyLogin(actor, chosenID == "", input.InReplyTo != nil)
-	if issueKey == nil && dismissing != "" {
-		if !slices.Contains(directLogins, dismissing) {
-			dismissing = ""
-		} else if err := lockPersonMarks(ctx, tx, dismissing, marksBesideTheInbox); err != nil {
-			return model.Message{}, nil, err
+	if chosenID == "" && input.InReplyTo != nil {
+		login = directPersonLogin(actor)
+	}
+	if login != "" {
+		if issueKey != nil {
+			dismissal = dismissReply
+		} else if slices.Contains(directLogins, login) {
+			dismissal = dismissAgent
+			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+				return model.Message{}, nil, err
+			}
 		}
 	}
 	// For an Agent dismissal that names a block, take a distinct parent before the root,
 	// as a session's reply takes its parent before the insert trigger locks the root.
 	// When the parent is the root, FOR UPDATE already covers the parent's lock. The
 	// dismissal statement after the insert sees session replies that held the root first.
-	// The parent's lock, the index its blocks owe, the message's node, the insert, the recovery
-	// point, this message's own index, the event, its stamp, what the node write stated and a
-	// targeted message's first delivery attempt go in one batch (store.WriteBatch): the message is
-	// known before the insert runs, and the stamp and the node's cause name the event's id as the
-	// id sequence left it. The insert stores the words of the block the reply quotes from the
-	// block it carries (replyQuote).
+	// The insert stores the words of the block the reply quotes (replyQuote).
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		dismissAgent := issueKey == nil && dismissing != ""
-		if block != nil && (!dismissAgent || parent.ID != root) {
+		if block != nil && (dismissal != dismissAgent || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
 		}
-		if dismissAgent {
+		if dismissal == dismissAgent {
 			b.Queue("lock the Agent thread root", ownAgentDismissalLockRoot, root)
 		}
 		if block != nil {
@@ -564,12 +570,11 @@ func (s *server) createStoredMessage(
 		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{MessageID: messageID, Delivery: delivery}); err != nil {
 			return err
 		}
-		if dismissing != "" {
-			if issueKey == nil {
-				b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, dismissing, actor.ID, nil, root, createdAt)
-			} else {
-				b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, dismissing, root, createdAt)
-			}
+		switch dismissal {
+		case dismissAgent:
+			b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, login, actor.ID, nil, root, createdAt)
+		case dismissReply:
+			b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, root, createdAt)
 		}
 		if err := indexWrite(b); err != nil {
 			return err

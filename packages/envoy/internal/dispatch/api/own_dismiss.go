@@ -2,22 +2,21 @@ package api
 
 import "github.com/sjawhar/envoy/internal/dispatch/model"
 
-// ownAnswerOrReplyLogin returns the writer of a direct answer or reply. A system write
-// made as the person (such as a carried approval), a session, and an agent acting on a
-// person's behalf do not dismiss. The statements below decide whether the thread qualifies.
-func ownAnswerOrReplyLogin(actor model.Actor, own, answerOrReply bool) string {
-	if !own || !answerOrReply || actor.Kind != "user" || actor.Act != nil {
+// directPersonLogin returns the canonical login of a person acting for themselves.
+func directPersonLogin(actor model.Actor) string {
+	if actor.Kind != "user" || actor.Act != nil {
 		return ""
 	}
 	return model.CanonicalLogin(actor.ID)
 }
 
-// The owner lock is already held. The preceding write's trigger advanced the writer's
-// read mark. Only a row that received a reply from somebody else qualifies, and the
-// writer's version must stay where the trigger left it.
+// Queue this after the write's user_threads trigger, under the same owner lock. The
+// trigger advances the writer's read mark using the write's timestamp. An answer or issue
+// message can have an older timestamp than a reply that committed while it waited for
+// the lock, so dismiss only if another actor replied and the row is no longer unread.
 const ownReplyDismissal = `
 	update user_threads set dismissed_at = $3
-	where login = $1 and thread_id = $2 and replied_at is not null`
+	where login = $1 and thread_id = $2 and replied_at is not null and not unread`
 
 const ownAgentDismissalLockRoot = `select 1 from messages where id = $1 for update`
 
