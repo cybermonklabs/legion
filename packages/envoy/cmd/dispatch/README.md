@@ -4579,8 +4579,8 @@ It refuses:
     A `select` of a view runs the view's query, and an `insert`, `update` or `delete` runs the rules of its table.
     The census counts every rule of such a relation, whatever the statement does, which only refuses more.
 
-    Only a rename that the catalog confirms names an ordinary or partitioned table leaves reads on through itself and keeps the later migrations' other exemptions (below).
-    An unconfirmed `alter table … rename to` is off the list and takes those exemptions away.
+    Every other statement stops the reads for its own migration and for every later one, except that an `alter table … rename to` that the catalog confirms names an ordinary or partitioned table stops them only after itself and keeps the later migrations' other exemptions (below).
+    An unconfirmed `alter table … rename to` takes those exemptions away.
     A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
     So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
     So do `create event trigger` and `alter event trigger`.
