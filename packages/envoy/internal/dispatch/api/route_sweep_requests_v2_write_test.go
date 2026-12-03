@@ -3,8 +3,8 @@ package api
 // route_sweep_requests_v2_write_test.go is the /api/v2 write family of the sweep's request
 // builders (sweepRequests, plan A2): every mutating /api/v2 mount, driven from TestV2RouteTour's
 // step setups (tourSteps) with the tour steered at the sweep world's private project TGT, hidden
-// session sweepTargetSession and repository sweepTargetRepo, plus the three INFRA-979 writes
-// mounted at both versions.
+// session sweepTargetSession and repository sweepTargetRepo, plus the four INFRA-979 writes
+// mounted at both versions (sweepBothVersionWrites).
 
 import (
 	"bytes"
@@ -129,8 +129,9 @@ func sweepExpandPath(t *testing.T, pattern string, values map[string]string, que
 	return target
 }
 
-// sweepV2WriteRequests builds the request builder of every mutating /api/v2 mount: the 77 v2
-// writes from tourSteps plus the 3 INFRA-979 writes mounted at both versions.
+// sweepV2WriteRequests builds the request builder of every mutating /api/v2 mount: each v2 write
+// tourSteps drives, plus the four INFRA-979 writes mounted at both versions
+// (sweepBothVersionWrites).
 func sweepV2WriteRequests() map[string]sweepRequest {
 	requests := map[string]sweepRequest{}
 	chosen := map[string]tourStep{}
@@ -340,8 +341,9 @@ func sweepTourBodyTarget(mount string, body any, twin bool) (any, string) {
 	}
 }
 
-// sweepBothVersionWrites returns the request builders for the three INFRA-979 writes mounted at
-// both /api/v1 and /api/v2: PUT and DELETE /projects/{key}/legion/daemon and PUT /settings/delivery.
+// sweepBothVersionWrites returns the request builders for the four INFRA-979 writes mounted at
+// both /api/v1 and /api/v2: PUT /projects/{key}/controller, PUT and DELETE
+// /projects/{key}/legion/daemon and PUT /settings/delivery.
 func sweepBothVersionWrites(version apiVersion) map[string]sweepRequest {
 	prefix := versionPrefix(version)
 	putController := http.MethodPut + " " + prefix + "/projects/{key}/controller"

@@ -303,13 +303,7 @@ func rlsBrokerVerifier(t *testing.T, database *store.Store, broker *ciphertokent
 // the shared wait, whose one bound is the test binary's deadline.
 func (s *rlsServer) serve(t *testing.T, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		s.handler.ServeHTTP(response, request)
-		answered <- response
-	}()
-	return testwait.Receive(t, request.Method+" "+request.URL.String()+" to answer", answered)
+	return serveOn(t, s.handler, request)
 }
 
 // as is one request of login's browser: the test header identity's sign-in.

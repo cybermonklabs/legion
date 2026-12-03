@@ -916,11 +916,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, credential)
 		name, _, _ := codePair(cmp.Or(route.Version, apiV1), route.Caller.Refusal)
-		var body struct {
-			Code string `json:"code"`
-		}
-		_ = json.Unmarshal(response.Body.Bytes(), &body)
-		if response.Code != http.StatusForbidden || body.Code != name {
+		if response.Code != http.StatusForbidden || responseCode(t, response) != name {
 			t.Fatalf("%s %s is %s but answers a %s caller %d %s, want 403 %s", route.Method, route.Pattern, route.Caller.Kind, credential, response.Code, response.Body.String(), name)
 		}
 	}

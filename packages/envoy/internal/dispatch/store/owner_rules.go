@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -322,12 +323,7 @@ func (e *ownerRuleNotNamed) Unwrap() error { return ErrOwnerRuleNotNamed }
 
 // names reports whether rules name rule.
 func (r *ownerRules) names(rule OwnerRule) bool {
-	for _, named := range r.rules {
-		if named == rule {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.rules, rule)
 }
 
 // checkOwnerRule answers ErrOwnerRuleNotNamed where ctx carries owner rules that do not name rule,

@@ -184,8 +184,8 @@ type sweepHiddenRows struct {
 	guide, notes, comment, reply, cite, message, ask, check, image, file string
 	// direct is rlsOwner's message on no issue to sweepTargetSession, conversationFile a file of
 	// sweepTargetSession's conversation, broadcast rlsOwner's broadcast to it, going rlsOwner's
-	// going request about every project, and search the record of rlsOwner's search of every
-	// project.
+	// going request about every project, and search the record of rlsOwner's search of TGT
+	// (searchRecord).
 	direct, conversationFile, broadcast, going, search string
 	// agentEvent is the event of no owner the direct message wrote (agent:<session>), tuple a
 	// graph tuple joining a node of TGT to a person's node, which every open reader reads, and run
@@ -629,8 +629,8 @@ func (w *sweepWorld) targetItems() map[string]sweepItem {
 // ownRuleItems is, for each row-security class whose rule has a part of the item's own beside
 // its project's (sweepClassRules), an item outside LIST's own rows that this part hides from every
 // reader: an item of no project (a conversation's file and message, its event and node, a
-// broadcast, a going request about every project, a search's record), a session that works TGT
-// alone, a delivery run of TGT's repository, or a row a readable LIST item holds whose other end
+// broadcast, a going request about every project), the record of rlsOwner's search of TGT, a
+// session that works TGT alone, a delivery run of TGT's repository, or a row a readable LIST item holds whose other end
 // is TGT's (a link, a tuple, a backlink, a priority's advance). A world of sweep-visible names
 // none of them.
 func (w *sweepWorld) ownRuleItems() map[store.RowSecurityClass]sweepItem {
@@ -661,7 +661,7 @@ func (w *sweepWorld) ownRuleItems() map[store.RowSecurityClass]sweepItem {
 		store.RowSecuritySessions: target["session working a TGT issue"],
 		store.RowSecurityRepositories: {"a deploy run of " + sweepTargetRepo + ", which only TGT's issues resolve to", sweepTargetRepo,
 			`select exists (select 1 from delivery_runs where repo = $1 and run_id = $2)`, []any{sweepTargetRepo, rows.run}},
-		store.RowSecuritySearchRecords: {"the record of rlsOwner's search of every project", rows.search,
+		store.RowSecuritySearchRecords: {"the record of rlsOwner's search of TGT", rows.search,
 			sweepRowByID("search_records", "id", "::uuid"), []any{rows.search}},
 	}
 }
@@ -1742,8 +1742,8 @@ func seedSweepHidden(t *testing.T, s sweepSeeder) {
 	rows.nearCopy = s.text(t, `select id::text from near_copy_checks where project_key = $1 order by created_at limit 1`, sweepTarget)
 
 	// The items whose rule has a part of their own: sweepTargetSession's conversation, a broadcast
-	// to it, a going request about every project and the record of rlsOwner's search of every
-	// project, which the server stores once the search has answered (settle waits for it). While a
+	// to it, a going request about every project and the record of rlsOwner's search of TGT,
+	// which the server stores once the search has answered (settle waits for it). While a
 	// project is private a conversation passes a viewer by its session party's content rule
 	// (access.SessionContentClause), which reads the projects the session acted in and the people
 	// it is tied to: the session's acts above, under the shared token, record no pair until the

@@ -528,6 +528,10 @@ func TestTheRowPoliciesReadExactlyTheProjectsResolveGives(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: begin on the request pool: %v", c.name, err)
 		}
+		// A failure below ends the test with the transaction open: the deferred roll back gives its
+		// connection back, so the request pool's cleanup does not wait on it. After the roll back
+		// at the end of the case it does nothing.
+		defer tx.Rollback(viewed)
 		var user string
 		if err := tx.QueryRow(viewed, `select current_user::text`).Scan(&user); err != nil {
 			t.Fatalf("%s: read current_user: %v", c.name, err)

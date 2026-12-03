@@ -998,7 +998,8 @@ func sweepBlankCreatedFields(body []byte) []byte {
 	return encoded
 }
 
-// serveOn carries request through handler and answers what it answered, as rlsServer.serve does.
+// serveOn carries request through handler and answers what it answered, waiting through the shared
+// wait, whose one bound is the test binary's deadline. rlsServer.serve is serveOn on its server.
 func serveOn(t *testing.T, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)

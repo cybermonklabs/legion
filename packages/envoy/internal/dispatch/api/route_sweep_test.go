@@ -397,9 +397,15 @@ func sweepInventory(t *testing.T) {
 			t.Errorf("the world holds a reader %q that R2 does not name", role)
 		}
 	}
-	for _, control := range []sweepCredential{world.alice, world.aliceToken, world.targetSession, world.targetDaemon, world.targetResults} {
-		if control.present == nil {
-			t.Errorf("the world holds no control credential %q", control.who)
+	for _, control := range []struct {
+		name       string
+		credential sweepCredential
+	}{
+		{"alice", world.alice}, {"aliceToken", world.aliceToken}, {"targetSession", world.targetSession},
+		{"targetDaemon", world.targetDaemon}, {"targetResults", world.targetResults},
+	} {
+		if control.credential.present == nil {
+			t.Errorf("the world holds no control credential %s", control.name)
 		}
 	}
 	target := world.targetItems()

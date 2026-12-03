@@ -38,13 +38,13 @@ func TestADeployOfARepositoryNoProjectTheCallerSeesHoldsIsNotFound(t *testing.T)
 				route, rlsHush, hidden.Code, hidden.Body, missing.Code, missing.Body)
 		}
 		expectRefusal(t, "POST "+route+" of a repository no project holds", missing, http.StatusNotFound, "NOT_FOUND")
+		var recorded int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys where repo in ('acme/nobody', $1)`, "acme/"+strings.ToLower(rlsHush)).Scan(&recorded); err != nil || recorded != 0 {
+			t.Fatalf("POST %s: the refused deploys recorded %d rows (%v), want none", route, recorded, err)
+		}
 		server.asOK(t, rlsMember, http.MethodPost, route, deploy("acme/"+strings.ToLower(rlsOpen)), http.StatusCreated)
 		if _, err := database.Pool.Exec(context.Background(), `delete from deploys`); err != nil {
 			t.Fatalf("clear the deploys: %v", err)
 		}
-	}
-	var recorded int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from deploys where repo in ('acme/nobody', $1)`, "acme/"+strings.ToLower(rlsHush)).Scan(&recorded); err != nil || recorded != 0 {
-		t.Fatalf("the refused deploys recorded %d rows (%v), want none", recorded, err)
 	}
 }

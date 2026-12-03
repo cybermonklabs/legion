@@ -417,7 +417,7 @@ func hiddenRowNamedQueries(w *sweepWorld) []hiddenRowNamedQuery {
 				for i, p := range f {
 					fk[i] = p.Key
 				}
-				if len(vk) == len(fk) || slices.Equal(vk, fk) {
+				if slices.Equal(vk, fk) {
 					return fmt.Sprintf("projects equal: visible=%v full=%v", vk, fk)
 				}
 				return ""

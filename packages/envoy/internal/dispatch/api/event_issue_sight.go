@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A reader reads an event it may read that names an issue it may not read as it would read that
@@ -63,8 +62,7 @@ func (s *server) maskEventsForReader(ctx context.Context, q queryer, events []mo
 // a kind that can name an issue once, asks which of the keys they name the viewer may not read in
 // one statement through q, and rewrites only the payloads that name one.
 func maskHiddenIssueEvents(ctx context.Context, q queryer, events []model.Event) ([]model.Event, map[int64]bool, error) {
-	viewer, ok := store.ViewerFrom(ctx)
-	if !ok || viewer.SeesEveryProject() {
+	if readerReadsEveryIssue(ctx) {
 		return events, nil, nil
 	}
 	// The members of each payload read, by the event's place; made at the first, so a page that
@@ -403,13 +401,9 @@ func leaveOutHiddenKeys(member *payloadMember, hidden func(string) bool) (bool, 
 	if err := json.Unmarshal(member.value, &keys); err != nil {
 		return false, err
 	}
-	kept := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if !hidden(key) {
-			kept = append(kept, key)
-		}
-	}
-	if len(kept) == len(keys) {
+	all := len(keys)
+	kept := slices.DeleteFunc(keys, hidden)
+	if len(kept) == all {
 		return false, nil
 	}
 	member.value = encodeKeys(kept)
