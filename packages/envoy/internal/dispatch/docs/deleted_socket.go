@@ -1,9 +1,12 @@
 package docs
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -199,4 +202,92 @@ func (deletedSinceOpened) Error() string {
 // document again.
 func (deletedSinceOpened) CloseCode() (int, string) {
 	return documentDeletedCloseCode, contracts.DocumentDeletedCloseReason
+}
+
+// tokenLockWait is how long a socket's token step waits for the document's advisory lock, which a
+// settlement or a write holds for as long as it renders, and which a room's append takes for one
+// batch. The hook the token step runs in is not cancelled by a client that has gone, so the wait
+// is bounded here; a socket that waits it out is closed for its page to reconnect
+// (errTokenFenceUnavailable), and its reconnect asks again.
+const tokenLockWait = 5 * time.Second
+
+// roomAtRowsCount is the token step's last check of a socket the admission found writable, and the
+// one that makes the socket writable: the socket has joined its room read-only (authorize), so
+// nothing it sent before this answer was applied to the room, and it takes part in the room only
+// where the room's instance carries the count of the document's deletes the row holds now, read
+// under the document's advisory lock as every writer of the document reads it (lockDocumentRoom,
+// then the count in a statement of its own, which a lock's wait would otherwise leave on the
+// snapshot from before it), and has dropped no update the gate refused. The lock is given back at
+// once; what holds from then on is the gate, which refuses every run of an instance behind the row
+// (gateAppend, roomCursor.outlivedDelete) whichever socket sent it.
+//
+// A socket that fails the check is closed with documentDeletedCloseCode, as closeSocketBehindRoom
+// closes one, its page having been sent a room that is not the room of the document, and answered
+// read-only meanwhile; an instance behind the row is closed once the socket has ended
+// (connectionState.closeAfter). A document that is deleted or gone is the same answer: the page
+// reads it again. A room that has gone from the map, or a lock that could not be taken in time,
+// leaves the socket read-only, and the lock's failure closes it with the code on which the
+// provider reconnects.
+func (s *Service) roomAtRowsCount(ctx context.Context, connection *connectionState, room string) bool {
+	instance := s.instanceOf(s.srv.GetDoc(room))
+	if instance == nil {
+		return false
+	}
+	deletes, err := s.readDeletesUnderLock(ctx, room)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		connection.admission.cancel(errDeletedSinceOpened)
+		return false
+	case err != nil:
+		s.log().Warn("dispatch: close a document socket whose token step could not read the document's count of deletes under its lock; the page connects again",
+			"room", room, "error", err)
+		connection.admission.cancel(errTokenFenceUnavailable)
+		return false
+	case instance.cursor.deletes == deletes && !instance.cursor.droppedRefusal():
+		return true
+	}
+	s.log().Info("dispatch: close a document socket whose room is not the document's at the count of deletes its token step read under the lock; the page reads the document again",
+		"room", room, "deletes", deletes, "room_deletes", instance.cursor.deletes)
+	if staleRoom(instance, deletes) {
+		closeStale := func() { s.closeStaleRoom(room, instance, deletes) }
+		connection.closeAfter.Store(&closeStale)
+	}
+	connection.admission.cancel(errDeletedSinceOpened)
+	return false
+}
+
+// readDeletesUnderLock is the document's count of deletes (artifacts.delete_count) as read under
+// its advisory lock, which a delete takes before it writes its mark and a restore before it
+// clears it, in a transaction of its own that ends here. A deleted or gone document is
+// pgx.ErrNoRows (readLiveDeletes).
+func (s *Service) readDeletesUnderLock(ctx context.Context, room string) (int64, error) {
+	ctx, cancel := s.clock.WithTimeout(ctx, tokenLockWait)
+	defer cancel()
+	tx, err := s.store.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin the read of a document's count of deletes under its lock: %w", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if err := lockDocumentRoom(ctx, tx, room); err != nil {
+		return 0, err
+	}
+	return readLiveDeletes(ctx, tx, room)
+}
+
+// errTokenFenceUnavailable is the cause a socket's request context is cancelled with when its
+// token step could not read the count under the lock. ygo sends the peer the close frame the cause
+// names, on which the provider reconnects.
+var errTokenFenceUnavailable error = tokenFenceUnavailable{}
+
+// tokenFenceUnavailable is that cause's type: an error whose CloseCode ygo sends.
+type tokenFenceUnavailable struct{}
+
+func (tokenFenceUnavailable) Error() string {
+	return "the document's count of deletes could not be read under its lock"
+}
+
+// CloseCode is the close frame ygo sends the peer: the code on which the provider reconnects and
+// the reconnect is admitted again.
+func (tokenFenceUnavailable) CloseCode() (int, string) {
+	return documentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason
 }

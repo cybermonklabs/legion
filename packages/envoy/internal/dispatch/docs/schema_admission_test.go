@@ -237,8 +237,9 @@ func tokenWritable(t *testing.T, connection *gws.Conn, artifactID, token string)
 }
 
 // admission is what a page presenting query, and token once its socket opens, is admitted as: by
-// the socket's acceptance, which the room's answer to an update sent before the token shows, and
-// by the token's answer.
+// the socket's join, which the room's answer to an update sent before the token shows, and by the
+// token's answer. A socket joins read-only whatever its page presents (Service.authorize), so the
+// first is false in every case and the token's answer is what makes it writable.
 func admission(t *testing.T, serverURL, artifactID string, query url.Values, token string) (socket, authenticated bool) {
 	t.Helper()
 	connection := mustDialPage(t, serverURL, artifactID, query)
@@ -367,8 +368,8 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 			}
 			token := c.query.Get("schema_version")
 			socket, authenticated := admission(t, server.URL, artifactID, c.query, token)
-			if socket != c.writable || authenticated != c.writable {
-				t.Errorf("a page presenting %v and token %q is admitted writable=%t by its socket and writable=%t by its token, want %t for both",
+			if socket || authenticated != c.writable {
+				t.Errorf("a page presenting %v and token %q is admitted writable=%t by its socket, want false, and writable=%t by its token, want %t",
 					c.query, token, socket, authenticated, c.writable)
 			}
 		})

@@ -244,7 +244,7 @@ func TestAPageThatJoinsARoomThatLoadedBeforeTheDeleteIsClosedAtItsToken(t *testi
 		t.Fatal(err)
 	}
 
-	answered := dialWhileLoading(t, service, server.URL, artifactID)
+	answered := dialWhileLoading(t, service, server.URL, artifactID, "1")
 	close(resume)
 	if err := testwait.Receive(t, "the held load to return", loaded); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -280,11 +280,12 @@ type dialledPeer struct {
 	err  error
 }
 
-// dialWhileLoading dials artifactID's document socket as a page that read the restored document
-// (count 1) does, on a goroutine of its own, since the upgrade waits for the room's load, which a
-// test holds. It returns the channel the answer comes on once the socket's admission has decided:
-// it read the row and found no room resident, the load being unpublished.
-func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID string) <-chan dialledPeer {
+// dialWhileLoading dials artifactID's document socket as a page that read the document at count
+// "1", the count after a delete and its restore, or "0", the count before them, does, on a
+// goroutine of its own, since the upgrade waits for the room's load, which a test holds. It returns
+// the channel the answer comes on once the socket's admission has decided: it read the row and
+// found no room resident, the load being unpublished.
+func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID, count string) <-chan dialledPeer {
 	t.Helper()
 	admitted := make(chan struct{})
 	var once sync.Once
@@ -297,7 +298,7 @@ func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID stri
 	testcleanup.Add(t, stopDial)
 	answered := make(chan dialledPeer, 1)
 	go func() {
-		peer, err := docstest.DialContext(dialCtx, countedSocketURL(serverURL, artifactID, "1"),
+		peer, err := docstest.DialContext(dialCtx, countedSocketURL(serverURL, artifactID, count),
 			http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
 		answered <- dialledPeer{peer: peer, err: err}
 	}()
@@ -334,7 +335,7 @@ func TestARoomWhoseLoadReadTheCountBeforeADeleteIsDroppedAndSendsNoSocketItsStat
 		t.Fatal(err)
 	}
 
-	answered := dialWhileLoading(t, service, server.URL, artifactID)
+	answered := dialWhileLoading(t, service, server.URL, artifactID, "1")
 	close(resume)
 	if err := testwait.Receive(t, "the held load to return", loaded); err == nil {
 		t.Fatalf("the load that read the count before the delete finished at the count after the restore, want it refused")

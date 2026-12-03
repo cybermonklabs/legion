@@ -1776,6 +1776,13 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
     The room's first frames have reached the page by then, so the page drops its copy of the document and reads it again.
     The stale room's own close waits until the socket has ended, so that it does not overtake the socket's close frame.
 
+  - A socket joins its room read-only, whatever its page may do (`docs.Service.authorize`), so what it sends before the answer to its token is not applied to the room, and a page that never sends a token stays read-only.
+    The token step makes it writable only where the room's instance carries the count the row holds now and has dropped no update (`docs.Service.roomAtRowsCount`).
+    That count is read under the document's advisory lock, as every writer of the document reads it, in a statement of its own, since a lock's wait would otherwise leave the read on the snapshot from before it.
+    The lock is given back at once, and the gate holds from then on: it refuses every run of an instance behind the row, whichever socket sent it.
+    A socket that fails the check is closed with `4410` and answered read-only, as the bullet above closes one, and an instance behind the row is closed once the socket has ended.
+    A deleted or gone document is the same answer, and a lock that was not taken within five seconds closes the socket with `4412`, on which the provider reconnects and the token step asks again.
+
 - **One door to a resident room.**
   Every reader of a resident room that takes document state from it goes through one door (`docs.Service.residentRoomAt`, `residentRoom`), which answers a stale instance as absent and closes it as `docs.Service.dropOutlivedInstance` does.
   The readers are a read of the document's text (`heldTree`, `docTree`), the fork of a write (`roomToForkFrom`), the loss check of an edit (`mergedSinceRead`, `lostAtStoredHead`), the validation read before an edit (`prevalidationTree`), the answer to another process's query for a room's unstored updates (`roomQueries.query`), the settlement's read and a version's capture (under the document's lock, by `closeStaleRoom`), and the socket's join.
