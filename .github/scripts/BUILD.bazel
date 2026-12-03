@@ -12,6 +12,21 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh, which no job runs
 # today; ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
+# What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 10
+# and 12 to 19 (bun_test_steps.py, ci_workflow_rules.py, and ci_ok_classes.py with the jq program
+# it runs, which rule 16 imports when the tree holds a router), the modules they read, and rule
+# 7's command line. Every target that runs the check names this one list, so a module the check
+# imports later is declared for all of them at once.
+_WORKFLOW_CHECK_MODULES = [
+    "bun_test_record.py",
+    "bun_test_steps.py",
+    "ci-ok-classes.jq",
+    "ci_ok_classes.py",
+    "ci_workflow_rules.py",
+    "postgres-service-settings.sh",
+    "workflow_paths.py",
+]
+
 # Job test: "Test the wait for a spent API budget and the retry ladder (a stand-in GitHub)". Under
 # GITHUB_ACTIONS the harness reads its real parent Runner.Worker process, which no sandbox's PID
 # namespace shows, and it judges real-clock waits against 5 to 10 s windows, which a busy machine
@@ -311,14 +326,9 @@ harness_test(
 harness_test(
     name = "check_workflow_files_test",
     src = "check-workflow-files.test.sh",
-    data = [
-        "bun_test_record.py",
-        "bun_test_steps.py",
+    data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
-        "ci_workflow_rules.py",
-        "postgres-service-settings.sh",
         "test-lib.sh",
-        "workflow_paths.py",
         "//:.github/ci-notes/README.md",
     ],
 )
@@ -329,16 +339,9 @@ harness_test(
 harness_test(
     name = "ci_workflow_rules_test",
     src = "ci-workflow-rules.test.sh",
-    data = [
-        "bun_test_record.py",
-        "bun_test_steps.py",
+    data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
-        "ci-ok-classes.jq",
-        "ci_ok_classes.py",
-        "ci_workflow_rules.py",
-        "postgres-service-settings.sh",
         "test-lib.sh",
-        "workflow_paths.py",
         "//:.github/ci-notes/README.md",
     ],
 )
@@ -794,13 +797,9 @@ harness_test(
 harness_test(
     name = "bun_test_steps_test",
     src = "bun_test_steps.test.sh",
-    data = [
-        "bun_test_record.py",
-        "bun_test_steps.py",
+    data = _WORKFLOW_CHECK_MODULES + [
         "check-workflow-files.sh",
-        "postgres-service-settings.sh",
         "test-lib.sh",
-        "workflow_paths.py",
         "//.github/actions/bun-test-reports-upload:action.yml",
     ],
 )
@@ -1019,15 +1018,8 @@ harness_test(
 harness_test(
     name = "check_workflow_files",
     src = "check-workflow-files.sh",
-    data = [
-        "bun_test_record.py",
-        "bun_test_steps.py",
-        "ci-ok-classes.jq",
-        "ci_ok_classes.py",
-        "ci_workflow_rules.py",
+    data = _WORKFLOW_CHECK_MODULES + [
         "gh-read.sh",
-        "postgres-service-settings.sh",
-        "workflow_paths.py",
         "//:.github/ci-notes/README.md",
         "//:github_workflows",
         "//.github/actions:tree",

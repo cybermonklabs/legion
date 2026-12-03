@@ -60,7 +60,10 @@ jobs:
           job: ci-images
           unit: ci-images
 
+      # After a failed check too: a stale row of the images above says nothing about the tool
+      # copies, which the tool-fallback jobs after this one read, so it must not leave them unfilled.
       - name: Fill the copy of every tool asset the package does not hold
+        if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/mirror-ci-tools.sh

@@ -110,7 +110,6 @@ go -C tools run ./models/cmd/models list --json
 go -C tools run ./models/cmd/models select --depth ci --all
 go -C tools run ./models/cmd/models select --depth deep --model fixture
 go -C tools run ./models/cmd/models tools
-go -C tools run ./models/cmd/models reads
 go -C tools run ./models/cmd/models run fixture --depth ci
 go -C tools run ./models/cmd/models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12
 go -C tools run ./models/cmd/models run airlock --depth ci
@@ -122,8 +121,6 @@ For source and patch headers, the validator reads UTF-8 and treats CRLF and lone
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
-`reads` prints the manifest's read list: globs of the paths the models' checks read, which `tests/models/reads.txt` holds.
-The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
 `build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
 On failure `go run` prints the binary's exit status, then exits `1` itself.
@@ -455,10 +452,8 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
-6. Regenerate the read list with `go -C tools run ./models/cmd/models reads > tests/models/reads.txt`.
 
-The tools module's tests validate the manifest and compare the generated list with the committed file.
-The list selects no CI job.
+The tools module's tests validate the manifest.
 The text-checks job runs these tests, `//tools/...` being among its Bazel targets, when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
 
 Keep only the state that the properties read.

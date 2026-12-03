@@ -234,6 +234,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/pi-legion:__pkg__",
     ],
 )
 

@@ -66,19 +66,25 @@ _SUITE_GO = [
 # GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh judge-omp records the
 # commit of the checkout it runs from (checkout_commit: jj's, else git's HEAD) before it asks
 # Docker anything, and CI's checkout is a git repository: the copy is one too, whose index holds
-# what the checkout's does (git_index), committed once before the tests.
+# what the checkout's does (git_index), committed once before the tests. Its git ignores what the
+# checkout's does: label-texts.sh keys a label's built test binaries by the tree's commit and its
+# untracked files, and between its build and its world the cell's Dispatch writes
+# packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the
+# two .gitignore files below keep out of that key.
 bun_test(
     name = "bun_test",
     timeout = "eternal",
     srcs = glob(["**/*.test.ts"]),
     before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
     data = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + [
+        "//:.gitignore",
         "//:go_work",
         "//:reads_pi_legion",
         "//docs/site:src/content/docs/legion/concepts.md",
         "//packages/contracts:reads_pi_legion",
         # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
         "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/envoy:.gitignore",
         # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
         # pi-envoy bundles it.
         "//packages/envoy-client:dispatch_cli",

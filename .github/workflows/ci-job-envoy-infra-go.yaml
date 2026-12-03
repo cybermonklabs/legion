@@ -194,8 +194,10 @@ jobs:
             exit 1
           fi
       # Runs the reached envoy-infra unit tests under the race detector and its two vet targets
-      # (//packages/envoy/infra:go_vet_live and :go_vet_darwin). internal/textcheck belongs to
-      # text-checks, scripts to envoy-go-checks, and heldport_image to envoy-smoke.
+      # (//packages/envoy/infra:go_vet_live and :go_vet_darwin), which their exclusive tag runs
+      # one at a time after the race build: beside it, the runner stopped
+      # (packages/envoy/infra/BUILD.bazel says why). internal/textcheck belongs to text-checks,
+      # scripts to envoy-go-checks, and heldport_image to envoy-smoke.
       - name: Vet and race-test envoy-infra
         uses: ./.github/actions/bazel-test
         with:
