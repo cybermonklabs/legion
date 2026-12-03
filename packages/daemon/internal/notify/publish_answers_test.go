@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -33,21 +34,27 @@ const capturedAnswersDirVariable = "LEGION_TEST_PUBLISH_FIXTURES"
 // The listeners the answers were captured from: every answer of the listener at
 // capturedListener, which confirms a role message before it answers, and the receipt_timeout of
 // the older listener at capturedReceiptListener, which waited for its holder's receipt and which
-// Publish still reads (the 504 with ReasonReceiptTimeout).
+// Publish still reads (the 504 with ReasonReceiptTimeout), and the two lapsed-holder 404s of the
+// listener at capturedEpochListener, which names the lapsed holder's epoch (holder_epoch).
 const (
 	capturedListener        = "1917c68c619e8ead89046ff83011df4e392d5810"
 	capturedReceiptListener = "d05a4bb416e691aafc56df0016894fd367116e2a"
+	capturedEpochListener   = "b8f92b172128404d22fc7382b6df09ac1462ca98"
 )
 
 // capturedNamed is the value of a body member that holds some non-empty string, the session a
 // holder's answer names.
 const capturedNamed = "\x00named"
 
+// capturedEpoch is the value of a body member that holds a holder epoch: a positive whole number,
+// the epoch of the role claim the answer names.
+const capturedEpoch = "\x00epoch"
+
 // capturedAnswerRule is an answer of the route: the listener it was captured from; how it is told
 // from every other answer the route gives, by its status, its Retry-After ("" for none), the
 // members of its JSON body that name it (a nil value asks that the member be absent,
-// capturedNamed that it hold some session), and the words its error holds; and how Publish reads
-// it.
+// capturedNamed that it hold some session, capturedEpoch that it hold a holder epoch), and the
+// words its error holds; and how Publish reads it.
 type capturedAnswerRule struct {
 	listener   string
 	status     int
@@ -88,10 +95,10 @@ var capturedAnswerRules = map[string]capturedAnswerRule{
 		status: 200, fields: map[string]any{"holder": capturedNamed, "holder_state": "live", "duplicate": true}},
 	"404-unclaimed": {listener: capturedListener, reading: readNoHolder,
 		status: 404, fields: map[string]any{"reason": "unclaimed"}},
-	"404-lapsed-unresponsive": {listener: capturedListener, reading: readUnresponsive,
-		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "unresponsive", "holder": capturedNamed}},
-	"404-lapsed-gone": {listener: capturedListener, reading: readNoHolder,
-		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "gone", "holder": capturedNamed}},
+	"404-lapsed-unresponsive": {listener: capturedEpochListener, reading: readUnresponsive,
+		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "unresponsive", "holder": capturedNamed, "holder_epoch": capturedEpoch}},
+	"404-lapsed-gone": {listener: capturedEpochListener, reading: readNoHolder,
+		status: 404, fields: map[string]any{"reason": "holder_lapsed", "holder_state": "gone", "holder": capturedNamed, "holder_epoch": capturedEpoch}},
 	"403-capability": {listener: capturedListener, reading: readRefusedByHolder,
 		status: 403, fields: map[string]any{"reason": "capability", "holder": capturedNamed}},
 	"403-publish-denied": {listener: capturedListener, reading: readPublishDenied,
@@ -203,6 +210,10 @@ func capturedFixtureProblems(dir, id string) []string {
 		case want == capturedNamed:
 			if text, ok := got.(string); !ok || text == "" {
 				fail("answered %s %v, where the answer names a session", member, got)
+			}
+		case want == capturedEpoch:
+			if epoch, ok := got.(float64); !ok || epoch < 1 || epoch != math.Trunc(epoch) {
+				fail("answered %s %v, where the answer names a holder epoch", member, got)
 			}
 		case got != want:
 			fail("answered %s %v, not %v", member, got, want)
