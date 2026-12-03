@@ -194,6 +194,9 @@ type replayRun struct {
 	out        string
 	lg         *log.Logger
 	comparison bool
+
+	burstIssues []windowEndBurstIssue
+
 	// turns orders each document's writes (replayTurns); read-only once the run starts.
 	turns map[*replayAction]*replayTurn
 
@@ -234,9 +237,18 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 		return fmt.Errorf("replay: postgres: %w", err)
 	}
 	rr.ids, err = readReplayIDs(ctx, conn)
+	var burstErr error
+	if n := rs.opt.windowEndBurst; err == nil && n > 0 {
+		setup, cancel := context.WithTimeout(ctx, pgReadTimeout)
+		rr.burstIssues, burstErr = readWindowEndBurstIssues(setup, conn, n)
+		cancel()
+	}
 	conn.Close(context.Background())
 	if err != nil {
 		return fmt.Errorf("replay: read public.loadtest_replay_ids (is the replay seed restored?): %w", err)
+	}
+	if burstErr != nil {
+		return burstErr
 	}
 	if err := rr.readBaseTexts(ctx, a); err != nil {
 		return err

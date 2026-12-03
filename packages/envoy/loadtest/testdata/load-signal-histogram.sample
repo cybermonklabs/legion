@@ -1,0 +1,7 @@
+# cal-1 through cal-3 of out/INFRA-7301/infra7301-cal-260de79b/3b1b88fb-b540-426b-8c84-47b67af30219/
+# jq -sr '[.[][] | .count] | group_by(.)[] | "\(.[0]) \(length)"' cal-{1,2,3}/load-signal.json
+# count_of_open_transactions number_of_readings
+0 6610
+1 371
+2 35
+3 4

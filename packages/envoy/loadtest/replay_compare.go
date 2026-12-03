@@ -19,6 +19,9 @@ const (
 	replayDrainFile   = "drain.json"
 	baseEmbeddingRows = " from public.embeddings where embedded_hash is distinct from content_hash and not dead"
 	headEmbeddingRows = " from public.embedding_queue where not dead"
+
+	// Three batches of azureMaxBatchTexts (internal/dispatch/embed/azure.go).
+	minBaseReplayPending = 3 * 96
 )
 
 func localReplayDB(ctx context.Context, db string) (*pgx.Conn, *stackFile, error) {
@@ -42,15 +45,56 @@ func replayUsesEmbeddingQueue(ctx context.Context, conn *pgx.Conn) (bool, error)
 }
 
 type replayDrain struct {
-	Start              time.Time  `json:"start"`
-	End                time.Time  `json:"end"`
-	Seconds            float64    `json:"seconds"`
-	Reason             string     `json:"reason"`
-	Detail             string     `json:"detail,omitempty"`
-	EmbeddingDrainedAt *time.Time `json:"embedding_drained_at,omitempty"`
-	PendingAtWindowEnd *int       `json:"pending_at_window_end,omitempty"`
-	PendingReadAt      time.Time  `json:"pending_read_at,omitzero"`
-	EmbeddingDrainSecs *float64   `json:"embedding_drain_seconds_from_window_end,omitempty"`
+	Start              time.Time             `json:"start"`
+	End                time.Time             `json:"end"`
+	Seconds            float64               `json:"seconds"`
+	Reason             string                `json:"reason"`
+	Detail             string                `json:"detail,omitempty"`
+	WindowEndBurst     *windowEndBurstRecord `json:"window_end_burst,omitempty"`
+	StubLatency        string                `json:"stub_latency,omitempty"`
+	EmbeddingDrainedAt *time.Time            `json:"embedding_drained_at,omitempty"`
+	PendingAtWindowEnd *int                  `json:"pending_at_window_end,omitempty"`
+	PendingReadAt      time.Time             `json:"pending_read_at,omitzero"`
+	EmbeddingDrainSecs *float64              `json:"embedding_drain_seconds_from_window_end,omitempty"`
+}
+
+func (d replayDrain) backlogAtLeast(minimum int) (bool, error) {
+	if d.PendingAtWindowEnd == nil || d.PendingReadAt.IsZero() {
+		return false, errors.New("no pending_at_window_end or pending_read_at")
+	}
+	if *d.PendingAtWindowEnd < minimum {
+		return false, nil
+	}
+	if d.EmbeddingDrainSecs == nil {
+		return false, errors.New("no embedding_drain_seconds_from_window_end")
+	}
+	return true, nil
+}
+
+func runReplayCheckBacklog(args []string) error {
+	fs := flag.NewFlagSet("replay-check-backlog", flag.ExitOnError)
+	step := fs.String("step", "", "read drain.json from this step directory")
+	base := fs.Bool("base", false, "require at least three Azure batches rather than any pending work")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *step == "" {
+		return errors.New("replay-check-backlog needs -step")
+	}
+	var drain replayDrain
+	if err := readJSONFile(filepath.Join(*step, replayDrainFile), &drain); err != nil {
+		return err
+	}
+	minimum := 1
+	if *base {
+		minimum = minBaseReplayPending
+	}
+	enough, err := drain.backlogAtLeast(minimum)
+	if err != nil {
+		return fmt.Errorf("%s: %w", *step, err)
+	}
+	_, err = fmt.Printf("%d %t\n", *drain.PendingAtWindowEnd, enough)
+	return err
 }
 
 func runReplayDrain(args []string) error {

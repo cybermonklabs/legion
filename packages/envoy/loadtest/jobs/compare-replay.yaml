@@ -79,6 +79,9 @@ spec:
           value: "${REPLAY_GOMAXPROCS}"
         - name: REPLAY_STUB_LATENCY
           value: "${REPLAY_STUB_LATENCY}"
+        # Compare mode defaults to 480 title writes (five Azure batches). Calibration ignores it.
+        - name: REPLAY_WINDOW_END_BURST
+          value: "${REPLAY_WINDOW_END_BURST}"
         - name: REPLAY_MODE
           value: "${REPLAY_MODE}"
         - name: COMPARE_POD_UID
@@ -101,10 +104,12 @@ spec:
           git clone --depth 1 --filter=blob:none --no-checkout https://github.com/cybermonklabs/legion.git "$COMPARE_SCRATCH/src"
           git -C "$COMPARE_SCRATCH/src" fetch --depth 1 --no-tags origin "$BASE_COMMIT" "$HEAD_COMMIT"
           git -C "$COMPARE_SCRATCH/src" checkout --detach "$HEAD_COMMIT"
-          flags=(--stub-latency "${REPLAY_STUB_LATENCY:?}")
           case "${REPLAY_MODE:-compare}" in
-            compare) ;;
-            calibrate) flags+=(--calibrate) ;;
+            compare)
+              flags=(--stub-latency 2s)
+              export REPLAY_WINDOW_END_BURST="${REPLAY_WINDOW_END_BURST:-480}"
+              ;;
+            calibrate) flags=(--calibrate --stub-latency "${REPLAY_STUB_LATENCY:?}") ;;
             *) echo 'REPLAY_MODE must be compare or calibrate' >&2; exit 2 ;;
           esac
           exec bash "$COMPARE_SCRATCH/src/packages/envoy/loadtest/jobs/compare-replay.sh" "${flags[@]}"

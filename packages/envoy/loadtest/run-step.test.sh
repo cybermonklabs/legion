@@ -224,6 +224,12 @@ expect_refused_before_build() {
 }
 expect_refused_before_build "a --replay step with --events" "--events is not a replay flag" \
   bash "$run_step" replay-step --replay --events 1
+expect_refused_before_build "a non-replay step with --window-end-burst" "--window-end-burst requires --replay" \
+  bash "$run_step" burst-step "${step_args[@]}" --window-end-burst 480
+for value in -1 3.5; do
+  expect_refused_before_build "a replay step with --window-end-burst $value" "--window-end-burst '$value' is not a non-negative whole number" \
+    bash "$run_step" burst-step --replay --window-end-burst "$value"
+done
 expect_refused_before_build "a --replay step with --dispatch-commit deadbeef" "--dispatch-commit 'deadbeef' names no commit" \
   bash "$run_step" replay-step --replay --dispatch-commit deadbeef
 expect_refused_before_build "a --replay step without LOADTEST_REPLAY_ISSUE" "LOADTEST_REPLAY_ISSUE is required" \
@@ -331,7 +337,7 @@ case "$1" in
         printf '%s stop\n' "$2" >>"$LOADTEST_ROOT/comparison-calls"
         printf '[{"at":"2026-12-03T00:00:01.100Z","count":0}]\n' >"$4/$2.json"
         if [ "$2" = embed-pending ] && [ -f "$4/drain.json" ]; then
-          jq --slurpfile meta "$4/meta.json" '. + ($meta[0] | {pending_at_window_end, pending_read_at})
+          jq --slurpfile meta "$4/meta.json" '. + ($meta[0] | {window_end_burst, stub_latency, pending_at_window_end, pending_read_at})
             | .embedding_drain_seconds_from_window_end = 1.1' "$4/drain.json" >"$4/drain.tmp"
           mv -- "$4/drain.tmp" "$4/drain.json"
         fi
@@ -357,8 +363,20 @@ case "$1" in
             exit 1
             ;;
           comparison)
-            printf '%s\n' '{"window_start":"2026-12-02T23:59:59Z","window_end":"2026-12-03T00:00:00Z","pending_at_window_end":2,"pending_read_at":"2026-12-03T00:00:00.100Z"}' >"$2/meta.json"
-            printf '{}\n' >"$2/summary.json"
+            out=$2 end_burst=0 stub_latency=
+            while (($# >= 2)); do
+              case $1 in
+                -replay-window-end-burst) end_burst=$2; shift ;;
+                -stub-latency) stub_latency=$2; shift ;;
+              esac
+              shift
+            done
+            jq -n --argjson burst "$end_burst" --arg latency "$stub_latency" '{
+              window_start: "2026-12-02T23:59:59Z", window_end: "2026-12-03T00:00:00Z",
+              stub_latency: $latency, pending_at_window_end: 2,
+              pending_read_at: "2026-12-03T00:00:00.100Z"
+            } | if $burst > 0 then .window_end_burst = {issues: $burst, ok: $burst, failed: 0, late: 0} else . end' >"$out/meta.json"
+            printf '{}\n' >"$out/summary.json"
             ;;
           window)
             printf '%s\n' '{"window_start":"0001-01-01T00:00:00Z"}' >"$2/meta.json"
@@ -615,15 +633,29 @@ comparison_step() {
   "${relay_env[@]}" LOADTEST_TEST_LOADGEN="$load" LOADTEST_TEST_DRAIN="$drain" \
     bash "$relay_dir/run-step.sh" "$step" --replay "$@" >"$temporary_dir/comparison-output" 2>&1 || rc=$?
 }
-comparison_step comparison-ok comparison drained
+comparison_step comparison-ok comparison drained --window-end-burst 480 --stub-latency 2s
 if ((rc != 0)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nembed-pending start\nrun\ndrain 1800\nembed-pending stop\nstop\npg-counters end\nenqueue-lag' ]] ||
   ! jq -e '.reason == "drained" and .pending_at_window_end == 2 and .pending_read_at == "2026-12-03T00:00:00.100Z"
+    and .window_end_burst.issues == 480 and .window_end_burst.ok == 480 and .stub_latency == "2s"
     and .embedding_drain_seconds_from_window_end == 1.1' "$relay_root/runs/comparison-ok/drain.json" >/dev/null ||
   ! jq -e 'length == 1' "$relay_root/runs/comparison-ok/embed-pending.json" >/dev/null; then
   cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
   exit 1
 fi
 printf 'PASS: a replay samples embeddings through the drain, records the backlog, and reads counters on either side\n'
+assert_replay_args() {
+  local recorded
+  recorded=$'\n'$(<"$relay_root/loadgen-run-args")$'\n'
+  if [[ $recorded != *$'\n-stub-latency\n'"$1"$'\n'* ||
+        ( -n $2 && $recorded != *$'\n-replay-window-end-burst\n'"$2"$'\n'* ) ||
+        ( -z $2 && $recorded == *$'\n-replay-window-end-burst\n'* ) ]]; then
+    cat "$relay_root/loadgen-run-args" >&2
+    printf 'FAIL: wanted stub latency %s and end burst %s in loadgen run\n' "$1" "${2:-absent}" >&2
+    exit 1
+  fi
+}
+assert_replay_args 2s 480
+printf 'PASS: a comparison replay passes --window-end-burst and --stub-latency to loadgen run\n'
 
 comparison_step comparison-failed early drained
 if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nembed-pending start\nrun\nembed-pending stop\nstop' ]] ||
@@ -633,15 +665,16 @@ if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\n
 fi
 printf 'PASS: a failed replay skips the drain and still stops the sampler\n'
 
-comparison_step comparison-bound comparison bound --drain-bound 3
+comparison_step comparison-bound comparison bound --drain-bound 3 --window-end-burst 480 --stub-latency 2s
 if ((rc != 1)) || [[ $(<"$relay_root/comparison-calls") != $'pg-counters start\nembed-pending start\nrun\ndrain 3\nembed-pending stop\nstop\npg-counters end\nenqueue-lag' ]] ||
   ! jq -e '.reason == "bound" and .seconds == 3' "$relay_root/runs/comparison-bound/drain.json" >/dev/null; then
   cat "$temporary_dir/comparison-output" "$relay_root/comparison-calls" >&2
   exit 1
 fi
 printf 'PASS: a replay that reaches its drain bound fails and keeps its measurements\n'
+assert_replay_args 2s 480
 
-LOADTEST_SAMPLE_LOAD_SIGNAL=1 comparison_step calibration-ok comparison drained
+LOADTEST_SAMPLE_LOAD_SIGNAL=1 comparison_step calibration-ok comparison drained --stub-latency 40s
 if ((rc != 0)) ||
   ! jq -e 'length == 1' "$relay_root/runs/calibration-ok/load-signal.json" >/dev/null ||
   [[ $(<"$relay_root/comparison-calls") != *$'embed-pending start\nload-signal start\nrun\ndrain 1800\n'* ]]; then
@@ -649,3 +682,60 @@ if ((rc != 0)) ||
   exit 1
 fi
 printf 'PASS: a calibration replay also samples the database load signal\n'
+assert_replay_args 40s ''
+
+# Exercise the Job's actual slot runner without the stack, stub or archive upload.
+(
+  # shellcheck source=jobs/compare-replay.sh
+  source "$here/jobs/compare-replay.sh"
+  export LOADTEST_ROOT="$temporary_dir/compare-job"
+  mkdir -p "$LOADTEST_ROOT/bin"
+  loadtest=$LOADTEST_ROOT parts=$LOADTEST_ROOT
+  cat >"$loadtest/run-step.sh" <<'EOF'
+set -euo pipefail
+name=$1 commit= latency= burst=none
+shift
+while (($#)); do
+  case $1 in
+    --dispatch-commit) commit=$2; shift ;;
+    --stub-latency) latency=$2; shift ;;
+    --window-end-burst) burst=$2; shift ;;
+  esac
+  shift
+done
+printf '%s %s %s %s\n' "$name" "$commit" "$latency" "$burst" >>"$LOADTEST_ROOT/slots"
+out=$LOADTEST_ROOT/runs/$name
+mkdir -p "$out"
+if [[ $name == base-1 ]]; then
+  printf '{"window_end_burst":{"issues":480,"ok":480,"failed":0,"late":1}}\n' >"$out/meta.json"
+  exit 1
+fi
+printf '{"replay":{"saturated":false,"succeeded":{"ids":[1]}}}\n' >"$out/summary.json"
+pending=288
+if [[ $name == base-2 ]]; then pending=287; fi
+printf '{"reason":"drained","pending_at_window_end":%d}\n' "$pending" >"$out/drain.json"
+EOF
+  cat >"$LOADTEST_ROOT/bin/loadgen" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = replay-check-backlog ] && [ "$2" = -step ]
+pending=$(jq -er .pending_at_window_end "$3/drain.json")
+enough=true
+if [[ ${4:-} == -base && $pending -lt 288 ]]; then enough=false; fi
+printf '%s %s\n' "$pending" "$enough"
+EOF
+  chmod +x "$LOADTEST_ROOT/bin/loadgen"
+  archive_step() { :; }
+  BASE_COMMIT=base HEAD_COMMIT=head REPLAY_RATE=0.05 REPLAY_RNG_SEED=1 REPLAY_GOMAXPROCS=2
+  calibrate=false REPLAY_WINDOW_END_BURST=480 stub_latency=2s saturations=0
+  run_comparison >"$temporary_dir/job-output"
+  calibrate=true stub_latency=40s
+  run_slot cal-1 "$BASE_COMMIT" 1 >>"$temporary_dir/job-output"
+  expected=$'base-1 base 2s 480\nbase-1-burst-retry base 2s 480\nhead-1 head 2s 480\nbase-2 base 2s 480\nhead-2 head 2s 480\nbase-3 base 2s 480\nhead-3 head 2s 480\nbase-1-burst-960 base 2s 960\nhead-1-burst-960 head 2s 960\nbase-2-burst-960 base 2s 960\nhead-2-burst-960 head 2s 960\nbase-3-burst-960 base 2s 960\nhead-3-burst-960 head 2s 960\ncal-1 base 40s none'
+  if [[ $(<"$LOADTEST_ROOT/slots") != "$expected" ]]; then
+    cat "$LOADTEST_ROOT/slots" "$temporary_dir/job-output" >&2
+    printf 'FAIL: the comparison did not forward the same settings, retry a late burst, or double the burst for all six slots\n' >&2
+    exit 1
+  fi
+)
+printf 'PASS: the Job retries a late burst in place, doubles the burst for all six slots, and sends no burst in calibration\n'

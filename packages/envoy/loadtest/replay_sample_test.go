@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -28,18 +34,19 @@ func openSamplerTestDB(t *testing.T) (*pgx.Conn, string) {
 }
 
 func TestTheWindowEndReadingIsTakenAtTheWindowsEnd(t *testing.T) {
-	conn, _ := openSamplerTestDB(t)
 	for _, tc := range []struct {
-		name string
-		sql  string
-		want int
+		name, sql, enqueue string
+		want               int
 	}{
 		{"base", `create table public.embeddings (content_hash text, embedded_hash text, dead boolean);
-			insert into public.embeddings values ('a', null, false), ('b', 'b', false), ('c', 'b', true)`, 1},
+			insert into public.embeddings values ('a', null, false), ('b', 'b', false), ('c', 'b', true)`,
+			`insert into public.embeddings values ('new title', null, false)`, 1},
 		{"head", `create table public.embedding_queue (dead boolean);
-			insert into public.embedding_queue values (false), (false), (true)`, 2},
+			insert into public.embedding_queue values (false), (false), (true)`,
+			`insert into public.embedding_queue values (false)`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			conn, dsn := openSamplerTestDB(t)
 			if _, err := conn.Exec(t.Context(), tc.sql); err != nil {
 				t.Fatal(err)
 			}
@@ -57,6 +64,54 @@ func TestTheWindowEndReadingIsTakenAtTheWindowsEnd(t *testing.T) {
 			}
 			if got.Count != tc.want {
 				t.Errorf("pending rows = %d, want %d", got.Count, tc.want)
+			}
+
+			writes, err := pgxpool.New(t.Context(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(writes.Close)
+			// Commit another row after the timestamp's statement has taken the snapshot.
+			frozen, err := readReplayPending(t.Context(), conn, func(ctx context.Context, tx pgx.Tx) (int, error) {
+				var isolation, readOnly string
+				if err := tx.QueryRow(ctx, `select current_setting('transaction_isolation'), current_setting('transaction_read_only')`).Scan(&isolation, &readOnly); err != nil {
+					return 0, err
+				}
+				if isolation != "repeatable read" || readOnly != "on" {
+					return 0, fmt.Errorf("sampling transaction is %q, read only %q", isolation, readOnly)
+				}
+				if _, err := writes.Exec(ctx, tc.enqueue); err != nil {
+					return 0, err
+				}
+				return query(ctx, tx)
+			})
+			if err != nil || frozen.Count != tc.want {
+				t.Fatalf("read after a concurrent commit = %+v (%v), want %d from the timestamp's snapshot", frozen, err, tc.want)
+			}
+
+			const n = 300
+			issues := seedBurstIssues(t, conn, n)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := writes.Exec(r.Context(), tc.enqueue); err != nil {
+					http.Error(w, err.Error(), http.StatusInternalServerError)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			t.Cleanup(server.Close)
+			a := newAPI(server.URL, "local-test-bearer", 8)
+			t.Cleanup(a.client.CloseIdleConnections)
+			start := time.Now()
+			end = start.Add(2 * time.Second)
+			done := make(chan windowEndBurstRecord, 1)
+			go func() { done <- runWindowEndBurst(t.Context(), a, issues, start, end) }()
+			got, err = readReplayPendingAt(t.Context(), conn, query, end)
+			burst := <-done
+			if burstErr := burst.failure(); burstErr != nil {
+				t.Fatal(burstErr)
+			}
+			if delay := got.At.Sub(end); err != nil || delay < 0 || delay > time.Second || got.Count != tc.want+1+n {
+				t.Errorf("burst reading = %+v (%v), want %d pending and a time within 1 s of window end", got, err, tc.want+1+n)
 			}
 		})
 	}
@@ -88,27 +143,32 @@ func TestTheLoadSignalCountsTransactionsNotConnections(t *testing.T) {
 func TestTheBacklogTimesFromTheWindowsEnd(t *testing.T) {
 	end := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name    string
-		pending int
-		samples []replayCountSample
-		want    float64 // negative when the comparison has no time to report
+		name     string
+		pending  int
+		samples  []replayCountSample
+		want     float64 // negative when the comparison has no time to report
+		minimum  int
+		adequate bool
 	}{
 		{"cleared during grace", 3, []replayCountSample{
 			{At: end.Add(500 * time.Millisecond), Count: 2}, {At: end.Add(1500 * time.Millisecond)},
-		}, 1.5},
+		}, 1.5, 1, true},
 		{"sampler cannot supply positive window-end count", 0, []replayCountSample{
 			{At: end.Add(-500 * time.Millisecond), Count: 1}, {At: end.Add(500 * time.Millisecond)},
-		}, -1},
+		}, -1, 1, false},
 		{"ignore empty reads before the backlog was observed", 1, []replayCountSample{
 			{At: end.Add(100 * time.Millisecond)}, {At: end.Add(1100 * time.Millisecond)},
-		}, 1.1},
+		}, 1.1, 1, true},
 		{"no empty read yet", 1, []replayCountSample{
 			{At: end.Add(500 * time.Millisecond), Count: 1},
-		}, -1},
+		}, -1, 0, false},
+		{"base with 287 falls short", 287, []replayCountSample{{At: end.Add(time.Second)}}, 1, minBaseReplayPending, false},
+		{"base with 288 meets the minimum", 288, []replayCountSample{{At: end.Add(time.Second)}}, 1, minBaseReplayPending, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step := t.TempDir()
-			win := replayWindowBacklog{WindowEnd: end, PendingAtWindowEnd: &tc.pending, PendingReadAt: end.Add(200 * time.Millisecond)}
+			win := metaFile{WindowEnd: end, PendingAtWindowEnd: &tc.pending, PendingReadAt: end.Add(200 * time.Millisecond),
+				WindowEndBurst: &windowEndBurstRecord{Issues: 480, OK: 480, StartedAt: end.Add(-30 * time.Second), LastAnswerAt: end.Add(-time.Second)}, StubLatency: "2s"}
 			if err := writePGJSON(filepath.Join(step, "meta.json"), win); err != nil {
 				t.Fatal(err)
 			}
@@ -125,8 +185,9 @@ func TestTheBacklogTimesFromTheWindowsEnd(t *testing.T) {
 			if err := readJSONFile(path, &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.PendingAtWindowEnd == nil || *got.PendingAtWindowEnd != tc.pending || !got.PendingReadAt.Equal(win.PendingReadAt) {
-				t.Errorf("pending_at_window_end and pending_read_at = %+v; want the independent meta.json reading of %d at %s", got, tc.pending, win.PendingReadAt)
+			if got.PendingAtWindowEnd == nil || *got.PendingAtWindowEnd != tc.pending || !got.PendingReadAt.Equal(win.PendingReadAt) ||
+				got.WindowEndBurst == nil || *got.WindowEndBurst != *win.WindowEndBurst || got.StubLatency != win.StubLatency {
+				t.Errorf("drain record = %+v; want backlog %d at %s, burst %+v at %s stub latency", got, tc.pending, win.PendingReadAt, win.WindowEndBurst, win.StubLatency)
 			}
 			if got.Reason != "drained" || got.Seconds != 2 {
 				t.Errorf("coverage drain = %q after %gs, want drained after 2s", got.Reason, got.Seconds)
@@ -138,6 +199,52 @@ func TestTheBacklogTimesFromTheWindowsEnd(t *testing.T) {
 			} else if got.EmbeddingDrainSecs == nil || *got.EmbeddingDrainSecs != tc.want ||
 				got.EmbeddingDrainedAt == nil || !got.EmbeddingDrainedAt.Equal(end.Add(time.Duration(tc.want*float64(time.Second)))) {
 				t.Errorf("embedding drain = %+v, want the first empty reading at %.3fs after window_end", got, tc.want)
+			}
+			if tc.minimum != 0 {
+				if ok, err := got.backlogAtLeast(tc.minimum); err != nil || ok != tc.adequate {
+					t.Errorf("backlog of %d at minimum %d accepted = %t (%v), want %t", tc.pending, tc.minimum, ok, err, tc.adequate)
+				}
+			} else if _, err := got.backlogAtLeast(1); err == nil {
+				t.Error("a positive backlog without a later empty reading must not pass")
+			}
+		})
+	}
+}
+
+func TestTheBoundIsTheSmallestCountThatOnePercentOrFewerReach(t *testing.T) {
+	file, err := os.Open(filepath.Join("testdata", "load-signal-histogram.sample"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	histogram := map[int]int{}
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		var value, count int
+		if _, err := fmt.Sscan(line, &value, &count); err != nil || value < 0 || count <= 0 {
+			t.Fatalf("bad histogram entry %q: %v", line, err)
+		}
+		histogram[value] = count
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		hist map[int]int
+		want int
+	}{
+		{"calibration, p99 was 1", histogram, 2},
+		{"exactly 1% at or above the bound", map[int]int{0: 98, 2: 1, 5: 1}, 3},
+		{"all zero", map[int]int{0: 100}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadSignalBound(tc.hist); got != tc.want {
+				t.Errorf("loadSignalBound(%v) = %d, want %d", tc.hist, got, tc.want)
 			}
 		})
 	}

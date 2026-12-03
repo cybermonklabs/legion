@@ -5,10 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -21,27 +23,46 @@ type replayCountSample struct {
 	Count int       `json:"count"`
 }
 
-// Choose once, before the window opens. The count and its timestamp come from one statement.
-func replayPendingQuery(ctx context.Context, conn *pgx.Conn) (string, error) {
+type replayPendingReader func(context.Context, pgx.Tx) (int, error)
+
+// Choose the queue's count once. Both samplers read it in the same kind of snapshot.
+func replayPendingQuery(ctx context.Context, conn *pgx.Conn) (replayPendingReader, error) {
 	head, err := replayUsesEmbeddingQueue(ctx, conn)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	rows := baseEmbeddingRows
 	if head {
 		rows = headEmbeddingRows
 	}
-	return `select count(*), clock_timestamp()` + rows, nil
+	query := `select count(*)` + rows
+	return func(ctx context.Context, tx pgx.Tx) (int, error) {
+		var count int
+		err := tx.QueryRow(ctx, query).Scan(&count)
+		return count, err
+	}, nil
 }
 
-func readReplayPending(ctx context.Context, conn *pgx.Conn, query string) (replayCountSample, error) {
+func readReplayPending(ctx context.Context, conn *pgx.Conn, read replayPendingReader) (replayCountSample, error) {
 	var sample replayCountSample
-	err := conn.QueryRow(ctx, query).Scan(&sample.Count, &sample.At)
+	err := pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		// The first statement establishes the snapshot and timestamps its start, not the end of
+		// the count. A concurrent commit cannot move the timestamp and count to different snapshots.
+		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&sample.At); err != nil {
+			return err
+		}
+		var err error
+		sample.Count, err = read(ctx, tx)
+		return err
+	})
+	if err != nil {
+		return replayCountSample{}, err
+	}
 	sample.At = sample.At.UTC()
-	return sample, err
+	return sample, nil
 }
 
-func readReplayPendingAt(ctx context.Context, conn *pgx.Conn, query string, windowEnd time.Time) (replayCountSample, error) {
+func readReplayPendingAt(ctx context.Context, conn *pgx.Conn, query replayPendingReader, windowEnd time.Time) (replayCountSample, error) {
 	if !sleepUntil(ctx, windowEnd) {
 		return replayCountSample{}, ctx.Err()
 	}
@@ -51,9 +72,11 @@ func readReplayPendingAt(ctx context.Context, conn *pgx.Conn, query string, wind
 }
 
 type replayWindowBacklog struct {
-	WindowEnd          time.Time `json:"window_end"`
-	PendingAtWindowEnd *int      `json:"pending_at_window_end,omitempty"`
-	PendingReadAt      time.Time `json:"pending_read_at,omitzero"`
+	WindowEnd          time.Time             `json:"window_end"`
+	WindowEndBurst     *windowEndBurstRecord `json:"window_end_burst,omitempty"`
+	StubLatency        string                `json:"stub_latency"`
+	PendingAtWindowEnd *int                  `json:"pending_at_window_end,omitempty"`
+	PendingReadAt      time.Time             `json:"pending_read_at,omitzero"`
 }
 
 func recordReplayEmbeddingDrain(step string, samples []replayCountSample) error {
@@ -69,6 +92,7 @@ func recordReplayEmbeddingDrain(step string, samples []replayCountSample) error 
 	if err := readJSONFile(filepath.Join(step, "meta.json"), &window); err != nil {
 		return err
 	}
+	drain.WindowEndBurst, drain.StubLatency = window.WindowEndBurst, window.StubLatency
 	drain.PendingAtWindowEnd, drain.PendingReadAt = window.PendingAtWindowEnd, window.PendingReadAt
 	if window.PendingAtWindowEnd != nil && *window.PendingAtWindowEnd > 0 && !window.PendingReadAt.IsZero() && !window.WindowEnd.IsZero() {
 		for _, sample := range samples {
@@ -106,7 +130,7 @@ func runReplaySampler(name string, args []string) error {
 		return err
 	}
 	defer conn.Close(context.Background())
-	var query string
+	var query replayPendingReader
 	if name == "embed-pending" {
 		query, err = replayPendingQuery(setup, conn)
 	}
@@ -120,7 +144,7 @@ func runReplaySampler(name string, args []string) error {
 	for ctx.Err() == nil {
 		read, cancel := context.WithTimeout(ctx, pgReadTimeout)
 		var sample replayCountSample
-		if query != "" {
+		if query != nil {
 			sample, err = readReplayPending(read, conn, query)
 		} else {
 			sample.Count, sample.At, err = textversions.ReadLoadSignal(read, conn)
@@ -173,4 +197,46 @@ func runReplaySampler(name string, args []string) error {
 		return recordReplayEmbeddingDrain(*step, samples)
 	}
 	return nil
+}
+
+// A bound may leave at most floor(n/100) readings at or above it. Walk down from the
+// highest count until adding the next group would exceed that share.
+func loadSignalBound(histogram map[int]int) int {
+	total := 0
+	for _, n := range histogram {
+		total += n
+	}
+	keys := slices.Sorted(maps.Keys(histogram))
+	tail := 0
+	for _, count := range slices.Backward(keys) {
+		tail += histogram[count]
+		if tail > total/100 {
+			return count + 1
+		}
+	}
+	return 1
+}
+
+func runLoadSignalBound(paths []string) error {
+	if len(paths) == 0 {
+		return errors.New("load-signal-bound needs load-signal.json paths")
+	}
+	histogram := map[int]int{}
+	for _, path := range paths {
+		var samples []replayCountSample
+		if err := readJSONFile(path, &samples); err != nil {
+			return err
+		}
+		if len(samples) == 0 {
+			return fmt.Errorf("%s: no load-signal readings", path)
+		}
+		for _, sample := range samples {
+			if sample.Count < 0 {
+				return fmt.Errorf("%s: negative load-signal count %d", path, sample.Count)
+			}
+			histogram[sample.Count]++
+		}
+	}
+	_, err := fmt.Println(loadSignalBound(histogram))
+	return err
 }

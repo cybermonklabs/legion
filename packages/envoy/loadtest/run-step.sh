@@ -16,7 +16,7 @@
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
 #     [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE] [--heap-samples] [--out <dir>]
-#     [--from-dir DIR] [--drain-bound 1800]
+#     [--from-dir DIR] [--drain-bound 1800] [--window-end-burst N] [--stub-latency 2s]
 #
 # From a fresh checkout it sets up, starts and seeds the stack (stack.sh). Then, every step that is
 # not part of a series: it rebuilds the binaries from this checkout (stack.sh setup, incremental) and
@@ -51,6 +51,8 @@
 # copied into the step directory.
 # Where the build serves comparison coverage, read Postgres counters around the replay and
 # wait for upkeep after a successful loadgen run, up to --drain-bound seconds, before the stop.
+# --window-end-burst patches the titles of N issues near the window's end. --stub-latency
+# records the externally configured stub's delay; this script does not start the stub.
 #
 # Dispatch (and the listener's latency proxy) are stopped when the step ends, pass or fail, so the
 # box is idle between steps; Postgres, the proxy, NATS and the listener keep running (stack.sh stop
@@ -270,6 +272,13 @@ while [ $# -gt 0 ]; do
         flag=--replay-keys-file
         value=$(abs_file --keys-file "$value")
         ;;
+      --window-end-burst)
+        [[ $value =~ ^[0-9]+$ ]] || die "--window-end-burst '$value' is not a non-negative whole number"
+        flag=--replay-window-end-burst
+        ;;
+      --stub-latency)
+        [[ $value =~ ^(0|[1-9][0-9]*)s$ ]] || die "--stub-latency '$value' is not a non-negative number of whole seconds"
+        ;;
       --warmup | --rng-seed) ;;
       --gomaxprocs)
         [[ $value =~ ^[1-9][0-9]*$ ]] || die "--gomaxprocs '$value' is not a positive integer"
@@ -317,6 +326,7 @@ while [ $# -gt 0 ]; do
         continue
         ;;
       --route-mix) value=$(abs_file --route-mix "$value") ;;
+      --window-end-burst | --stub-latency) die "$flag requires --replay" ;;
       *) die "unknown flag '$flag'" ;;
     esac
   fi
