@@ -720,19 +720,19 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	const message = "dispatch: merge window reconcile pass"
 	const rules = "GET /repos/{owner}/{repo}/rules/branches/{branch}"
 	const pull = "GET /repos/{owner}/{repo}/pulls/{number}"
-	want := [][]windowRequestCount{
+	want := [][]githubapp.RequestCount{
 		{
-			{"GET /repos/{owner}/{repo}/installation", repo, "", 200, 2},
-			{pull, repo, "1", 200, 1},
-			{pull, repo, "1", 502, 1},
-			{pull + "/commits", repo, "1", 200, 1},
-			{rules, repo, "1", 200, 1},
-			{"POST /app/installations/{installation}/access_tokens", repo, "1", 201, 1},
-			{"POST /graphql", repo, "1", 200, 2},
+			{Endpoint: "GET /repos/{owner}/{repo}/installation", Repository: repo, Answer: 200, Count: 2},
+			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 200, Count: 1},
+			{Endpoint: pull, Repository: repo, Installation: "1", Answer: 502, Count: 1},
+			{Endpoint: pull + "/commits", Repository: repo, Installation: "1", Answer: 200, Count: 1},
+			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 200, Count: 1},
+			{Endpoint: "POST /app/installations/{installation}/access_tokens", Repository: repo, Installation: "1", Answer: 201, Count: 1},
+			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 		{
-			{rules, repo, "1", 304, 1},
-			{"POST /graphql", repo, "1", 200, 2},
+			{Endpoint: rules, Repository: repo, Installation: "1", Answer: 304, Count: 1},
+			{Endpoint: "POST /graphql", Repository: repo, Installation: "1", Answer: 200, Count: 2},
 		},
 	}
 	for i, want := range want {
@@ -745,7 +745,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 			t.Fatalf("pass %d: got %d log entries, want %d: %s", i+1, len(lines), i+1, lines)
 		}
 		var logged struct {
-			Requests []windowRequestCount `json:"requests"`
+			Requests []githubapp.RequestCount `json:"requests"`
 		}
 		if err := json.Unmarshal([]byte(lines[i]), &logged); err != nil {
 			t.Fatal(err)

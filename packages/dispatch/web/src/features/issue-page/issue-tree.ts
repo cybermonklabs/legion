@@ -148,6 +148,11 @@ export interface NodeChip {
   /** Whether the decision holding this chip changed after it first named the target and the
    *  target has not changed since (`DecisionLink.stale`); absent for every other edge. */
   readonly stale?: boolean;
+  /** The issue's status as the batched reference read answered it (`ReferenceTarget.status`),
+   *  which the page publishes beside the issue's name for the mark a reference to it draws
+   *  (`chipNaming`'s `statuses`); absent for every other target, and where the read answers
+   *  none. */
+  readonly status?: string;
 }
 
 /** What the coverage read counts for one requirement, with no identity behind either number. */

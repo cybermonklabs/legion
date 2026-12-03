@@ -2091,8 +2091,8 @@ func payloadFacts(repoFull string, payload pullRequestPayload) attributionFacts 
 // is, stamped so the batch moves on and does not warn about the same row every pass. A canonical
 // name GitHub does not allow (refs.SplitGitHubRepo's refs.ErrNotGitHubRepo) is stamped the same
 // way, before any GitHub call, and comes back as that error, so the reconcile warns of the row on
-// the pass that stamps it and not on every pass; a rate limit comes back as the
-// *githubapp.RateLimitError, which stops the batch. The row is stamped even when the commit
+// the pass that stamps it and not on every pass; a rate limit remains available through
+// githubapp.AsRateLimit and stops the batch. The row is stamped even when the commit
 // messages could not be read, so it is not read again at every pass, and that write, being
 // incomplete, leaves any attribution the row already carries standing; the pull request's next
 // event reads the commit messages again where its attribution needs them.
@@ -2116,8 +2116,32 @@ func (a *Attributor) RefreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
 ) error {
-	_, err := a.refreshPullRequestHead(ctx, pool, client, broker, repoFull, number, now, false)
+	_, _, err := a.FreshPullRequestHead(ctx, pool, client, broker, repoFull, number, now)
 	return err
+}
+
+// FreshHead is one pull request as a read of GitHub answered it a moment ago, after its row was stored.
+type FreshHead struct {
+	PullRequestHead
+	// HeadRepository is the repository GitHub names for the head branch, "" where it names none (a deleted fork).
+	HeadRepository string
+	// Locked reports whether the pull request conversation is locked.
+	Locked bool
+	// BaseArchived reports whether the base repository is archived.
+	BaseArchived bool
+}
+
+// FromFork reports whether the head is outside the pull request's own repository, including a deleted fork.
+func (h FreshHead) FromFork() bool { return !headInOwnRepository(h.Repo, h.HeadRepository) }
+
+// FreshPullRequestHead reads and stores a pull request with the App's read token.
+// If it only stamps an existing row, it returns no head and false.
+// Callers can recognize rate limits with githubapp.AsRateLimit.
+func (a *Attributor) FreshPullRequestHead(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	repoFull string, number int, now time.Time,
+) (FreshHead, bool, error) {
+	return a.freshPullRequestHead(ctx, pool, client, broker, repoFull, number, now, false)
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
@@ -2132,29 +2156,41 @@ func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time, owedRead bool,
 ) (attributed bool, err error) {
+	head, answered, err := a.freshPullRequestHead(ctx, pool, client, broker, repoFull, number, now, owedRead)
+	return answered && head.AttributionComplete, err
+}
+
+// freshPullRequestHead shares the write and attribution recheck between fresh
+// close-step reads and the window's owed reads, which keep their selected generation.
+func (a *Attributor) freshPullRequestHead(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
+	repoFull string, number int, now time.Time, owedRead bool,
+) (FreshHead, bool, error) {
 	read, stamp, err := a.readPullRequestHead(ctx, pool, client, repoFull, number, now)
 	if stamp {
 		if !owedRead && len(a.mergeWindow) != 0 {
 			canonical := a.canonical(repoFull)
 			if a.servesWindow(canonical) {
-				return false, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, canonical, number, now))
+				return FreshHead{}, false, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, canonical, number, now))
 			}
 		}
-		return false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
+		return FreshHead{}, false, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, now))
 	}
 	if err != nil {
-		return false, err
+		return FreshHead{}, false, err
 	}
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := upsertHeadUnderCanonicalName(ctx, pool, broker, *head, repoFull); err != nil {
-		return false, err
+		return FreshHead{}, false, err
 	}
 	if err := a.leaveUnreadIfOvertaken(ctx, pool, &read); err != nil {
-		return false, err
+		return FreshHead{}, false, err
 	}
-	return head.AttributionComplete, nil
+	return FreshHead{
+		PullRequestHead: *head, HeadRepository: read.headRepo, Locked: read.locked, BaseArchived: read.baseArchived,
+	}, true, nil
 }
 
 // headRead holds the row from one GitHub read and the inputs for the writer's
@@ -2163,6 +2199,10 @@ type headRead struct {
 	head     PullRequestHead
 	facts    attributionFacts
 	headRepo string
+	// locked is the conversation lock from the fresh GitHub answer.
+	locked bool
+	// baseArchived is the base repository's archive flag from the fresh GitHub answer.
+	baseArchived bool
 }
 
 // readPullRequestHead is the shared GitHub read of a refresh. stamp means that the caller
@@ -2197,9 +2237,11 @@ func (a *Attributor) readPullRequestHead(
 	facts := payloadFacts(canonical, payload)
 	facts.CommitMessages = attributed.messages
 	return headRead{
-		head:     headRow(canonical, payload, attributed, &now),
-		facts:    facts,
-		headRepo: headRepositoryOf(payload),
+		head:         headRow(canonical, payload, attributed, &now),
+		facts:        facts,
+		headRepo:     headRepositoryOf(payload),
+		locked:       payload.Locked,
+		baseArchived: payload.Base.Repo.Archived,
 	}, false, nil
 }
 

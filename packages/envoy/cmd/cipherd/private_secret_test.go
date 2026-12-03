@@ -91,7 +91,6 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount,
 		"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-		"BROKER_DRAIN_SECONDS=0",
 	}})
 	base := "http://" + broker.Addr
 	requireHealthy(t, broker.Addr)

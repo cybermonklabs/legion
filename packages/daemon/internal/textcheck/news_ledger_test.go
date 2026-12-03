@@ -13,8 +13,8 @@ import (
 // fresh agent's record inherited.
 var newsLedgerUses = map[string][]string{
 	modulePath + "/internal/record": {"BaselineTold", "BaselineAgentTold", "RaiseTold", "FillTold", "SettleOpening", "CloseOpenings", "TreeTold",
-		"OwedNews"},
-	modulePath + "/internal/daemon": {"phaseHolder", "owedToClaim", "readNewsAtSend"},
+		"OwedNews", "PhaseHolder"},
+	modulePath + "/internal/daemon": {"owedToClaim", "readNewsAtSend"},
 	modulePath + "/internal/store":  {"foldDesignNews", "foldInheritedNews"},
 }
 
@@ -39,8 +39,6 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded"}},
 	{file: "internal/daemon/design_news.go", fn: "workflowRuntime.queueOwedDesignNews"}: {calls: 1, tests: []string{
 		"TestTheSweepQueuesTheReconcileOfATreeOwedNewsAndOfNoOther"}},
-	{file: "internal/daemon/design_news_holders.go", fn: "newsClaims.holderOf"}: {calls: 1, tests: []string{
-		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
 	{file: "internal/daemon/design_news_send.go", fn: "renderNews"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestARetriedAgentCarriesItsNews"}},
 	{file: "internal/daemon/design_news_send.go", fn: "readNewsTree"}: {calls: 1, tests: []string{
@@ -49,6 +47,8 @@ var newsLedgerReaders = map[readerSite]inventoryReader{
 		"TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend"}},
 	{file: "internal/record/design_news_store.go", fn: "TreeNewsFacts"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
+	{file: "internal/record/news_holders.go", fn: "NewsClaims.HolderOf"}: {calls: 1, tests: []string{
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews", "TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone"}},
 	{file: "internal/store/design_news_told.go", fn: "settleDesignNews"}: {calls: 2, tests: []string{
 		"TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent", "TestTheDesignNewsMigrationGivesEachHolderRowItsPhaseHoldersAgent",
 		"TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask", "TestTheMarkOfARecordsOpeningOrdersItsLastWrite"}},
