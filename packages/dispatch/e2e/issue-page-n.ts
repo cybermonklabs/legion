@@ -130,10 +130,11 @@ export function zoomCrumbs(page: Page): Locator {
  *  list; the spec opened at an address whose `?mark=` is a short id two comments share, which lists
  *  both over it (`document-matches`); that spec with its question card's Decline to answer dialog
  *  open (`decline-dialog`); that spec with a question its asker reworded, a person answered and a
- *  session replied under, its Reaches list opened (`settled-question`); Conversation with Details
- *  at the facts of that question's row, which draw its earlier wording (`reworded-facts`); the
- *  issue's address of a comment written short that two comments share, which lists both in the
- *  outline's place (`item-matches`); and each of the four views and Threads, drawn whole.
+ *  session replied under, with the open question's Reaches list opened (`settled-question`);
+ *  Conversation with Details at the facts of that question's row, which draw its earlier wording
+ *  (`reworded-facts`); the issue's address of a comment written short that two comments share,
+ *  which lists both in the outline's place (`item-matches`); and each of the four views and
+ *  Threads, drawn whole.
  */
 export const COLOUR_STATES = [
   "conversation",

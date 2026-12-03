@@ -3027,14 +3027,14 @@ async function holdVerificationReads(
  * children, and its history; Dashboard, at the issue's bare address; Documents' list; the
  * Verification view, whose reads the caller holds (`holdVerificationReads`), with its loading line;
  * the document a spec block cites, opened from Documents' list, with its heading and its editor's
- * words; the spec at the address whose `?mark=` is the short id of the first thread and of its
- * twin (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); that
- * spec with its question card's Decline to answer dialog open over the page, pressed open as a
- * reader opens it; that spec with the settled question's card drawing its reply, Write a reply and
- * its earlier wording, and its Reaches list opened; Conversation with Details at the facts of the
- * settled question's row, its earlier wording opened; the issue's address of a comment with that
- * short id, with the same list in the outline's place; and each of the four views and Threads at
- * its address (`openPageState`), a view with no loading line left.
+ * words; the spec at the address whose `?mark=` is the short id of the first thread and of its twin
+ * (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); that spec
+ * with its question card's Decline to answer dialog open over the page, pressed open as a reader
+ * opens it; that spec with the settled question's card drawing its reply, Write a reply and its
+ * earlier wording, with the open question's Reaches list opened; Conversation with Details at the
+ * facts of the settled question's row, its earlier wording opened; the issue's address of a comment
+ * with that short id, with the same list in the outline's place; and each of the four views and
+ * Threads at its address (`openPageState`), a view with no loading line left.
  */
 async function openColourState(
   page: Page,
@@ -3090,36 +3090,42 @@ async function openColourState(
   if (state === "settled-question") {
     await gotoIssue(page, await specAddress(seeded.key));
     await expect(openedEditor(page), `${where}: no editor`).toBeVisible();
-    // The settled question's card: its reworded question, its thread with the reply under it and
-    // "Write a reply", and its Reaches list, opened as a reader opens it.
-    const card = openedArtifact(page).getByTestId(`ask-${seeded.settledQuestion}`);
-    await expect(card, `${where}: the settled question draws no card`).toContainText(
-      SETTLED_QUESTION_REWORDED
-    );
+    // The settled question's block draws its reworded question, and under it its record with the
+    // question's earlier wording and its thread (`thread-<id>`): its replies, one deleted, the fold
+    // over the oldest, and "Write a reply", the one in the document, since the open question takes
+    // none. The open question's card draws a Reaches list, opened as a reader opens it.
+    const document = openedArtifact(page);
     await expect(
-      card.getByRole("button", { exact: true, name: "Write a reply" }),
+      openedEditor(page),
+      `${where}: the settled question's block draws no reworded question`
+    ).toContainText(SETTLED_QUESTION_REWORDED);
+    const thread = document.getByTestId(`thread-${seeded.settledQuestion}`);
+    await expect(
+      document.getByRole("button", { exact: true, name: "Write a reply" }),
       `${where}: the settled question draws no Write a reply`
     ).toBeVisible();
     await expect(
-      card.getByText(SETTLED_REPLY),
+      thread.getByText(SETTLED_REPLY),
       `${where}: the settled question draws no reply`
     ).toBeVisible();
     await expect(
-      card.locator("[data-post-deleted]"),
+      thread.locator("[data-post-deleted]"),
       `${where}: the settled question draws no deleted reply`
     ).toBeVisible();
     // The fold opened, so the oldest reply is read too.
-    await card.getByRole("button", { exact: true, name: "Show 1 earlier reply" }).click();
+    await thread.getByRole("button", { exact: true, name: "Show 1 earlier reply" }).click();
     await expect(
-      card.getByText("The prototype's own face is the one to keep."),
+      thread.getByText("The prototype's own face is the one to keep."),
       `${where}: the settled question's fold opens on no reply`
     ).toBeVisible();
-    await openEarlierWording(card, where);
-    const recipients = card.locator('section[aria-label="Recipients"]');
+    await openEarlierWording(document, where);
+    const recipients = document
+      .getByTestId(`ask-${seeded.openQuestion.askId}`)
+      .locator('section[aria-label="Recipients"]');
     await recipients.getByRole("button").first().click();
     await expect(
       recipients.getByRole("list").first(),
-      `${where}: the settled question's Reaches list does not open`
+      `${where}: the open question's Reaches list does not open`
     ).toBeVisible();
     return;
   }
@@ -3220,9 +3226,9 @@ const SETTLED_QUESTION_REWORDED = "Which face does the page draw its labels in, 
  *  issue's address of a comment with that short id lists both in the outline's place
  *  (`item-matches`), and a second question block in the spec (`settled-question`): its asker
  *  reworded it once, a person answered it, another session replied under it three times and took
- *  the second reply back, alice read the thread, and a session follows it, so its card draws its
- *  edit history, its thread with the oldest reply folded, a deleted reply and "Write a reply", and
- *  a Reaches list with a follower. */
+ *  the second reply back, and alice read the thread, so its record draws its edit history and its
+ *  thread with the oldest reply folded, a deleted reply and "Write a reply"; and a session follows
+ *  the open question, so its card's Reaches list holds a follower. */
 async function seedColourStates(): Promise<ColourSeed> {
   const seeded = await seedWholeIssueAdvancing();
   const [thread = ""] = seeded.comments.threads;
@@ -3266,7 +3272,7 @@ async function seedColourStates(): Promise<ColourSeed> {
   await deleteComment(replies[1]?.id ?? "", bob);
   // alice has read the thread through its newest reply, so its oldest folds behind the control.
   await markThreadRead(askId, replies[2]?.created_at ?? "", { login: "alice" });
-  await followAsk(askId, bob.actor.id, bob.actor);
+  await followAsk(seeded.openQuestion.askId, bob.actor.id, bob.actor);
   return { ...seeded, settledQuestion: askId };
 }
 
