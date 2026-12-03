@@ -48,9 +48,10 @@ func TestGhCallModeDecidesTheUncheckedCallsBeforeTheReadGrammar(t *testing.T) {
 		leakguard.VisibilityReadArgs("acme/widgets"),
 		leakguard.VisibilityReadWithHeadersArgs("acme/widgets"),
 		leakguard.VisibilityGraphQLArgs("acme/widgets"),
+		leakguard.ParentLookupArgs("acme/widgets"),
 	} {
 		if target, err := ghTargetOfKept(t, argv, nil, savedGhHelp, noGitRepository, ghroutetest.OwnersOwnDirectories); err != nil || target.WritesNothing {
-			t.Errorf("ghroute.TargetOf(%q) = %+v, %v; want a visibility read outside every read grammar", argv, target, err)
+			t.Errorf("ghroute.TargetOf(%q) = %+v, %v; want an unchecked call outside every read grammar", argv, target, err)
 		}
 	}
 }

@@ -319,13 +319,6 @@ func answerParentLookup(ctx context.Context, started time.Time, env map[string]s
 	bound := programbound.Of(&visibilityAnswerBound)
 	bounded, cancel := context.WithDeadline(ctx, started.Add(bound))
 	defer cancel()
-	if bounded.Err() != nil {
-		if status, ok := signalled(ctx); ok {
-			return status
-		}
-		ghroute.PrintRefusal(stderr, parentLookupPastBound(bound, false))
-		return 1
-	}
 	child := exec.CommandContext(bounded, read.Program, argv...)
 	child.Env = read.Env
 	child.Stdout, child.Stderr = stdout, stderr
@@ -334,8 +327,10 @@ func answerParentLookup(ctx context.Context, started time.Time, env map[string]s
 	if status, ok := signalled(ctx); ok {
 		return status
 	}
-	if killed() {
-		ghroute.PrintRefusal(stderr, parentLookupPastBound(bound, true))
+	// A bound that passed before gh would start leaves no process: exec refuses the start with the
+	// context's error, and the line names the bound as it does for a gh the bound stopped.
+	if ran := killed(); ran || child.Process == nil && errors.Is(err, context.DeadlineExceeded) {
+		ghroute.PrintRefusal(stderr, parentLookupPastBound(bound, ran))
 		return 1
 	}
 	var exited *exec.ExitError

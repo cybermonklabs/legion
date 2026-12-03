@@ -23,8 +23,9 @@ body: |-
     the real gh once with the token of the repository's owner (or the caller's `GH_TOKEN` or
     `GITHUB_TOKEN`), with no shared check, visibility read or private-name pass, passes gh's output
     and exit status on unchanged, and stops gh 15 seconds after the call started. Every other call
-    is guarded as before. Where the bundle holds no gh directory for the owner, it exits 1 and
-    starts no gh, which the check reads as a failed lookup.
+    is guarded as before. Where the bundle holds no gh directory for the owner and the caller sets
+    no `GH_TOKEN` or `GITHUB_TOKEN`, it exits 1 and starts no gh, which the check reads as a failed
+    lookup.
 
     A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
     `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v40`'s

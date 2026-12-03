@@ -1157,16 +1157,18 @@ func graphQLOf(query string) []string {
 
 const inventedMutation = "mutation($owner: String!, $name: String!) { createIssue(input: {repositoryId: $owner, title: $name}) { issue { id } } }"
 
-// runGh passes a call to gh with no guard by its exact argv in five calls, and this is their
-// inventory: the exact `gh api rate_limit` (ghRateLimitRead); the guard's own REST and GraphQL
-// visibility reads (ghVisibilityRead) and the shared check's visibility callback
-// (sharedCheckVisibilityRead), each for exactly the repository PUBLIC_LEAK_CHECK_VISIBILITY_READ
-// names; and the shared check's fork-parent lookup (sharedCheckParentLookup), under
-// GH_HOST=github.com. Each of them is taken by exactly one of the four matchers, and no matcher
-// takes the callback or the GraphQL read of another repository, another query, a mutation, the
-// read with a field added, the read with no variable, a variable naming no repository, or the
-// lookup under the visibility read's variable. `legion gh auth git-credential` is no row: runGh
-// answers it by its first two words, before any argv is matched. The lookup's own near misses are
+// runGh decides five calls by their exact argv before it reads the command, and this is their
+// inventory: the exact `gh api rate_limit` (ghRateLimitRead), the guard's own REST and GraphQL
+// visibility reads (ghVisibilityRead) and the shared check's fork-parent lookup
+// (sharedCheckParentLookup), which it passes to gh with no guard, and the shared check's
+// visibility callback (sharedCheckVisibilityRead), which it answers itself with the guard's REST
+// read (answerVisibilityRead). The guard's reads and the callback are each for exactly the
+// repository PUBLIC_LEAK_CHECK_VISIBILITY_READ names, and the lookup is under GH_HOST=github.com.
+// Each of them is taken by exactly one of the four matchers, and no matcher takes the callback or
+// the GraphQL read of another repository, another query, a mutation, the read with a field added,
+// the read with no variable, a variable naming no repository, or the lookup under the visibility
+// read's variable. `legion gh auth git-credential` is no row: runGh answers it by its first two
+// words, before any argv is matched. The lookup's own near misses are
 // TestSharedCheckParentLookupTakesOnlyTheExactLookup's.
 func TestGhVisibilityReadLetsThroughOnlyTheExactReads(t *testing.T) {
 	t.Parallel()
@@ -1636,19 +1638,19 @@ func TestLegionGhAnswersTheSharedChecksVisibilityRead(t *testing.T) {
 
 // `legion gh` answers the shared check's fork-parent lookup itself, with one run of the real gh
 // handed the call's own argv: no shared check, no visibility read and no private-name pass. The
-// stand-in gh records each call apart from its help reads and from the guard's `--include`
-// visibility reads, with the gh directory, the pager and the tokens it ran with and the names of
-// its environment, and answers with the bytes and the status the row names; the stand-in check
-// records each of its runs in the same record, so the record reads in the order the two ran. Each
-// exact lookup names a rule file whose one rule matches the destination's name, so a private-name
-// pass, had one run, would refuse it; each near miss that should reach gh names one whose rule
-// matches nothing in the call, so the guard clears it. Each run has a state directory of its own,
-// so no kept visibility answers it.
+// stand-in gh answers gh's help from the saved walk, records the guard's `--include` visibility
+// reads apart, and records each other call with the gh directory, the pager and the tokens it ran
+// with and the names of its environment, answering with the bytes and the status the row names;
+// the stand-in check records each of its runs in the same record, so the record reads in the order
+// the two ran. Each exact lookup names a rule file whose one rule matches the destination's name,
+// so a private-name pass, had one run, would refuse it; each near miss that should reach gh names
+// the fixture rules, none of which matches the call, so the guard clears it. Each run has a state
+// directory of its own, so no kept visibility answers it.
 //
 // The exact lookup exits 0 with gh's line byte for byte; the check never runs; gh runs once, under
-// the owner's directory, with no GH_HOST, no enterprise token and GH_PAGER=cat; and the call log
-// holds no line. gh's output passes as gh wrote it, with gh's status: fields all empty, two lines,
-// no final newline, and an exit 4 with text on both streams. Where the configured check cannot run
+// the owner's directory, with no GH_HOST and GH_PAGER=cat; and the call log holds no line. gh's
+// output passes as gh wrote it, with gh's status: fields all empty, two lines, no final newline,
+// and an exit 4 with text on both streams. Where the configured check cannot run
 // (its manifest digest is not the one the role is told), the lookup still answers, and its near
 // miss `--jq .fork` is refused, exit 2, with the guard's setup failure. gh's directory is the one
 // the bundle routes the repository to — a configured rename's `to` owner's for the repository it
@@ -1669,13 +1671,7 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := filepath.Join(t.TempDir(), "gh")
-	script := "#!/bin/sh\nfor last; do :; done\n" +
-		"if [ \"$last\" = --help ]; then\n" +
-		"  printf 'help %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n" +
-		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
-		"  exec cat '" + help + "'/\"${path:-gh}\".txt\nfi\n" +
-		"case \" $* \" in\n" + ghVisibilityReadArgv + ")\n" +
-		"  printf 'visibility %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n  echo public\n  exit 0;;\nesac\n" +
+	script := ghStandInPrefix(help) +
 		"printf 'gh %s\\n' \"$*\" >>\"$GH_STANDIN_RECORD\"\n" +
 		"printf 'in GH_CONFIG_DIR=%s GH_PAGER=%s GH_TOKEN=%s GITHUB_TOKEN=%s names=%s\\n' \"$GH_CONFIG_DIR\" \"${GH_PAGER-unset}\" \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" " +
 		"\"$(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\" >>\"$GH_STANDIN_RECORD\"\n" +
@@ -1688,7 +1684,8 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 	check := ghCheckAt(t, ghCheckPasses)
 	manifest := ghManifestOf(t, check)
 	// ruleFile is a rule file of one rule, whose regex is pattern; destination is one whose rule
-	// matches the name slug, and nothing one whose rule matches no word of any call here.
+	// matches the name slug. nothing is leakguardtest's fixture rules, none of which matches a word
+	// of any call here.
 	const ruleClass = "names the lookup's destination"
 	ruleFile := func(t *testing.T, pattern string) string {
 		t.Helper()
@@ -1700,7 +1697,7 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 		return path
 	}
 	destination := func(t *testing.T, slug string) string { return ruleFile(t, "(?i)"+regexp.QuoteMeta(slug)) }
-	nothing := ruleFile(t, "(?i)"+leakguardtest.Word)
+	nothing := leakguardtest.WriteRules(t, t.TempDir())
 	// pane is the environment of a call made in a pane over the bundle at root, whose GH_CONFIG_DIR
 	// is configDir, under the rule file rules: the stand-in gh, the stand-in check as the
 	// deployment's own, which the role is told the manifest digest of, and GH_HOST=github.com, as
@@ -1751,8 +1748,8 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 	const noTokens = "GH_TOKEN=unset GITHUB_TOKEN=unset"
 	// answered fails t unless got is args answered with one run of gh and nothing else: no run of
 	// the check, no visibility read, and args reaching gh once, under the gh directory dir with the
-	// tokens tokens and GH_PAGER=cat, with no GH_HOST, enterprise token, visibility read variable or
-	// GH_DEBUG in its environment; and no line of the call log.
+	// tokens tokens and GH_PAGER=cat, with no GH_HOST, which the caller set, and no GH_DEBUG in its
+	// environment; and no line of the call log.
 	answered := func(t *testing.T, got lookupRun, args []string, dir, tokens string) {
 		t.Helper()
 		if checked := linesOf(got.record, "checked "); len(checked) != 0 {
@@ -1769,7 +1766,7 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 			if want := "GH_CONFIG_DIR=" + dir + " GH_PAGER=cat " + tokens; setting != want {
 				t.Errorf("gh ran the lookup with %q, want %q", setting, want)
 			}
-			for _, name := range []string{"GH_HOST", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", leakguard.VisibilityReadVar, "GH_DEBUG"} {
+			for _, name := range []string{"GH_HOST", "GH_DEBUG"} {
 				if slices.Contains(strings.Fields(names), name) {
 					t.Errorf("gh ran the lookup with %s in its environment, whose names are %s", name, names)
 				}
@@ -1781,12 +1778,12 @@ func TestLegionGhAnswersTheSharedChecksParentLookup(t *testing.T) {
 	}
 	// guarded fails t unless got is args run as a call with no lookup to answer is, and cleared:
 	// the check's run of args, then the guard's read of acme/widgets's visibility, then args
-	// reaching gh once, with gh's help reads counted apart, and gh's status 0.
+	// reaching gh once, and gh's status 0.
 	guarded := func(t *testing.T, got lookupRun, args []string) {
 		t.Helper()
 		var ran []string
 		for line := range strings.SplitSeq(strings.TrimSuffix(got.record, "\n"), "\n") {
-			if !strings.HasPrefix(line, "help ") && !strings.HasPrefix(line, "in ") {
+			if !strings.HasPrefix(line, "in ") {
 				ran = append(ran, line)
 			}
 		}
@@ -2652,9 +2649,10 @@ func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 // wrote it, the line naming the bound comes after it on standard error, nothing is added to
 // standard output, and the answer is exit 1, no sooner than the bound and within 10 s, since the
 // stand-ins end on the stop's SIGTERM and procgroup's grace is not spent; neither gh nor the
-// process it started is running afterwards. answerParentLookup runs in this process: a test of the
-// built binary cannot read this stop, since each run of it as `legion` has every registered bound
-// stretched to the test binary's deadline (boundByTheEnvironment).
+// process it started is running afterwards. answerParentLookup runs in this process so that each
+// row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
+// (legionWithTheProductsBounds) or the test binary's deadline (boundByTheEnvironment), and a row
+// can shorten neither.
 func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
 	// Not parallel: it sets the package variable visibilityAnswerBound.
 	if visibilityAnswerBound != 15*time.Second {
