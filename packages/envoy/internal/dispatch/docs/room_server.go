@@ -83,7 +83,8 @@ func (r *roomServer) closeRoom(ctx context.Context, room string, force bool) err
 // a room a caller is inside (closeWhenFree): the wait doubles from the first to the longest
 // (roomInUseBackoff). A caller inside a room is a write's publish, a read that loads the room, a
 // settlement's repair or a browser's join, each of which leaves within milliseconds, so the first
-// try again costs a millisecond and a room held longer is tried at most twenty times a second.
+// try again costs a millisecond, and a room held longer is tried twenty times a second once its
+// waits reach the longest.
 const (
 	roomInUseFirstWait   = time.Millisecond
 	roomInUseLongestWait = 50 * time.Millisecond
