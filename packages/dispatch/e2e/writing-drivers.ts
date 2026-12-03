@@ -63,6 +63,7 @@ import {
   seedArchitecture,
   seedWritingBoxes,
   startHolding,
+  WORLD_SESSIONS,
   walkBox,
 } from "./writing-boxes";
 
@@ -372,7 +373,9 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         { mode: "btw", sessionIds: [SESSION.session_id, BROADCAST_RECIPIENT.session_id] }
       );
     },
-    seed: () => setLiveSessions([SESSION, BROADCAST_RECIPIENT]),
+    // The world's sessions, with the dialog's second recipient: the picker's keyboard walk reads
+    // the world's own rows, so the seed adds to them and replaces none.
+    seed: () => setLiveSessions([...WORLD_SESSIONS, BROADCAST_RECIPIENT]),
   },
   "conversation-composer": {
     drive: async (page, world) => {

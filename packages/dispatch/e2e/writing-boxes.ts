@@ -88,6 +88,16 @@ export const SESSION: FakeSession = {
 /** What a pick of `SESSION` writes into a box: the link that names the session. */
 export const SESSION_MENTION = `[@${SESSION.title}](dispatch://agent/${SESSION.session_id})`;
 
+/** The live sessions every world seeds: the session the boxes pick, and the rows the picker's
+ *  keyboard walk scrolls through. A driver that needs another live session seeds these with it. */
+export const WORLD_SESSIONS: readonly FakeSession[] = [
+  SESSION,
+  ...Array.from({ length: SCROLL_ROWS }, (_, index) => ({
+    session_id: `release-coordinator-${index}`,
+    title: `Release coordinator ${String(index).padStart(2, "0")}`,
+  })),
+];
+
 /** The agent writes of this world, which are never the reader's own. */
 const AGENT = { actor: { id: SESSION.session_id, kind: "session" as const }, as: "agent" as const };
 
@@ -145,13 +155,7 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
     AGENT
   );
   expect(document.artifact.slug).toBe("zephyr-md");
-  await setLiveSessions([
-    SESSION,
-    ...Array.from({ length: SCROLL_ROWS }, (_, index) => ({
-      session_id: `release-coordinator-${index}`,
-      title: `Release coordinator ${String(index).padStart(2, "0")}`,
-    })),
-  ]);
+  await setLiveSessions([...WORLD_SESSIONS]);
   // The session's own post on the host: it puts its Agents row in the open list, and it names
   // nothing the query finds.
   await createComment(host.key, { body: "Looking at it." }, AGENT);
