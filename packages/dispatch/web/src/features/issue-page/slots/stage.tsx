@@ -279,10 +279,11 @@ export function ViewStage({
     // gone would focus what the take placed the focus on, off the page.
     const ending = new Set<number>();
     // Puts the focus on `to`, and brings it on screen too once `bring`.
-    // Without `bring` the focus is the view's opening focus, which places no row on screen.
+    // Without `bring` the focus is the view's opening focus, which places no row on screen and
+    // draws no ring until the reader's first key (`focusAsOpening`'s `quiet`).
     const place = (to: HTMLElement): void => {
       if (bring) focusOn(to);
-      else focusAsOpening(to);
+      else focusAsOpening(to, { quiet: true });
     };
     // True once the focus is placed, or once something other than the view's tree holds it.
     // Nothing holds it on the page itself, or on an element that holds the stage

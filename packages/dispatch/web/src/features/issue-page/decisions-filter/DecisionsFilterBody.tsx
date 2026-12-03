@@ -41,7 +41,6 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { type HeadingGroups, type HeadingWords, useOfferHeadings } from "../heading-groups";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
-import { bringOnScreen } from "../identity-block";
 import { documentOfNode } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import type { OutlineReads } from "../outline-reads";
@@ -60,7 +59,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { FAILED_READ_RETRY, FailedReadLine } from "../slots/failed-read-line";
-import { focusIsLoose } from "../tree-focus";
+import { focusAsOpening, focusIsLoose } from "../tree-focus";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
 import { useTreeKeymap } from "../useTreeKeymap";
@@ -834,20 +833,22 @@ export function DecisionsFilterBody({
   const foot = `${headings}-agents`;
   const footRows = `${headings}-agents-rows`;
   const partId = (part: IndexedPart): string => `${headings}-part-${part}`;
-  // Takes the reader to one part from its link in the header: brings the part's heading to the
-  // top under the view row (`scroll-padding-top` clears what stays), then its first drawn row
-  // whole under the heading line as well, by the page's one rule (`bringOnScreen`): placed by the
-  // part's heading alone, the row stood with its first 27 px under the line with a mouse and 39 px
-  // by touch. The focus goes to that row, or to the foot's control while the foot is folded.
+  // Takes the reader to one part from its link in the header: brings the part's group to the top
+  // of the column, its top at the view row's foot (`scroll-padding-top` clears what stays), so
+  // the heading line names the part and the pane's mark is on its line (`heading-line.tsx`'s
+  // `headingAt`: the group whose first line stands at or above the row's foot). The part's first
+  // row takes the focus as the view's opening focus does (`focusAsOpening`), which it does not
+  // place itself on screen for: placed by the page's one rule (`bringOnScreen`, which clears the
+  // heading line too), the row stood whole under the line and the part 30 px under the view row,
+  // so the line still named the part before it. Until the reader's next act the row stays where
+  // the landing left it; the foot's control, where the foot is folded, scrolls nothing.
   const jumpToPart = (part: IndexedPart): void => {
     const group = body.current?.querySelector<HTMLElement>(`[data-group="${CSS.escape(part)}"]`);
     if (group === null || group === undefined) return;
     placeInView(group, { block: "start" });
     const row = group.querySelector<HTMLElement>("[data-node-row]");
-    if (row !== null) {
-      bringOnScreen(row);
-      row.focus({ preventScroll: true });
-    } else if (part === "agents") footControl.current?.focus({ preventScroll: true });
+    if (row !== null) focusAsOpening(row);
+    else if (part === "agents") footControl.current?.focus({ preventScroll: true });
   };
   // The lines the body says over the list: each read that says which entries there are and
   // stands refused, the decisions before the questions, then the names' line (`namesLine`), as

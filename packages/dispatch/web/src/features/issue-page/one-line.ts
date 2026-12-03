@@ -241,14 +241,17 @@ export const MORE_PARTS = "…";
  * state stands before the first line: the number stands whole, then the parts (Spec's state word,
  * or Verification's counts in the header's order of states with "in child issues" after them),
  * each whole, and the first line takes the room that is left, cut as an entry's is
- * (`oneLineCut`), keeping at least a third of the line's room, or its whole width where that is
+ * (`oneLineCut`), keeping at least a third of the line, or its whole width where that is
  * less. Where the parts do not fit beside that third, they give way one at a time from the end,
  * so "in child issues" goes first and "failed" last, and `MORE_PARTS` after the last part drawn
  * says that more stand in the line's accessible name.
  *
  * `before` is the pixels the line spends besides its parts and its words (its shape and its
  * number, each with its gap), `parts` the pixels each part takes with what parts it from the one
- * before, `more` the pixels `MORE_PARTS` takes, and `room` the line's whole room.
+ * before, `more` the pixels `MORE_PARTS` takes, `room` the width its parts and its words share, and
+ * `whole` the width of the box the line stands in, the sides it spends included: the first line
+ * keeps a third of that, as the line is drawn. A third of `room` alone left it 105.8 px of an
+ * index line 332 px wide, 31.9 %, its 20 px of padding not counted.
  */
 export function statedLineCut({
   before,
@@ -256,6 +259,7 @@ export function statedLineCut({
   parts,
   room,
   text,
+  whole = room,
   widthOf,
 }: {
   before: number;
@@ -263,9 +267,10 @@ export function statedLineCut({
   parts: readonly number[];
   room: number;
   text: string;
+  whole?: number;
   widthOf: (text: string) => number;
 }): { readonly cut: OneLineCut; readonly parts: number } {
-  const kept = Math.min(room / 3, widthOf(drawnLine(firstLineOf(text))));
+  const kept = Math.min(whole / 3, widthOf(drawnLine(firstLineOf(text))));
   const after = (drawn: number) =>
     parts.slice(0, drawn).reduce((sum, part) => sum + part, 0) + (drawn < parts.length ? more : 0);
   let drawn = parts.length;
@@ -622,6 +627,7 @@ export function statedLine({
     ),
     room: box.width - padding,
     text,
+    whole: box.width,
     widthOf: (line) => box.widthOf(named(line), HEADING_WORDS_REM, bold ? 600 : undefined),
   });
   return { least: { lead: leadWidth, parts: least }, line: named(drawnLine(cut)), parts: drawn };

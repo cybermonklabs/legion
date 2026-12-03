@@ -2386,6 +2386,48 @@ test("Enter on a statement puts the caret in its words through the outline's edi
   }
 });
 
+// Design part 5.2: a statement's number and its state and checks' link float, so its words wrap
+// under them and the row's whole width is the words'. The editor that replaces the words is a flex
+// box, a formatting context of its own, which the browser lays out beside a float and not under
+// it: after Enter the editor stood between the number and the state, 10 px wide at 390 px, one
+// letter to a line, and 252 to 558 px in a row of 604 to 925 px from 1024 px up. So it stands
+// under them, at the row's whole width, as Conversation's editor stands in its row's content. No
+// DOM of a unit test lays out, so the case reads what places it - the stage clears the floats of
+// the row's first line - and the browser suite's A8 reads the width it comes to.
+test("Enter on a statement draws its editor under the statement's number and state, clear of both", async () => {
+  const user = userEvent.setup();
+  const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
+  const { read, view } = drawBody(
+    issueTree([statement("r1", { children: [checkNode(passed)] })]),
+    [],
+    { checks: [passed], editor: specEditor() }
+  );
+  try {
+    const row = rowOf(view, "spec#b-r1");
+    // The floats of the first line: its number, and its state with its checks' link.
+    for (const part of ["[data-spec-number]", "[data-spec-standing]"]) {
+      expect(row.querySelector(part), `the statement draws no ${part}`).not.toBeNull();
+    }
+    act(() => row.focus());
+    await user.keyboard("{Enter}");
+    const editor = row.querySelector("[data-test-spec-editor]");
+    expect(editor, "Enter drew no editor in the statement's row").toBeInTheDocument();
+    // The box of the words' own element that holds the document's stage, whose place is the row's
+    // to say.
+    const host = [...(row.querySelector("[data-node-words]")?.children ?? [])].find((child) =>
+      child.contains(editor)
+    );
+    expect(host, "the editor stands outside the statement's words").toBeDefined();
+    expect(
+      host?.classList.contains("clear-both"),
+      "the editor's box stands beside the statement's number and state"
+    ).toBe(true);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
 test("a press on a statement's words puts the caret in them, and a press on a link in them follows the link", async () => {
   const user = userEvent.setup();
   const onEditing = mock<OnEditing>(() => {});

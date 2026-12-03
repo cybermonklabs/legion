@@ -35,18 +35,42 @@ export function focusIsLoose(tree: HTMLElement | null): boolean {
  *  (`focusAsOpening`), and null at every other moment. */
 let openingFocus: HTMLElement | null = null;
 
+/** The attribute of an element that holds a focus the reader did not ask for, which draws no ring
+ *  (`styles.css`): a view's opening focus while no key has been pressed (`focusAsOpening`). */
+export const QUIET_FOCUS_ATTRIBUTE = "data-quiet-focus";
+
 /** Puts a view's opening focus on `to` without scrolling to it: the view's tab-stop row or a
  *  failed read's Retry, which its stage gives it (`slots/stage.tsx`'s `ViewStage`), or the view's
  *  tree itself, which the chord that opens a view focuses where the tree draws no row yet
  *  (`useIssueKeymap.ts`'s `reachPart`). A row takes it as the opening's, and does not place
- *  itself on screen while it holds it (`useOpeningFocus`). */
-export function focusAsOpening(to: HTMLElement): void {
+ *  itself on screen while it holds it (`useOpeningFocus`).
+ *
+ *  The stage gives it `quiet`: no reader asked for it, and a browser draws its ring on a focus a
+ *  script gives at a load, before any key was pressed, as it does on one the keyboard moves - a
+ *  2 px ring around Verification's header at every load, whose rows draw no focused look of their
+ *  own. So `to` draws no ring (`QUIET_FOCUS_ATTRIBUTE`) until the reader's first key or the focus
+ *  leaves it: a focus the reader moves with the keyboard from there draws it. A focus the chord
+ *  gives is not quiet, and takes the mark off an element the stage had given it. */
+export function focusAsOpening(to: HTMLElement, { quiet = false }: { quiet?: boolean } = {}): void {
   openingFocus = to;
   try {
     to.focus({ preventScroll: true });
   } finally {
     openingFocus = null;
   }
+  if (!quiet) {
+    to.removeAttribute(QUIET_FOCUS_ATTRIBUTE);
+    return;
+  }
+  if (document.activeElement !== to || to.hasAttribute(QUIET_FOCUS_ATTRIBUTE)) return;
+  to.setAttribute(QUIET_FOCUS_ATTRIBUTE, "");
+  const ended = new AbortController();
+  const end = () => {
+    ended.abort();
+    to.removeAttribute(QUIET_FOCUS_ATTRIBUTE);
+  };
+  window.addEventListener("keydown", end, { capture: true, signal: ended.signal });
+  to.addEventListener("focusout", end, { signal: ended.signal });
 }
 
 /** Whether `element` takes the opening focus a view's stage or chord is giving right now

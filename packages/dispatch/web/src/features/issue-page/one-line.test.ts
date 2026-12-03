@@ -313,6 +313,58 @@ test("a line that says a state keeps its parts whole and a third of its room for
 });
 
 /**
+ * The architect's rulings 2 and 3, row A27: the first line keeps at least a third of the line as
+ * a reader sees it, its padding counted. On INFRA-1196 at 1440 px an index line is 332 px wide
+ * with 20 px of padding, so its parts and words share 312, and a third of those 312 px left
+ * "R3. A…" 105.8 px: 31.9 % of the line. Here the line is 380 px wide, 20 px of it padding, so
+ * the parts and words share 360 px; the number takes 13 px, the parts 61, 61 and 100 px, and the
+ * ellipsis 13 px.
+ */
+test("a line that says a state keeps a third of the whole line for its first line, its padding counted", () => {
+  const name = "R1. The body of the page is the conversation the reader reads.";
+  const stated = (whole?: number) =>
+    statedLineCut({
+      before: 13,
+      more: 13,
+      parts: [61, 61, 100],
+      room: 360,
+      text: name,
+      ...(whole === undefined ? {} : { whole }),
+      widthOf,
+    });
+  // A third of the 360 px room is 120 px: the three parts stand and leave the first line 124 px,
+  // 32.6 % of the 380 px line.
+  expect(stated().parts).toBe(3);
+  // A third of the 380 px line is 126.7 px, which the three parts do not leave: the last gives way.
+  expect(stated(380).parts).toBe(2);
+  // At every width the first line's room, what the line leaves it beside the parts that stand
+  // (their gaps and the ellipsis included), is a third of the line's whole width, unless no part
+  // stands.
+  for (let room = 120; room <= 700; room += 10) {
+    const whole = room + 20;
+    const { parts: drawn } = statedLineCut({
+      before: 13,
+      more: 13,
+      parts: [61, 61, 100],
+      room,
+      text: name,
+      whole,
+      widthOf,
+    });
+    const beside =
+      13 +
+      [61, 61, 100].slice(0, drawn).reduce((sum, part) => sum + part, 0) +
+      (drawn < 3 ? 13 : 0);
+    const kept = room - beside;
+    const third = Math.min(whole / 3, widthOf(drawnLine(firstLineOf(name))));
+    expect(
+      drawn === 0 || kept >= third,
+      `a ${whole} px line keeps ${kept} px for its first line beside ${drawn} parts`
+    ).toBe(true);
+  }
+});
+
+/**
  * Design part 3.2, rule 6 (row A27): every first line of Spec's index starts at one x, so each
  * number stands in a box as wide as the index's widest as it is drawn. The page's face draws its
  * figures at widths of their own, and a box as wide as the first two-digit number left R20 to

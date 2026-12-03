@@ -11,6 +11,7 @@ import { issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { useViewRowOnScreen } from "../NodeRow";
 import { CONTROL_LABELS } from "../page-words";
+import { focusAsOpening, QUIET_FOCUS_ATTRIBUTE } from "../tree-focus";
 import { FailedReadLine } from "./failed-read-line";
 import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
 import { drawAtBrowserEntry, drawnSlot, drawStage } from "./stage-fixtures";
@@ -58,6 +59,60 @@ test("a view's address puts the focus on its tree's tab-stop row", async () => {
     await waitFor(() => expect(document.activeElement).toBe(row));
   } finally {
     view.unmount();
+  }
+});
+
+// Design row A23, the opening focus of a view: at a load, before any key is pressed, the focus the
+// stage gives a view's tab-stop row is one the reader did not ask for, and a browser draws a ring
+// on it as on one the keyboard moves - a 2 px black ring around Verification's header at every
+// load. So it draws none (`styles.css` for the mark `QUIET_FOCUS_ATTRIBUTE`; the browser suite's
+// A23 reads the ring itself) until the reader's first key, or until the focus leaves the row, and
+// a focus the chord that opens a view gives, after the reader's keys, is not quiet.
+test("a view's opening focus draws no ring until the reader's first key, the focus leaving it, or a focus the chord gives", async () => {
+  const draw = async () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    const view = render(
+      <ViewStage>
+        <StandInView />
+      </ViewStage>
+    );
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
+      if (found === null) throw new Error("the view drew no tab-stop row");
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    return { row, view };
+  };
+  const quiet = (row: HTMLElement) => row.hasAttribute(QUIET_FOCUS_ATTRIBUTE);
+
+  const opened = await draw();
+  try {
+    expect(quiet(opened.row), "the view's opening focus draws a ring").toBe(true);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" }));
+    });
+    expect(quiet(opened.row), "the reader's key left the opening focus without a ring").toBe(false);
+  } finally {
+    opened.view.unmount();
+  }
+
+  const left = await draw();
+  try {
+    expect(quiet(left.row)).toBe(true);
+    act(() => left.row.blur());
+    expect(quiet(left.row), "the focus left the row and the row stays without a ring").toBe(false);
+  } finally {
+    left.view.unmount();
+  }
+
+  const chorded = await draw();
+  try {
+    expect(quiet(chorded.row)).toBe(true);
+    act(() => focusAsOpening(chorded.row));
+    expect(quiet(chorded.row), "the chord's focus draws no ring").toBe(false);
+  } finally {
+    chorded.view.unmount();
   }
 });
 

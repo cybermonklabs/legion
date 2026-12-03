@@ -25,7 +25,13 @@ import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
 import { useOfferedHeadings } from "../heading-groups";
+import { headingAt } from "../heading-line";
 import type { OutlineRequest } from "../IssueTree";
+import {
+  HEADING_LINE_HEIGHT_PROPERTY,
+  IDENTITY_HEIGHT_PROPERTY,
+  publishHeadingHeads,
+} from "../identity-block";
 import { artifactsBySlug } from "../issue-artifacts";
 import type { TreeNode } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
@@ -2883,6 +2889,85 @@ test("the header counts each drawn part as a link to it, omits empty parts and n
   } finally {
     scrollBy.mockRestore();
     boxes.mockRestore();
+  }
+});
+
+// Design parts 5 and 5.6, row A9: a press on a part's link in the header leaves the part at the top
+// of the column, its top at the view row's foot, so that the heading line names it (`headingAt`)
+// and the pane's mark is on its line. The part's first row takes the focus there, and the page's
+// rule for a focused row, which clears the heading line as well (`bringOnScreen`), must not move
+// the part off the top: the row placed whole under the line left the part 30 px under the row, and
+// the line named the part before it. happy-dom lays nothing out, so the case lays the page out as
+// a column - each group and each row at a place of its own, less how far the page has scrolled,
+// which the page's own scrolls (`window.scrollBy`) move - under a band of 100 px and a heading
+// line of 36 px.
+test("a press on a part's link in the header leaves the part at the column's top, where the heading line names it", async () => {
+  const user = userEvent.setup();
+  const band = 100;
+  const lineHeight = 36;
+  const root = document.documentElement;
+  root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
+  root.style.setProperty(HEADING_LINE_HEIGHT_PROPERTY, `${lineHeight}px`);
+  root.style.setProperty("scroll-padding-top", `${band}px`);
+  // Where each part stands on the page, 700 px apart; its heading takes 26 px, then its rows
+  // follow 124 px apart.
+  const parts = ["open_questions", "review", "yours", "agents"];
+  let scrolled = 0;
+  const real = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const group = this.closest("[data-group]");
+    const part = group?.getAttribute("data-group") ?? "";
+    if (group === null || !parts.includes(part)) return real.call(this);
+    const top = parts.indexOf(part) * 700;
+    if (this === group) return new DOMRect(0, top - scrolled, 600, 600);
+    const at = [...group.querySelectorAll("[data-node-row]")].indexOf(this);
+    return at < 0 ? real.call(this) : new DOMRect(0, top + 26 + at * 124 - scrolled, 600, 100);
+  });
+  // The body scrolls by `scrollBy(0, down)` alone, so the mock reads the second argument.
+  const scrollBy = spyOn(window, "scrollBy").mockImplementation(((
+    _across: number,
+    down: number
+  ) => {
+    scrolled += Number(down);
+  }) as typeof window.scrollBy);
+  try {
+    const view = renderBody(wholeIssue());
+    // The heading line tells the page's rule for a row where the heads of the groups it names
+    // are (`HeadingLine`), so a row under a head is placed clear of the line.
+    const offered = JSON.parse(
+      view.container.querySelector("[data-headings-probe]")?.textContent ?? "null"
+    ) as { heads: string } | null;
+    publishHeadingHeads(offered?.heads);
+    for (const part of ["yours", "review"]) {
+      const link = view.container.querySelector<HTMLElement>(
+        `[data-decisions-header-part="${part}"]`
+      );
+      if (link === null) throw new Error(`no header link for ${part}`);
+      await user.click(link);
+      await waitFor(() => expect(focusedRow(view)).toBe(rowsOfPart(view, part)[0]));
+      // The line names the group whose top stands at or above the view row's foot, as the page
+      // reads it every frame.
+      const groups = [...view.container.querySelectorAll<HTMLElement>("[data-group]")];
+      const named = headingAt({
+        count: groups.length,
+        edge: band,
+        height: lineHeight,
+        idAt: (index) => groups[index]?.getAttribute("data-group") ?? undefined,
+        topAt: (index) => groups[index]?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY,
+      });
+      expect(named?.id, `the heading line names the part ${part} brought to the top`).toBe(part);
+    }
+    expect(scrollBy).toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    publishHeadingHeads(undefined);
+    scrollBy.mockRestore();
+    boxes.mockRestore();
+    root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+    root.style.removeProperty(HEADING_LINE_HEIGHT_PROPERTY);
+    root.style.removeProperty("scroll-padding-top");
   }
 });
 

@@ -428,6 +428,44 @@ async function readEveryControl(
   return read;
 }
 
+/**
+ * The controls of a focused row's line of acts (`[data-row-act]`, `[data-row-copy]`: Reply, Copy
+ * reference) as A1 reads them with the line held above the box at the foot: how many there are,
+ * and each corner of the 44 px square centred on each, 1 px inside, at which `elementFromPoint`
+ * answers neither the control nor a node inside it (as `controlTargets` reads every other
+ * control). The line stands just above the box (A24), and the bottom 4 px of each square stood
+ * under the box when the line's foot was the control's own.
+ */
+function heldLineCorners(row: Locator): Promise<{ controls: number; missed: readonly string[] }> {
+  return settledValue("the corners of the held line's controls", () =>
+    row.evaluate((element) => {
+      const missed: string[] = [];
+      const controls = [
+        ...element.querySelectorAll<HTMLElement>(
+          "[data-row-acts] [data-row-act], [data-row-acts] [data-row-copy]"
+        ),
+      ];
+      for (const control of controls) {
+        const box = control.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        for (const [corner, cx, cy] of [
+          ["top left", x - 21, y - 21],
+          ["top right", x + 21, y - 21],
+          ["bottom left", x - 21, y + 21],
+          ["bottom right", x + 21, y + 21],
+        ] as const) {
+          const hit = document.elementFromPoint(cx, cy);
+          if (hit === null || !control.contains(hit)) {
+            missed.push(`"${(control.textContent ?? "").trim()}" ${corner}`);
+          }
+        }
+      }
+      return { controls: controls.length, missed };
+    })
+  );
+}
+
 // SLOW(>=2s): the views seed, then at four sizes eight loads of the page, each of its menus
 // opened, and every control brought on screen and measured.
 test("A1 by touch, every control of part 4's first row is at most 36 px tall and its 44 px square is its own @views", async ({
@@ -448,6 +486,23 @@ test("A1 by touch, every control of part 4's first row is at most 36 px tall and
             `${sizeName(size)}, ${one.state}: ${one.control} has no hit area at its ${one.missed.join(", ")}`
           );
         }
+      }
+      // The line of acts of a focused row taller than the screen is held above the box at the
+      // foot, and the whole 44 px square of each control stands clear of the box (part 4).
+      await openView(page, seed, "conversation");
+      const long = rowOf(page, seed.comments.mine).first();
+      await expect(
+        long,
+        `Conversation draws no row of the reader's long thread at ${sizeName(size)}`
+      ).toHaveCount(1);
+      await long.focus();
+      const held = await heldLineCorners(long);
+      if (held.controls === 0)
+        failures.push(
+          `${sizeName(size)}: the focused long row draws no control in its line of acts`
+        );
+      for (const corner of held.missed) {
+        failures.push(`${sizeName(size)}, the held line of acts: ${corner} has no hit area`);
       }
     });
   }
@@ -1085,6 +1140,77 @@ function headingPlaces(
   }
 }
 
+/**
+ * A9's press on each part's link in Decisions' header (part 5.6): the part's heading stands at the
+ * view row's foot, within 1 px, so that the heading line under the row names it and,
+ * where the pane stands, the current mark is on its index line. Pressed from the page's top, as a
+ * reader reads the header, by the screen's point, with a tap by touch. The part may stand lower
+ * only where the page ends before it can scroll that far. A part brought to the top and then
+ * placed whole under the heading line stood 30 px under the row by touch and 18 px with a mouse,
+ * and the line named the part before it.
+ */
+async function expectPartLinksAtTheTop(page: Page, size: ViewSize, where: string): Promise<void> {
+  const parts = await settledValue("Decisions' header links", () =>
+    page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          "[data-issue-page] [data-view-header] [data-decisions-header-part]"
+        ),
+      ].map((link) => link.getAttribute("data-decisions-header-part") ?? "")
+    )
+  );
+  expect(parts.length, `Decisions' header draws no link to a part at ${where}`).toBeGreaterThan(0);
+  for (const part of parts) {
+    await scrollDocumentTo(page, 0);
+    const link = viewHeader(page).locator(`[data-decisions-header-part="${part}"]`);
+    const at = await settledValue(`the header link of ${part} as the screen shows it`, () =>
+      link.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      })
+    );
+    await settleAfter(page, () =>
+      size.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y)
+    );
+    const stood = await settledValue(`where ${part} stands after its link was pressed`, () =>
+      page.evaluate((id) => {
+        const edge =
+          document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+            .bottom ?? 0;
+        const top =
+          document
+            .querySelector(
+              `[data-issue-page] [data-group="${CSS.escape(id)}"] [data-decisions-heading]`
+            )
+            ?.getBoundingClientRect().top ?? null;
+        return {
+          atEnd: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1,
+          edge,
+          top,
+        };
+      }, part)
+    );
+    expect(stood.top, `Decisions draws no heading for the part ${part} at ${where}`).not.toBeNull();
+    if (stood.atEnd && (stood.top ?? 0) > stood.edge + 1) continue;
+    expect(
+      Math.abs((stood.top ?? Number.POSITIVE_INFINITY) - stood.edge),
+      `the press on the link of ${part} left the part's heading off the view row's foot at ${where}: ${JSON.stringify(stood)}`
+    ).toBeLessThanOrEqual(1);
+    const heading = await headingReading(page, "decisions");
+    expect(
+      heading.stuck.map((line) => line.id),
+      `the heading line does not name ${part} after the press on its link at ${where}`
+    ).toEqual([part]);
+    if (size.width >= 1024) {
+      const shown = await shownEntries(contentsPane(page));
+      expect(
+        shown.current,
+        `the current mark is not on ${part}'s index line after the press on its link at ${where}`
+      ).toBe(part);
+    }
+  }
+}
+
 // SLOW(>=2s): the views seed, then at two sizes five views each scrolled to four to seven places,
 // its heading line read and pressed there, and the pane or the sheet read after each press.
 test("A9 the heading line under the view row names the group at the column's top and its press reaches the group's entry @views", async ({
@@ -1262,6 +1388,11 @@ test("A9 the heading line under the view row names the group at the column's top
             ).toBeFocused();
           }
         }
+        // A press on a part's link in Decisions' header lands the part at the column's top.
+        if (view === "decisions") {
+          await openView(page, seed, view);
+          await expectPartLinksAtTheTop(page, size, `${view}, ${sizeName(size)}`);
+        }
       }
     });
   }
@@ -1345,6 +1476,46 @@ test("A12 a statement and a check each stand whole in one place: the statement i
         `\\b(?:${[VERIFICATION_WORDS.states.met, VERIFICATION_WORDS.states.not_met, VERIFICATION_WORDS.states.unknown].join("|")})\\b`
       )
     );
+    // Enter in a statement's row opens its editor at the text's whole width, under the state and
+    // the checks' link that float at the end of its first line (part 5.2): beside them it was a
+    // column 10 px wide at 390 px, and 252 to 558 px in a row of 604 to 925 px.
+    const covered = rowOf(page, seed.covered).first();
+    await covered.focus();
+    await covered.press("Enter");
+    await expect(
+      covered.locator('[contenteditable="true"]').first(),
+      "Enter opened no editor in Spec's covered statement"
+    ).toBeFocused();
+    const editor = await settledValue("the editor's box against the statement's words", () =>
+      covered.evaluate((row) => {
+        const words = row.querySelector("[data-node-words]")?.getBoundingClientRect();
+        const box = row.querySelector("[data-editor-box]")?.getBoundingClientRect();
+        const standing = row.querySelector("[data-spec-standing]")?.getBoundingClientRect();
+        return {
+          box: box === undefined ? null : { left: box.left, top: box.top, width: box.width },
+          standing: standing === undefined ? null : { bottom: standing.bottom },
+          words: words === undefined ? null : { left: words.left, width: words.width },
+        };
+      })
+    );
+    expect(
+      editor.box !== null && editor.words !== null && editor.standing !== null,
+      `Spec's covered statement draws no editor box, words or state: ${JSON.stringify(editor)}`
+    ).toBe(true);
+    expect
+      .soft(
+        Math.abs((editor.box?.width ?? 0) - (editor.words?.width ?? 0)) <= 1 &&
+          Math.abs((editor.box?.left ?? 0) - (editor.words?.left ?? 0)) <= 1,
+        `the editor is not at the statement's whole width: ${JSON.stringify(editor)}`
+      )
+      .toBe(true);
+    expect
+      .soft(
+        (editor.box?.top ?? 0) >= (editor.standing?.bottom ?? Number.POSITIVE_INFINITY) - 1,
+        `the editor stands beside the statement's state and checks' link, not under them: ${JSON.stringify(editor)}`
+      )
+      .toBe(true);
+    await page.keyboard.press("Escape");
     await openView(page, seed, "verification");
     const verification = await wordsOf(page.locator("[data-issue-page] [data-verification-body]"));
     expect(verification, "Verification draws the long statement's whole text").not.toContain(
@@ -2573,8 +2744,9 @@ test("A21 each decision has one place: its line in Spec holds its parts, its who
 /** Fails unless each of `lines`, the lines that say a state of one place at one size, follows
  *  the architect's rulings 2 and 3: one for each of the seed's statements; the number and the
  *  state word or the counts whole before the first line, which keeps at least a third of the
- *  line's room where it is cut; the counts that give way gone from the end, a "…" after the last
- *  drawn; and the line's text, which its accessible name is read from, holding every count. */
+ *  line, its padding counted, where it is cut; the counts that give way gone from the end, a "…"
+ *  after the last drawn; and the line's text, which its accessible name is read from, holding
+ *  every count. */
 function expectStatedLines(lines: readonly StatedLineReading[], where: string): void {
   expect(lines.length, `${where} draws no line that says a state for each statement`).toBe(
     VIEWS_SIZES.statements
@@ -2588,8 +2760,8 @@ function expectStatedLines(lines: readonly StatedLineReading[], where: string): 
     if (line.cut) {
       expect(
         line.wordsRoom,
-        `the first line of ${at} keeps ${line.wordsRoom} px of its ${line.room}`
-      ).toBeGreaterThanOrEqual(line.room / 3 - 8);
+        `the first line of ${at} keeps ${line.wordsRoom} px of its ${line.width}`
+      ).toBeGreaterThanOrEqual(line.width / 3 - 1);
     }
     expect(line.drawn, `the parts of ${at} do not give way from the end`).toEqual(
       line.all.slice(0, line.drawn.length)
@@ -2759,6 +2931,29 @@ test("A23 a view opens at the top from the view row and at a cold load, and Conv
           );
           if (cold !== 0)
             failures.push(`${view} at ${sizeName(size)}: a cold load opens ${cold} px down`);
+          // The focus the view gives itself as it opens draws no ring before a key is pressed: the
+          // reader asked for none, and Verification drew a 2 px ring around its header at every
+          // load. Read two frames after the load settled, once the stage has placed the focus.
+          const ring = await settledValue("the focus ring after a cold load", () =>
+            page.evaluate(async () => {
+              for (let frame = 0; frame < 2; frame += 1) {
+                const drawn = Promise.withResolvers<void>();
+                requestAnimationFrame(() => drawn.resolve());
+                await drawn.promise;
+              }
+              const active = document.activeElement;
+              if (!(active instanceof HTMLElement) || active === document.body) return null;
+              if (!active.matches(":focus-visible")) return null;
+              const style = getComputedStyle(active);
+              return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0
+                ? `${active.tagName.toLowerCase()}${active.getAttribute("role") === null ? "" : `[role=${active.getAttribute("role")}]`} (${style.outlineWidth} ${style.outlineStyle})`
+                : null;
+            })
+          );
+          if (ring !== null)
+            failures.push(
+              `${view} at ${sizeName(size)}: a cold load draws a focus ring on ${ring} before a key was pressed`
+            );
           if (view === "conversation") continue;
           await openView(page, seed, "conversation");
           await scrollDocumentTo(page, (await scrollRoom(page)) / 2);
@@ -2787,7 +2982,7 @@ test("A23 a view opens at the top from the view row and at a cold load, and Conv
   }
   expect(
     failures,
-    `views that do not open at the top, or a landing off its question:\n${failures.join("\n")}`
+    `views that do not open at the top or open with a focus ring, or a landing off its question:\n${failures.join("\n")}`
   ).toEqual([]);
 });
 

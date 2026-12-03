@@ -1726,7 +1726,12 @@ function Statement({
         ref={words}
       >
         {editing !== undefined ? (
-          <div className="flex min-w-0 flex-col" ref={stage} {...authorText} />
+          // The stage is a flex box, which sets its own formatting context, so the browser lays
+          // it out beside the number and the state, floats, and not under them as it does the
+          // words: a column 10 px wide at 390 px, one letter to a line. It clears them, so it
+          // takes the row's whole width under them, as the words do from their second line on
+          // (design part 5.2).
+          <div className="clear-both flex min-w-0 flex-col" ref={stage} {...authorText} />
         ) : (
           <>
             <RowText markdown={node.text} source={node.source} tree={node.tree} />

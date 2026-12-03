@@ -367,6 +367,16 @@ html:has([data-issue-page]) {
   scroll-margin-top: calc(-1 * var(--issue-view-row-height, 0px));
 }
 
+/* A focus a view gives itself as it opens - its tab-stop row, or a failed read's Retry
+   (`tree-focus.ts`'s `focusAsOpening`) - draws no ring while no key has been pressed: the reader
+   did not ask for it, and a browser draws its ring on a focus a script gives at a load as it
+   does on one the keyboard moves, a 2 px ring around Verification's header, whose rows have no
+   focused look of their own. The mark goes with the reader's first key or the focus leaving, so
+   a focus the reader moves with the keyboard draws the ring. */
+[data-issue-page] [data-quiet-focus]:focus-visible {
+  outline: none;
+}
+
 /* Each control inside the header's identity block takes a top scroll margin of minus the whole
    padding above, at every width, and at 760 px and below so does each control of the header, so a
    focus that enters one while it is on the screen never scrolls the page. From

@@ -655,7 +655,8 @@ export function entryLines(scope: Locator): Promise<readonly EntryLine[]> {
 /** One line that says a state (the architect's rulings 2 and 3, design part 5), as A27 reads it:
  *  whether its number, its parts and its first line stand in that order, left to right; its
  *  first line's left edge, the room from there to the line's right end that its number and its
- *  parts leave it, the line's whole room, and whether its first line is drawn cut; the parts it
+ *  parts leave it, the line's room inside its padding, its whole width, and whether its first
+ *  line is drawn cut; the parts it
  *  draws and every part it holds, in order; whether it draws an ellipsis after its parts; and its
  *  whole text, which its accessible name is read from. */
 export interface StatedLineReading {
@@ -667,6 +668,8 @@ export interface StatedLineReading {
   readonly more: boolean;
   readonly room: number;
   readonly text: string;
+  /** The line's whole width, its padding included: its first line keeps a third of it. */
+  readonly width: number;
   readonly wordsLeft: number;
   readonly wordsRoom: number;
 }
@@ -718,6 +721,7 @@ export function statedLineReadings(
             more: line.querySelector("[data-more-parts]") !== null,
             room: right - edges.left - Number.parseFloat(style.paddingLeft),
             text: (line.textContent ?? "").replace(/\s+/g, " "),
+            width: edges.width,
             wordsLeft: Math.round(box?.left ?? 0),
             wordsRoom: box === undefined ? 0 : right - box.left,
           };

@@ -1154,7 +1154,8 @@ export function NodeOptions({
  * its start at the band (`bringOnScreen`), so its end, where the acts are drawn, stands under the
  * box, and a tap on Reply there lands in the box's own field, which writes on the issue. The line
  * sticks at the box's top edge (`--issue-composer-height`, `FOOT_HEIGHT_PROPERTY` of
- * `identity-block.ts`) with no extra clearance, so it sticks only where the row's end would run
+ * `identity-block.ts`) with no extra clearance - by touch the line's own 4 px under its controls
+ * hold their hit areas (`RowActs`) - so it sticks only where the row's end would run
  * under the box: a row that ends at the box (`node-caret.ts`'s `holdBoxInRow`, while its editor
  * is open) keeps the line in its own place rather than pulling it up over "Keep open" or other
  * controls above it, while a taller row's start stays at the band. Under a view the box is hidden
@@ -1226,8 +1227,14 @@ export function RowActs({
   if (acts.length === 0 && reference === undefined) return null;
   return (
     // By touch 8 px under the body's last control, Keep open, so their 44 px hit areas meet and
-    // the line, which stands over what it passes, cuts none of Keep open's (design part 4).
-    <p className={`${pageRowActs} ${STICKY_ROW_ACTS} any-pointer-coarse:mt-2`} data-row-acts="">
+    // the line, which stands over what it passes, cuts none of Keep open's (design part 4). By
+    // touch it also holds 4 px under its own controls, as far as a 36 px control's 44 px hit area
+    // reaches below it, so held at the box's top edge it keeps the whole square of each control
+    // clear of the box (design part 4, row A24).
+    <p
+      className={`${pageRowActs} ${STICKY_ROW_ACTS} any-pointer-coarse:mt-2 any-pointer-coarse:pb-1`}
+      data-row-acts=""
+    >
       {acts.map(({ act, label, run }) => (
         <button
           className={ROW_ACT}
