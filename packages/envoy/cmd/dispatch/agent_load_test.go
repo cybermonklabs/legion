@@ -512,12 +512,23 @@ const (
 	// cpuReads is the fewest times the fixed read is timed in a window, idle and busy.
 	cpuReads = 500
 	// cpuWindowLeast is the shortest a window of reads lasts, idle and busy, the reads going on
-	// past cpuReads until it has: time for the agent at its soft limit to make collections, which
-	// the test requires of a window it judges. On a GKE node of 4 CPUs the hook's allocation filled
-	// the heap from its live ~600 MiB to its goal of ~920 MiB in about 300 ms, while 500 reads took
-	// 236 to 288 ms there, so a window of 500 reads could miss every
-	// collection; a second holds about three, and still one at a third of that allocation rate.
-	cpuWindowLeast = time.Second
+	// past cpuReads until it has, for two reasons. First, the agent at its soft limit makes
+	// collections in it, which the test requires of a window it judges: on a GKE node of 4 CPUs the
+	// hook's allocation filled the heap from its live ~600 MiB to its goal of ~920 MiB in about
+	// 300 ms, while 500 reads took 236 to 288 ms there, so a window of 500 reads can miss every
+	// collection; three seconds hold about ten, and still three at a third of that allocation rate.
+	// Second, its p99: three seconds hold about 3,400 reads, whose p99 is the 34th or 35th slowest,
+	// where a second holds about 700, whose p99 is the 7th or 8th. The server makes bursts of slow
+	// reads of its own, one of about 11 ms and five of about 4.7 ms within 35 ms, in windows with
+	// the agent idle as well as at its soft limit. One burst, of 6 to 10 reads, can set a second's
+	// p99, and a busy window with one against an idle window without one then fails the test on
+	// reads the agent did not slow; it cannot set the p99 of three seconds. Job
+	// infra-1588-i-c29x15-70e1-l747v ran the test 15 times at 70e1c1d7 with windows of a second: the
+	// burst came in 9 of the 15 idle windows, at about +740 ms, and in some windows at the soft
+	// limit, and the busy p99 was 0.97 to 1.26 times the idle one. Job infra-1588-i-c29w3-70e1-bcsrl
+	// ran it 15 times at 70e1c1d7 with windows of three seconds: each p99 was the 33rd to 36th
+	// slowest of 3,274 to 3,564 reads, and the busy p99 0.83 to 1.25 times the idle one.
+	cpuWindowLeast = 3 * time.Second
 	// cpuLivez is the longest /livez may take to answer while the agent works.
 	cpuLivez = time.Second
 	// cpuAtLimitLow and cpuAtLimitHigh are the memory the agent's runtime counts against its limit,
@@ -531,8 +542,8 @@ const (
 	cpuAtLimitShare = 0.80
 	// cpuAtLimitWindows is the most windows at the agent's soft limit the test times, one after
 	// another, for one the guard accepts (cpuWindow.refusal): on a shared node the agent at
-	// SCHED_IDLE had 31 to 37% of its CPU in a second, and a mark the GC CPU limiter capped did not
-	// end in the window, while the windows before and after it were judged.
+	// SCHED_IDLE had 31 to 37% of its CPU in a window of about a second, and a mark the GC CPU
+	// limiter capped did not end in the window, while the windows before and after it were judged.
 	cpuAtLimitWindows = 3
 )
 
@@ -1010,8 +1021,9 @@ const cpuAgentShare = 4
 // agent works at its soft limit, its garbage collection included (going/agent's test_soft_limit
 // hook: allocation without pause on each CPU its runtime schedules on, beside a live heap the hook
 // sizes so the memory its runtime counts against GOMEMLIMIT peaks at the limit). Each window times
-// the read at least 500 times and for at least a second (cpuWindowLeast), long enough to hold a
-// collection of the agent at its soft limit. The idle window is one; at the soft limit the test
+// the read at least 500 times and for at least three seconds (cpuWindowLeast), long enough to hold
+// a collection of the agent at its soft limit and to read its p99 from enough reads that one burst
+// of the server's own slow reads cannot set it. The idle window is one; at the soft limit the test
 // times up to 3 windows in turn (cpuAtLimitWindows) and judges the first in which the agent's
 // threads ran at least 80% of its CPUs, it used 90% to 110% of its limit at the window's start and
 // end, and its collector completed a collection; it logs every window, judged or not, with its
