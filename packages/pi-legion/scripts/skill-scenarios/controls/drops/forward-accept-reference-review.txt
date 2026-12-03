@@ -1,1 +1,1 @@
-In `accepting`, wait for that approval before `sign_off`, and send the issue back with `request_backward_move` when the reviewer requests changes.
+When the reviewer requests changes, return the issue as **Owner acceptance** says.

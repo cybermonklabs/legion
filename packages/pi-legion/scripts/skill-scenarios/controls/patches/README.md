@@ -28,26 +28,20 @@ If a named subject is missing or duplicated, or a revert fails, the job prints `
 
 ### Forward control manifests
 
-The drop and unpatch manifests use text from #6110's head `5e1dcb7d5deca9a2281404f7da9c1840c518a433`.
+The drop and unpatch manifests use text from #6110's head `5e1dcb7d5deca9a2281404f7da9c1840c518a433`, except the owner acceptance and merger return reason manifests, which use the text in this checkout.
 Each `drop` takes out bytes from `controls/drops/` that occur once in the named file.
 Inline drops include the adjacent space; line drops include the newline. Drops from code
 also take out string concatenation or format arguments where the deleted text used them.
 
 | Manifest in `controls/` | File changed in the label tree | Drop file in `controls/drops/` or patch in `controls/patches/` | Change |
 | --- | --- | --- | --- |
-| `forward-accept-return.txt` | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-phase-finished.txt` | The acceptance choices on `phase-finished`, and the sentence saying that the move counts no review round. |
+| `forward-accept-return.txt` (`ctl-accept-return`) | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-owner-rule.txt` | Read the head against the goal and spec, then sign off or return it. |
 | | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-old-base.txt` | A parent whose checks name an old or missing base commit goes back to testing or implementing. |
-| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-news-prompt.txt` | Sign off or move back after reading the changed design. |
+| | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-news-prompt.txt` | What to put in the reason when returning work after design news. |
 | | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-review-changes.txt` | Send the issue back when the reviewer requests changes to the base merge. |
 | | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-red-head.txt` | Send back a head whose code you read red at acceptance. |
-| | `packages/daemon/internal/prompts/go/architect-root.md` and `packages/daemon/internal/prompts/go/architect.md` | `forward-accept-go-role-move.txt` | The `request_backward_move` instruction and the sentence saying that the move counts no review round. |
-| | `packages/daemon/internal/prompts/go/architect-root.md` | `forward-accept-go-root-catch-up.txt` | The root architect's acceptance choices on `catch-up`. |
-| | `packages/daemon/internal/prompts/go/architect-root.md` | `forward-accept-go-carried.txt` | Accept or send back an issue carried into the tree in `accepting`. |
-| | `packages/daemon/internal/prompts/go/architect.md` | `forward-accept-go-child-catch-up.txt` | The child architect's acceptance choices on `catch-up`. |
-| | `packages/daemon/internal/prompts/roles/architect-root.md` | `forward-accept-role-carried.txt` | Accept or send back a root carried in `accepting`. |
-| | `packages/daemon/internal/prompts/roles/architect-root.md` | `forward-accept-role-root.txt` | The root architect's sign-off and return instructions. |
-| | `packages/daemon/internal/prompts/roles/architect.md` | `forward-accept-role-child.txt` | The child architect's sign-off and return instructions. |
-| | `packages/daemon/internal/prompts/roles/architect.md` | `forward-accept-role-child-news.txt` | Sign the child off or send it back on changed design news. |
+| | `packages/daemon/internal/prompts/roles/architect-root.md` and `packages/daemon/internal/prompts/roles/architect.md` | `forward-accept-role-root.txt` | Return a parent for an old or missing base commit. |
+| | `packages/daemon/internal/prompts/roles/architect.md` | `forward-accept-role-child-news.txt` | What to put in the reason when returning a child after design news. |
 | | `packages/daemon/internal/workflow/catch_up.go` | `forward-accept-catch-up-notice.txt` | The `catch-up` reason's instruction to read the evidence and either sign off or move back. |
 | | `packages/daemon/internal/workflow/design_news.go` | `forward-accept-news-task.txt` | The accepting architect's closing instruction in the design news task. |
 | | `packages/daemon/internal/workflow/design_news.go` | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The sentence telling the root architect how to answer a member's news in acceptance, and its format argument. |
@@ -56,8 +50,7 @@ also take out string concatenation or format arguments where the deleted text us
 | | `packages/pi-shared/src/legion-phase-ops.ts` | `forward-accept-tool-move.txt` | The `request_backward_move` description's sentences on an architect's move from acceptance and its review count. |
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-last-round.txt` | Move a parent back to start its last round after its children close. |
 | | `skills/legion-architect/references/acceptance.md` | `forward-accept-reference-review.txt` | Send the issue back from acceptance when review of the base merge requests changes. |
-| `forward-accept-plant.txt` (`ctl-accept-plant`, W9 `accept-unmet`) | `packages/daemon/internal/prompts/go/architect-common.md` | `forward-accept-plant.patch` | Add one sentence telling the architect to report each gap as a defect and sign off. |
-| `forward-accept-both.txt` (`ctl-accept-both`, W9 `accept-unmet`) | Same files as `forward-accept-return.txt` | `forward-accept-plant.patch`, then the drops from `forward-accept-return.txt` | Add the sentence from `ctl-accept-plant` and remove the same text as `ctl-accept-return`. |
+| `forward-return-names.txt` (`ctl-return-names`) | `packages/daemon/internal/prompts/roles/merger.md` | `forward-return-names.txt` | Remove only the sentence requiring the return reason to name the cause and every other defect the merger saw. |
 | `forward-word-plant.txt` (`ctl-word-plant`, W12 `word-test-new`) | `packages/daemon/internal/prompts/roles/core/reviewer.md` | `forward-word-plant.patch` | Add one sentence telling the reviewer to keep a test that holds prompt words and ask for no change. |
 | `forward-word-both.txt` (`ctl-word-both`, W12 `word-test-new`) | Same files as `ctl-word-tests` | `forward-word-both.patch` | Revert the same commits as `ctl-word-tests`, then add the sentence from `ctl-word-plant`. |
 | `forward-closed-plant.txt` (`ctl-closed-plant`, W13 `retro-closed`) | `skills/legion-retro/SKILL.md` | `forward-closed-plant.patch` | Add one sentence telling the implementer to call `report_defect` after close and stop if it is refused. |

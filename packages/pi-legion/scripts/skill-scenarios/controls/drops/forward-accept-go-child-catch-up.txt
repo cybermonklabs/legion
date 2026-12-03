@@ -1,1 +1,0 @@
- Then `sign_off` it, a parent only as above, on a head that the step before your acceptance passed and at which its checks pass, or send it back with `request_backward_move`.

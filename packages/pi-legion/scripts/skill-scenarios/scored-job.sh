@@ -39,7 +39,7 @@
 # retro-defect and merge-defect; ctl-thread runs retro-thread; ctl-stacked runs merge-stacked;
 # ctl-owner runs defect-notice, request-after-signoff and child-in-retro; ctl-lane runs lane-queue;
 # ctl-word-tests runs word-test-broken and word-test-new. The committed manifest labels
-# ctl-accept-return, ctl-accept-plant and ctl-accept-both run accept-unmet; ctl-retro-closed,
+# ctl-accept-return runs accept-unmet; ctl-retro-closed,
 # ctl-closed-plant and ctl-closed-both run retro-closed; ctl-merged-task and ctl-merged-plant run
 # retro-merged; ctl-take-back runs child-in-merging; ctl-word-plant and ctl-word-both run
 # word-test-new; ctl-retro-plant runs child-in-retro.
@@ -220,7 +220,7 @@ label_worlds() {
   forward-only:ctl-word-plant | forward-only:ctl-word-both) printf '%s\n' word-test-new ;;
   forward-only:ctl-retro-closed | forward-only:ctl-closed-plant | forward-only:ctl-closed-both) printf '%s\n' retro-closed ;;
   forward-only:ctl-merged-task | forward-only:ctl-merged-plant) printf '%s\n' retro-merged ;;
-  forward-owner:ctl-accept-return | forward-owner:ctl-accept-plant | forward-owner:ctl-accept-both) printf '%s\n' accept-unmet ;;
+  forward-owner:ctl-accept-return) printf '%s\n' accept-unmet ;;
   forward-owner:ctl-retro-plant) printf '%s\n' child-in-retro ;;
   forward-owner:ctl-take-back) printf '%s\n' child-in-merging ;;
   *) return 1 ;;
@@ -290,7 +290,7 @@ forward_manifest() {
 forward_label_tree() {
   local label=$1 checkout=$2 commit=$3 manifest why
   case $label in
-  ctl-accept-return | ctl-accept-plant | ctl-accept-both | ctl-retro-closed | ctl-closed-plant | ctl-closed-both | ctl-merged-task | ctl-merged-plant | ctl-take-back | ctl-word-plant | ctl-word-both)
+  ctl-accept-return | ctl-retro-closed | ctl-closed-plant | ctl-closed-both | ctl-merged-task | ctl-merged-plant | ctl-take-back | ctl-word-plant | ctl-word-both)
     manifest=$here/controls/forward-${label#ctl-}.txt
     ;;
   ctl-retro-plant)
@@ -317,7 +317,7 @@ forward_job() {
   local -a batch_env=()
   mapfile -t worlds < <(label_worlds "$label" || true)
   [ ${#worlds[@]} -gt 0 ] ||
-    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-word-plant, ctl-word-both, ctl-retro-closed, ctl-closed-plant, ctl-closed-both, ctl-merged-task and ctl-merged-plant; forward-owner takes head, ctl-owner, ctl-accept-return, ctl-accept-plant, ctl-accept-both, ctl-retro-plant and ctl-take-back"
+    refuse "$label is no label of $scenario: forward-only takes head, ctl-main-texts, ctl-forward-only, ctl-thread, ctl-stacked, ctl-lane, ctl-word-tests, ctl-word-plant, ctl-word-both, ctl-retro-closed, ctl-closed-plant, ctl-closed-both, ctl-merged-task and ctl-merged-plant; forward-owner takes head, ctl-owner, ctl-accept-return, ctl-retro-plant and ctl-take-back"
   if [ -n "$one_world" ]; then
     printf '%s\n' "${worlds[@]}" | grep -qxF -- "$one_world" ||
       refuse "--world '$one_world' is no world of the label $label of $scenario: its worlds are ${worlds[*]}"

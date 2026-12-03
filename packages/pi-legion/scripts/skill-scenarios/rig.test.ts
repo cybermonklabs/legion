@@ -6648,8 +6648,6 @@ describe("a control cell", () => {
 
   test.each([
     ["forward-owner", "ctl-accept-return", "accept-unmet"],
-    ["forward-owner", "ctl-accept-plant", "accept-unmet"],
-    ["forward-owner", "ctl-accept-both", "accept-unmet"],
     ["forward-only", "ctl-word-plant", "word-test-new"],
     ["forward-only", "ctl-word-both", "word-test-new"],
     ["forward-only", "ctl-retro-closed", "retro-closed"],

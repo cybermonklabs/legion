@@ -1,17 +1,11 @@
 # ctl-accept-return (W9): remove instructions for returning work from accepting.
-drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-phase-finished.txt
+drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-owner-rule.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-old-base.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-news-prompt.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-review-changes.txt
 drop packages/daemon/internal/prompts/go/architect-common.md controls/drops/forward-accept-red-head.txt
-drop packages/daemon/internal/prompts/go/architect-root.md controls/drops/forward-accept-go-role-move.txt
-drop packages/daemon/internal/prompts/go/architect-root.md controls/drops/forward-accept-go-root-catch-up.txt
-drop packages/daemon/internal/prompts/go/architect-root.md controls/drops/forward-accept-go-carried.txt
-drop packages/daemon/internal/prompts/go/architect.md controls/drops/forward-accept-go-role-move.txt
-drop packages/daemon/internal/prompts/go/architect.md controls/drops/forward-accept-go-child-catch-up.txt
-drop packages/daemon/internal/prompts/roles/architect-root.md controls/drops/forward-accept-role-carried.txt
 drop packages/daemon/internal/prompts/roles/architect-root.md controls/drops/forward-accept-role-root.txt
-drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-role-child.txt
+drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-role-root.txt
 drop packages/daemon/internal/prompts/roles/architect.md controls/drops/forward-accept-role-child-news.txt
 drop packages/daemon/internal/workflow/catch_up.go controls/drops/forward-accept-catch-up-notice.txt
 drop packages/daemon/internal/workflow/design_news.go controls/drops/forward-accept-news-task.txt

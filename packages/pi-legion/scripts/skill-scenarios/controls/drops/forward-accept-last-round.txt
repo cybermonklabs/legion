@@ -1,1 +1,3 @@
-Then start the last round: `request_backward_move` to `testing`, or to `implementing` where no tester step comes before your acceptance, its reason naming the children that closed and the checks of the parent that need their code.
+Then return to `testing` for the last round as **Owner acceptance** says.
+Return to `implementing` instead if no tester step comes before acceptance.
+In the reason, name the children that closed and the checks that need their code.

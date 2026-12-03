@@ -1,1 +1,0 @@
-`request_backward_move` with `issue`, `to` (the phase of an earlier step of the task) and `reason` sends such an issue back instead, starting that phase's role with the reason. The move counts no review round: only a review that requests changes counts one. 

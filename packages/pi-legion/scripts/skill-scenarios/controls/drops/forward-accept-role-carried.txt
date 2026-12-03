@@ -1,4 +1,0 @@
- Resume the tree
-from there; a root carried in
-`accepting` is yours to accept with `sign_off`, as above, or to send back with
-`request_backward_move`, once you have read its evidence.
