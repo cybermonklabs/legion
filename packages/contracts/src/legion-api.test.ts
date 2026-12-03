@@ -1344,8 +1344,8 @@ test("the phase lists are the daemon's, with awaiting_person after admitted and 
 
 // A step of a role of the deployment runs as the phase `step`, and the issue names the role that
 // works it, `stepRole`, at `step` and while a hold keeps it out of that step. An issue whose pod
-// was built before that role names it in `startWaitsForPod` and holds no claim of it; a held issue
-// keeps the failed claim of that role as its worker.
+// was built before that role names it in `startWaitsForPod` (the deployment-role-steps entry) and
+// holds no claim of it; a held issue keeps the failed claim of that role as its worker.
 test("the state golden carries an issue at step and the role of the deployment that works it", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   const atStep = state.issues["LEGION-240"];
@@ -2717,6 +2717,43 @@ test("an issue in verifying carries what its close waits on, every member option
   expect(parses()).toBeTrue();
 });
 
+/** An issue's `branchRefused` with every member the daemon serves (the branch-refused entry). */
+const BRANCH_REFUSED = {
+  row: 121,
+  write: "move",
+  kind: "no-node-id",
+  reason: "read the node id of acme/widgets: GitHub named none",
+  at: "2026-11-27T21:30:00Z",
+};
+
+// An issue whose branch row GitHub refused for good carries `branchRefused` (the branch-refused
+// entry). No plugin code reads it (`LEGION_ANSWER_READS`), so every member is optional, and none of
+// its words is an enumeration: a write or a kind a later daemon adds is read rather than refused.
+// A member that is present is still held to its type, so a row that is no whole number and a time
+// that is no time are refused.
+test("an issue whose branch row was refused for good carries the refusal, every member optional and no word enumerated", () => {
+  const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
+  const refused = state.issues["LEGION-208"];
+  if (refused === undefined) {
+    throw new Error("state fixture lacks LEGION-208");
+  }
+  refused.branchRefused = structuredClone(BRANCH_REFUSED);
+  const parsed = LegionStateResponse.parse(state);
+  expect(parsed.issues["LEGION-208"]?.branchRefused).toEqual(BRANCH_REFUSED);
+
+  const parses = () => LegionStateResponse.safeParse(state).success;
+  refused.branchRefused = {};
+  expect(parses()).toBeTrue();
+  refused.branchRefused = { ...BRANCH_REFUSED, write: "a_later_write", kind: "a_later_kind" };
+  expect(parses()).toBeTrue();
+  for (const wrong of [{ row: -1 }, { row: 1.5 }, { at: "the evening" }, { reason: 7 }]) {
+    refused.branchRefused = { ...BRANCH_REFUSED, ...wrong };
+    expect(parses(), JSON.stringify(wrong)).toBeFalse();
+  }
+  delete refused.branchRefused;
+  expect(parses()).toBeTrue();
+});
+
 // The controller's status write names the Dispatch `last_seq` of the reading it was decided on, a
 // whole number from 1, and the daemon refuses a request without one (`400 MISSING_FIELD`), so the
 // schema refuses it too and the request never leaves the pane.
@@ -3696,18 +3733,20 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand six entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand seven entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
-  // `stateId` and `stateRun` off the daemon block; the roles of a deployment's, entry
-  // 20261202111020's (`deploymentRolesContract`), which serves the state golden's issues at step
-  // and its claims of a role of the deployment as a caller below that entry reads them
-  // (`belowDeploymentRoles`); the P0 start's, entry 20261125181047's, which serves each issue
-  // without its `resolvedPriority` and `priorityFrom` and the admission without its `p0Holders` and
-  // `p0Bound`; the repository correction's (dispatch://INFRA-3136), entry 20261125181104's, which
-  // serves each issue without its `repoBefore`, `repoCorrectedAt`, `repoChangePending` and
-  // `repoChangeReason`; and the claim-left entry's (dispatch://INFRA-3144), entry 20261127202231's,
-  // which serves each issue without its `claimLeft` (`withoutClaimLeft`).
+  // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
+  // serves each issue without its `resolvedPriority` and `priorityFrom` and the admission without
+  // its `p0Holders` and `p0Bound`; the repository correction's (dispatch://INFRA-3136), entry
+  // 20261125181104's, which serves each issue without its `repoBefore`, `repoCorrectedAt`,
+  // `repoChangePending` and `repoChangeReason`; the claim-left entry's (dispatch://INFRA-3144),
+  // entry 20261127202231's, which serves each issue without its `claimLeft` (`withoutClaimLeft`);
+  // the roles of a deployment's, entry 20261202111020's (`deploymentRolesContract`), which
+  // serves the state golden's issues at step and its claims of a role of the deployment as a
+  // caller below that entry reads them (`belowDeploymentRoles`); and the steps of those roles',
+  // entry 20261203034101's (`deploymentRoleStepsContract`), which serves each issue without its
+  // `startWaitsForPod` (`withoutStartWaitsForPod`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -3760,8 +3799,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
       // added (the daemon's `withoutResolvedPriority`), a caller below the repository correction's
-      // entry without the four it added, and a caller below the claim-left entry without its
-      // `claimLeft` (the daemon's `withoutClaimLeft`).
+      // entry without the four it added, a caller below the claim-left entry without its
+      // `claimLeft` (the daemon's `withoutClaimLeft`), and a caller below the deployment-role-steps
+      // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`).
       const {
         podHold: _podHold,
         priority: _priority,
@@ -3772,6 +3812,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         repoChangePending: _repoChangePending,
         repoChangeReason: _repoChangeReason,
         claimLeft: _claimLeft,
+        startWaitsForPod: _startWaitsForPod,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -3843,9 +3884,9 @@ test("a reader at contract 152 parses the repositories block served below 202", 
  * deployment roles' contract entry, `withoutDeploymentRoles` and `withoutDeploymentRoleClaims` in
  * `internal/api/shaping.go`):
  * an issue at `step` at `implementing`, a hold from `step` as one from `implementing`, a pending
- * task at `step` as one at `implementing`, no `stepRole` and no `startWaitsForPod`; and no
- * stranded claim, waiting wake or pause stop of a role outside Legion's six. An issue's workers
- * keep the key of a role of the deployment, as the Go side keeps it. */
+ * task at `step` as one at `implementing`, and no `stepRole`; and no stranded claim, waiting wake,
+ * pause stop or worker of a role outside Legion's six, as the Go side leaves them out (a reader
+ * below the daemon's memory contract reads `workers` with a key enumeration of the six). */
 function belowDeploymentRoles(state: Record<string, unknown>): Record<string, unknown> {
   const builtin = new Set<string>(LEGION_ROLES);
   const atImplementing = (phase: unknown) => (phase === "step" ? "implementing" : phase);
@@ -3856,15 +3897,17 @@ function belowDeploymentRoles(state: Record<string, unknown>): Record<string, un
   };
   const issueBelow = (issue: unknown): unknown => {
     if (!isJsonObject(issue)) return issue;
-    const { stepRole: _stepRole, startWaitsForPod: _waits, ...kept } = issue;
+    const { stepRole: _stepRole, ...kept } = issue;
     const workers = isJsonObject(kept.workers)
       ? Object.fromEntries(
-          Object.entries(kept.workers).map(([role, worker]) => [
-            role,
-            isJsonObject(worker) && "claim" in worker
-              ? { ...worker, claim: view(worker.claim) }
-              : worker,
-          ])
+          Object.entries(kept.workers)
+            .filter(([role]) => builtin.has(role))
+            .map(([role, worker]) => [
+              role,
+              isJsonObject(worker) && "claim" in worker
+                ? { ...worker, claim: view(worker.claim) }
+                : worker,
+            ])
         )
       : kept.workers;
     return {

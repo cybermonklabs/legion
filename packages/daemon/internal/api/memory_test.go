@@ -265,10 +265,12 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		// the keys and every pod below it is not.
 		priority bool
 		// roles is whether the caller is served the roles a deployment defines: the phase step,
-		// the issues' stepRole and startWaitsForPod, and the stranded claims, waiting wakes and
-		// pause stops of such a role (deploymentRolesContract). A caller below it is served the
-		// step issue as at work. No pod's claims place a caller at it (callerKind.reaches), so the
-		// rows served it are the three this daemon serves its own body.
+		// the issues' stepRole, and the stranded claims, waiting wakes and pause stops of such a
+		// role (deploymentRolesContract), and with them the issues' `startWaitsForPod`, the key
+		// the entry above it added (deploymentRoleStepsContract). A caller below the first is
+		// served the step issue as at work. No pod's claims place a caller at either
+		// (callerKind.reaches), so the rows served them are the three this daemon serves its own
+		// body.
 		roles bool
 		// seq is whether the caller is served `daemon.stateSeq`, the sequence of the newest state
 		// event the body's snapshot holds (stateSeqContract's entry, which added it), so a pod
@@ -427,15 +429,16 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// below): LEGION-208 and LEGION-220, whose implementers hold the work their rows name,
 			// LEGION-211, whose implementer is behind it, the reviewing roots LEGION-218 and
 			// LEGION-219, whose reviewers hold theirs, and LEGION-240, whose step names the checker,
-			// whose row holds the entry its waiting start carries. The held, awaiting_person and done
-			// issues carry neither whoever asks. LEGION-208 alone carries the two times: every other
-			// issue would carry an architect's handshake too, a root its own architect's in every
-			// phase and a child its own architect's, and no other architect claim of the fixture
-			// holds one: LEGION-218's, which the operator suspended, LEGION-219's, which a close
-			// retired, and LEGION-220's, which failed, were never queued an entry of this run. The
-			// architect-stalled arms leave with the two times, and the daemon names one for
-			// LEGION-210, a root no architect claim stands for, and for LEGION-219, whose retired
-			// architect no start of its run waits to relaunch (admit's architectClaimUnreachable).
+			// whose row holds the entry the move into that step raised, which no claim of it was given
+			// yet. The held, awaiting_person and done issues carry neither whoever asks. LEGION-208
+			// alone carries the two times: every other issue would carry an architect's handshake
+			// too, a root its own architect's in every phase and a child its own architect's, and no
+			// other architect claim of the fixture holds one: LEGION-218's, which the operator
+			// suspended, LEGION-219's, which a close retired, and LEGION-220's, which failed, were
+			// never queued an entry of this run. The architect-stalled arms leave with the two times,
+			// and the daemon names one for LEGION-210, a root no architect claim stands for, and for
+			// LEGION-219, whose retired architect no start of its run waits to relaunch (admit's
+			// architectClaimUnreachable).
 			entried := map[string]bool{"LEGION-208": true, "LEGION-211": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-240": true}
 			timed := map[string]bool{"LEGION-208": true}
 			stalled := map[string]bool{"LEGION-210": true, "LEGION-219": true}
@@ -521,7 +524,9 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			// `wakesWaiting` among them where the caller is below contract 53, since the reader
 			// before it refuses that key empty as surely as filled (withoutWakesWaiting), and with
 			// the roles of the deployment taken out where the caller is below
-			// deploymentRolesContract (servedWithoutDeploymentRoles). The
+			// deploymentRolesContract (servedWithoutDeploymentRoles), and no issue's
+			// `startWaitsForPod` where it is below deploymentRoleStepsContract, the entry above
+			// that one (servedWithoutStartWaitsForPod). The
 			// `contract` mark is read apart and taken out of both: it is the one key the
 			// caller's own recorded contract decides rather than the state, and the baseline,
 			// asked from no pod, is told the daemon's number as its caller's where a caller at
@@ -539,6 +544,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			}
 			if !tc.roles {
 				servedWithoutDeploymentRoles(want)
+				servedWithoutStartWaitsForPod(want)
 			}
 			if !tc.wakes {
 				delete(want, "wakesWaiting")

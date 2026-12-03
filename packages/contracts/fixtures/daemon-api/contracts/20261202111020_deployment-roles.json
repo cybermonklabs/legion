@@ -3,8 +3,6 @@
     {
       "answer": "issue-record",
       "addKeyPaths": [
-        "startWaitsForPod",
-        "startWaitsForPod.*",
         "stepRole"
       ],
       "addValues": {
@@ -38,8 +36,6 @@
     {
       "answer": "state",
       "addKeyPaths": [
-        "issues.*.startWaitsForPod",
-        "issues.*.startWaitsForPod.*",
         "issues.*.stepRole"
       ],
       "addValues": {
@@ -84,14 +80,7 @@
       }
     }
   ],
-  "routes": [
-    {
-      "route": "POST /legion/v1/phase/backward",
-      "addFieldPaths": [
-        "returnTo"
-      ]
-    }
-  ],
+  "routes": [],
   "answerRows": [],
   "enumeratedRows": [
     {

@@ -988,29 +988,7 @@
       "defaultBranch": "main",
       "holdReason": "escalated",
       "heldFrom": "implementing",
-      "workers": {
-        "checker": {
-          "claim": {
-            "session": "ses_checker_241",
-            "state": "failed",
-            "pluginContract": 0,
-            "updateState": "none",
-            "failure": {
-              "cause": "died",
-              "detail": "launch failures ran out",
-              "at": "2126-09-22T08:12:40Z",
-              "attempts": {
-                "launchFailures": 4,
-                "deaths": 1,
-                "promptFailures": 0,
-                "promptRetires": 0
-              }
-            }
-          },
-          "pass": 0,
-          "rounds": 0
-        }
-      },
+      "workers": {},
       "designGate": {
         "artifactId": "8d0f2b64-1a39-4c75-9e4b-3c7a5d9f1b82",
         "currentVersion": 1,

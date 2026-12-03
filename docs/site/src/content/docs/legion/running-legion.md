@@ -861,7 +861,11 @@ What each part is for:
   `token_command`. With `token_command` the daemon holds no key and runs the command for each
   lease it needs. The daemon finds each App's installations itself. `installations` (owner to
   installation id) is optional, and an App with `token_command` takes none, since the command's
-  release names each installation.
+  release names each installation. The daemon refuses one App for both roles at boot, since the
+  workflow tells the reviewer's reviews by the review App's login. `one_app_for_both_roles: true`
+  lifts that refusal for a test deployment alone, such as the Claude Code test deployment in a
+  Legion pod, which reaches GitHub as the implement App in both roles. Leave it unset in every
+  other deployment.
 - **`gates.design`**: the design gate steps, a list naming `decisions` (the root issue's decisions
   document), `criteria` (its Verification document) and `spec` (its primary document), in the
   order a person approves them. No phase of the tree starts, no released child starts and no
@@ -1720,6 +1724,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
   pending Dispatch status writes: none
   held lifecycle rows: none
+  refused issue branches: none
   claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
@@ -1867,6 +1872,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   A shell command Oh My Pi backgrounded (a plain one still running after about a minute, or at
   once when a message is steered into the turn) is an ended call here while its process runs on:
   `none` says no agent is parked in a call, not that nothing runs on its machine.
+
+  The `refused issue branches` block names each issue whose branch row was refused for good.
+  Each line gives the row, what it wrote, the refusal's kind, when, and the row's error.
+  The block says none when none stands.
 
   The `webhook App missing` lines name each served repository Dispatch's GitHub App is not known
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say

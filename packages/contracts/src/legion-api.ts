@@ -103,7 +103,7 @@ export const LEGION_WORKFLOW_PHASES = [
 ] as const;
 
 /** The `api.PhaseBackwardRequest` targets contract-12's daemon accepts, and `step` since the
- * deployment roles' contract entry. Future state-only phases join this list only with their daemon
+ * deployment-role-steps entry. Future state-only phases join this list only with their daemon
  * transition. */
 export const LEGION_PHASE_BACKWARD_TARGETS = [
   "admitted",
@@ -932,6 +932,19 @@ const legionCloseWait = z.object({
   unread: z.object({ cause: z.string().optional(), since: timestamp.optional() }).optional(),
 });
 
+/** `api.BranchRefusedView` — the refusal for good of an issue's branch row (the branch-refused
+ * entry): the outbox row, what it wrote (`create` or `move`), the refusal's kind, the row's error
+ * and when it was refused. Each word is a string and not an enum, so a kind a later daemon adds is
+ * read rather than refused, and the reader takes every member as optional, since no plugin code
+ * reads them (LEGION_ANSWER_READS). */
+const legionBranchRefused = z.object({
+  row: z.number().int().nonnegative().optional(),
+  write: z.string().optional(),
+  kind: z.string().optional(),
+  reason: z.string().optional(),
+  at: timestamp.optional(),
+});
+
 /** `api.ClaimLeftView` — why the newest claim release that judged the issue's Dispatch holder left
  * that holder's claim (daemon API entry 20261127202231 (claim-left), dispatch://INFRA-3144). A
  * move of the issue out of the workflow, and each session the daemon leaves behind, queue the
@@ -1201,7 +1214,9 @@ const legionIssue = z.object({
    * serves a caller before 141, so a reader takes it as optional. */
   assignments: z.array(legionAssignment).optional(),
   /** The roles whose start waits for the issue's pod, which runs no process of theirs yet
-   * (`api.Issue.StartWaitsForPod`): absent for an issue no start waits on. */
+   * (`api.Issue.StartWaitsForPod`, the deployment-role-steps entry): absent for an issue no start
+   * waits on, and from every issue of the body the route serves a caller below that entry (the
+   * daemon's `withoutStartWaitsForPod`). */
   startWaitsForPod: z.array(nonEmptyString).optional(),
   /** The standing hold of the issue's pod (contract 246, `legionPodHold`): present only while a
    * hold of the idle rule stands on that pod, and absent for a pod the rule has not held, one it
@@ -1215,6 +1230,10 @@ const legionIssue = z.object({
    * every issue of the body the route serves a caller below the entry, which is why a reader takes
    * it as optional. */
   closeWait: legionCloseWait.optional(),
+  /** The refusal for good of the issue's branch row at its generation (the branch-refused entry,
+   * `legionBranchRefused`): present only while one stands, and absent from every issue of the body
+   * the route serves a caller below the entry, which is why a reader takes it as optional. */
+  branchRefused: legionBranchRefused.optional(),
   /** Why the newest claim release that judged the issue's Dispatch holder left that holder's claim
    * (`legionClaimLeft`): absent where no release left one, or where the newest that judged the
    * holder took the claim or found none. A daemon before entry 20261127202231 (claim-left) writes
@@ -3112,8 +3131,8 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   reason: nonEmptyString,
   issue: nonEmptyString.optional(),
   /** The step of the running task the move returns to, by its place, 1 for its first (the
-   * deployment roles' contract entry): the daemon judges it as it judges a failed step's
-   * `returnTo`, and `to` must be the phase that step runs as. */
+   * deployment-role-steps entry): the daemon judges it as it judges a failed step's `returnTo`,
+   * and `to` must be the phase that step runs as. */
   returnTo: z.number().int().positive().optional(),
 });
 

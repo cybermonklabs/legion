@@ -335,7 +335,9 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 			}
 		}
 		for _, opened := range entry.openedFields {
-			if !withFieldOpened(fields, opened, entry.id) {
+			// OpenFrom is the entry's id, which the loop below resolves to its number with every other
+			// row's contract.
+			if !eachRowAt(fields, opened.answer, opened.keyPath, func(row *EnumeratedField) { row.OpenFrom = entry.id }) {
 				return fmt.Errorf("%s opens `%s` of the %s answer, which EnumeratedFields has no row for",
 					entry.fileName(), opened.keyPath, opened.answer)
 			}
@@ -389,44 +391,33 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 	return nil
 }
 
-// withValuesAdded adds added's values to the row of fields it names, and to that row's record
-// row where the row is an issue's field of the state, each list sorted by value again as the type
-// requires, copying each list before it writes it. It reports whether fields holds the row added
-// names.
+// withValuesAdded adds added's values to the row of fields it names, and to that row's record row
+// where the row is an issue's field of the state (eachRowAt), each list sorted by value again as the
+// type requires, copying each list before it writes it. It reports whether fields holds the row
+// added names.
 func withValuesAdded(fields []EnumeratedField, added enumeratedValues) bool {
-	recordPath, ofAnIssue := strings.CutPrefix(added.keyPath, issueKeyPath)
-	ofAnIssue = ofAnIssue && added.answer == AnswerState
-	held := false
-	for place, field := range fields {
-		atTheRow := field.Answer == added.answer && field.KeyPath == added.keyPath
-		atTheRecord := ofAnIssue && field.Answer == AnswerIssueRecord && field.KeyPath == recordPath
-		if !atTheRow && !atTheRecord {
-			continue
-		}
-		held = held || atTheRow
-		values := append(slices.Clone(field.Values), added.values...)
+	return eachRowAt(fields, added.answer, added.keyPath, func(row *EnumeratedField) {
+		values := append(slices.Clone(row.Values), added.values...)
 		slices.SortFunc(values, func(a, b EnumeratedValue) int { return strings.Compare(a.Value, b.Value) })
-		fields[place].Values = values
-	}
-	return held
+		row.Values = values
+	})
 }
 
-// withFieldOpened opens the row of fields that opened names at contract, the opening entry's id,
-// which deriveTables resolves to its number with every other row's, and that row's record row
-// where the row is an issue's field of the state. It reports whether fields holds the row opened
-// names.
-func withFieldOpened(fields []EnumeratedField, opened openedField, contract int) bool {
-	recordPath, ofAnIssue := strings.CutPrefix(opened.keyPath, issueKeyPath)
-	ofAnIssue = ofAnIssue && opened.answer == AnswerState
+// eachRowAt applies change to the row of fields of answer at keyPath, and to that row's record row
+// where the row is an issue's field of the state, since the two are one field
+// (withIssueRecordRows). It reports whether fields holds the row of answer at keyPath.
+func eachRowAt(fields []EnumeratedField, answer AnswerID, keyPath string, change func(*EnumeratedField)) bool {
+	recordPath, ofAnIssue := strings.CutPrefix(keyPath, issueKeyPath)
+	ofAnIssue = ofAnIssue && answer == AnswerState
 	held := false
-	for place, field := range fields {
-		atTheRow := field.Answer == opened.answer && field.KeyPath == opened.keyPath
-		atTheRecord := ofAnIssue && field.Answer == AnswerIssueRecord && field.KeyPath == recordPath
+	for place := range fields {
+		atTheRow := fields[place].Answer == answer && fields[place].KeyPath == keyPath
+		atTheRecord := ofAnIssue && fields[place].Answer == AnswerIssueRecord && fields[place].KeyPath == recordPath
 		if !atTheRow && !atTheRecord {
 			continue
 		}
 		held = held || atTheRow
-		fields[place].OpenFrom = contract
+		change(&fields[place])
 	}
 	return held
 }

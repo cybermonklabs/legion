@@ -499,6 +499,34 @@ test("every role in every phase: a phase the issue has left runs no workspace ch
   expect(wrong).toEqual([]);
 });
 
+// A role of the deployment works step alone (`phase.LeftBy`), so its completion is of step
+// wherever the issue stands (`completedPhase`), and step ends with no handoff (`phase.Handoff`):
+// it sends the commit the workspace stands on, and reads no record of Dispatch, though Dispatch
+// holds one of every word.
+test("a role of the deployment sends @- wherever the issue stands, and reads no record", async () => {
+  const wrong: string[] = [];
+  const wanted = sentLine({ commit: SIBLING });
+  for (const phase of LEGION_PHASES) {
+    const { jj, asked } = siblingWorkspace();
+    const dispatch = everyRecord();
+    const report = await findHandoffReport({
+      phase,
+      role: "checker",
+      env,
+      jj,
+      latestHandoff: dispatch.latestHandoff,
+    }).catch((error: Error) => error);
+    const sent = report instanceof Error ? `nothing: ${report.message}` : sentLine(report);
+    const reads = asked.length === 0 ? "nothing" : asked.join(" and ");
+    if (sent !== wanted || reads !== "@-" || dispatch.reads.length > 0) {
+      wrong.push(
+        `the checker at ${phase} sent ${sent}, reading ${reads} of the workspace and [${dispatch.reads.join(", ")}] of Dispatch; want ${wanted}, reading @-`
+      );
+    }
+  }
+  expect(wrong).toEqual([]);
+});
+
 /** What Dispatch holds of the implement phase the implementer left, in the two shapes the
  * left-phase rule sends `@-` alone for (the module doc): no record at all, or a newest record
  * whose body names no readable head. */

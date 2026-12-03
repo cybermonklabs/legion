@@ -107,7 +107,7 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
-  /** The session's claim role: one of Legion's six or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, or a role of the deployment. */
   readonly role: LegionStepRole;
   /** The pane's environment: `LEGION_WORKSPACE` and `LEGION_ISSUE`. */
   readonly env: NodeJS.ProcessEnv;
@@ -278,9 +278,10 @@ export async function findPushedBranchHead(input: {
  * works implementing and retro, and has left retro once the issue stands past it: in merging
  * (`phase.MovesBack(at, retro)`) and in verifying, where a merged issue's close waits, which
  * `phase.LeftBy` names beside it since verifying is outside `phase.Order`; and implementing
- * anywhere else; the architect leaves no phase, so its answer is the issue's; and a role of the
- * deployment works `step` (`phase.LeftBy`), which ends with no handoff record, so its completion
- * reports the commit the workspace stands on.
+ * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other
+ * role, a role the deployment defines, works step alone, so step is its answer wherever the issue
+ * stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none), so such a role's
+ * completion goes with the commit the workspace stands on.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {

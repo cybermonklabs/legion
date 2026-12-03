@@ -60,8 +60,8 @@ func waitingOnOf(w Awaiting) *WaitingOnView {
 // issue's tree, nil for an issue that names none, which the route leaves out; WaitingOn the view of
 // what the issue waits on from a person, nil unless the issue is a root in awaiting_person
 // (Issue.AwaitingPerson), which the route leaves out too; StepRole the role of the running step of
-// an issue at step or held from it (Issue.ObservedStepRole), a role the deployment defines, and
-// empty at every other phase, whose role the phase names, as the route serves it (`stepRole`).
+// an issue at step or held from it (Issue.ObservedStepRole), a role the deployment defines, and empty at
+// every other phase, whose role the phase names, as the route serves it (`stepRole`).
 type IssueObservation struct {
 	Phase     phase.Phase
 	Tree      *string

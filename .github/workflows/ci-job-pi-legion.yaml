@@ -15,7 +15,7 @@ name: CI job pi-legion
 # runs. pi-legion-build typechecks the plugin and packs it as the release does, which a pull
 # request runs. pi-legion runs the plugin's test suite, a slow suite (the one job took 14.8
 # minutes at the 90th percentile of the pull-request runs of 2026-11-22): its `pi_legion` output
-# is held back on a pull request without the label full-ci or lane:pi_legion, so it runs in the
+# is held back on a pull request without the label lane:pi_legion, so it runs in the
 # merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #

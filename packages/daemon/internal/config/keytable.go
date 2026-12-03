@@ -585,6 +585,8 @@ var nestedKeys = []memberGroup{
 			Description: "The App the implementer, the merger and each role of `roles` whose `github_app` is `implement` work as, whose token clones every pod's workspace and pushes and lands the change; no review of Legion's reviewer comes from it."},
 		{Name: "review", Default: "none: a file that names no review App is refused", RequiredBy: "yes",
 			Description: "The App every other role works as — architect, planner, tester, reviewer and each role of `roles` whose `github_app` is `review` or unset — whose token writes the reviews and the check runs the implement App may not."},
+		{Name: "one_app_for_both_roles", Default: "false: the boot refuses one App for both roles", RequiredBy: "no",
+			Description: "For a test deployment alone, which runs every role as one App: the Claude Code test deployment (`scripts/e2e/claude-backend-tmux.sh`) in a Legion pod, whose secrets broker serves no review App. Set true, the loader refuses two different `app_id`s, the boot takes one bot login for both roles, and the engine reads that App's pushes and reviews as the review App's (`byReviewApp`), which a deployment with a reviewer step must not do."},
 	}},
 	{Path: "github_apps.<APP>", Members: []member{
 		{Name: "app_id", Default: "none: an App that names no id is refused", RequiredBy: "yes",

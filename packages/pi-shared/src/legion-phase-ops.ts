@@ -22,16 +22,16 @@ import {
 import type { HandoffReport } from "./handoff-record";
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
- * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role, the
- * secret every grant is minted with, and the claim token and launch generation the routes that
- * name the claim itself rather than a grant — `claims/ready`, `claims/turn-outcome`,
+ * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
+ * of Legion's six or a role of the deployment, as the registration's schema reads it), the secret
+ * every grant is minted with, and the claim token and launch generation the routes that name the
+ * claim itself rather than a grant — `claims/ready`, `claims/turn-outcome`,
  * `claims/ready-for-update` — carry. The token and the secret are the pair the claim routes
  * authenticate a pod by, and they stay in this process: nothing writes either to disk. */
 export interface ClaimCapability {
   readonly sessionID: string;
   readonly tree: string;
   readonly issue: string;
-  /** One of Legion's six or a role of the deployment (the deployment roles' contract entry). */
   readonly role: LegionStepRole;
   readonly secret: string;
   readonly claimToken: string;
@@ -709,8 +709,8 @@ export async function executePhaseOp(
           throw new Error(`a phase worker moves only its own issue ${claim.issue}, not ${named}`);
         }
       }
-      // The target `step` and `return_to` arrived with the daemon's roles of a deployment
-      // (deploymentRolesContract's entry). An older daemon refuses either with a 400 and moves
+      // The target `step` and `return_to` arrived with the daemon's steps of a deployment's roles
+      // (deploymentRoleStepsContract's entry). An older daemon refuses either with a 400 and moves
       // nothing: `step` as `INVALID_PHASE`, and `returnTo` as a body with an unknown field. So the
       // move is sent as asked, and that refusal is the answer the caller reads.
       await daemon.phaseBackward({

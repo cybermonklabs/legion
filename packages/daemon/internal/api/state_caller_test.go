@@ -806,8 +806,10 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		// served the keys and every older one is not.
 		priority bool
 		// roles is whether the caller is served the roles a deployment defines
-		// (deploymentRolesContract). No pod's claims place a caller at it (callerKind.reaches), so
-		// the rows served it are the three this daemon serves its own body.
+		// (deploymentRolesContract), and with them the issues' `startWaitsForPod`, the key the
+		// entry above it added (deploymentRoleStepsContract). No pod's claims place a caller at
+		// either (callerKind.reaches), so the rows served them are the three this daemon serves
+		// its own body.
 		roles bool
 		// seq is whether the caller is served `daemon.stateSeq`, the sequence of the newest state
 		// event the body's snapshot holds (stateSeqContract, the entry that added it), so a caller
@@ -1070,7 +1072,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 					want = withoutPriorityKeys(t, want)
 				}
 				if !tc.roles {
-					want = withoutDeploymentRoleKeys(t, want)
+					want = withoutStartWaitsForPodKey(t, withoutDeploymentRoleKeys(t, want))
 				}
 				if !tc.seq {
 					want = withoutStateSeqKey(t, want)
@@ -1143,18 +1145,20 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// ancestor's basis, which go with `gatedSteps` itself for a caller this far back
 			// (withoutGateBasis), with `dispatchCredential` gone, the key dispatchCredentialContract
 			// added (withoutDispatchCredential), with `daemon.stateSeq`, `daemon.stateId` and
-			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), and with the
+			// `daemon.stateRun` gone, the keys stateSeqContract added (withoutStateSeq), with the
 			// roles of the deployment taken out, an issue at step served as implementing and no claim of
-			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles). Every row
-			// that reaches here is below all of them, so every one of them goes whatever the row is;
-			// contract 132's strip takes a word of the line's `kind` and no key, and this fixture stands
-			// no member of that kind.
+			// such a role, which deploymentRolesContract added (servedWithoutDeploymentRoles), and with
+			// no issue's `startWaitsForPod`, the key deploymentRoleStepsContract added
+			// (servedWithoutStartWaitsForPod). Every row that reaches here is below all of them, so
+			// every one of them goes whatever the row is; contract 132's strip takes a word of the
+			// line's `kind` and no key, and this fixture stands no member of that kind.
 			var want, got map[string]any
 			if err := json.Unmarshal(withRepositoriesAt152(t, full), &want); err != nil {
 				t.Fatal(err)
 			}
 			if !tc.roles {
 				servedWithoutDeploymentRoles(want)
+				servedWithoutStartWaitsForPod(want)
 			}
 			stripCachesSources(want)
 			if !tc.wakes {
@@ -1264,10 +1268,10 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 }
 
 // strandedWithoutRetired is the `strandedClaims` of a baseline body with its retired entries gone,
-// the report a pod below retiredStrandedContract is served once the entries of the roles of the
-// deployment are gone too (servedWithoutDeploymentRoles), since such a pod is below
-// deploymentRolesContract as well (api's withoutUnadmittedStrandedStates). The key is never null,
-// so a body every entry of which is retired keeps it as an empty array.
+// the report a pod below retiredStrandedContract is served (api's withoutUnadmittedStrandedStates).
+// It drops retired entries only: such a pod is below deploymentRolesContract too, and its callers
+// leave out the entries of the roles of the deployment first (servedWithoutDeploymentRoles). The
+// key is never null, so a body every entry of which is retired keeps it as an empty array.
 func strandedWithoutRetired(t *testing.T, stranded any) []any {
 	t.Helper()
 	rows, ok := stranded.([]any)
@@ -1421,10 +1425,11 @@ func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, ca
 // `strandedClaims[].state` with a strict enum of `suspended` and `failed` and refuses the whole
 // state body for a third value; every entry of Legion's roles whose state it knows stays, in the
 // order the report named it, since such a pod is below deploymentRolesContract too. A pod at this
-// contract is served every entry of Legion's roles, and a pod whose claims record no contract at
-// all and a caller the daemon cannot place in a pod —
+// contract, a pod whose claims record no contract at all, and a caller the daemon cannot place in a
+// pod —
 // the operator's `legion state`, which names a retired claim under the workflow start it needs —
-// are served every entry.
+// are served every entry. The populated state's report names LEGION-241's failed checker, a claim
+// of a role of the deployment, so a pod below deploymentRolesContract is served no entry of it.
 func TestTheStateRouteServesAPodItsPluginContractsStrandedClaims(t *testing.T) {
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(retiredStrandedContract-1))
 	every, carried := strandedServed(t, full)
