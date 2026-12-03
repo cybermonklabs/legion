@@ -789,15 +789,14 @@ func TestSpawnSpecPluginsCoversTheDaemonsControllerToo(t *testing.T) {
 	}
 }
 
-// A launch carries the passthrough variables the daemon's own environment holds — the seven stall
-// limits and the two refusal cooldowns — merged into the git identity's variables and the table of
-// every role's identity rather than replacing them or being replaced by them, and carries no
-// variable the two lists do not hold: a session told none of one runs on the default its plugin
-// holds (packages/pi-shared/src/stall-limits.ts, packages/pi-shared/src/fallback-cooldown.ts). The
-// stall limits are merged after SpawnSpec's fork, so the controller's launch is told them as a
-// phase worker's is, and the cooldowns reach the controller from its own spec
-// (controllerSpawnSpec). Both runtimes forward Env verbatim, so this is where they reach a pane
-// and a pod alike.
+// A launch carries the stall limits the daemon's own environment holds, merged into the git
+// identity's variables and the table of every role's identity rather than replacing them or being
+// replaced by them, and carries no variable the list does not hold: a session told none of them
+// runs on the default its plugin holds (packages/pi-shared/src/stall-limits.ts). The stall limits
+// are merged after SpawnSpec's fork, so the controller's launch is told them as a phase worker's
+// is. Both runtimes forward Env verbatim, so this is where they reach a pane and a pod alike. The
+// plugin keeps no model cooldown of its own (Oh My Pi's router keeps every one), so the
+// LEGION_REFUSAL_COOLDOWN_* variables an earlier plugin read reach no launch either.
 func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it unsets environment variables of the whole process (Unset).
 	composer, err := prompts.New(t.TempDir())
@@ -811,17 +810,17 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		"LEGION_STALL_RESUME_MS":     "15000",
 		"LEGION_STALL_STEP_MS":       "120000",
 		"LEGION_STALL_WAITING_MS":    "900000",
-		"LEGION_REFUSAL_COOLDOWN_MS": "5000",
 	}
 	for name, value := range held {
 		t.Setenv(name, value)
 	}
-	// A name neither list holds reaches no launch, whatever the daemon's own environment says.
+	// A name the list does not hold reaches no launch, whatever the daemon's own environment says.
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
-	// The seventh stall limit and the second cooldown are ones this daemon does not hold:
-	// fixtureenv.Unset takes them out of this process and puts the shell's own values, if it had
-	// them, back after the test.
-	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER", "LEGION_REFUSAL_COOLDOWN_MAX_MS")
+	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")
+	t.Setenv("LEGION_REFUSAL_COOLDOWN_MAX_MS", "20000")
+	// The seventh stall limit is one this daemon does not hold: fixtureenv.Unset takes it out of
+	// this process and puts the shell's own value, if it had one, back after the test.
+	fixtureenv.Unset(t, "LEGION_STALL_ARCHITECT_AFTER")
 
 	bot := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "9+legion-implement[bot]@users.noreply.github.com"}
 	var asked []appauth.AppRole
@@ -847,7 +846,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		claim.RoleTester: bot, claim.RoleReviewer: bot, claim.RoleMerger: bot,
 	})
 	if !maps.Equal(spec.Env, want) {
-		t.Errorf("the worker's Env = %v, want the seven passthrough variables the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
+		t.Errorf("the worker's Env = %v, want the six stall limits the daemon holds beside the git identity and the role identities, %v", spec.Env, want)
 	}
 	// One identity per App, the claim's own first: the implement App's, then the review App's for
 	// its four roles (specs.roleIdentities).
@@ -855,15 +854,14 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Errorf("identity asked for the Apps %q, want %q: the claim's own App, then the other App", asked, want)
 	}
 
-	// The controller's launch is told the same seven — the stall limits after the fork, the
-	// cooldowns from its own spec — and nothing of a worker's git identity: it works no repository
-	// and commits nothing (controllerSpawnSpec).
+	// The controller's launch is told the same six, after the fork, and nothing of a worker's git
+	// identity: it works no repository and commits nothing (controllerSpawnSpec).
 	controller, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
 	if err != nil {
 		t.Fatalf("the controller's SpawnSpec: %v", err)
 	}
 	if !maps.Equal(controller.Env, held) {
-		t.Errorf("the controller's Env = %v, want the seven passthrough variables the daemon holds, %v", controller.Env, held)
+		t.Errorf("the controller's Env = %v, want the six stall limits the daemon holds, %v", controller.Env, held)
 	}
 
 	// A daemon with no GitHub Apps builds no identity, and the variables still reach the launch.
@@ -872,7 +870,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 		t.Fatalf("SpawnSpec with no identity: %v", err)
 	}
 	if !maps.Equal(spec.Env, held) {
-		t.Errorf("the worker's Env with no identity = %v, want the seven passthrough variables the daemon holds, %v", spec.Env, held)
+		t.Errorf("the worker's Env with no identity = %v, want the six stall limits the daemon holds, %v", spec.Env, held)
 	}
 }
 
