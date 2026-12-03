@@ -229,12 +229,15 @@ all. .github/workflows/docs-site.yaml builds this same SPA without one, and so d
 
 ## The dashboard job's budget
 
-The shard census below gives a sizing reference for the producer. It
-records 146 s across comparable steps: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s install,
-45 s build, 8 s upload, and 12 s cleanup. Shards run in a container; the producer runs on the
-host. The visual job's host also took up to 218 s to install Bun during a release CDN outage.
-Using 218 s in place of 7 s gives 357 s. The job limit rounds that estimate up to 6 minutes;
-measure the producer itself before using either estimate as its usual run time.
+The shard census below gives a sizing reference for the producer. The comparable steps took
+146 s: 2 s setup, 20 s checkout, 7 s Bun setup, 52 s dependency install, 45 s build, 8 s upload,
+and 12 s cleanup. Shards run in a container. The producer runs on the host.
+The visual job's host took up to 218 s to install Bun during a release CDN outage.
+Using 218 s instead of 7 s gives the previous estimate of 357 s.
+
+Replace the 52 s dependency install with the wrapper's 250 s bound. On each of two attempts,
+it sends SIGTERM after 120 s and SIGKILL 5 s later if Bun still runs. The job limit rounds
+555 s up to 10 minutes. Measure the producer before treating this estimate as its usual run time.
 
 ## What a job that runs rows downloads in place of a dashboard build
 

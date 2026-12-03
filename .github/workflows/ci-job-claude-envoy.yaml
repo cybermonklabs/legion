@@ -24,9 +24,9 @@ on:
 jobs:
   claude-envoy:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15 # Keep 10 minutes for the rest of the job. Allow 5 minutes for zsh.
+    timeout-minutes: 20 # Keep 10 minutes for the rest of the job and 5 for Zsh. Add 250 s for Bun, rounded up.
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +36,8 @@ jobs:
       # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
       # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
       - uses: ./.github/actions/install-claude-code
-      - run: bun install --frozen-lockfile
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh
       # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
       - name: Lint Claude Envoy plugin
         run: bun run lint --diagnostic-level=warn --max-diagnostics=none
