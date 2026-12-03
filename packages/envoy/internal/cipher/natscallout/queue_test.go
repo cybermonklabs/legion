@@ -477,8 +477,7 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	deps := Deps{Introspect: introspector(append(append(probes, sessions...), long)...)}
 	deciding := make(chan struct{})
 	decided := make(chan struct{})
-	var once sync.Once
-	endDecision := func() { once.Do(func() { close(decided) }) }
+	endDecision := sync.OnceFunc(func() { close(decided) })
 	closing := startService(t, url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		if req.Token == long.token {
 			close(deciding)
@@ -539,7 +538,7 @@ func TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup(t *testing.T) {
 	for _, s := range sessions {
 		began := time.Now()
 		_, err := connectSession(t, url, s, nil)
-		require.NoError(t, err, "%s was refused after the drain ended: the hub routed its request to the closing replica", s.id)
+		require.NoError(t, err, "%s was refused while the hub's queue group held the staying replica alone", s.id)
 		require.Less(t, time.Since(began), time.Second, "%s waited %s to be admitted", s.id, time.Since(began))
 	}
 	// The long decision ends only now, so the closing replica's Close can return.

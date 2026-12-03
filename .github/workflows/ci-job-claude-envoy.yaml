@@ -104,10 +104,10 @@ jobs:
         env:
           LEGION_E2E: "1"
       # tests/codex-real.test.ts alone, with the binary the install above names in
-      # LEGION_TEST_CODEX, under the same filter; the --timeout is package.json's test script's.
+      # LEGION_TEST_CODEX, under the same filter.
       - name: Test the Codex plugin on the pinned Codex CLI
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"codex_real"')
-        run: ../../.github/scripts/bun_test_run.py codex-real bun test --timeout=60000 tests/codex-real.test.ts
+        run: ../../.github/scripts/bun_test_run.py codex-real bun run test tests/codex-real.test.ts
         working-directory: packages/claude-envoy
       # The manifest declares this tree's daemon API contract as `legion.daemonApiVersion`
       # (scripts/daemon-contract.sh), as every pack writes it and release.yaml's

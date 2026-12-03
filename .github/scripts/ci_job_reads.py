@@ -633,10 +633,9 @@ CLAUDE_ENVOY_BUILD = reads(
 ) + envoy_client_dep("`packages/claude-envoy/src/envoy-channel-server.ts#@legion/envoy-client/transport` and `packages/claude-envoy/hooks/session-hook.ts#@legion/envoy-client/dispatch-http` import @legion/envoy-client/*")
 
 # The build above, and what only the claude-envoy job reads: the Claude Code its live answer test
-# runs, the Codex CLI its real-binary test runs, and the fixtures and modules of its other tests.
-# The test job runs none of them. The Codex CLI's install and that test's run have a gate of their
-# own too (.github/ci-gates/claude-envoy.codex_real.py), whose why of the pin is this one.
-CODEX_REAL_RELEASE = "whose native binary `packages/claude-envoy/tests/codex-real.test.ts#codex` names"
+# runs, and the fixtures and modules of its other tests. The test job runs none of them. The Codex
+# CLI's install and the run of tests/codex-real.test.ts have a gate of their own
+# (.github/ci-gates/claude-envoy.codex_real.py), whose reads the job's filter takes too.
 CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
         ("packages/envoy-client/test/**", "`packages/claude-envoy/tests/envoy-channel-stall.test.ts#@legion/envoy-client/test/envoy-stack` and tests/agent-stream-reply-grant.test.ts import modules of that directory, `packages/claude-envoy/tests/envoy-channel-server.test.ts#keyedLayer` imports keyed-layer.ts, and tsc puts them in the claude-envoy program"),
         ("packages/pi-shared/test/image-manifest.ts", "`packages/claude-envoy/tests/legion-tool.test.ts#withImageManifest` imports it from @legion/pi-shared/test/image-manifest"),
@@ -683,8 +682,7 @@ CLAUDE_ENVOY_JOB = CLAUDE_ENVOY_BUILD + reads(
         (f"{FIX}/session-grant.json", "packages/claude-envoy/tests/agent-stream-reply-grant.test.ts runs sessionGrantConfig, and "
                                       "`packages/envoy-client/test/nats-server.ts#sessionGrantConfig` and `packages/envoy-client/test/nats-server.ts#sessionGrantFixture` builds that grant "
                                       "from this file, which it imports as sessionGrantFixture"),
-) + install_codex("claude-envoy", CODEX_REAL_RELEASE) \
-  + install_claude_code("claude-envoy", "`packages/claude-envoy/tests/answers-claude.test.ts#print` and "
+) + install_claude_code("claude-envoy", "`packages/claude-envoy/tests/answers-claude.test.ts#print` and "
                                         "`packages/claude-envoy/tests/answers-claude.test.ts#streamSession` runs")
 
 

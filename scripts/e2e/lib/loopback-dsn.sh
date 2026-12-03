@@ -29,7 +29,7 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Twelve call sites read a DSN with this guard before they start anything, because the server
+# Fourteen call sites read a DSN with this guard before they start anything, because the server
 # must be this machine's. Four are proofs of their own: plan-pointer-drive.sh,
 # clean-session-stop-tmux.sh, envoy-session-delivery.sh and dispatch-session-settings.sh. The
 # fifth is lib/two-builds.sh, the harness the two two-builds proofs share, which reads
@@ -50,7 +50,11 @@
 # it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as the
 # seventh does. The twelfth is merger-queued-conflict.sh's arguments check, which reads
 # LEGION_TEST_PG_DSN with this guard before it builds or extracts anything, through that same
-# copy, as the eighth does. Ten of the twelve call sites call this function.
+# copy, as the eighth does. The thirteenth is dispatch-broker.sh, which sources this file itself
+# and reads LEGION_TEST_PG_DSN with this guard before anything builds or starts. The fourteenth
+# is production-check-look-id.sh's negative control, which reads LEGION_TEST_PG_DSN with this
+# guard before it takes the base commit's tree, through the copy lib/live-daemon-proof.sh
+# sources, as the eleventh does. Twelve of the fourteen call sites call this function.
 # envoy-session-delivery.sh and dispatch-session-settings.sh read their DSN with run_database_url
 # alone, through run_database_url_env, which begins with this guard's own check. Every proof that
 # writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
@@ -113,9 +117,10 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. lib/live-daemon-proof.sh's prerequisites, the arguments checks of
-# approved-version-news.sh and merger-queued-conflict.sh, and the negative controls of
-# busy-relaunch-delivery.sh and left-session-claims.sh read LEGION_TEST_PG_DSN through it.
+# the variable's name alone. The prerequisites checks of lib/live-daemon-proof.sh and
+# hook-prompt-two-builds.sh, the arguments checks of approved-version-news.sh and
+# merger-queued-conflict.sh, and the negative controls of busy-relaunch-delivery.sh,
+# left-session-claims.sh and production-check-look-id.sh read LEGION_TEST_PG_DSN through it.
 require_loopback_env() {
   local -
   set +x
