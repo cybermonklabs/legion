@@ -261,7 +261,7 @@ func graphQLRateLimitAt(status int, header http.Header, body []byte, now time.Ti
 		if !spent && !worded && (status != http.StatusOK || (!exhausted && !retryAfter)) {
 			return nil, false
 		}
-		limited = answeredLimit(status, header, body, rateLimitWait(header, now))
+		limited = answeredLimit(status, header, body, githubrate.LimitWait(header, now))
 	}
 	switch {
 	case worded:
@@ -397,16 +397,6 @@ const (
 	secondaryRateLimitPhrase = "secondary rate limit"
 	graphQLRateLimitedType   = "RATE_LIMITED"
 )
-
-// rateLimitWait reads the wait for a GraphQL envelope, where an exhausted budget is
-// signaled by the same header as for REST even on a 200 answer.
-func rateLimitWait(header http.Header, now time.Time) time.Duration {
-	kind := githubrate.SecondaryLimit
-	if header.Get("X-RateLimit-Remaining") == "0" {
-		kind = githubrate.PrimaryLimit
-	}
-	return githubrate.LimitWait(kind, header, now)
-}
 
 // limitNow is the moment the client reads a rate-limited answer's wait against: limitClock's
 // reading.
@@ -642,13 +632,8 @@ func withBody[Body string | []byte](head string, body Body) string {
 	return head + ": " + ShownBody(body)
 }
 
-// CheckResponse turns a response's status/header/body into an error only when status is not 200:
-// RateLimit's own *RateLimitError when the response is a GitHub rate limit, else a *StatusError
-// carrying the status and the raw body. Factors the identical "check rate limit, then check
-// status" three lines delivery's GitHub fetchers (github_prs.go, github_runs.go, client.go's own
-// ListInstallationRepositoriesByID) all repeated at every call site. A rate limit's wait is read
-// against time.Now; the client's own reads take it against its clock (checkResponseAt,
-// limitNow).
+// CheckResponse turns a raw response into a *RateLimitError or *StatusError when
+// GitHub returns a status other than 200. It reads rate-limit waits against time.Now.
 func CheckResponse(status int, header http.Header, body []byte) error {
 	return checkResponseAt(status, header, body, time.Now())
 }
@@ -660,6 +645,14 @@ func checkResponseAt(status int, header http.Header, body []byte, now time.Time)
 	}
 	if limited := rateLimitAt(status, header, body, now); limited != nil {
 		return limited
+	}
+	return checkStatus(status, body)
+}
+
+// checkStatus checks a response that has already been classified for rate limits.
+func checkStatus(status int, body []byte) error {
+	if status == http.StatusOK {
+		return nil
 	}
 	return &StatusError{Status: status, Body: string(body)}
 }

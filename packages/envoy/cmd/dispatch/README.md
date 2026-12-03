@@ -448,7 +448,7 @@ A read at the present time that names a commit with `?at=` makes only the reads 
 Those reads spend the GitHub App installation's rate limit, the one the writers' reads and both reconciles spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with one uncovered result commit whose pull request's title names it (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes two, the pulls read and the default-branch read, so a poll every 10 seconds spends 720 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
-When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then a primary limit's `X-RateLimit-Reset`, then a default of one minute.
+When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
 While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
 The App's own installation lookups and token mints use the separate `app` scope.
@@ -679,7 +679,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
 
 - A rate-limited answer stops the sweep and does not count against the delivery (`githubrate.ClassifyLimit`).
-  The sweep waits at least as long as GitHub asks, using `Retry-After` in seconds or as an HTTP date, then the primary reset, then a default of one minute.
+  The sweep waits at least as long as GitHub asks, using `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when no requests remain, then a default of one minute.
   The sweep also waits at least one minute of its own backoff, doubling on consecutive limits up to 64 minutes.
   Both live in `github_rate_limits` (migration `0160`), judged by the database's clock:
   GitHub's own wait under the App's scope, `app`, which every process's App calls obey (Running more than one process, below), and the doubling under the sweep's own, `redelivery`, so a limit met on redelivery requests never holds token mints and installation lookups past GitHub's wait.

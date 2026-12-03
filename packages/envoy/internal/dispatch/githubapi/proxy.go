@@ -385,7 +385,7 @@ func rateLimited(w http.ResponseWriter, path string, limited *githubapp.RateLimi
 	seconds := max(int64(math.Ceil(limited.Wait.Seconds())), 1)
 	w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	api.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{
-		"error": "GitHub rate-limited the App; retry after " + (time.Duration(seconds) * time.Second).String(),
+		"error": "GitHub rate-limited the App; retry after " + limited.Wait.String(),
 		"code":  codeRateLimited,
 	})
 }

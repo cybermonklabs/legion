@@ -161,13 +161,9 @@ func (c *Client) buildREST() error {
 		return nil, errRESTStatusHandled
 	})
 	c.http = &httpClient
-	options := []github.ClientOptionsFunc{
+	c.rest, err = github.NewClient(
 		github.WithHTTPClient(c.http), github.WithURLs(&apiBase, nil), github.WithDisableRateLimitCheck(),
-	}
-	if c.appREST, err = github.NewClient(options...); err != nil {
-		return err
-	}
-	c.installationREST, err = github.NewClient(options...)
+	)
 	return err
 }
 
@@ -338,15 +334,11 @@ func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *Rat
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*github.Client, *restCall, error) {
-	sdk := c.installationREST
-	if options.scope == AppScope {
-		sdk = c.appREST
-	}
 	call := &restCall{restOptions: options, caller: ctx}
 	if call.limit == 0 && !call.raw {
 		call.limit = responseLimit
 	}
-	req, err := sdk.NewRequest(context.WithValue(ctx, restCallKey{}, call), method, target, nil)
+	req, err := c.rest.NewRequest(context.WithValue(ctx, restCallKey{}, call), method, target, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
@@ -371,7 +363,7 @@ func (c *Client) newRESTRequest(ctx context.Context, method, target, token strin
 		req.Header.Set("If-None-Match", options.etag)
 	}
 	call.request = req
-	return sdk, call, nil
+	return c.rest, call, nil
 }
 
 func (call *restCall) close() {

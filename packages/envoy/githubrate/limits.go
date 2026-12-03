@@ -21,33 +21,38 @@ const (
 
 const (
 	rateLimitPhrase          = "rate limit"
-	secondaryRateLimitPhrase = "secondary rate-limit"
+	secondaryRateLimitPhrase = "secondary rate limit"
+	secondaryRateLimitHyphen = "secondary rate-limit"
 	abuseDetectionPhrase     = "abuse detection mechanism"
 )
 
 // ClassifyLimit reports which rate limit a GitHub REST answer carries and how long to wait.
-// An exhausted primary budget takes precedence over wording in the body.
+// Explicit secondary-limit wording takes precedence over an exhausted primary budget.
+// Without either, a 429, Retry-After or general rate-limit wording signals a secondary limit.
 func ClassifyLimit(status int, header http.Header, body []byte, now time.Time) (LimitKind, time.Duration) {
 	if status != http.StatusForbidden && status != http.StatusTooManyRequests {
 		return NoLimit, 0
 	}
 	var kind LimitKind
 	switch {
+	case ContainsFold(body, secondaryRateLimitPhrase) || ContainsFold(body, secondaryRateLimitHyphen) ||
+		ContainsFold(body, abuseDetectionPhrase):
+		kind = SecondaryLimit
 	case header.Get("X-RateLimit-Remaining") == "0":
 		kind = PrimaryLimit
 	case status == http.StatusTooManyRequests || len(header.Values("Retry-After")) > 0 ||
-		ContainsFold(body, rateLimitPhrase) || ContainsFold(body, secondaryRateLimitPhrase) ||
-		ContainsFold(body, abuseDetectionPhrase):
+		ContainsFold(body, rateLimitPhrase):
 		kind = SecondaryLimit
 	default:
 		return NoLimit, 0
 	}
-	return kind, LimitWait(kind, header, now)
+	return kind, LimitWait(header, now)
 }
 
-// LimitWait reads GitHub's Retry-After or a primary limit's reset. GitHub asks clients to
-// wait a minute when neither names a wait. Already-passed times need no further wait.
-func LimitWait(kind LimitKind, header http.Header, now time.Time) time.Duration {
+// LimitWait reads GitHub's Retry-After, then X-RateLimit-Reset if no requests remain.
+// GitHub asks clients to wait a minute when neither names a wait. Already-passed times
+// need no further wait.
+func LimitWait(header http.Header, now time.Time) time.Duration {
 	const largest = time.Duration(math.MaxInt64)
 	const largestSeconds = uint64(largest / time.Second)
 	retryAfter := strings.TrimSpace(header.Get("Retry-After"))
@@ -63,7 +68,7 @@ func LimitWait(kind LimitKind, header http.Header, now time.Time) time.Duration 
 	if date, err := http.ParseTime(retryAfter); err == nil {
 		return max(date.Sub(now), 0)
 	}
-	if kind == PrimaryLimit {
+	if header.Get("X-RateLimit-Remaining") == "0" {
 		if reset, ok := parseLimitSeconds(header.Get("X-RateLimit-Reset")); ok {
 			nowSeconds := now.Unix()
 			if reset <= nowSeconds {

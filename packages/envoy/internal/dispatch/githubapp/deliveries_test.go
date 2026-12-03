@@ -290,9 +290,8 @@ func TestTheTextOfA2xxAnswerLeavesItsBodyOut(t *testing.T) {
 // and a negative Retry-After or an already-passed reset needs no further wait.
 func TestRateLimitBoundsTheWaitGitHubNames(t *testing.T) {
 	const rowsToDrive = 7
-	// The reset is whole seconds, and rateLimitWait reads it against the moment it is read at, which
-	// the row fixes a quarter of a second past a whole second (RateLimitAt): the row with a reset
-	// ahead (resetAt) waits the reset less that moment, to the nanosecond.
+	// GitHub sends the reset in whole seconds. The wait subtracts the client's time,
+	// fixed here a quarter of a second past a whole second, to the nanosecond.
 	now := time.Date(2026, 11, 14, 12, 0, 0, 250_000_000, time.UTC)
 	exhausted := func(reset string) http.Header {
 		return http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}

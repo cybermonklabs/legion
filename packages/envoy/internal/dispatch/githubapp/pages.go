@@ -229,9 +229,9 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 			return nil, false, fmt.Errorf("mint installation token for %s/%s PR #%d commits page %d: %w", owner, repo, number, page, err)
 		}
 		read++
-		body, status, header, response, err := c.readListPage(ctx, current, target, restOptions{scope: c.TokenScope(current), limit: limit}, retry)
+		body, status, _, response, err := c.readListPage(ctx, current, target, restOptions{scope: c.TokenScope(current), limit: limit}, retry)
 		if err == nil {
-			err = checkResponseAt(status, header, body, c.limitNow())
+			err = checkStatus(status, body)
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("fetch commits of PR #%d page %d: %w", number, page, err)
@@ -261,9 +261,9 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 	names := make(map[string]struct{})
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
 	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, capped: capped}, func(target string, _ int) (*github.Response, bool, error) {
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
 		if err == nil {
-			err = checkResponseAt(status, header, body, c.limitNow())
+			err = checkStatus(status, body)
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)

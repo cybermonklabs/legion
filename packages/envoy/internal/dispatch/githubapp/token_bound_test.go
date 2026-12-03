@@ -61,6 +61,9 @@ func TestATokenAnswerPastItsBoundFailsWithResponseTooLarge(t *testing.T) {
 	if want := "POST /app/installations/{id}/access_tokens"; tooLarge.Endpoint != want {
 		t.Errorf("oversized mint endpoint = %q, want %q", tooLarge.Endpoint, want)
 	}
+	if got, want := tooLarge.Error(), "GitHub response body of POST /app/installations/{id}/access_tokens exceeds the 16777216-byte limit"; got != want {
+		t.Errorf("oversized mint error = %q, want %q", got, want)
+	}
 }
 
 func TestAMintAnswerWiderThanAskedByAnInventedPermissionIsRefused(t *testing.T) {

@@ -70,13 +70,20 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
 	}
-	if status == http.StatusForbidden || status == http.StatusNotFound {
-		if limited := rateLimitAt(status, header, body, now); limited != nil {
+	if limited := rateLimitAt(status, header, body, now); limited != nil {
+		if status == http.StatusForbidden {
 			return limited
 		}
+		return fmt.Errorf("GET %s: %w", ShownBody(target), limited)
+	}
+	return checkRepositoryStatus(status, body, repoFull, target)
+}
+
+func checkRepositoryStatus(status int, body []byte, repoFull, target string) error {
+	if status == http.StatusForbidden || status == http.StatusNotFound {
 		return fmt.Errorf("%w: %s", ErrRepositoryUnreadable, repoFull)
 	}
-	if err := checkResponseAt(status, header, body, now); err != nil {
+	if err := checkStatus(status, body); err != nil {
 		return fmt.Errorf("GET %s: %w", ShownBody(target), err)
 	}
 	return nil
@@ -147,14 +154,14 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 		return false, ErrNoAppKey
 	}
 	target := c.base + repoPath(owner, repo) + "/commits/" + url.PathEscape(sha)
-	body, status, header, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeSHA})
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, token, restOptions{scope: c.TokenScope(token), accept: mediaTypeSHA})
 	if err != nil {
 		return false, err
 	}
 	if status == http.StatusUnprocessableEntity && noCommitForSHA(body) {
 		return false, nil
 	}
-	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, target, c.limitNow()); err != nil {
+	if err := checkRepositoryStatus(status, body, owner+"/"+repo, target); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -338,9 +345,9 @@ func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, r
 }
 
 func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {
-	body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: pollResponseLimit}, nil)
+	body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: pollResponseLimit}, nil)
 	if err == nil {
-		err = checkRepositoryResponseAt(status, header, body, repoFull, target, c.limitNow())
+		err = checkRepositoryStatus(status, body, repoFull, target)
 	}
 	if err != nil {
 		return nil, response, err

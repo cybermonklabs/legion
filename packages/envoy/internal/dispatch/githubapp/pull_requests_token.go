@@ -125,12 +125,12 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 		// The repository check itself counts under the token's installation, so the rate
 		// counter knows the token before the check is sent.
 		remember()
-		body, status, header, err := c.readREST(ctx, http.MethodGet,
+		body, status, _, err := c.readREST(ctx, http.MethodGet,
 			c.base+"/installation/repositories?per_page=2", answer.Token, restOptions{scope: InstallationScope(id)})
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+		if err := checkStatus(status, body); err != nil {
 			return "", time.Time{}, fmt.Errorf("read the scoped token's repositories: %w", err)
 		}
 		var visible struct {

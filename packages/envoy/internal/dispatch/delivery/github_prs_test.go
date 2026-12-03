@@ -539,7 +539,7 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 		count := 100
 		if r.URL.Query().Get("page") == "1" {
 			time.Sleep(400 * time.Millisecond)
-			linkDeliveryPage(w, r, 2)
+			githubtest.LinkNextPage(w, r, 2)
 		} else {
 			count = 5
 		}

@@ -60,17 +60,25 @@ func TestARetryAfterPastWhatADurationHoldsIsTheLargestWait(t *testing.T) {
 	}
 }
 
-func TestAPrimaryResetTakesPrecedenceOverSecondaryWording(t *testing.T) {
+func TestSecondaryWordingDeterminesKindAndHeadersDetermineWait(t *testing.T) {
 	now := time.Unix(1800, 0)
-	header := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1875"}}
-	body := []byte(`{"message":"You have exceeded a secondary rate limit."}`)
-	kind, wait := ClassifyLimit(http.StatusForbidden, header, body, now)
-	if kind != PrimaryLimit || wait != 75*time.Second {
-		t.Errorf("without Retry-After: got kind %v, wait %s; want a primary limit waiting 75 seconds", kind, wait)
-	}
-	header.Set("Retry-After", "180")
-	kind, wait = ClassifyLimit(http.StatusForbidden, header, body, now)
-	if kind != PrimaryLimit || wait != 3*time.Minute {
-		t.Errorf("with Retry-After: got kind %v, wait %s; want a primary limit waiting 3 minutes", kind, wait)
+	for _, row := range []struct {
+		name, body, retryAfter string
+		want                   time.Duration
+	}{
+		{"secondary wording with only a reset", `{"message":"You have exceeded a secondary rate limit."}`, "", 75 * time.Second},
+		{"hyphenated secondary wording with Retry-After", `{"message":"You have exceeded a secondary rate-limit."}`, "180", 3 * time.Minute},
+		{"abuse detection wording with only a reset", `{"message":"You have triggered an abuse detection mechanism."}`, "", 75 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			header := http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"1875"}}
+			if row.retryAfter != "" {
+				header.Set("Retry-After", row.retryAfter)
+			}
+			kind, wait := ClassifyLimit(http.StatusForbidden, header, []byte(row.body), now)
+			if kind != SecondaryLimit || wait != row.want {
+				t.Errorf("got kind %v, wait %s; want a secondary limit waiting %s", kind, wait, row.want)
+			}
+		})
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // backfillRun is one deploy run the backfill fake serves, created at created.
@@ -91,7 +92,7 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 	start := min((page-1)*f.perPage, len(inWindow))
 	end := min(start+f.perPage, len(inWindow))
 	if end < len(inWindow) {
-		linkDeliveryPage(w, r, page+1)
+		githubtest.LinkNextPage(w, r, page+1)
 	}
 	mustEncode(f.t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }

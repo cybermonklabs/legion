@@ -148,6 +148,9 @@ type ResponseTooLargeError struct {
 }
 
 func (err *ResponseTooLargeError) Error() string {
+	if err.Endpoint != "" {
+		return fmt.Sprintf("GitHub response body of %s exceeds the %d-byte limit", err.Endpoint, err.Limit)
+	}
 	return fmt.Sprintf("GitHub response body exceeds the %d-byte limit", err.Limit)
 }
 
@@ -431,13 +434,13 @@ func WithRequestDeadline(deadline clock.Deadline) Option {
 // Client calls the GitHub App API as the configured App. A nil *Client is the
 // valid "no app credentials yet" state: every method returns ErrNoAppKey.
 type Client struct {
-	app                       auth.AppConfig
-	key                       *rsa.PrivateKey
-	base                      string
-	http                      *http.Client
-	now                       func() time.Time
-	apiOrigin                 *url.URL
-	appREST, installationREST *github.Client
+	app       auth.AppConfig
+	key       *rsa.PrivateKey
+	base      string
+	http      *http.Client
+	now       func() time.Time
+	apiOrigin *url.URL
+	rest      *github.Client
 	// limits is the shared rate-limit ledger; nil is no shared limit.
 	limits Limits
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
@@ -516,10 +519,8 @@ func (c *Client) callTimeout() time.Duration {
 // increase how long every caller waits for the shared fetch.
 const (
 	// A repository's installation (installation) and an installation's grant (installationGrant).
-	installationLookupCalls = 1
-	// The former 2,000-entry cap at 100 per page allowed 2,000/100 + 1 calls.
-	installationListCalls = 21
-	// One grant lookup, one mint, and 2,000/100 + 1 calls under the former cap.
+	installationLookupCalls       = 1
+	installationListCalls         = 21
 	installationRepositoriesCalls = 23
 )
 
@@ -787,9 +788,9 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 	}
 	var installations []Installation
 	err = c.walkPages("/app/installations", pageWalk{perPage: installationsPerPage}, func(target string, page int) (*github.Response, bool, error) {
-		body, status, header, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
+		body, status, _, response, err := c.readListPage(ctx, jwt, target, restOptions{scope: AppScope}, nil)
 		if err == nil {
-			err = checkResponseAt(status, header, body, c.limitNow())
+			err = checkStatus(status, body)
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("list installations (page %d): %w", page, err)
@@ -832,12 +833,11 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 		return 0, "", err
 	}
 	target := c.base + "/app"
-	body, status, header, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+	body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 	if err != nil {
 		return 0, "", err
 	}
-	// The REST transport has already classified any rate limit.
-	if err := checkResponseAt(status, header, body, time.Time{}); err != nil {
+	if err := checkStatus(status, body); err != nil {
 		return 0, "", fmt.Errorf("GET %s: %w", target, err)
 	}
 	var payload struct {
@@ -923,9 +923,9 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
 	var names []string
 	err := c.walkPages("/installation/repositories", pageWalk{perPage: installationRepositoriesPerPage}, func(target string, page int) (*github.Response, bool, error) {
-		body, status, header, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
+		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
 		if err == nil {
-			err = checkResponseAt(status, header, body, c.limitNow())
+			err = checkStatus(status, body)
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("list installation repositories (page %d): %w", page, err)
@@ -1094,12 +1094,11 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, li
 func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (map[string]string, error) {
 	return c.grants.get(ctx, id, installationLookupCalls, func(ctx context.Context) (map[string]string, error) {
 		target := c.base + "/app/installations/" + strconv.FormatInt(id, 10)
-		body, status, header, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
+		body, status, _, err := c.readREST(ctx, http.MethodGet, target, jwt, restOptions{scope: AppScope})
 		if err != nil {
 			return nil, err
 		}
-		// The REST transport has already classified any rate limit.
-		if err := checkResponseAt(status, header, body, time.Time{}); err != nil {
+		if err := checkStatus(status, body); err != nil {
 			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), err)
 		}
 		var payload installationPayload
