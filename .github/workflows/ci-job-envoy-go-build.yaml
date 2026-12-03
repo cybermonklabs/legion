@@ -61,10 +61,16 @@ jobs:
     # it the pack step would recompile the set per architecture from nothing on every push, which
     # is the runner time this change exists to cut.
     # The steps of envoy-go-checks but its script tests took 5.9 min at the median, 6.8 at p90 and
-    # 9.6 at most over 695 successful pull-request runs of 2026-11-22; half again is 15.
-    timeout-minutes: 15
+    # 9.6 at most over 695 successful pull-request runs of 2026-11-22. A pull request that changes a
+    # package most of the module imports takes longer, since the darwin vet below compiles each of
+    # its dependents once per tag set, which the cache from main does not hold: on #6834, whose
+    # change reaches internal/dispatch/model, the vet step took 604 s of a 14.9-minute job at
+    # 2a58e88 (8 tag sets, 46 s to 143 s each), and the run at bce823fb was cancelled at 15 minutes
+    # during its upload. Half again over that run's 15 is 23; 25 leaves the change room and stays
+    # under the 45-minute bar.
+    timeout-minutes: 25
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
