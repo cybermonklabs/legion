@@ -221,7 +221,7 @@ func (notServedRow) Scan(dest ...any) error {
 	return nil
 }
 
-func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases *pgxpool.Pool, name string) {
+func warmPeriodStatements(t *testing.T, ctx context.Context, fake *clocktest.Fake, leases duty.Leases, name string) {
 	t.Helper()
 	// Prepare the statements before locking the table, so the gate queues on execution.
 	if !duty.ExclusiveOn(ctx, fake, nil, leases, name, tickDue, time.Hour, func(context.Context) {}) {

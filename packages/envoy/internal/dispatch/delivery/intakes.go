@@ -52,6 +52,17 @@ type IntakeLeases struct {
 	jobs   DurableLeases
 }
 
+// DurableLeaseCallers returns the callers reserved for one durable intake.
+func DurableLeaseCallers(durable string) []string {
+	hold := intakeHoldName(durable)
+	return []string{consumerLease(durable), hold, hold + " renewal"}
+}
+
+// IntakeLeaseCallers returns the callers reserved by both delivery intakes.
+func IntakeLeaseCallers() []string {
+	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchJobDurable)...)
+}
+
 // ReserveIntakeLeases reserves the connections of the lease pool the intakes can be inside at the
 // same moment, three per durable: the consumer lease a take-over of that durable runs under
 // (consumerLease), the statements of its hold the intake's own goroutine runs (duty.TryHold,
@@ -60,10 +71,8 @@ type IntakeLeases struct {
 // three are reservations, not pools: every caller takes its connections from the one lease pool,
 // and the reservation is how the server counts the callers against the pool's size.
 //
-// The server reserves them while it wires itself, whether or not this configuration starts the
-// intakes - without NATS or the GitHub App key they are idle - so that every configuration
-// reserves the same callers and the count the server checks against the pool's size is the one
-// the pool is sized for.
+// A process running the intake role reserves these names even when NATS or the
+// GitHub App is not configured and the intakes stay idle.
 func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 	events, err := ReserveDurableLeases(callers, bus.DispatchDeliveryDurable)
 	if err != nil {
@@ -77,7 +86,7 @@ func ReserveIntakeLeases(callers *store.LeaseCallers) (IntakeLeases, error) {
 }
 
 func ReserveDurableLeases(callers *store.LeaseCallers, durable string) (DurableLeases, error) {
-	leases, err := callers.ForAll(consumerLease(durable), intakeHoldName(durable), intakeHoldName(durable)+" renewal")
+	leases, err := callers.ForAll(DurableLeaseCallers(durable)...)
 	if err != nil {
 		return nil, err
 	}

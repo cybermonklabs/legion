@@ -21,7 +21,7 @@ import (
 // first, so a session that does not send the setting reads on whatever the server's default is,
 // and the control, a plain connection to the same database, must read on: a row that reads off
 // then reads what Dispatch sent.
-func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
+func TestEveryPoolAndConnectionSetsSessionSettings(t *testing.T) {
 	ctx := context.Background()
 	store, url := migratedToOne(t)
 	if _, err := store.Pool.Exec(ctx, `do $$ begin execute format('alter database %I set jit = on', current_database()); end $$`); err != nil {
@@ -90,7 +90,11 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return leases.For("session settings test")
+		reservation, err := leases.For("session settings test")
+		if err != nil {
+			return nil, err
+		}
+		return reservation.Pool()
 	})
 	outbox, err := store.Pool.Outbox()
 	if err != nil {
@@ -122,6 +126,17 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	}
 	t.Cleanup(copied.Close)
 	off("a pool opened from Pool.Config", copied.QueryRow)
+
+	registryConfig, err := store.Pool.RegistryConfig()
+	if err != nil {
+		t.Fatalf("get the registry pool configuration: %v", err)
+	}
+	registry, err := pgxpool.NewWithConfig(ctx, registryConfig)
+	if err != nil {
+		t.Fatalf("open the registry pool: %v", err)
+	}
+	t.Cleanup(registry.Close)
+	off("the registry pool", registry.QueryRow)
 
 	// CheckVersions' own connection, read from the database's side with no hook in Dispatch: the
 	// version table it reads is put behind a view, under the same name, whose filter refuses a

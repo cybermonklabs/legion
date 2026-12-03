@@ -472,7 +472,7 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
+			return s.deps.Store.Pool.Dedicated(ctx, store.DeliveryHubListenerApplicationName)
 		},
 	}
 }

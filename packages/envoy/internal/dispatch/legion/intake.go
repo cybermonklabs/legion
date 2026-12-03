@@ -273,11 +273,15 @@ func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 		reported: map[reportKey]time.Time{}, calling: map[string]bool{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
 }
 
+// LeaseCallers returns the callers reserved by the Legion state intake.
+func LeaseCallers() []string {
+	return delivery.DurableLeaseCallers(bus.DispatchLegionStateDurable)
+}
+
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
-// statements and its hold's renewal, each of bus.DispatchLegionStateDurable. The server reserves
-// them while it wires itself, before the lease pool's callers are complete, whether or not it then
-// starts the intake, so every configuration reserves the same callers.
+// statements and its hold's renewal, each of bus.DispatchLegionStateDurable.
+// A process running the intake role reserves them even when the intake is idle.
 func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
 	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
 }
