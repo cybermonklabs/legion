@@ -26,6 +26,13 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
+	// The one-source queue (20261203001000, filled by the triggers of
+	// 20261203001001-20261203001009 on the seed's own writes) holds one row for every source the
+	// seed wrote whose edges it indexed as it wrote them, with this build's rule: a drain of it
+	// would read each text again and change nothing.
+	if _, err := r.database.Pool.Exec(ctx, `delete from refs_one_source_owed`); err != nil {
+		return fmt.Errorf("empty the one-source queue: %w", err)
+	}
 	// The related-terms refresh queue (20261101182508, filled by 20261101182522's triggers on
 	// the seed's own inserts) needs no truncation here: buildTermStatistics empties it. Every
 	// project starts with no search_term_totals row, so each takes a full build, whose `drained`
@@ -37,15 +44,17 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	return r.checkNoOwedWindows(ctx)
 }
 
-// owedWorkCounts is the five counts that must all be zero for the data set to be settled: the
+// owedWorkCounts is the six counts that must all be zero for the data set to be settled: the
 // documents owed a block index, the bodies owed a grammar pass, the items owed a block index,
-// the mentions owed an excerpt, and the mentions holding an excerpt older than their
-// document's latest version. The third reads the three state tables the block index
+// the mentions owed an excerpt, the mentions holding an excerpt older than their
+// document's latest version, and the sources owed an index with the one-source rule. The third
+// reads the three state tables the block index
 // reconciliation reads (docs/block_index.go), an ask's parts among them, since every ask is
 // written owed its parts and the seed's own index of them is what clears the mark. The fifth
 // is the one a seed has to be told about: a mention whose excerpt_version is below its
 // document's highest version number is one refs.MarkStaleExcerpts re-owes, and the documents
-// with 28 versions make that the common case for a seed that wrote 1. What the block index's
+// with 28 versions make that the common case for a seed that wrote 1. The sixth is what
+// settleOwedWork emptied, read again here rather than trusted. What the block index's
 // window arm is owed is checked beside this, with that arm's own reads
 // (checkNoOwedWindows).
 const owedWorkCounts = `
@@ -58,16 +67,17 @@ const owedWorkCounts = `
 	       (select count(*) from refs r
 	         where r.from_kind = 'artifact'
 	           and r.excerpt_version < (select coalesce(max(v.number), 0) from artifact_versions v
-	                                     where v.artifact_id = r.from_id::uuid))`
+	                                     where v.artifact_id = r.from_id::uuid)),
+	       (select count(*) from refs_one_source_owed)`
 
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, stale int
-	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
+	var blocks, grammar, items, excerpts, stale, oneSource int
+	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale, &oneSource); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
-	if blocks|grammar|items|excerpts|stale != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt and %d mentions holding an excerpt older than their document's latest version",
-			blocks, grammar, items, excerpts, stale)
+	if blocks|grammar|items|excerpts|stale|oneSource != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version and %d sources owed an index with the one-source rule",
+			blocks, grammar, items, excerpts, stale, oneSource)
 	}
 	return nil
 }

@@ -10,9 +10,10 @@ import (
 // written from it, the rows it owes the re-index queues, and the backoff its own mentions were
 // deferred under (ClearExcerptBackoff). None of them carries a foreign key to artifacts(id), so
 // each would outlive the document. Every one of them is keyed by the document's uuid
-// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, reference_excerpt_backoff.artifact_id),
-// and a document minted later at the same reference key is a new uuid, so it inherits none of
-// them: a row left here would sit unread rather than reach anybody.
+// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, refs_one_source_owed.id,
+// reference_excerpt_backoff.artifact_id), and a document minted later at the same reference key
+// is a new uuid, so it inherits none of them: a row left here would sit unread rather than
+// reach anybody.
 //
 // What points AT the document is left where it stands: a removal is refused while another node
 // cites the document or a block of it (DocumentIsCited), and that test is read in this same
@@ -27,14 +28,16 @@ import (
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
 // id alone is read there, where a source settling its own index reads both (settleOwed). The
 // forms queue is settled after the delete from refs, which owes it the document whose edges it
-// deletes (migration 20261117025906).
+// deletes (migration 20261117025906), and the one-source queue beside it, which an older build's
+// re-index of the document may have left owed (migration 20261203001005).
 func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
 	}
 	if _, err := q.Exec(ctx, `
-		with grammar as (delete from refs_grammar_owed where id = $1::uuid)
-		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
+		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
+		     forms as (delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid)
+		delete from refs_one_source_owed where kind = 'artifact' and id = $1::uuid
 	`, artifactID); err != nil {
 		return fmt.Errorf("settle the index owed by the removed document %s: %w", artifactID, err)
 	}

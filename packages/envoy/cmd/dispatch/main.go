@@ -1262,12 +1262,13 @@ func main() {
 	if !boot.HoldDecisionsStep {
 		go decisionStep.Run(ctx)
 	}
-	// The reference forms drain: each comment, ask, issue message and document a build that
+	// The reference drains: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
-	// (refs_forms_owed). A loop of its own under a lease of its own, on the block index's
-	// interval: a period a process of the previous release served under the block index's lease
-	// would otherwise drain none of it, and a document's row is settled only by this build's own
-	// index of the document.
+	// (refs_forms_owed), and each source a build that predates the one-source rule indexed with
+	// the rule before it (refs_one_source_owed). One loop under one lease runs a pass of each
+	// queue, on the block index's interval: a period a process of the previous release served
+	// under the block index's lease would otherwise drain neither, and a document's row is
+	// settled only by this build's own index of the document.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.

@@ -68,9 +68,10 @@ func EditedTargets(previous, body string, origins text.Origins, found []text.Ref
 //
 // What it queues settles what the source owes the re-index queues (Replacement.Queue): the whole
 // grammar's always, since this text has now been read with the whole grammar, and the forms
-// queue only when whole says the write indexed the source's blocks in tx before this call, so the
-// text it read is the source's whole text and every delete that index made, its blocks' included,
-// came before this settle (Replacement.SettlingForms, RefsFormsOwed). A write that leaves the
+// queue and the one-source queue only when whole says the write indexed the source's blocks in
+// tx before this call, so the text it read is the source's whole text and every delete and
+// every insert that index made, its blocks' included, came before this settle
+// (Replacement.SettlingForms, RefsFormsOwed, RefsOneSourceOwed). A write that leaves the
 // blocks for later - rebuild-refs - passes false and leaves the source owed until this build's
 // own block index of it. So a write this build makes costs the drains nothing, and only an older
 // build's write stays owed.
@@ -102,8 +103,8 @@ type Replacement struct {
 	insertedAt       *time.Time
 	changed          []Target
 	held             []Target
-	// forms says the replacement's settle deletes the source's row of the forms queue as well as
-	// the whole grammar's (SettlingForms).
+	// forms says the replacement's settle deletes the source's rows of the forms queue and of
+	// the one-source queue as well as the whole grammar's (SettlingForms).
 	forms bool
 }
 
@@ -168,15 +169,17 @@ func (r Replacement) Held() []Target {
 	return r.held
 }
 
-// SettlingForms is the replacement settling the source's row of the forms queue too
-// (RefsFormsOwed), in the statement that settles the whole grammar's (queueSettleSourceOwed), so
-// the settle costs the write no statement of its own. A writer asks for it only where the
-// replacement is the last of the writes that index the source's whole text - the blocks it holds,
-// an ask's parts - queued after every delete that index makes, each of which owes that queue the
-// source (migrations 20261117025906-20261117025910): a comment's or a message's references after
-// its blocks, a document's after its block index, the question of an ask after its parts. A
-// write that leaves the blocks for later, or queues them after the replacement, settles them
-// there instead (ItemIndexing.SettlingForms) or leaves the source owed.
+// SettlingForms is the replacement settling the source's row of the forms queue and of the
+// one-source queue too (RefsFormsOwed, RefsOneSourceOwed), in the statement that settles the
+// whole grammar's (queueSettleSourceOwed), so the settle costs the write no statement of its
+// own. A writer asks for it only where the replacement is the last of the writes that index the
+// source's whole text - the blocks it holds, an ask's parts - queued after every delete and
+// every insert that index makes, each of which owes one of those two queues the source
+// (migrations 20261117025906-20261117025910 and 20261203001005-20261203001009): a comment's or
+// a message's references after its blocks, a document's after its block index, the question of
+// an ask after its parts. A write that leaves the blocks for later, or queues them after the
+// replacement, settles them there instead (ItemIndexing.SettlingForms) or leaves the source
+// owed.
 func (r Replacement) SettlingForms() Replacement {
 	r.forms = true
 	return r
@@ -207,10 +210,11 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 
 // queueSettleSourceOwed queues the delete of the row one source owes the whole grammar's
 // re-index queue (RefsGrammarOwed), which a write settles once it has read the source's own text
-// with the whole grammar, and, with forms, of the row it owes the forms queue (RefsFormsOwed) too,
-// in the same statement: a write passes forms only once it has indexed the source's whole text,
-// its blocks too, after every delete that index made, which is the statement order of its write
-// phase. It runs in the write's own transaction, which holds that source's owner: every write of
+// with the whole grammar, and, with forms, of the rows it owes the forms queue (RefsFormsOwed)
+// and the one-source queue (RefsOneSourceOwed) too, in the same statement: a write passes forms
+// only once it has indexed the source's whole text, its blocks too, after every delete and
+// every insert that index made, which is the statement order of its write phase. It runs in the
+// write's own transaction, which holds that source's owner: every write of
 // the text was committed before this transaction read it, so whatever enqueued_at a row holds,
 // the text this write indexed is the text the row is owed for. It is the queues' four source
 // kinds that are settled this way - artifact, ask, comment and message, which are the from_kind
@@ -229,8 +233,9 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	statement := `delete from refs_grammar_owed where kind = $1 and id = $2::uuid`
 	if forms {
 		statement = `
-			with grammar as (delete from refs_grammar_owed where kind = $1 and id = $2::uuid)
-			delete from refs_forms_owed where kind = $1 and id = $2::uuid`
+			with grammar as (delete from refs_grammar_owed where kind = $1 and id = $2::uuid),
+			     forms as (delete from refs_forms_owed where kind = $1 and id = $2::uuid)
+			delete from refs_one_source_owed where kind = $1 and id = $2::uuid`
 	}
 	b.Queue(fmt.Sprintf("settle the index owed by %s %s", fromKind, fromID), statement, fromKind, id)
 }

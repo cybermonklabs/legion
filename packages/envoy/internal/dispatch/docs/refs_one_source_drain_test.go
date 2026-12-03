@@ -1,0 +1,267 @@
+package docs
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// oneSourceOwedRows is every row of the one-source queue as "kind id", sorted.
+func oneSourceOwedRows(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	return queryStrings(t, database, "read refs_one_source_owed",
+		`select kind || ' ' || id::text from refs_one_source_owed order by 1`)
+}
+
+// queryStrings is the one text column query answers, in the order it answers them.
+func queryStrings(t *testing.T, database *store.Store, what, query string, args ...any) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), query, args...)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	defer rows.Close()
+	var read []string
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		read = append(read, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	return read
+}
+
+// edgesTo is each source holding an edge to the issue key, as "<table> <source id>", once each
+// and sorted: the sources a reader counts as that issue's backlinks, over the four tables an
+// indexed source writes. One source's blocks may hold two edges to one issue, so the rows are
+// distinct: what this reads is which source points at the issue, through which table.
+func edgesTo(t *testing.T, database *store.Store, key string) []string {
+	t.Helper()
+	return queryStrings(t, database, "read the edges to "+key, `
+		select 'refs ' || from_kind || ' ' || from_id from refs where to_kind = 'issue' and to_id = $1
+		union
+		select 'block_refs ' || artifact_id::text from block_refs where to_kind = 'issue' and to_id = $1
+		union
+		select 'comment_block_refs ' || comment_id::text from comment_block_refs where to_kind = 'issue' and to_id = $1
+		union
+		select 'ask_block_refs ' || ask_id::text from ask_block_refs where to_kind = 'issue' and to_id = $1
+		order by 1
+	`, key)
+}
+
+// oneSourceAnswerMarkdown is a document whose ask block's opening line carries the answer's own
+// words, as a version written before dispatch://INFRA-5570's build served alone holds them
+// (pmdoc/testdata/corpus/ask-answered.md): the question names question, the option names it too,
+// and the answer names answered.
+func oneSourceAnswerMarkdown(question, answered string) string {
+	return "Context for the decision.\n\n" +
+		`:::ask{#q1 urgency="med" multiple="false" state="answered" answered_by="alice" ` +
+		`answered_at="2026-09-12T13:20:00Z" selected="[]" answer="Take ` + answered + ` instead."}` + "\n" +
+		"Which way for " + question + "?\n\n" +
+		"* Follow " + question + ": the way it points\n" +
+		"* Hold: wait here\n" +
+		":::\n"
+}
+
+// The drain converges every edge the one-source rule changes, with no edit and no command run.
+// Four sources are stored as a build that predates the rule left them, each with the edges that
+// build wrote:
+//
+//   - a comment and a document whose text names one issue in prose and another in a code span,
+//     with an edge to each from the source and from its block: a reference written in code is
+//     held by no index now, so the code span's edges go and the prose's stay;
+//   - a document holding an answered ask block, with an edge to the question's issue and one to
+//     the issue the opening line's `answer` value names, from the document and from its block:
+//     the ask is its answer's one source, so the answer's edges go and the question's stay, the
+//     document being the source of a mention inside an ask block;
+//   - the block's ask, with its own edge to the question's issue and the part edges of its
+//     question, its option and its answer: this build leaves the question and the options to
+//     the document's block, so the ask's own rows and those two part edges go and the answer
+//     part's edge, read from the answer's written words, stays.
+//
+// The passes run until the queue holds nothing but the one document whose live text is ahead of
+// its latest version, which stays owed as the forms drain leaves one.
+func TestTheOneSourceDrainConvergesWhatAnOlderBuildIndexed(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-3', 'CORE', 3, 'Three', '{"kind":"user","id":"alice"}', 'W'),
+			('CORE-4', 'CORE', 4, 'Four', '{"kind":"user","id":"alice"}', 'X')
+	`); err != nil {
+		t.Fatalf("seed the issues the texts name: %v", err)
+	}
+	edge := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write the edge an older build wrote, %s: %v", what, err)
+		}
+	}
+
+	// The comment and the document: CORE-1 in prose, CORE-2 in a code span.
+	const inCode = "Blocked on CORE-1. Shown, not written: `CORE-2`.\n"
+	comment := createRawComment(t, database, inCode)
+	notes := createIndexedNotes(t, database, service, inCode)
+
+	// The document holding an answered ask block, and the block's ask: the question names
+	// CORE-3, the opening line's answer names CORE-4.
+	decision := createIndexedDocument(t, database, service, "decision", oneSourceAnswerMarkdown("CORE-3", "CORE-4"))
+	// This build takes those attributes off every version it writes (withoutUnkeptAskAttributes)
+	// and off the text it serves, so the stored version is written here, as only a build from
+	// before dispatch://INFRA-5570 served alone leaves it.
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1
+	`, decision, oneSourceAnswerMarkdown("CORE-3", "CORE-4")); err != nil {
+		t.Fatalf("store the latest version in the shape of ask-answered.md: %v", err)
+	}
+	var stored string
+	if err := database.Pool.QueryRow(ctx,
+		`select markdown from artifact_versions where artifact_id = $1::uuid and number = 1`, decision).Scan(&stored); err != nil {
+		t.Fatalf("read the stored version: %v", err)
+	}
+	if !strings.Contains(stored, `answer="Take CORE-4 instead."`) {
+		t.Fatalf("the stored version does not carry the answer in its opening line, so this row tests nothing:\n%s", stored)
+	}
+	var ask string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, options, answer, state, block_id, block_artifact_id, created_at)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Which way for CORE-3?',
+		        '[{"label":"Follow CORE-3"},{"label":"Hold"}]',
+		        '{"user":"alice","selected":["Follow CORE-3"],"text":"Take CORE-4 instead.","at":"2026-09-12T13:20:00Z"}',
+		        'answered', 'q1', $1::uuid, $2)
+		returning id::text
+	`, decision, refsGrammarWritten).Scan(&ask); err != nil {
+		t.Fatalf("write the block's ask: %v", err)
+	}
+
+	// A document whose live text is ahead of its latest version: the drain leaves it owed.
+	ahead := createOwedDocument(t, database, service, "CORE-1", "", "ahead", "Blocked on CORE-1.\n", "Old text.\n")
+
+	owed := oneSourceOwedRows(t, database)
+	for _, source := range []string{"comment " + comment, "artifact " + notes, "artifact " + decision, "ask " + ask, "artifact " + ahead} {
+		if !slices.Contains(owed, source) {
+			t.Fatalf("the one-source queue holds %v, want %s among them", owed, source)
+		}
+	}
+
+	// converged is the edges this build writes for these records: the prose key kept with its
+	// block edge, the key in code held by no index, the ask's own rows and its question's and
+	// its option's part edges gone - the document's block holds that question - and the answer's
+	// words read from the ask alone.
+	converged := []struct {
+		key   string
+		edges []string
+	}{
+		{"CORE-1", []string{
+			"block_refs " + notes,
+			"comment_block_refs " + comment,
+			"refs artifact " + notes,
+			"refs comment " + comment,
+		}},
+		{"CORE-2", nil},
+		{"CORE-3", []string{"block_refs " + decision, "refs artifact " + decision}},
+		{"CORE-4", []string{"ask_block_refs " + ask}},
+	}
+	requireConverged := func(after string) {
+		t.Helper()
+		for _, want := range converged {
+			if got := edgesTo(t, database, want.key); !slices.Equal(got, want.edges) {
+				t.Errorf("after %s the edges to %s are\n%s\nwant\n%s", after, want.key,
+					strings.Join(got, "\n"), strings.Join(want.edges, "\n"))
+			}
+		}
+	}
+	// drain runs passes until the queue holds the one document whose live text is ahead alone: a
+	// row a pass leaves owed is read again on the next walk, and the walk starts over once a
+	// listing is not full.
+	liveAhead := newFormsLiveAhead()
+	drain := func(what string) {
+		t.Helper()
+		cursor := refs.Owed{}
+		var tick RefsFormsTick
+		for pass := range 6 {
+			passed, err := service.ReconcileRefsForms(ctx, refs.RefsOneSourceOwed, cursor, liveAhead)
+			if err != nil {
+				t.Fatalf("one-source drain pass %d of %s: %v", pass, what, err)
+			}
+			tick, cursor = passed, passed.Cursor
+			if tick.OwedTexts == 1 {
+				break
+			}
+		}
+		if got, want := oneSourceOwedRows(t, database), []string{"artifact " + ahead}; !slices.Equal(got, want) {
+			t.Fatalf("the one-source queue holds %v after the drain's passes over %s (%#v), want the document whose live text is ahead alone",
+				got, what, tick)
+		}
+	}
+
+	drain("the text an older build stored")
+	requireConverged("the drain of the text an older build stored")
+
+	// An older build now re-indexes each of those texts with the rule before this one, writing
+	// the edges this rule drops back: its edge from a key in code, the ask's own edge and its
+	// question's and option's part edges, and the document's edges from the words its opening
+	// line carries. It writes no source row, so the insert into each edge table is all there is
+	// to see, and each one owes the queue its source (migrations
+	// 20261203001005-20261203001009).
+	for _, back := range []struct{ source, table, column, id, key string }{
+		{"refs", "refs", "", comment, "CORE-2"},
+		{"refs", "refs", "", notes, "CORE-2"},
+		{"refs", "refs", "", decision, "CORE-4"},
+		{"refs", "refs", "", ask, "CORE-3"},
+		{"comment", "comment_block_refs", "comment_id", comment, "CORE-2"},
+		{"artifact", "block_refs", "artifact_id", notes, "CORE-2"},
+		{"artifact", "block_refs", "artifact_id", decision, "CORE-4"},
+		{"ask", "ask_block_refs", "ask_id", ask, "CORE-3"},
+	} {
+		if back.table == "refs" {
+			kind := "artifact"
+			switch back.id {
+			case comment:
+				kind = "comment"
+			case ask:
+				kind = "ask"
+			}
+			edge(kind+" to "+back.key,
+				`insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', $3)`, kind, back.id, back.key)
+			continue
+		}
+		// The edge rides on a block the source holds, as an older build's index of the same text
+		// writes it: a block id of its own would be one no index of this build reconciles.
+		block := queryStrings(t, database, "read a block of the "+back.source,
+			`select distinct block_id from `+back.table+` where `+back.column+` = $1::uuid order by 1 limit 1`, back.id)
+		if len(block) != 1 {
+			t.Fatalf("the %s holds no block edge after this build's index, so an older build's re-index has no block to write from", back.source)
+		}
+		columns, values := back.column+", block_id, from_node, to_kind, to_id", "$1::uuid, $2, 'n-' || $2, 'issue', $3"
+		if back.table == "block_refs" {
+			columns, values = columns+", created_version", values+", 1"
+		}
+		edge(back.source+"'s block to "+back.key,
+			`insert into `+back.table+` (`+columns+`) values (`+values+`)`, back.id, block[0], back.key)
+	}
+	owed = oneSourceOwedRows(t, database)
+	for _, source := range []string{"comment " + comment, "artifact " + notes, "artifact " + decision, "ask " + ask} {
+		if !slices.Contains(owed, source) {
+			t.Fatalf("after an older build wrote its edges back the queue holds %v, want %s among them", owed, source)
+		}
+	}
+
+	drain("the edges an older build wrote back")
+	requireConverged("the drain of the edges an older build wrote back")
+
+	if citesIssue(t, database, "artifact", ahead, "CORE-1") {
+		t.Errorf("the document whose live text is ahead was indexed at its latest version: %s",
+			fmt.Sprint(refsFrom(t, database, "artifact", ahead)))
+	}
+}

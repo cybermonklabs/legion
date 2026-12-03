@@ -10,7 +10,9 @@
 // so the edges of the previous build's records are compared with the edges of this build's
 // records of the same text, table by table, and each target's backlink count with its twin's.
 // The counts are recorded while both builds serve, before anything converges them, so the
-// failure says what the previous build's rule wrote.
+// failure says what the previous build's rule wrote. The one test holds both rows, each on a
+// database of its own: the edges converge after this build's `rebuild-refs`, and they converge
+// with no command run at all, by this build's drain of the one-source queue alone.
 
 package main
 
@@ -240,40 +242,106 @@ func requireConverged(t *testing.T, builds *twoBuilds, p *dispatchProcess, row s
 	}
 }
 
-// Row (a) of the convergence: the previous build writes a document whose ask block names two
-// issues and whose last paragraph writes a key in code, and a comment writing one key in prose
-// and one in code; this build writes the same two texts over targets of its own. While both
-// builds serve, the previous build's records hold the edges of the rule before this one - the
-// ask's own question and option edges, and the edges of the keys in code - which the row
-// records. This build then runs `rebuild-refs` and drains the block indexes it marked owed, and
-// every edge row of those sources and each backlink count equals this build's own.
-//
-// Row (b) and the drain's own row come with part 9 of dispatch://INFRA-7366, which gives this
-// rule a queue, write triggers, a seed and a drain of its own:
-//
-//   - row (b): on a database of its own, from the previous build's writes and with no
-//     rebuild-refs run, this build's drain alone converges every source;
-//   - the edit: the previous build then moves an indexed bare key of the comment into a code
-//     span of the same paragraph, and this build's drain of that queue runs alone, with no
-//     rebuild-refs, until the queue is empty, and the edges converge again.
-//
-// Part 9 adds them to this file as TestTwoBuildsConvergeTheEdgesOfAnAskBlockAndOfCodeByTheDrainAlone.
-func TestTwoBuildsConvergeTheEdgesOfAnAskBlockAndOfCodeAfterRebuildRefs(t *testing.T) {
-	builds := newTwoBuilds(t)
-	previousProcess := builds.startPrevious(t, referenceEnv())
-	currentProcess := builds.startCurrent(t, referenceEnv())
-	if created := currentProcess.call(t, http.MethodPost, "/api/v1/projects",
+// awaitConverged waits until the edges and the backlink counts of the previous build's records
+// are the ones this build wrote for the same texts, which is what row (b) waits for: this
+// build's drain runs on its own interval, under a lease a process of the previous build wins
+// for some periods (docs.RefsFormsLease), so the row waits on the records rather than on a
+// clock. Its one bound is the test binary's deadline.
+func awaitConverged(t *testing.T, builds *twoBuilds, p *dispatchProcess, row string, previous, current convergeSources) {
+	t.Helper()
+	testwait.Until(t, "this build's drain to converge the edges of the "+previous.name+"'s records after "+row, func() (string, bool) {
+		gotEdges := convergeEdgesWithoutTargets(t, builds, previous)
+		wantEdges := convergeEdgesWithoutTargets(t, builds, current)
+		if !slices.Equal(gotEdges, wantEdges) {
+			return fmt.Sprintf("the %s's records hold\n%s\nwhere this build's records of the same text hold\n%s",
+				previous.name, strings.Join(gotEdges, "\n"), strings.Join(wantEdges, "\n")), false
+		}
+		gotCounts := convergeBacklinkCounts(t, p, previous)
+		wantCounts := convergeBacklinkCounts(t, p, current)
+		if !slices.Equal(gotCounts, wantCounts) {
+			return fmt.Sprintf("the backlink counts of the %s's targets are %v, where this build's are %v",
+				previous.name, gotCounts, wantCounts), false
+		}
+		return "converged", true
+	})
+}
+
+// createConvergeProject creates the project both rows write their issues in, through p.
+func createConvergeProject(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	if created := p.call(t, http.MethodPost, "/api/v1/projects",
 		jsonBody(t, map[string]string{"key": convergeProject, "name": "Convergence"}), http.StatusCreated); len(created) == 0 {
 		t.Fatal("create the project the rows write in: no body")
 	}
+}
 
-	previous := writeConvergeSources(t, builds, previousProcess, builds.previousName())
-	current := writeConvergeSources(t, builds, currentProcess, builds.currentName())
-	t.Logf("while both builds serve, the %s's records hold the edges\n%s\nand this build's records hold\n%s",
-		previous.name, strings.Join(convergeEdgesWithoutTargets(t, builds, previous), "\n"),
-		strings.Join(convergeEdgesWithoutTargets(t, builds, current), "\n"))
+// editConvergeComment rewrites the comment's body through p, as a person's edit does.
+func editConvergeComment(t *testing.T, p *dispatchProcess, commentID, body string) {
+	t.Helper()
+	p.call(t, http.MethodPatch, "/api/v1/comments/"+commentID, jsonBody(t, map[string]any{"body": body}), http.StatusOK)
+}
 
-	t.Logf("this build's rebuild-refs: %s", strings.TrimSpace(builds.rebuildRefsOnCurrent(t)))
-	awaitBlockIndexesDrained(t, builds)
-	requireConverged(t, builds, currentProcess, "this build's rebuild-refs and the drain after it", previous, current)
+// convergeCommentInCode is convergeComment with the bare key moved into a code span of the same
+// paragraph: the edit row (b) makes, which moves no edge row of any build. Every edge writer
+// keeps a standing edge as its row, so the previous build's index of this text inserts nothing
+// and deletes nothing, and the write of the comment is what owes the queue
+// (migration 20261203001001).
+func convergeCommentInCode(bare, code string) string {
+	return "Plain `" + bare + "` stands alone, while `" + code + "` is shown, not written.\n"
+}
+
+// The two builds converge the stored edges of this build's one rule for a mention, each row on a
+// database of its own:
+//
+//   - Row (a): the previous build writes a document whose ask block names two issues and whose
+//     last paragraph writes a key in code, and a comment writing one key in prose and one in
+//     code; this build writes the same two texts over targets of its own. While both builds
+//     serve, the previous build's records hold the edges of the rule before this one - the ask's
+//     own question and option edges, and the edges of the keys in code - which the row records.
+//     This build then runs `rebuild-refs` and drains the block indexes it marked owed, and every
+//     edge row of those sources and each backlink count equals this build's own.
+//   - Row (b): the same two texts, and no command run at all. This build's drain of the
+//     one-source queue (refs_one_source_owed, migrations 20261203001000-20261203001010) converges
+//     every source on its own. The previous build then moves an indexed bare key of its comment
+//     into a code span of the same paragraph, which moves no edge row, and this build's drain
+//     converges that comment too, from the row the comment's own write owes.
+func TestTwoBuildsConvergeTheEdgesOfAnAskBlockAndOfCodeAfterRebuildRefs(t *testing.T) {
+	t.Run("after rebuild-refs", func(t *testing.T) {
+		builds := newTwoBuilds(t)
+		previousProcess := builds.startPrevious(t, referenceEnv())
+		currentProcess := builds.startCurrent(t, referenceEnv())
+		createConvergeProject(t, currentProcess)
+
+		previous := writeConvergeSources(t, builds, previousProcess, builds.previousName())
+		current := writeConvergeSources(t, builds, currentProcess, builds.currentName())
+		t.Logf("while both builds serve, the %s's records hold the edges\n%s\nand this build's records hold\n%s",
+			previous.name, strings.Join(convergeEdgesWithoutTargets(t, builds, previous), "\n"),
+			strings.Join(convergeEdgesWithoutTargets(t, builds, current), "\n"))
+
+		t.Logf("this build's rebuild-refs: %s", strings.TrimSpace(builds.rebuildRefsOnCurrent(t)))
+		awaitBlockIndexesDrained(t, builds)
+		requireConverged(t, builds, currentProcess, "this build's rebuild-refs and the drain after it", previous, current)
+	})
+
+	t.Run("by the drain alone", func(t *testing.T) {
+		builds := newTwoBuilds(t)
+		previousProcess := builds.startPrevious(t, referenceEnv())
+		currentProcess := builds.startCurrent(t, referenceEnv())
+		createConvergeProject(t, currentProcess)
+
+		previous := writeConvergeSources(t, builds, previousProcess, builds.previousName())
+		current := writeConvergeSources(t, builds, currentProcess, builds.currentName())
+		t.Logf("while both builds serve, the %s's records hold the edges\n%s\nand this build's records hold\n%s",
+			previous.name, strings.Join(convergeEdgesWithoutTargets(t, builds, previous), "\n"),
+			strings.Join(convergeEdgesWithoutTargets(t, builds, current), "\n"))
+
+		awaitConverged(t, builds, currentProcess, "the writes of both builds, with no command run", previous, current)
+
+		editConvergeComment(t, previousProcess, previous.comment,
+			convergeCommentInCode(previous.targets[2], previous.targets[4]))
+		editConvergeComment(t, currentProcess, current.comment,
+			convergeCommentInCode(current.targets[2], current.targets[4]))
+		awaitConverged(t, builds, currentProcess,
+			"the "+previous.name+" moved an indexed bare key into a code span of the same paragraph", previous, current)
+	})
 }

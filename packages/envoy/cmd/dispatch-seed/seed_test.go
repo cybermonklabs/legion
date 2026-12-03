@@ -560,16 +560,16 @@ func checksumOf(t *testing.T, database *store.Store, table, query string) string
 	return sum
 }
 
-// assertNoOwedWork holds the seeded database to the five counts settle.go's owedWorkCounts
-// leaves at zero, the stale-excerpt count included. A Dispatch server started on a database that
-// answered anything else would reindex the documents, rebuild the item blocks, count the tasks
-// again and rewrite the excerpts, and a measurement taken across that churn would read two
-// different data sets.
+// assertNoOwedWork holds the seeded database to the six counts settle.go's owedWorkCounts
+// leaves at zero, the stale-excerpt count and the one-source queue included. A Dispatch server
+// started on a database that answered anything else would reindex the documents, rebuild the
+// item blocks, count the tasks again, rewrite the excerpts and drain the queue, and a
+// measurement taken across that churn would read two different data sets.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale int
+	var blocks, grammar, items, excerpts, stale, oneSource int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
-		Scan(&blocks, &grammar, &items, &excerpts, &stale); err != nil {
+		Scan(&blocks, &grammar, &items, &excerpts, &stale, &oneSource); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	for _, count := range []struct {
@@ -581,6 +581,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
 		{"mentions whose excerpt is older than their document's latest version", stale},
+		{"sources owed an index with the one-source rule", oneSource},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)
