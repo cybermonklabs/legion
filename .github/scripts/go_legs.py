@@ -2,7 +2,6 @@
 """The packages, and for a split package the tests, one leg of a Go job runs.
 
     go_legs.py <module> <job> <leg> <legs> [<build flag>...]
-    go_legs.py --dedicated-postgres
 
 prints on its standard output, one line each and nothing else, what the leg's `go test` is to be
 given: the packages .github/go-legs.yaml lists for leg <leg> of job <job> under <module> (a
@@ -40,13 +39,8 @@ test behind a build tag the leg does not pass is in neither the listing nor the 
 Everything but the lines for xargs goes to standard error, the problems as GitHub error and
 warning annotations on the file they are about, so nothing else reaches the go test.
 
-`--dedicated-postgres` instead lists envoy-go leg 3's separate invocations from the legs file,
-one package argument, hyphenated name and localhost port per tab-separated line. Those packages still occupy
-one place each, but do not appear in the ordinary package arguments of any leg.
-It exits 1 when the file has no packages/envoy entry or its dedicated Postgres map is malformed.
-
-The ordinary leg listing exits 1 on a problem that is an error, naming each, and 2 on a usage
-error and when the file has no such module, job or leg.
+It exits 1 on a problem that is an error, naming each, and 2 on a usage error and when the file
+has no such module, job or leg.
 
 The repository is the one this script sits in, so a copy of it in a fixture tree reads that
 tree's file and module: go-legs.test.sh runs it so.
@@ -66,9 +60,8 @@ LEGS = ".github/go-legs.yaml"
 ELSEWHERE = "elsewhere"
 TWICE = "twice"
 UNLISTED = "unlisted"
-DEDICATED_POSTGRES = "envoy-go-leg-3-postgres"
 # The module keys that are no job: each other key of a module's entry is a job whose legs it lists.
-NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED, DEDICATED_POSTGRES)
+NOT_JOBS = (ELSEWHERE, TWICE, UNLISTED)
 # Where a split package's groups are: GROUPS/<module>/<package>.yaml.
 GROUPS = ".github/go-legs"
 # A name `go test -run` matches at the top level: what `go test -list .` prints for each test,
@@ -93,8 +86,6 @@ class Place:
         self.package, self.job, self.leg, self.group, self.runner = package, job, leg, group, runner
 
     def shown(self) -> str:
-        if self.job == DEDICATED_POSTGRES:
-            return "envoy-go leg 3 on its own Postgres"
         if self.job == ELSEWHERE:
             return f"{ELSEWHERE} ({self.runner})"
         shown = f"{self.job} leg {self.leg}"
@@ -150,22 +141,6 @@ def read_groups(module: str, package: str) -> dict:
     return document
 
 
-def dedicated_postgres(entry: dict) -> dict:
-    """The packages that run separately in envoy-go leg 3, each with a distinct host port."""
-    servers = entry.get(DEDICATED_POSTGRES, {})
-    if not isinstance(servers, dict):
-        raise ValueError(f"{DEDICATED_POSTGRES} must map each package to its Postgres port")
-    for package, port in servers.items():
-        if (not isinstance(package, str) or not re.fullmatch(r"[a-z0-9_-]+(?:/[a-z0-9_-]+)*", package)
-                or type(port) is not int or not 5434 <= port <= 5439):
-            raise ValueError(f"{DEDICATED_POSTGRES}: {package!r}: {port!r} must name a package and a port from 5434 to 5439")
-    if len(set(servers.values())) != len(servers):
-        raise ValueError(f"{DEDICATED_POSTGRES} must give each package a distinct port")
-    if len({package.replace("/", "-") for package in servers}) != len(servers):
-        raise ValueError(f"{DEDICATED_POSTGRES} must give each package a distinct hyphenated name")
-    return servers
-
-
 def places(entry: dict) -> tuple:
     named, malformed = [], []
     for job, legs in entry.items():
@@ -173,10 +148,6 @@ def places(entry: dict) -> tuple:
             continue
         if job == ELSEWHERE:
             named += [Place(package, ELSEWHERE, runner=runner) for package, runner in (legs or {}).items()]
-            continue
-        if job == DEDICATED_POSTGRES:
-            if isinstance(legs, dict):
-                named += [Place(package, job, leg=3) for package in legs if isinstance(package, str)]
             continue
         for leg, listed in (legs or {}).items():
             for written in listed or []:
@@ -277,13 +248,6 @@ def problems(module: str, entry: dict, packages: list, legs_path: str = LEGS) ->
     found = [f"{legs_path} gives job {job} leg {leg} the entry {written!r}, which is neither "
              f"`- <package>` nor `- <package>: <group>`: write it as one of the two"
              for job, leg, written in malformed]
-    if DEDICATED_POSTGRES in entry:
-        try:
-            dedicated_postgres(entry)
-            if module != "packages/envoy":
-                found.append(f"{DEDICATED_POSTGRES} belongs to packages/envoy alone, not {module}")
-        except ValueError as wrong:
-            found.append(f"{legs_path}: {wrong}")
     found += unlisted_problems(entry, legs_path)
     where = {}
     for place in named:
@@ -463,15 +427,6 @@ def run_group(module: str, job: str, leg: str, package: str, group: int, by_legs
 
 
 def main(argv: list) -> int:
-    if argv == ["--dedicated-postgres"]:
-        try:
-            servers = dedicated_postgres(module_entry("packages/envoy", ROOT / LEGS))
-        except (LookupError, ValueError) as wrong:
-            print(f"go_legs.py: {wrong}", file=sys.stderr)
-            return 1
-        for package, port in servers.items():
-            print(f"{package_argument(package)}\t{package.replace('/', '-')}\t{port}")
-        return 0
     if len(argv) < 4 or not argv[3].isdigit() or int(argv[3]) < 1 or not all(f.startswith("-") for f in argv[4:]):
         print("go_legs.py: usage: go_legs.py <module> <job> <leg> <legs> [<build flag>...], <legs> a number "
               "above 0, each build flag one of the leg's go test's own (-race)", file=sys.stderr)

@@ -34,14 +34,12 @@ class AuditedScript:
     `go test` it runs there for each argument list a step passes it (the run:'s text after the
     script's path, "" for none), the one it runs for each argument list a legs step passes it
     after `xargs <path>` (`xargs`, each the go test the packages xargs appends are appended to),
-    any additional script lines appended after that xargs command (`after`, by argument list),
     and the SHA-256 of the text that reading was of."""
 
     module: str
     commands: dict[str, str]
     sha256: str
     xargs: dict[str, str] = field(default_factory=dict)
-    after: dict[str, str] = field(default_factory=dict)
 
 
 # The tests envoy-go's "Count the store-form rows on each backend" names, in the order its run:
@@ -102,10 +100,6 @@ UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
              "TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|"
              "TestWithNoSourceTheRefusalNamesEverySource)$'")
 
-UNIT_LEG_WRAPPER = "packages/envoy/scripts/ci-leg-tests.sh"
-UNIT_LEG_ARGS = f"--timeout 20m --skip {UNIT_SKIP} --count-table --"
-UNIT_GO_TEST = f"go test -json -count=1 -skip {UNIT_SKIP} -timeout 20m"
-
 # Each script a step of ci.yaml's router runs, read by a person, with the one `go test` it runs for
 # each argument list a step passes it: on the step's own line (commands), or after a legs step's
 # `xargs <path>` (xargs). reading_of says which of them a step's run: is.
@@ -122,34 +116,19 @@ AUDITED_SCRIPTS = {
     # whether it runs at all. `--count-table` runs every package its arguments name, in go list's
     # order, and counts the table's among them; it changes what is counted, never what runs. With
     # `--report FILE` it reads a report, runs no test and writes no events. `-run=^(Name|...)$`,
-    # which a leg pipes in with its package, adds that -run. The unit wrapper below runs the
-    # counter with a fixed events name for each separate invocation; this changes no Go test flag.
-    # envoy-go-race-api's legs pass an xargs argument list, then each leg's package and group.
+    # which a leg pipes in with its package, adds that -run. envoy-go-race-api's legs and envoy-go's
+    # unit legs pass an xargs argument list below, each leg's packages (and group) after it.
     "packages/envoy/scripts/database-skips.sh": AuditedScript(
         module="packages/envoy",
         commands={},
         xargs={
+            f"--timeout 20m --skip {UNIT_SKIP} --count-table": f"go test -json -count=1 -skip {UNIT_SKIP} -timeout 20m",
             # envoy-go-race-api's legs: the API package, and the leg's group as `-run=^(Name|...)$`,
             # come from go_legs.py through xargs, so the command carries neither.
             "--var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m":
                 "go test -json -count=1 -race -timeout 70m",
         },
-        sha256="2a1d9678fdaccd8ca2820a72dcf26de1a4a8c7f2bd62da16d3388fa905f4bc4d",
-    ),
-    # Passes the step's flags to database-skips.sh unchanged. The xargs packages run together;
-    # leg 3 also runs each dedicated package from go_legs.py on its own, with the same flags.
-    UNIT_LEG_WRAPPER: AuditedScript(
-        module="packages/envoy",
-        commands={},
-        xargs={
-            f"{leg} {UNIT_LEG_ARGS}": UNIT_GO_TEST
-            for leg in ("1", "2", "3", "4", "5", "${{ matrix.leg }}")
-        },
-        after={
-            f"3 {UNIT_LEG_ARGS}": "\npython3 ../../.github/scripts/go_legs.py --dedicated-postgres | cut -f1 "
-                                  f"| xargs -r -n 1 {UNIT_GO_TEST}",
-        },
-        sha256="1b39c4a9675c700e2950ac0f62b074b809546cb99b0ade89aa299473dd552daa",
+        sha256="8c2187d9fb6096508072cfa4e2a11989b8bc714e5463fba33bdec11ba46838dc",
     ),
     # It moves into packages/envoy (`cd "$(dirname "$0")/.."`) and runs one `go test -json
     # -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|…)$'` over the packages before its
@@ -294,9 +273,9 @@ def reading_of(workdir: str, script: str) -> Reading | None:
     path = matches[0]
     entry = AUDITED_SCRIPTS[path]
     if piped:
-        script = (f"set -o pipefail\n{piped.group('lister')} | xargs {piped.group('empty') or ''}"
-                  f"{entry.xargs[arguments]}{entry.after.get(arguments, '')}")
-        return Reading(path=path, entry=entry, script=script)
+        return Reading(path=path, entry=entry,
+                       script=f"set -o pipefail\n{piped.group('lister')} | xargs {piped.group('empty') or ''}"
+                              f"{entry.xargs[arguments]}")
     return Reading(path=path, entry=entry, script=entry.commands[arguments])
 
 

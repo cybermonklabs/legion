@@ -197,9 +197,8 @@ ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=\$\((.+)\)$")
 # `xargs env GODEBUG=… RACE_MEM_LIMIT_KB=… race_memory.py go test …`) is read as that go test,
 # and `xargs timeout 60 go test`, `xargs env -C dir go test` or `xargs go vet` are refused.
 # `xargs -r` (`--no-run-if-empty`) runs nothing on empty input, which changes no test the command
-# runs when it runs. The audited dedicated invocations also use `-n 1`: one package per command.
-XARGS = re.compile(r"^(?P<lister>.+?)\s*\|\s*xargs\s+"
-                   r"(?:(?:-r|--no-run-if-empty)\s+(?P<single>-n 1 )?)?(?P<test>\S.*)$")
+# runs when it runs, so it is read past.
+XARGS = re.compile(r"^(?P<lister>.+?)\s*\|\s*xargs\s+(?:(?:-r|--no-run-if-empty)\s+)?(?P<test>\S.*)$")
 # A matrix value as a run: writes it, which GitHub replaces before the shell reads the line.
 MATRIX_VALUE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}")
 # How many jobs the matrix makes, as a run: writes it (a legs step hands it to go_legs.py).
@@ -462,7 +461,7 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
         if piped:
             lister = expand(piped.group("lister"), variables)
             printed = shell(lister, step.directory, f"{step.label}: {lister}").split()
-            if not printed and not piped.group("single"):
+            if not printed:
                 raise Refused(f"{step.label}: `{lister}` printed no package")
             # An AUDITED_SCRIPTS script piped into here was resolved to its go test by audited_step
             # before this step was made. go_command reads the tail past `env`, assignments and
@@ -472,10 +471,7 @@ def read_block(step: Step, lines: list[str], variables: dict[str, str],
             words, command = go_command(tail)
             if not (len(words) > 1 and words[0] == "go" and words[1] == "test"):
                 raise Refused(f"{step.label}: `{tail}`, what this step pipes into xargs, is no go test")
-            if piped.group("single"):
-                found.extend(parse_go_test(step, command, [package]) for package in printed)
-            else:
-                found.append(parse_go_test(step, command, printed))
+            found.append(parse_go_test(step, command, printed))
             continue
 
         words, command = go_command(line)
