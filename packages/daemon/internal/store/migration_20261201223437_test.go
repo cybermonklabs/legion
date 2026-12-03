@@ -479,20 +479,21 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 	})
 }
 
-// A database main migrated before the three, upgraded with this release, ends at the schema a
+// A database main migrated before the four, upgraded with this release, ends at the schema a
 // fresh database of this release holds: each column, constraint, function, index and version
-// recorded. The three are this migration, the merged-new-work one above it and the task copies'
-// above both, and the test builds that database with every migration but them. They stand above
-// every other migration, so the upgrade applies them last, in version order, as a fresh database
-// does. Were one below a migration of main that writes one of the same objects, the fresh database
-// would end at main's text and the upgraded one at that migration's, and the two lines are what
-// this test prints. The database main migrates now, which lacks the task copies alone, is compared
-// in migration_20261202072600_test.go.
+// recorded. The four are this migration, the merged-new-work one above it, the task copies' above
+// both and the pull requests by task's above all three, and the test builds that database with
+// every migration but them. They stand above every other migration, so the upgrade applies them
+// last, in version order, as a fresh database does. Were one below a migration of main that writes
+// one of the same objects, the fresh database would end at main's text and the upgraded one at
+// that migration's, and the two lines are what this test prints. The database main migrates now
+// lacks the pull requests by task alone: migration_20261202072700_test.go builds that database,
+// through the version below it, and migrates it.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
 	upgraded := emptyStore(t)
-	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies)
+	migrateAllBut(t, upgraded, doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion)
 	if _, err := upgraded.Migrate(t.Context()); err != nil {
 		t.Fatalf("upgrade the database main migrated: %v", err)
 	}
