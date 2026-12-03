@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testprereq"
 )
 
 // TestMain runs the harness's tests, each on a database of its own (storetest.Open), four at once
@@ -18,7 +18,6 @@ func TestMain(m *testing.M) {
 // These acceptance tests need a database in CI, where a skip would count as a pass.
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", storetest.DatabaseURLEnv)
-	}
+	testprereq.Require(t, os.Getenv(storetest.DatabaseURLEnv) != "", "envoy-go",
+		"set %s to run this acceptance test", storetest.DatabaseURLEnv)
 }
