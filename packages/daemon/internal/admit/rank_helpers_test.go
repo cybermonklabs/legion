@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -53,9 +54,13 @@ func readTestRank(t testing.TB, pool store.TxPool, a *Admission) record.RankStat
 	return state
 }
 
+// A restarted fixture can take the same ask ID and reuse the old Admission's address.
+// Use a process-wide sequence so those facts have distinct delivery IDs.
+var rankFixtureDelivery atomic.Uint64
+
 func applyTestRank(t testing.TB, pool store.TxPool, a *Admission, fact intake.RankDecisionRead) {
 	t.Helper()
-	id := fmt.Sprintf("%s:%p:%d", a.project, a, fact.Ask.ID)
+	id := fmt.Sprintf("%s:%d", a.project, rankFixtureDelivery.Add(1))
 	if _, err := intake.ApplyFact(context.Background(), pool, "test-rank", id, fact, a); err != nil {
 		t.Fatalf("apply the rank decision: %v", err)
 	}

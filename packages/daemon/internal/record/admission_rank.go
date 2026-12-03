@@ -135,7 +135,7 @@ func (r AdmissionRank) MarshalJSON() ([]byte, error) {
 }
 
 // OrderLine applies a decision only if its bands are valid and cover exactly the line's
-// keys in their parts. Returned entries keep Waiting's age order within each band. Starting
+// keys in their parts. Returned entries keep the slot rule's order within each band. Starting
 // entries take Dispatch's order. It leaves line unchanged.
 func OrderLine(line []LineEntry, decision RankDecision) ([]LineEntry, bool) {
 	labels := [...]string{P0.String(), P1.String(), P2.String(), P3.String(), BandNone}

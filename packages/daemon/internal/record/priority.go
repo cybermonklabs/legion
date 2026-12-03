@@ -73,6 +73,14 @@ func (p Priority) String() string {
 	return ""
 }
 
+// band orders priorities for the slots comparison, from P0 to P3, with no priority last.
+func (p Priority) band() uint8 {
+	if p == NoPriority {
+		return uint8(P3) + 1
+	}
+	return uint8(p)
+}
+
 // Resolved is the priority Dispatch resolves an issue to (`resolved_priority`, J1 of
 // dispatch://INFRA-5793): the issue's own where it has one, else that of the nearest issue above it
 // on its Dispatch parent chain that has one, in any project. It is the priority admission reads (C1
@@ -101,6 +109,16 @@ func (i Issue) AdmissionPriority() Priority {
 		return i.Resolved.Priority
 	}
 	return i.Priority
+}
+
+// PriorityOf reads an issue's resolved priority for the slots comparison.
+// When Dispatch sent no resolution, it uses the issue's own priority, then the tree root's.
+// It does not decide whether work starts outside the cap or where it waits in the line.
+func PriorityOf(issue, root Issue) Priority {
+	if issue.Resolved.Known || issue.Priority != NoPriority {
+		return issue.AdmissionPriority()
+	}
+	return root.Priority
 }
 
 // StartsNow says whether issue starts outside the admission cap (R10 of dispatch://INFRA-3199, C2

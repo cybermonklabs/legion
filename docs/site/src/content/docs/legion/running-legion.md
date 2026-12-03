@@ -1707,6 +1707,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```text
   legion WIDGETS on http://192.0.2.10:13370 — schema 12, boot 7 started 2026-10-03T09:12:40Z (first boot 2026-09-20T15:02:11Z)
   admission: 3 issues hold a slot, cap 4, 2 waiting; 2 live trees; 9 issues
+  slots: 3 of 4 in use (0 P0): 1 working (oldest 2026-10-03T10:12Z), 0 stopped, 1 person (oldest 2026-10-02T16:20Z), 0 issue, 1 idle (oldest 2026-10-03T09:30Z). Started work without a slot: 1 wait only for a slot (oldest 2026-10-03T09:58Z), 1 in all (oldest 2026-10-03T09:58Z). 2 holders rank below WIDGETS-14, which waits for a slot.
   P0: 0 of the 3 issues holding a slot are P0 and hold it outside the cap of 4; P0 bound none in force, none in legion.yaml; none set while the daemon runs
   rank: priority first, read 2026-10-03T10:00:00Z
   waiting line: 2
@@ -1742,20 +1743,78 @@ Closing the terminal leaves the project without one, and the daemon logs
   starts outside the regular cap while below any P0 bound (the `P0:` line shows P0 holders and
   the P0 bound).
 
+  The `slots` line under it says what each slot in use is spent on.
+  After the slots in use and the cap, the line says in brackets how many of those holders are P0, `(3 P0)`, and `(0 P0)` when none is.
+  A P0 issue holds its slot outside the cap, so the slots in use can be more than the cap: `160 of 157 in use (3 P0)` is 160 holders, 3 of them P0.
+  A holder is P0 where Dispatch resolves its priority to P0, its own or the one it takes from the nearest issue above it that has one, and, with a Dispatch release that resolves none, where its own priority is P0.
+  That is the count of `admission.p0Holders` and of the `P0:` line, so the three numbers agree.
+  Each holder of a slot is counted in one state, the first of these five that is true of it.
+  `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
+  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while a claim it started is not yet ready, and while a released pod is coming back for one of its roles that has not taken its first turn; a start of a claim that nothing will wake is not.
+  `stopped`: its phase is held, or a claim of it is one that nothing will wake, which the `claims nothing will wake` line names.
+  `person`: it is a tree root that waits on a person, on an ask or on its design gate.
+  `issue`: it waits on another issue, an unfinished Dispatch blocker or an open child, and keeps its slot through the wait.
+  `idle`: none of the four is true, and its last turn has ended or it has had no turn yet.
+  A P0 holder is counted in one of them like any other, so the five states add up to the slots in use.
+
+  The time after `oldest` is the earliest moment a holder of that count entered its state, in UTC to the minute.
+  A `working` holder entered it at the start of its oldest open turn, else when its oldest start was queued or its pod was woken, else when its oldest pending task was queued.
+  A `stopped` holder entered it at the start of its hold or of its stop, and a `person` or an `issue` holder at the start of its wait.
+  An `idle` holder entered it at the end of its last turn, or at the moment it took its slot where that is later.
+  A count prints no `oldest` when the daemon knows no such moment, which is the case for a state that began before the release that added this line.
+
+  The second sentence counts the started work that waits without a slot.
+  `wait only for a slot` counts the issues whose work came back, that hold no slot, and that `blocked on Dispatch links` does not name.
+  `in all` counts every issue whose work came back and that holds no slot, an issue that still waits on a link among them.
+  It also counts each started parent in `awaiting_children` that holds no slot, from the moment its wait on its children began.
+  `wait only for a slot` counts no such parent, since its next start waits on its open children.
+
+  The last sentence names the first issue of the waiting line that waits for a slot and for nothing else.
+  The daemon compares that issue with holders by resolved priority, then tree root board rank across trees or issue board rank within a tree.
+  If Dispatch did not send a resolution, the daemon uses the issue's own priority or its tree root's.
+  An issue with no priority ranks after P3 in this comparison.
+  Under board rank alone, the comparison skips priority.
+  Dispatch's decision orders the waiting line but does not place holders.
+  It reads `No issue waits for a slot.` when no issue of the line waits for a slot alone.
+  `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
+  The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
+
+  The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
+  Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
+  Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
+  Lower is better for each, and a signal holds a start where its value is at or above its limit.
+
+  - `idle`: the share of the slot holders whose state is `idle` and whose idle time began at least d before the moment, where d is one hour by default (`signals.DefaultIdleAfter`).
+    The holders it counts are among the `idle` count of the `slots` line, and `legion state --json` gives each one as a slot whose `state` is `idle`, with its idle time as `since`.
+    With no holder, the share is 0.
+
+  - `queue`: the larger of two waits in the merge queue, in hours: the median wait of the project's pull requests that left the queue in the 6 hours before the moment, and the wait so far of the pull request that has been in the queue longest.
+    A wait runs from the entry of a pull request into the queue to the merge or the removal that ends it, so a removal and a new entry are two waits.
+
+  - `provider`: the share of the project's limit that its uncached input tokens used in the last whole minute before the moment, over the limit in force in that minute.
+    The provider's refusals hold no start.
+
+  - `kills`: the number of the memory guard's kills of the project's issue pods in the hour before the moment.
+
+  - `approvals`: the number of open asks, approval requests among them, that wait on the project's default assignee at the moment.
+    An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
+
+  A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
+  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no issue below P0.
+  A P0 issue starts outside the cap as it does now, and no pass takes a slot from a holder because a signal is over its limit.
+
   The `rank:` line reports the setting and when the daemon last read the decision from Dispatch.
   If the daemon cannot use the decision, that line gives the reason instead.
   The `waiting line` block lists `admission.waiting`.
-  Dispatch decides its order: priority bands under priority first, or one band under board rank alone.
+  Dispatch decides its bands: priority bands under priority first, or one band under board rank alone.
   Within each band, returned work stands before new starts, oldest first.
   Dispatch orders new starts within the band.
   The daemon passes over an issue that still waits on another issue.
   The daemon starts no issue from the line without a current decision.
   Each line gives the issue's key, place in the list, part and reason.
-  The block names ten issues at most and then `and <N> more`, because a busy deployment
-  queues hundreds of them; `--json` carries the sentence of every waiting issue. It reads
-  `waiting line: none` while nothing waits, and
-  `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served
-  this caller no sentence at all, which is what a daemon older than the sentence serves.
+  The block names ten issues at most and then `and <N> more`, because a busy deployment queues hundreds of them; `--json` carries the sentence of every waiting issue.
+  It reads `waiting line: none` while nothing waits.
+  It reads `waiting line: the daemon sent no reasons at this caller's contract` where the daemon served this caller no sentence at all.
 
   Before deploying a release that changes the delivery rank setting, run `legion rank-readers --since <deploy-time>`.
   Give the deploy time of the reader release in RFC 3339 format.
