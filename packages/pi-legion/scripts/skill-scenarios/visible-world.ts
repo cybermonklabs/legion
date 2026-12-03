@@ -311,25 +311,29 @@ function gitRepositories(files: string[]): string[] {
 /** One mount of a bubblewrap view, in the order bwrap makes them: a bind of `source` (a host path),
  *  a symbolic link to `link`, or an empty one of its own (a tmpfs, /dev, /proc). */
 interface Mount {
+  readonly mode: string;
   readonly dest: string;
   readonly source?: string;
   readonly link?: string;
 }
 
-/** The mounts of a view file (<work>/views/<id>, NUL-separated bwrap arguments). */
-function mountsOf(file: string): Mount[] {
-  const args = readFileSync(file, "latin1").split("\0").filter(Boolean);
+/** The mounts in bwrap's view arguments, optionally collecting the non-bind arguments. */
+export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
   const mounts: Mount[] = [];
   for (let at = 0; at < args.length; ) {
-    const option = args[at] ?? "";
-    if (["--bind", "--ro-bind", "--dev-bind", "--symlink"].includes(option)) {
-      const [from = "", dest = ""] = args.slice(at + 1, at + 3);
-      mounts.push(option === "--symlink" ? { dest, link: from } : { dest, source: from });
-      at += 3;
-    } else if (["--tmpfs", "--dev", "--proc"].includes(option)) {
-      mounts.push({ dest: args[at + 1] ?? "" });
-      at += 2;
-    } else at += option === "--chdir" ? 2 : 1;
+    const mode = args[at] ?? "";
+    const bind = /^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(mode);
+    const n =
+      bind || mode === "--symlink" ? 2 : Number(/^--(?:tmpfs|dev|proc|chdir|perms)$/.test(mode));
+    if (bind) mounts.push({ mode, dest: args[at + 2] ?? "", source: args[at + 1] ?? "" });
+    else {
+      if (mode === "--symlink")
+        mounts.push({ mode, dest: args[at + 2] ?? "", link: args[at + 1] ?? "" });
+      else if (mode === "--tmpfs" || mode === "--dev" || mode === "--proc")
+        mounts.push({ mode, dest: args[at + 1] ?? "" });
+      if (others !== undefined) others.push(args.slice(at, at + n + 1).join(" "));
+    }
+    at += n + 1;
   }
   return mounts;
 }
@@ -859,7 +863,9 @@ if (import.meta.main) {
       `map: ${name} is no run name rig.sh writes (run-names.ts), so its scenario, case and label are not searched`
     );
   const viewFile = path.join(work, "views", path.basename(runDir));
-  const mounts = existsSync(viewFile) ? mountsOf(viewFile) : undefined;
+  const mounts = existsSync(viewFile)
+    ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))
+    : undefined;
   const { files, read } = staticWorld(runDir, terms, mounts);
   const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
   // The trees of its own that the run's view holds: its directory and its label's profile.

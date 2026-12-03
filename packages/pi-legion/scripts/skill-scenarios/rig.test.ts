@@ -30,6 +30,7 @@ import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
+import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { RIG_WORLD } from "./rig-world";
 import { modelProblem, transcriptModels } from "./scored-runs";
 import { RunRow } from "./scored-runs-contracts";
@@ -43,6 +44,7 @@ import {
   SCRIPT_RUN,
   VCS_COMMAND,
 } from "./test-limit";
+import { mountsOf } from "./visible-world";
 
 /** rig.sh's world variables as its header sets them from rig-world.json, for a row that runs one
  * of its functions alone. */
@@ -67,23 +69,11 @@ const withoutDocker = skipWithout("docker");
 const root = path.resolve(import.meta.dir, "../../../..");
 const fn = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 
-/** Read the view's binds (mode, source and destination) and the other arguments with operands. */
-function viewOf(lines: string[]) {
-  const binds: { mode: string; source: string; dest: string }[] = [];
+function viewOf(text: string) {
   const others: string[] = [];
-  for (let at = 0; at < lines.length; ) {
-    const option = lines[at] ?? "";
-    if (/^--(?:dev-bind(?:-try)?|(?:ro-)?bind(?:-try|-data)?)$/.test(option)) {
-      binds.push({ mode: option, source: lines[at + 1] ?? "", dest: lines[at + 2] ?? "" });
-      at += 3;
-    } else {
-      const n = /^--symlink$/.test(option)
-        ? 2
-        : Number(/^--(?:dev|proc|tmpfs|chdir|perms)$/.test(option));
-      others.push(lines.slice(at, at + n + 1).join(" "));
-      at += n + 1;
-    }
-  }
+  const binds = mountsOf(text.split("\n").filter(Boolean), others).flatMap(
+    ({ mode, source, dest }) => (source === undefined ? [] : [{ mode, source, dest }])
+  );
   return { binds, others };
 }
 
@@ -1424,7 +1414,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
   // plant a `docker` of their own with bounds of seconds (stalledDocker, SHORT) wait on no daemon
   // of the machine, so they neither set this nor stop for it.
   let daemonStall: string | undefined;
-  /** rig.sh's refusal of a judge for a Docker call its bound ended (judge_docker's docker_late). */
+  /** rig.sh's refusal of a judge for a Docker call its bound ended. */
   const LATE_CALL = /^skill-scenarios: judge-omp: docker .+ did not end within its bound of \d+ s/;
   /** A row that reaches the container: skipped without Docker, and failed at once after a stall. */
   const dockerTest = (name: string, row: () => void) =>
@@ -1744,12 +1734,13 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
 
   // Catches: a bound that is no whole number of seconds handed to `timeout` as it stands.
   test("refuses a Docker bound or an omp bound that is no whole number of seconds", () => {
+    const docker = stalledDocker("none");
     for (const [name, value] of [
       ["SKILL_SCENARIOS_DOCKER_TIMEOUT", "5s"],
       ["SKILL_SCENARIOS_DOCKER_TIMEOUT", "0"],
       ["SKILL_SCENARIOS_TIMEOUT", "1e3"],
     ] as const) {
-      const result = judge("bare", judgeDir(), "answer.json", { [name]: value });
+      const result = judge("bare", judgeDir(), "answer.json", { PATH: docker.PATH, [name]: value });
       expect({ name, value, code: result.exitCode, refusals: refusals(result) }).toEqual({
         name,
         value,
@@ -2084,7 +2075,7 @@ exec "\${argv[@]}"
     expect(view).toMatch(/^--unshare-user\n--unshare-pid\n--die-with-parent$/m);
     expect(view).toMatch(/^--tmpfs\n\/tmp$/m);
     expect(view).toMatch(/^--tmpfs\n\/home\/judge$/m);
-    const { binds } = viewOf(view.split("\n").filter(Boolean));
+    const { binds } = viewOf(view);
     expect(binds.filter(({ mode, source }) => /^--dev-bind/.test(mode) || source === "/")).toEqual(
       []
     );
@@ -2130,16 +2121,16 @@ exec "\${argv[@]}"
   });
 
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
-    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin }) => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
         path.join(bin, "bwrap"),
-        "#!/bin/bash\ntrap '' TERM\necho started\nexec /bin/sleep 4\n"
+        `#!/bin/bash\ntrap '' TERM\nrm -- "${parent}"/judge-*/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group} || exit\necho started\nexec /bin/sleep 4\n`
       );
-      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "1", SKILL_SCENARIOS_TIMEOUT: "1" };
+      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused", SKILL_SCENARIOS_TIMEOUT: "1" };
     });
     expect(exitCode).toBe(1);
     expect(stderr.toString()).toBe(
-      "skill-scenarios: judge-omp: bwrap did not end within its bound of 2 s (SKILL_SCENARIOS_DOCKER_TIMEOUT + SKILL_SCENARIOS_TIMEOUT)\n"
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 1 s (SKILL_SCENARIOS_TIMEOUT)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
   });
@@ -2158,43 +2149,47 @@ exec "\${argv[@]}"
     expect(existsSync(path.join(dir, "bwrap-pid"))).toBe(false);
   });
 
-  test("the judge refuses system mounts that hold its rig work or run directory", () => {
+  test("the judge refuses system mounts that contain the rig work or lie inside it", () => {
     const work = freshDir("judge-work");
-    const dir = `${work}/judging/run/ask`;
-    const run = `${work}/runs/run`;
     const check = (source: string) =>
       bash(
-        `${defs("fail", "judge_check_system_view")}\nwork=$1 bound=("$2")\njudge_check_system_view "$3"`,
-        [work, source, dir]
+        `${defs("fail", "judge_check_system_view")}\nwork=$1 bound=("$2")\njudge_check_system_view`,
+        [work, source]
       );
     for (const [source, message] of [
       ["/", `/ holds the rig's work directory ${work}`],
-      [`${work}/runs`, `${work}/runs holds the run directory ${run}`],
-      [`${run}/sessions`, `${run}/sessions is under the run directory ${run}`],
+      [work, `${work} holds the rig's work directory ${work}`],
+      [`${work}/runs`, `${work}/runs is under the rig's work directory ${work}`],
+      [`${work}/runs/run/sessions`, `is under the rig's work directory ${work}`],
+      [`${work}/runs/another`, `is under the rig's work directory ${work}`],
     ] as const) {
       const result = check(source);
       expect(result.code).toBe(1);
       expect(result.stderr).toContain(message);
     }
-    expect(check(`${work}/runs/another`).code).toBe(0);
+    expect(check(`${work}-sibling`).code).toBe(0);
   });
 
   test("the judge records a failed cgroup join without starting bubblewrap", () => {
-    const { exitCode, read, dir, parent } = judgeHost(true, "memory\n", ({ bin, parent }) => {
-      const mkdir = path.join(bin, "mkdir");
-      rmSync(mkdir);
-      writeFileSync(
-        mkdir,
-        `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\ncase \${!#} in "${parent}"/judge-*) /usr/bin/mkdir "\${!#}/cgroup.procs";; esac\n`,
-        { mode: 0o755 }
-      );
-      return {};
-    });
+    const { exitCode, stderr, read, dir, parent } = judgeHost(
+      true,
+      "memory\n",
+      ({ bin, parent }) => {
+        const mkdir = path.join(bin, "mkdir");
+        rmSync(mkdir);
+        writeFileSync(
+          mkdir,
+          `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\ncase \${!#} in "${parent}"/judge-*) /usr/bin/mkdir "\${!#}/cgroup.procs";; esac\n`,
+          { mode: 0o755 }
+        );
+        return {};
+      }
+    );
     expect(exitCode).toBe(1);
-    expect(read("out.txt")).toContain("cgroup.procs: Is a directory\n");
     expect(read("out.txt")).toMatch(
       new RegExp(`cannot join cgroup ${parent}/judge-\\d+\nexit=1\n$`)
     );
+    expect(stderr.toString()).toMatch(new RegExp(`cannot remove cgroup ${parent}/judge-\\d+\n$`));
     expect(existsSync(path.join(dir, "bwrap-pid"))).toBe(false);
   });
 
@@ -2326,11 +2321,7 @@ describe("launch", () => {
     );
     writeFileSync(path.join(bin, "bun-real"), "", { mode: 0o755 });
     writeFileSync(path.join(bin, "bun"), `#!/bin/sh\necho "${bin}/bun-real"\n`, { mode: 0o755 });
-    writeFileSync(
-      path.join(bin, "systemctl"),
-      '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n',
-      { mode: 0o755 }
-    );
+    writeFileSync(path.join(bin, "systemctl"), SYSTEMCTL_USER_MANAGER, { mode: 0o755 });
     writeFileSync(path.join(bin, "id"), "#!/bin/sh\necho 1000\n", { mode: 0o755 });
     writeFileSync(
       path.join(bin, "systemd-run"),
@@ -2367,11 +2358,10 @@ sleep() { open_gate; command sleep 0.05; }`;
       "memory_cap_refuse",
       "memory_cap",
       "memory_cap_remove",
-      "memory_cap_create",
       "launch",
     ];
     const result = bash(
-      `${defs(...functions)}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args}\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
+      `${defs(...functions)}\n${standIns}\nR=$1 P=$2 work=$3 maps=$3/maps tag=t pin=$4 pin_sha256=$5 profile=skills\nmkfifo "$R/pane-gate"\nlaunch${args} || exit $?\ncp "$R/out.txt" "$R/seen"\nopen_gate`,
       [run, profile, work, release?.pin ?? "omp@pin", release?.digest ?? "5".repeat(64)],
       {
         PATH: `${bin}:${callerPath}`,
@@ -2454,18 +2444,24 @@ sleep() { open_gate; command sleep 0.05; }`;
   test("launch records a failed cgroup join without starting bubblewrap", () => {
     const parent = freshDir("delegated-cgroup");
     writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory\n");
-    const { code, run, read } = launchRun("", { SKILL_SCENARIOS_CGROUP: parent }, (dirs) => {
-      cgroupStat(dirs);
-      const child = path.join(parent, path.basename(dirs.run));
-      writeFileSync(
-        path.join(dirs.bin, "mkdir"),
-        `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\nif [ "\${!#}" = "${child}" ]; then /usr/bin/mkdir "${child}/cgroup.procs"; fi\n`,
-        { mode: 0o755 }
-      );
-    });
-    expect(code).toBe(0);
-    expect(read("seen")).toContain("cgroup.procs: Is a directory\n");
-    expect(read("seen")).toEndWith(`cannot join cgroup ${parent}/${path.basename(run)}\nexit=1\n`);
+    const { code, stderr, run, read } = launchRun(
+      "",
+      { SKILL_SCENARIOS_CGROUP: parent },
+      (dirs) => {
+        cgroupStat(dirs);
+        const child = path.join(parent, path.basename(dirs.run));
+        writeFileSync(
+          path.join(dirs.bin, "mkdir"),
+          `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\nif [ "\${!#}" = "${child}" ]; then /usr/bin/mkdir "${child}/cgroup.procs"; fi\n`,
+          { mode: 0o755 }
+        );
+      }
+    );
+    expect(code).toBe(1);
+    expect(stderr).toContain(`cannot remove cgroup ${parent}/${path.basename(run)}\n`);
+    expect(read("out.txt")).toEndWith(
+      `cannot join cgroup ${parent}/${path.basename(run)}\nexit=1\n`
+    );
     expect(existsSync(path.join(run, "bwrap-env"))).toBe(false);
   });
 
@@ -2585,7 +2581,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       };
     const services = (tokens: string[]) => {
       const { code, read, work } = launchRun("", {}, stage(tokens));
-      const { binds } = viewOf(read("view").split("\n").filter(Boolean));
+      const { binds } = viewOf(read("view"));
       return {
         code,
         binds: binds.filter((bind) => bind.source.startsWith(`${work}/services`)),
@@ -2614,7 +2610,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   test("the agent's view is an allowlist: the system, its run with its own /tmp, its label's plugins and keys, the services' token files, and its tools' installs, in a PID namespace of its own", () => {
     const { code, read, run, work, profile, checkout, bin, tools, data } = launchRun("");
     expect(code).toBe(0);
-    const { binds, others } = viewOf(read("view").split("\n").filter(Boolean));
+    const { binds, others } = viewOf(read("view"));
     expect(binds.filter((bind) => bind.mode === "--dev-bind" || bind.source === "/")).toEqual([]);
     const ro = (source: string, dest = source) => ({ mode: "--ro-bind", source, dest });
     const real = (file: string) => realpathSync(file);
@@ -2658,7 +2654,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     // mise by the path the view binds.
     expect(read("launch.sh")).not.toContain(checkout);
     expect(read("launch.sh")).toContain(
-      ` -- env -i ${bin}/bwrap --args 3 -- "$BASH" "$0" clean 3<${work}/views/0123456789abcdef\n`
+      `exec "$@" env -i ${bin}/bwrap --args 3 -- "$BASH" "$0" clean 3<${work}/views/0123456789abcdef\n`
     );
     expect(read("launch.sh")).toContain(`exec >${run}/out.txt 2>&1\n`);
     expect(read("launch.sh")).toContain(`exec env -u SHLVL ${real(`${bin}/mise`)} x omp@pin -- `);
@@ -2695,7 +2691,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       " "
     );
     expect(Number(until)).toBeGreaterThan(Date.now() / 1000 + 1500);
-    const { binds } = viewOf(fresh.read("view").split("\n").filter(Boolean));
+    const { binds } = viewOf(fresh.read("view"));
     expect(binds).toContainEqual({
       mode: "--ro-bind",
       source: `${fresh.profile}/key`,
@@ -2785,7 +2781,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       `the pod's omp ran: -p The person answered your asks on LWEVAL-2. --session-dir ${run}/sessions\nexit=0\n`
     );
     expect(existsSync(miseCalls)).toBe(false);
-    const { binds } = viewOf(read("view").split("\n").filter(Boolean));
+    const { binds } = viewOf(read("view"));
     expect(binds).toContainEqual({
       mode: "--ro-bind",
       source: realpathSync(install),
@@ -2986,6 +2982,7 @@ describe("cmd_batch", () => {
       fn("fail"),
       fn("map_run"),
       fn("run_name"),
+      fn("run_logs_dir"),
       fn("cmd_run"),
       'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
       "on_exit() { :; }",
@@ -3043,6 +3040,7 @@ describe("cmd_batch", () => {
         fn("fail"),
         fn("map_run"),
         fn("run_name"),
+        fn("run_logs_dir"),
         fn("cmd_run"),
         'load_label() { P=$work/profiles/0000000000000001; mkdir -p "$P"; echo "checkout /c/$1" >"$P/built-from"; }',
         "on_exit() { :; }",
@@ -3389,6 +3387,8 @@ const scenarios = import.meta.dir;
 const assignment = scriptAssignments(path.join(scenarios, "rig.sh"));
 /** rig.sh's definitions of NAMES, one after another. */
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
+const storeRunDefs = () =>
+  `${assignment("run_log_members")}\n${defs("run_logs_dir", "store_scored_run")}`;
 /** The sha256 of a file's bytes, in hex. */
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 /** An Oh My Pi release fakeRelease made: `base` the file:// address SKILL_SCENARIOS_OMP_RELEASES
@@ -4863,7 +4863,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
    * the stand-ins in HERE. */
   const cell = (work: string, here: string, count: number, env: Record<string, string>) =>
     bash(
-      `${defs("fail", "note", "next_run", "map_run", "scored_count", "scored_rig_error", "score_scored_run", "store_scored_run", "scored_attempt", "batch_scored_cell")}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
+      `${defs("fail", "note", "next_run", "map_run", "scored_count", "scored_rig_error", "score_scored_run", "scored_attempt", "batch_scored_cell")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nhere=$2\nstart=0\nscored_index=0\nbatch_scored_cell owner-walk head root-B-claude "$3"`,
       [work, here, String(count)],
       { SKILL_SCENARIOS_WORK: work, ...env }
     );
@@ -5015,7 +5015,8 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     writeFileSync(secret, `${credential}\n`);
     const stored = bash(
       [
-        defs("note", "fail", "store_scored_run"),
+        defs("note", "fail"),
+        storeRunDefs(),
         "work=$1 maps=$1/maps",
         'swap=$(readlink -f -- "$maps/runs/$2")/world.json secret=$3',
         // The swap a process still running could make between store_scored_run's find and its tar.
@@ -5292,7 +5293,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       return JSON.parse(readFileSync(path.join(runs, name, "row.json"), "utf8"));
     };
     /** store_scored_run of the run $2 of the work directory $1. */
-    const storing = `${defs("note", "fail", "store_scored_run")}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`;
+    const storing = `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`;
     // The run holds no world, so its row is the rig error of that, which the scorer reaches only
     // past the model check: the row a run laid out from the store must score as again.
     const fresh = scoreRun(path.join(pod, "maps", "runs"));
@@ -5381,7 +5382,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     const log = path.join(pod, "job.log");
     for (const n of [1, 2]) {
       const stored = bash(
-        `${defs("note", "fail", "store_scored_run")}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+        `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
         [pod, run(n)],
         { RT_STORE: store.bin }
       );
@@ -5880,7 +5881,7 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       cites: true,
     });
     const cStored = bash(
-      `${defs("note", "fail", "store_scored_run")}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
       [cPod, cName],
       { RT_STORE: cStore.bin }
     );

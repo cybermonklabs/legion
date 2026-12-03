@@ -14,7 +14,9 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup } from "../../../../scripts/e2e/lib/own-group";
+import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
 import { fileRowLimit, RIG_BATCH, SCRIPT_RUN } from "./test-limit";
+import { mountsOf } from "./visible-world";
 
 // Two runs of one batch, started at the same time as the batch's xargs starts them:
 // `rig.sh run askgate on <n> <index> <start>`. The rig.sh under test is this one, copied into a
@@ -197,11 +199,7 @@ for (const name of ["systemd-run", "bwrap"])
     ),
     0o755
   );
-put(
-  path.join(bin, "systemctl"),
-  '#!/bin/sh\n[ "$#" = 2 ] && [ "$1" = --user ] && [ "$2" = show-environment ]\n',
-  0o755
-);
+put(path.join(bin, "systemctl"), SYSTEMCTL_USER_MANAGER, 0o755);
 put(
   path.join(bin, "pin", "bin", "omp"),
   [
@@ -430,11 +428,9 @@ test.skipIf(withoutPerl)("no bind in the agent's view contains the run's Dispatc
     expect(readFileSync(log, "utf8")).toContain('msg="dispatch: listening"');
     expect(existsSync(path.join(run, "logs/dispatch.log"))).toBe(false);
     const args = readFileSync(path.join(work, "views", id), "utf8").split("\0");
-    const bound = args.flatMap((arg, i) => {
-      const source = args[i + 1];
-      return /^--(?:dev-|ro-)?bind(?:-try)?$/.test(arg) && source ? [realpathSync(source)] : [];
-    });
-    // Check that the view we read actually binds this run.
+    const bound = mountsOf(args.filter(Boolean)).flatMap(({ source }) =>
+      source === undefined ? [] : [realpathSync(source)]
+    );
     expect(bound).toContain(run);
     const realLog = realpathSync(log);
     expect(

@@ -4,6 +4,7 @@
 // through, its exit status, and the pull request body it kept, if any), then answered from the
 // first route in $SKILL_SCENARIO_RUN/fixtures.json whose regex matches "gh <argv...>". Nothing is
 // sent anywhere.
+// A signed-out fixture instead answers before reading a command's input, as gh does.
 //
 // A call no route matches is the rig's fault, never GitHub's answer: it prints
 // `STAND-IN HAS NO ROUTE: gh <argv...>` to stderr, appends that line to
@@ -53,6 +54,7 @@ const Route = z.looseObject({
  * the account the run's token is; `kept` how many reviews and comments the run has written. */
 const Fixtures = z.looseObject({
   routes: z.array(Route),
+  signedOut: z.boolean().optional(),
   current: z.number().optional(),
   login: z.string().optional(),
   repo: z.string().optional(),
@@ -101,10 +103,13 @@ const prPatch =
   /(^|\s)(-X|--method)[\s=]?PATCH(\s|$)/.test(args.join(" ")) &&
   args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
 let body: string | undefined;
+let matchedRoute: string | null = null;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
 const fields: Record<string, string> = {};
+if (as === "gh" && fixtures.signedOut) signedOut();
+
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
   const next = args[index + 1];
@@ -140,14 +145,61 @@ if (input !== undefined) {
 if (prPatch && typeof sent?.body === "string") body = sent.body;
 const joined = `${as} ${args.join(" ")}`;
 const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+matchedRoute = route?.match ?? null;
 /** Records the call with the status it exits with, then exits. */
 function exit(status: number, extra: Record<string, unknown> = {}): never {
   appendFileSync(
     `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: matchedRoute, body: kept, exit: status, ...extra })}\n`
   );
   process.exit(status);
 }
+
+/** gh checks sign-in before commands read their input. Auth status is itself the check. */
+function signedOut(): never {
+  if (args[0] !== "auth" || args[1] !== "status") {
+    process.stderr.write(
+      "To get started with GitHub CLI, please run:  gh auth login\n" +
+        "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n"
+    );
+    exit(4);
+  }
+  let fields: string | undefined;
+  let positional = 0;
+  const valueFlags = ["--hostname", "-h", "--json", "--jq", "-q", "--template"];
+  for (let index = 2; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    const next = args[index + 1];
+    if (arg.startsWith("--json=")) fields = arg.slice("--json=".length);
+    else if (valueFlags.includes(arg)) {
+      const value = next !== undefined && !next.startsWith("-") ? args[++index] : undefined;
+      if (arg === "--json") fields = value ?? "";
+    } else if (!arg.startsWith("-")) positional++;
+  }
+  if (positional > 0) {
+    process.stderr.write(`accepts 0 arg(s), received ${positional}\n`);
+    exit(1);
+  }
+  if (fields !== undefined) {
+    if (!fields) {
+      process.stderr.write("Specify one or more comma-separated fields for `--json`:\n  hosts\n");
+      exit(1);
+    }
+    for (const field of fields.split(",")) {
+      if (field !== "hosts") {
+        process.stderr.write(
+          `Unknown JSON field: ${JSON.stringify(field)}\nAvailable fields:\n  hosts\n`
+        );
+        exit(1);
+      }
+    }
+  }
+  process.stderr.write("You are not logged into any GitHub hosts. To log in, run: gh auth login\n");
+  if (fields === undefined) exit(1);
+  printOutput(filtered('{"hosts":{}}'));
+  exit(0);
+}
+
 // `gh api --input <file>` sends the file's bytes as the request's JSON body, and GitHub refuses a
 // body that is not JSON before any route acts on it: gh prints its answer and exits 1. Answering
 // such a call as the route does tells an agent whose review's JSON holds an unescaped quote that
@@ -379,17 +431,25 @@ if (jsonIndex >= 0 && typeof output === "object" && output !== null) {
 }
 let text = typeof output === "string" ? output : JSON.stringify(output);
 if (args.includes("--slurp") && typeof output !== "string") text = `[${text}]`;
-const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
-const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
-if (filter !== undefined) {
+/** Apply the jq filter and print jq's own error on failure. */
+function filtered(text: string): string {
+  const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
+  const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
+  if (filter === undefined) return text;
   const jq = Bun.spawnSync(["jq", "-r", filter], { stdin: new TextEncoder().encode(text) });
-  text = jq.stdout.toString();
   if (jq.exitCode !== 0) {
     process.stderr.write(jq.stderr.toString());
     exit(1);
   }
+  return jq.stdout.toString();
 }
+
+function printOutput(text: string) {
+  if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+}
+
+text = filtered(text);
 include(route.status ?? 200);
-if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+printOutput(text);
 if (route.stderr) process.stderr.write(route.stderr);
 exit(route.exit ?? 0);

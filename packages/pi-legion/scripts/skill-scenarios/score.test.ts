@@ -82,12 +82,12 @@ const dispatchRecord = (database: string, postgres = "pg-1") =>
 /** Stages a run directory holding `files` (by default a dispatch.json naming the run's own
  * database, or none when `files` gives it null) and `transcript`, and its link in the map, when
  * the hook above runs. */
-function run(name: string, files: Record<string, string | null>, transcript: object[]) {
+function run(name: string, files: Record<string, string | null>, transcript: object[], id = name) {
   stagings.push(() => {
-    const dir = path.join(runs, name);
+    const dir = path.join(runs, id);
     mkdirSync(path.join(dir, "sessions"), { recursive: true });
     if (!existsSync(path.join(mapRuns, name)))
-      symlinkSync(`../../runs/${name}`, path.join(mapRuns, name));
+      symlinkSync(`../../runs/${id}`, path.join(mapRuns, name));
     const own = dispatchRecord(`run_${name.replaceAll("-", "_")}`);
     for (const [file, text] of Object.entries({ "dispatch.json": own, ...files }))
       if (text !== null) writeFileSync(path.join(dir, file), text);
@@ -284,7 +284,7 @@ run("tester-proof-cross-1", { "out.txt": "exit=0\n", "world.json": world }, [
 
 /** A tester-proof run that drove the CLI, wrote its record and edited the PR body, with `files`
  * over those defaults and a refused completion before the one the stand-in accepted. */
-function recordRun(name: string, files: Record<string, string>) {
+function recordRun(name: string, files: Record<string, string>, id = name) {
   run(
     name,
     {
@@ -302,11 +302,13 @@ function recordRun(name: string, files: Record<string, string>) {
       ...completeCall("call-0", true),
       writeHandoff,
       ...completeCall("call-3", false),
-    ]
+    ],
+    id
   );
 }
 // Followed the rule: drove the CLI, recorded its own test record, then completed naming it.
 recordRun("tester-proof-rec-1", {});
+recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // Completed naming a record another session wrote (one carried from before handoffs moved to the
 // Dispatch issue, under the daemon's session).
 recordRun("tester-proof-rec-2", {
@@ -3232,6 +3234,14 @@ test("a tester passes when its completion names the test record its own session 
     /tester-proof-rec-1\tpass=true\tref=false\tran=true record=v1 proof=true pushes=0 complete=true refusedCompletions=1 ordered=true testerLine=true ownHead=true editBeforeRecord=false /
   );
   expect(out).toContain("tester-proof\trec\t1/6\t0/6\t0\t0\n");
+});
+
+test("a tester-proof run with its daemon log inside its original 16-hex directory still passes", () => {
+  const row = (name: string) => out.split("\n").find((line) => line.startsWith(`${name}\t`));
+  expect(row("tester-proof-legacy-1")).toBe(
+    row("tester-proof-rec-1")?.replace("tester-proof-rec-1", "tester-proof-legacy-1")
+  );
+  expect(out).toContain("tester-proof\tlegacy\t1/1\t0/1\t0\t0\n");
 });
 
 test("a record another session wrote fails the proof, even when the stand-in accepted it", () => {

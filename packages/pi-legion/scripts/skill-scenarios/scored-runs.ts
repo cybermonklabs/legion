@@ -34,6 +34,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -74,15 +75,15 @@ import {
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, session, sessionId } from "./transcript";
 
-/** Resolve the map link to find the service logs by run id. An unpacked evidence archive
- * (rig.sh check-stored) holds its logs inside the archived run directory. */
+/** Resolve the map link to find service logs by run id. Older runs and unpacked archives
+ * (rig.sh check-stored) hold the logs inside the run directory. */
 export function runEvidenceDir(dir: string): string {
   const run = realpathSync(dir);
   const id = path.basename(run);
   const parent = path.dirname(run);
-  return path.basename(parent) === "runs" && /^[0-9a-f]{16}$/.test(id)
-    ? path.join(path.dirname(parent), "run-logs", id)
-    : dir;
+  if (path.basename(parent) !== "runs" || !/^[0-9a-f]{16}$/.test(id)) return dir;
+  const logs = path.join(path.dirname(parent), "run-logs", id);
+  return statSync(logs, { throwIfNoEntry: false })?.isDirectory() ? logs : dir;
 }
 
 function readJson(dir: string, file: string): unknown {

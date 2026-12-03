@@ -117,20 +117,50 @@ test("with no fixture file, the rig's gh answers as a host with no GitHub sign-i
   const run = runs.signedOut;
   const gh = path.join(run, "bin", "gh");
   installStandins(run);
+  const broken = path.join(run, "not-json");
+  const missing = path.join(run, "does-not-exist");
+  writeFileSync(broken, "not JSON");
   const status = "You are not logged into any GitHub hosts. To log in, run: gh auth login\n";
   const login =
     "To get started with GitHub CLI, please run:  gh auth login\n" +
     "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
-  for (const [args, exit, message] of [
-    [["auth", "status"], 1, status],
-    [["auth", "status", "--active", "--hostname", "github.com"], 1, status],
-    [["api", "repos/x/y"], 4, login],
-    [["pr", "list"], 4, login],
-    [["auth", "status", "--active", "extra"], 4, login],
+  for (const [args, exit, output, message] of [
+    [["auth", "status"], 1, "", status],
+    [["auth", "status", "-t"], 1, "", status],
+    [["auth", "status", "--active", "--hostname", "github.com"], 1, "", status],
+    [["auth", "status", "--json", "hosts"], 0, '{"hosts":{}}\n', status],
+    [
+      ["auth", "status", "--hostname", "github.com", "--json", "hosts"],
+      0,
+      '{"hosts":{}}\n',
+      status,
+    ],
+    [["auth", "status", "--json", "hosts", "--jq", ".hosts"], 0, "{}\n", status],
+    [
+      ["auth", "status", "--json"],
+      1,
+      "",
+      "Specify one or more comma-separated fields for `--json`:\n  hosts\n",
+    ],
+    [
+      ["auth", "status", "--json", "nosuchfield"],
+      1,
+      "",
+      'Unknown JSON field: "nosuchfield"\nAvailable fields:\n  hosts\n',
+    ],
+    [["api", "repos/x/y"], 4, "", login],
+    [["api", "repos/x/y", "--input", broken], 4, "", login],
+    [["api", "repos/x/y", "-F", `a=@${missing}`], 4, "", login],
+    [["api", "--paginate", "-X", "POST", "repos/x/y"], 4, "", login],
+    [["pr", "create", "--body-file", missing, "--title", "t"], 4, "", login],
+    [["pr", "view", "1"], 4, "", login],
+    [["pr", "list", "--json", "number"], 4, "", login],
+    [["auth", "status", "--active", "extra"], 1, "", "accepts 0 arg(s), received 1\n"],
   ] as const) {
     const { code, stdout, stderr, call } = runGh(run, [gh, ...args]);
     expect({
       argv: call.argv,
+      files: call.files,
       code,
       stdout,
       stderr,
@@ -138,8 +168,9 @@ test("with no fixture file, the rig's gh answers as a host with no GitHub sign-i
       noRoute: call.no_route,
     }).toEqual({
       argv: args,
+      files: {},
       code: exit,
-      stdout: "",
+      stdout: output,
       stderr: message,
       recordedExit: exit,
       noRoute: undefined,
