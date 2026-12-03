@@ -94,9 +94,8 @@ const HAND_BUILT_CHIP: Mark = {
 
 /** A menu of radio or check items, or a radio group, a page builds for itself: the name of one of
  *  those roles anywhere in its code - a `role` attribute, a selector, a role read - since a page
- *  names the role only to draw or find such a menu. The shared menu draws native radios and
- *  checkboxes, which carry no such role, so no page needs the name, and the mark has no
- *  exception. */
+ *  names the role only to draw or find such a menu. The shared menu draws native radios, which
+ *  carry no such role, so no page needs the name, and the mark has no exception. */
 const HAND_BUILT_CHOICE_MENU: Mark = {
   what: "writes a menu of radio or check items, or a radio group, of its own (`menuitemradio`, `menuitemcheckbox`, `radiogroup`) — draw `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`",
   pattern: /(?<![\w-])(?:menuitemradio|menuitemcheckbox|radiogroup)(?![\w-])/,

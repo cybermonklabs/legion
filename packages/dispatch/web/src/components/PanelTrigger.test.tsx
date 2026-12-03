@@ -154,11 +154,10 @@ function FocusKeepingRow() {
   );
 }
 
-// INFRA-3135's round-41 tester: where the host keeps a pointer press from moving the focus, a
-// press on the open trigger finds the focus still in the panel, on the control the panel opened
-// on, and a close that puts it nowhere leaves it on the body as the panel goes. A host that asks
-// it (`pressClosesToTrigger`) has that press close the panel as a choice inside does, with the
-// focus back on the trigger.
+// Where the host keeps a pointer press from moving the focus, a press on the open trigger finds the
+// focus still in the panel, on the control the panel opened on, and a close that puts it nowhere
+// leaves it on the body as the panel goes. A host that asks it (`pressClosesToTrigger`) has that
+// press close the panel as a choice inside does, with the focus back on the trigger.
 test("with pressClosesToTrigger, a press on the open trigger that moves no focus closes the panel with the focus on the trigger", async () => {
   const user = userEvent.setup();
   const view = render(<FocusKeepingRow />);

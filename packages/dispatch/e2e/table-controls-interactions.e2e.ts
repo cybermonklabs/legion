@@ -1600,14 +1600,13 @@ test("Tab and Escape never leave a panel for the page behind it, in a dialog or 
 
 // SLOW(>=2s): an ask seeded, the Inbox and the new issue page loaded, and the search bar opened
 // and closed over each.
-// INFRA-3135's round-41 tester, from the goal red team's item 1
-// (dispatch://INFRA-3135/comment/39ca3233-f128-4e22-b899-4fd7da85d154): a dialog that a key opens
-// while a shared panel is open closes the panel first, as a press outside does, and Escape then
-// closes the dialog alone. The search bar's `$mod+k` runs from a focused choice of the panel
-// (`app.tsx`, the binding is `inEditable`), and the panel's layer stands over every dialog, so a
-// panel left open stands over the bar: the Inbox's View menu at 1440 px, and the new issue page's
-// view chooser at 1024 px, which the old chooser drew in the page, under the bar.
-test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser @firefox @webkit", async ({
+// A dialog that a key opens while a shared panel is open closes the panel first, as a press
+// outside does, and Escape then closes the dialog alone. The search bar's `$mod+k` runs from a
+// focused choice of the panel (`app.tsx`, the binding is `inEditable`), and the panel's layer
+// stands over every dialog, so a panel left open stands over the bar: the Inbox's View menu at
+// 1440 px, and the new issue page's view chooser at 1024 px, which the old chooser drew in the
+// page, under the bar.
+test("the search bar's key over an open shared panel closes the panel first, and Escape then closes the bar alone: the Inbox's View menu and the new issue page's view chooser", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });

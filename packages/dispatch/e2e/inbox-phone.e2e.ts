@@ -613,12 +613,10 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
   }
 });
 
-// INFRA-3135, round 43, from the goal red team's finding 1
-// (dispatch://INFRA-3135/comment/5b987fe1-a61b-4730-8db9-c7ce8216c61d): More takes Escape wherever
-// the focus is, so with More open the search bar `$mod+k` opened under it lost its first Escape to
-// More, and stayed open. The bar opening from outside More closes More first, and a Snooze's
-// list in More with it, as it closes every shared panel: the bar's Escape then closes the bar
-// alone, and the focus goes back to More, not to the body.
+// More takes Escape wherever the focus is, so with More open the search bar `$mod+k` opened under
+// it lost its first Escape to More, and stayed open. The bar opening from outside More closes More
+// first, and a Snooze's list in More with it, as it closes every shared panel: the bar's Escape
+// then closes the bar alone, and the focus goes back to More, not to the body.
 // SLOW(>=2s): a question seeded, then its More opened twice under the bar's key.
 test("on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only", async ({
   browser,
@@ -662,10 +660,10 @@ test("on a phone the search bar's key over an open More closes More first, and a
   }
 });
 
-// INFRA-3135, round 43, from the goal red team's finding 1: Request changes is drawn inside More,
-// and its Escape reached More first, which hid with the dialog in it and left the dialog open.
-// While a dialog drawn in More stands open, Escape is the dialog's: it closes the dialog alone,
-// More stays open, and the focus goes back to Request changes.
+// Request changes is drawn inside More, and its Escape reached More first, which hid with the
+// dialog in it and left the dialog open. While a dialog drawn in More stands open, Escape is the
+// dialog's: it closes the dialog alone, More stays open, and the focus goes back to Request
+// changes.
 // SLOW(>=2s): a document's approval requested, then its item's Request changes opened in More.
 test("on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only", async ({
   browser,
@@ -692,6 +690,48 @@ test("on a phone Escape in Request changes opened from More closes the dialog al
     );
     await expect(readingView(page).locator("[data-inbox-more-menu]")).toBeVisible();
     await expect(request, "the dialog's Escape left the focus off Request changes").toBeFocused();
+  } finally {
+    await alice.close();
+  }
+});
+
+// Request changes and the approval chip, among More's controls, open their dialogs inside More.
+// Safari focuses no button a pointer presses, so the focus stayed on More as a dialog opened, and
+// the dialog's Escape gave it back to More rather than to the control that opened it. Each control
+// takes the focus as it opens its dialog. The row presses each as Safari does, its mousedown taking
+// no focus.
+// SLOW(>=2s): a document's approval requested, then two dialogs opened from More and closed.
+test("on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const requested = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await openPhoneInbox(alice, "/", 1);
+    await selectRow(page, requested.ask.id);
+    const head = await headControls(page);
+    // The chip first: its Escape leaves the focus on the chip, where Request changes' own press
+    // must still move it.
+    const openers = [
+      [head.getByRole("button", { name: /^Awaiting approval/ }), "Reviews"],
+      [head.getByRole("button", { exact: true, name: "Request changes" }), "Request changes"],
+    ] as const;
+    for (const [opener, name] of openers) {
+      await opener.evaluate((button) =>
+        button.addEventListener("mousedown", (event) => event.preventDefault())
+      );
+      await opener.click();
+      const dialog = page.getByRole("dialog", { name });
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+      await expect(
+        opener,
+        `${name}'s Escape left the focus off the control that opened it`
+      ).toBeFocused();
+    }
   } finally {
     await alice.close();
   }

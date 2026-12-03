@@ -339,9 +339,9 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
   }
 });
 
-// The menu closes on a press or Tab, so it stays open as a key puts the focus in a field outside
-// it: `e` opens the title's editor by a click, which sends no press. A reader typing Chinese,
-// Japanese or Korean there drops a candidate with Escape: that Escape is the input method's,
+// The menu closes on a press or Tab, so it stays open while the focus moves to a field outside it
+// with no press, which the case does by script. A reader typing Chinese, Japanese or Korean there
+// drops a candidate with Escape: that Escape is the input method's,
 // marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari
 // sends it (WebKit bug 165004), and the menu stays open. A plain Escape there is the field's own
 // key, as beside every shared panel, which takes Escape only from inside it or from its control:

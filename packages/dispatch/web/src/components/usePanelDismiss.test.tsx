@@ -162,11 +162,11 @@ function MoreOnAPage({ changes }: { changes: boolean[] }) {
   );
 }
 
-// INFRA-3135, round 43: with More open, `$mod+k` opened the search bar under it, and the first
-// Escape closed More, which takes Escape wherever the focus is, and left the bar open. A dialog
-// that opens from outside the popover closes it first, as it closes every shared panel, with the
-// focus that the popover, or a list it holds, had handed to its trigger: Escape then closes the
-// bar alone, and the focus goes back to the trigger, not to the body.
+// With More open, `$mod+k` opened the search bar under it, and the first Escape closed More, which
+// takes Escape wherever the focus is, and left the bar open. A dialog that opens from outside the
+// popover closes it first, as it closes every shared panel, with the focus that the popover, or a
+// list it holds, had handed to its trigger: Escape then closes the bar alone, and the focus goes
+// back to the trigger, not to the body.
 test("a dialog a key opens outside an open popover closes it first, a list it holds with it, and Escape then closes the dialog alone with the focus on the popover's trigger", async () => {
   const user = userEvent.setup();
   const changes: boolean[] = [];
@@ -208,11 +208,11 @@ test("a dialog a key opens outside an open popover closes it first, a list it ho
   }
 });
 
-// INFRA-3135, round 43: Request changes, among More's controls, is drawn inside the popover's
-// element, and Escape in it reached the popover first, which hid with the dialog in it and left
-// the dialog open. A dialog drawn inside the popover was opened from it and keeps it open as it
-// opens, and while it stands open Escape is the dialog's: it closes the dialog alone, and the
-// focus goes back to the control that opened it, in the popover still open.
+// Request changes, among More's controls, is drawn inside the popover's element, and Escape in it
+// reached the popover first, which hid with the dialog in it and left the dialog open. A dialog
+// drawn inside the popover was opened from it and keeps it open as it opens, and while it stands
+// open Escape is the dialog's: it closes the dialog alone, and the focus goes back to the control
+// that opened it, in the popover still open.
 test("a dialog drawn inside an open popover keeps it open, and Escape in the dialog closes the dialog alone with the focus back on its control", async () => {
   const user = userEvent.setup();
   const changes: boolean[] = [];

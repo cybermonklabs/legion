@@ -530,10 +530,10 @@ export function AnchoredPanel({
       // cancels what the reader was composing in the panel's text box, and the panel stays open.
       if (event.key !== "Escape" || inputMethodKey(event)) return;
       // Escape belongs to whatever the reader is in. This panel takes it only while the press
-      // comes from inside the panel or from its anchor; a press in the command bar opened over
-      // the panel, or in any other layer, travels on to whoever owns that layer. The listener
-      // is still at the document's capture phase, so a panel inside a dialog closes itself and
-      // leaves the dialog open.
+      // comes from inside the panel or from its anchor; a press in any other layer - the dialog
+      // the panel was opened from, a panel opened from inside this one - travels on to whoever
+      // owns that layer. The listener is still at the document's capture phase, so a panel inside a dialog
+      // closes itself and leaves the dialog open.
       const target = event.target;
       const mine =
         target instanceof Node &&

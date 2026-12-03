@@ -44,11 +44,10 @@ test("the command bar's key over an open popover closes the popover first, and t
   }
 });
 
-// INFRA-3135, round 43, from the goal red team's finding 2
-// (dispatch://INFRA-3135/comment/5b987fe1-a61b-4730-8db9-c7ce8216c61d): a list opened from inside
-// a filter panel is part of that panel, which counts it. The command bar's key, pressed in the
-// list, closes both, and the focus the list had goes to the filter panel's trigger, so the bar's
-// Escape gives it back there, not to the list's own trigger, which went with the panel.
+// A list opened from inside a filter panel is part of that panel, which counts it. The command
+// bar's key, pressed in the list, closes both, and the focus the list had goes to the filter
+// panel's trigger, so the bar's Escape gives it back there, not to the list's own trigger, which
+// went with the panel.
 test("the command bar's key over a list opened inside an open filter panel closes both, and the bar's Escape gives the focus to the filter panel's trigger", async ({
   browser,
 }) => {

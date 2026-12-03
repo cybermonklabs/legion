@@ -464,9 +464,9 @@ function PanelUnderTheSearchKey({ dismissals }: { dismissals: PanelDismissal[] }
   );
 }
 
-// INFRA-3135, round 42: `$mod+k` pressed on a choice of an open panel opened the search bar under
-// the panel, whose layer stands over every dialog's, and Escape then closed the bar and left the
-// panel standing over the page.
+// `$mod+k` pressed on a choice of an open panel opened the search bar under the panel, whose layer
+// stands over every dialog's, and Escape then closed the bar and left the panel standing over the
+// page.
 test("a dialog a key opens with the focus in an open panel closes the panel first, and Escape then closes the dialog alone and puts the focus on the panel's trigger", async () => {
   const user = userEvent.setup();
   const dismissals: PanelDismissal[] = [];
@@ -603,10 +603,10 @@ test("a dialog drawn inside a panel's own element closes neither that panel, nor
   }
 });
 
-// INFRA-3135, round 43: the panel took every Escape pressed inside its element, the field of a
-// dialog drawn there among them, and closed, taking the dialog with it. While a dialog drawn
-// inside the panel stands open it is the layer in front, and Escape is its own: it closes the
-// dialog alone, and the focus goes back to the control that opened it, in the panels still open.
+// The panel took every Escape pressed inside its element, the field of a dialog drawn there among
+// them, and closed, taking the dialog with it. While a dialog drawn inside the panel stands open it
+// is the layer in front, and Escape is its own: it closes the dialog alone, and the focus goes back
+// to the control that opened it, in the panels still open.
 test("Escape in a dialog drawn inside a panel's own element closes the dialog alone, and every panel stays open", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -671,11 +671,10 @@ function DueAtOnce() {
   );
 }
 
-// INFRA-3135, round 43: a panel was counted by the panel it was opened from inside only once the
-// browser had drawn it, after the layout phase in which a dialog opening in the same commit was
-// heard: the dialog, drawn inside the outer panel, then closed the inner panel as a stranger's.
-// A panel is counted in the layout phase of the commit that opens it, so it stays open with the
-// panel it was opened from.
+// A panel was counted by the panel it was opened from inside only once the browser had drawn it,
+// after the layout phase in which a dialog opening in the same commit was heard: the dialog, drawn
+// inside the outer panel, then closed the inner panel as a stranger's. A panel is counted in the
+// layout phase of the commit that opens it, so it stays open with the panel it was opened from.
 test("a panel opened in the commit that opens a dialog drawn inside the panel it was opened from stays open", async () => {
   const user = userEvent.setup();
   const view = render(

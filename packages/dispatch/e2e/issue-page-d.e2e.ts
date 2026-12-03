@@ -863,12 +863,10 @@ async function scrollYInTwoFrames(page: Page): Promise<number> {
   });
 }
 
-// INFRA-3135's round-41 tester, from the goal red team's item 2
-// (dispatch://INFRA-3135/comment/39ca3233-f128-4e22-b899-4fd7da85d154): a pointer press on the
-// view chooser's control while its menu is open closes the menu with the focus back on the
-// control, as the old chooser did. The menu holds the focus on its checked choice, and the press
-// closes it, so a close that does not give the focus back leaves it on the body. It runs in
-// Firefox and WebKit by the view chooser's clause above each of those projects
+// A pointer press on the view chooser's control while its menu is open closes the menu with the
+// focus back on the control, as the old chooser did. The menu holds the focus on its checked
+// choice, and the press closes it, so a close that does not give the focus back leaves it on the
+// body. It runs in Firefox and WebKit by the view chooser's clause above each of those projects
 // (e2e/playwright.config.ts).
 // SLOW(>=2s): a seeded frame, then the menu opened and pressed closed at two widths.
 test("below 1280 px a second press on the view chooser's control closes its menu with the focus on the control @firefox @webkit", async ({
@@ -897,13 +895,11 @@ test("below 1280 px a second press on the view chooser's control closes its menu
   });
 });
 
-// INFRA-3135, round 43, from the goal red team's finding 3
-// (dispatch://INFRA-3135/comment/5b987fe1-a61b-4730-8db9-c7ce8216c61d): below 1024 px a press on
-// Outline while the view chooser's menu is open closes the menu, whose choice held the focus, and
-// opens the outline sheet. Safari focuses no button a pointer presses, so the focus was on the
-// body as the sheet opened, and the sheet's Escape left it there. The row presses Outline as
-// Safari does, its mousedown taking no focus, in each engine, and runs in WebKit by the view
-// chooser's clause above that project (e2e/playwright.config.ts).
+// Below 1024 px a press on Outline while the view chooser's menu is open closes the menu, whose
+// choice held the focus, and opens the outline sheet. Safari focuses no button a pointer presses,
+// so the focus was on the body as the sheet opened, and the sheet's Escape left it there. The row
+// presses Outline as Safari does, its mousedown taking no focus, in each engine, and runs in WebKit
+// by the view chooser's clause above that project (e2e/playwright.config.ts).
 // SLOW(>=2s): a seeded frame, then the menu and the sheet opened and closed at two widths.
 test("below 1024 px Outline pressed while the view chooser's menu is open opens the sheet, and Escape gives the focus back to Outline @webkit", async ({
   browser,
@@ -936,13 +932,14 @@ test("below 1024 px Outline pressed while the view chooser's menu is open opens 
   });
 });
 
-// INFRA-3135's round-41 tester: Space on the view that is on, in the open view chooser's menu,
-// closes the menu with the focus on the control and changes nothing, as Enter does there and as
-// Space did on the old chooser's `menuitemradio` buttons. The choices are radios now, and a radio
-// that is already checked takes Space as no change: Firefox sends the press's click, which closes
-// the menu, while Chromium and WebKit send none, so the menu stays open in those two engines.
-// It runs in Firefox and WebKit by the view chooser's clause above each of those projects
-// (e2e/playwright.config.ts).
+// Space on the view that is on, in the open view chooser's menu, closes the menu with the focus on
+// the control and changes nothing, as Enter does there and as Space did on the old chooser's
+// `menuitemradio` buttons. The choices are radios now, and a radio that is already checked takes
+// Space as no change, for which Firefox sends the press's click and Chromium and WebKit send none.
+// The menu's own Space handler overrides that: it prevents the key's default and presses the
+// choice in every engine (`DisplayMenu.tsx`). The row runs in Firefox and WebKit, by the view
+// chooser's clause above each of those projects (e2e/playwright.config.ts), because the engines
+// differ in that click, which the handler must stop in each.
 test("below 1280 px Space on the view that is on closes the view chooser's menu with the focus on the control and changes nothing, as Enter does @firefox @webkit", async ({
   browser,
 }) => {

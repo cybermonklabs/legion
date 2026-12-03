@@ -302,12 +302,12 @@ test("in a menu a choice ends, Enter presses the focused choice and closes the m
   }
 });
 
-// INFRA-3135's round-41 tester: where a choice ends the menu, Space on the taken choice is a press
-// on it, as Enter is. A checked radio takes Space as no change, and Chromium and WebKit send no
-// click for it, so the key itself presses the choice, here as it goes down with no click after it.
-// It prevents the key's default, so letting it go sends no click where Firefox would send one: none
-// on the choice, which would press it again, and none on the trigger the focus is back on, which
-// would open the menu again. Space on another choice is the browser's own check, which chooses it.
+// Where a choice ends the menu, Space on the taken choice is a press on it, as Enter is. A checked
+// radio takes Space as no change, and Chromium and WebKit send no click for it, so the key itself
+// presses the choice, here as it goes down with no click after it. It prevents the key's default,
+// so letting it go sends no click where Firefox would send one: none on the choice, which would
+// press it again, and none on the trigger the focus is back on, which would open the menu again.
+// Space on another choice is the browser's own check, which chooses it.
 test("in a menu a choice ends, Space on the taken choice presses it once and closes the menu on the trigger, and on another choice chooses it", async () => {
   const user = userEvent.setup();
   const sorts: string[] = [];
