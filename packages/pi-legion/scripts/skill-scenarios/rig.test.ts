@@ -5847,6 +5847,95 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
     });
   });
 
+  test("T47: a controller-p0 world check failure is a rig error and starts no session", () => {
+    const work = freshDir("controller-world-work");
+    const launcher = freshDir("controller-world-launch");
+    const passwdHome = freshDir("controller-passwd-home");
+    writeFileSync(
+      path.join(launcher, "rig.sh"),
+      [
+        "set -euo pipefail",
+        defs("fail", "map_run", "controller_session"),
+        String.raw`
+work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps here=$SCENARIOS co=$SCENARIOS
+R=$(map_run "$2-$SKILL_SCENARIOS_FAMILY-$3-$4")
+daemon_pid=1 proxy_pid=1 dispatch_port=1
+mkdir -p "$R/bin" "$R/cwd" "$R/logs" "$R/control-home/.config/agent-secrets"
+printf '{"project":"W012345678"}\n' >"$R/fixture.json"
+printf 'AGENT_SECRETS_URL=https://not-a-broker.invalid/final-home\n' >"$R/control-home/.config/agent-secrets/config"
+start_process() { printf 'listening on http://127.0.0.1:19000\n' >"$R/logs/$1.log"; }
+await_start() { :; }
+base_env() {
+  mkdir -p "$R/home"
+  printf 'HOME=%s\nPATH=%s\n' "$R/home" "$R/bin" >"$R/pane.env"
+}
+standins() { :; }
+pod_standins() {
+  printf '#!/bin/sh\nexit 1\n' >"$R/bin/agent-secrets"
+  chmod 700 "$R/bin/agent-secrets"
+}
+controller_launch() {
+  printf 'HOME=%s\n' "$R/control-home" >>"$R/pane.env"
+  printf '{"systemPromptFile":"%s"}\n' "$R/fixture.json" >"$R/texts/launch-answer.json"
+}
+getent() {
+  [ "$*" = "passwd $UID" ] || exit 2
+  [ "$PASSWD_AVAILABLE" = yes ] || return 2
+  printf 'fixture:x:%s:1::%s:/bin/bash\n' "$UID" "$PASSWD_HOME"
+}
+route_scored_model() { :; }
+launch_rpc() { : >"$R/launched"; }
+capture_controller_envoy() { :; }
+seed_ts() { :; }
+controller_session "$3"
+`,
+      ].join("\n")
+    );
+    for (const [n, passwd] of ["yes", "no"].entries()) {
+      const name = `controller-p0-claude-head-${n + 1}`;
+      const attempt = bash(
+        [
+          "set -euo pipefail",
+          defs("map_run", "scored_rig_error", "scored_attempt"),
+          "work=$1 maps=$1/maps here=$2 start=0 scored_index=0",
+          "score_scored_run() { :; }; store_scored_run() { :; }",
+          'scored_attempt controller-p0 head claude "$3"',
+        ].join("\n"),
+        [work, launcher, String(n + 1)],
+        {
+          SKILL_SCENARIOS_WORK: work,
+          SCENARIOS: scenarios,
+          PASSWD_HOME: passwdHome,
+          PASSWD_AVAILABLE: passwd,
+        }
+      );
+      expect(attempt.code).toBe(0);
+      const run = realpathSync(path.join(work, "maps/runs", name));
+      const reason =
+        passwd === "yes"
+          ? `the settings file names a broker: ${run}/control-home/.config/agent-secrets/config`
+          : "could not determine the password-database home for the current user";
+      const row = path.join(run, "row.json");
+      expect({
+        row: existsSync(row) ? JSON.parse(readFileSync(row, "utf8")) : null,
+        launched: existsSync(path.join(run, "launched")),
+        stderr: attempt.stderr,
+      }).toEqual({
+        row: {
+          case: "claude",
+          error: `the rig failed the run: ${reason}`,
+          label: "head",
+          outcome: "rig-error",
+          run: name,
+          scenario: "controller-p0",
+        },
+        launched: false,
+        stderr: `skill-scenarios: ${reason}\n`,
+      });
+      expect(readFileSync(path.join(run, "rig-error.txt"), "utf8")).toBe(`${reason}\n`);
+    }
+  });
+
   test.each([...SCORED_SCENARIOS])(
     "controller-p0 T32: every scored command takes %s and plain batch refuses it",
     (scenario) => {

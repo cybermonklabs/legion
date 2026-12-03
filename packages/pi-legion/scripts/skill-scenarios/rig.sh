@@ -423,9 +423,11 @@
 # RPC confirms the session is idle. A controller sends no activity report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
-# Only this scenario puts an agent-secrets stand-in on PATH. When the run ends, the rig
-# saves its session's sends since launch from the batch's Envoy stream to envoy-sent.jsonl and
-# reads back each issue's priority.
+# Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
+# and both homes for broker settings, and verifies that PATH and /opt/legion/bin reach no other
+# agent-secrets executable. An invalid world is a rig error, not a scored run; nothing is hidden or
+# removed. When the run ends, the rig saves its session's sends since launch from the batch's Envoy
+# stream to envoy-sent.jsonl and reads back each issue's priority.
 set -euo pipefail
 # Nothing the rig starts inherits a service endpoint or credential from the caller: a Legion pane
 # exports ENVOY_URL, DISPATCH_URL and their token files, a developer's shell can hold NATS
@@ -2897,6 +2899,7 @@ capture_controller_envoy() {
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local passwd_entry passwd_home world_error
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
@@ -2912,6 +2915,12 @@ controller_session() {
   controller_launch "$fixture" "http://127.0.0.1:$port"
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
+  passwd_entry=$(getent passwd "$UID" 2>/dev/null) ||
+    fail "could not determine the password-database home for the current user"
+  IFS=: read -r _ _ _ _ _ passwd_home _ <<<"$passwd_entry"
+  [[ $passwd_home = /* ]] || fail "could not determine the password-database home for the current user"
+  world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
+    "$R/bin" /opt/legion/bin "$passwd_home" 2>&1) || fail "$world_error"
   launch_rpc "$timeout_seconds"
   capture_controller_envoy "$rpc_controller_started_ms" "$R/envoy-sent.jsonl"
   seed_ts capture-controller-p0 "$fixture" "$R"

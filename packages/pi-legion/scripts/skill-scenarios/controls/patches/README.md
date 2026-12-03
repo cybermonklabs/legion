@@ -92,6 +92,12 @@ the `head` label's checkout. `replace` requires the #6622 text to occur exactly 
 without that text cannot produce the control. The rest of the skill and the daemon launch are the
 same in both labels.
 
+Run both scored labels in the build Job image without the real `agent-secrets` client. Before
+starting the controller, the rig checks the final pane's `PATH` and `/opt/legion/bin`, and checks for
+broker settings in the pane environment and under both the pane's `HOME` and the current user's
+password-database home. A failed check produces a `rig-error` row without starting a session.
+The rig does not hide installed clients or change their settings.
+
 | Frozen file | Commit | Git blob |
 | --- | --- | --- |
 | `controls/pr-6622-head/backlog-stewardship.md` | `ce99be98dcbd2ceae36e76297026805755e6283b` | `0b46eb5467602384408becfd67cdad5a6dca2fc7` |
