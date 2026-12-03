@@ -59,6 +59,9 @@ type recorderFake struct {
 	dispatch map[string]any
 	fail     map[string]int
 	sent     map[string]int
+	// refuseWideChecks makes a query of the check runs of more than one head fail, as GitHub
+	// refuses one that is too large ("Resource limits for this query exceeded").
+	refuseWideChecks bool
 }
 
 var operationName = regexp.MustCompile(`^query (\w+)\(`)
@@ -102,6 +105,10 @@ func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[st
 		}
 	case "RecorderChecks":
 		key = "checks"
+		if f.refuseWideChecks && strings.Count(query, ":object(oid:") > 1 {
+			f.sent[key]++
+			return nil, errors.New("Resource limits for this query exceeded")
+		}
 	}
 	if err := f.take(key); err != nil {
 		return nil, err
@@ -333,7 +340,7 @@ func recorderFixture(t *testing.T) *recorderFake {
 			item("RemovedFromStackEvent", min(20), map[string]any{"stackId": "S_7", "stackNumber": 7}),
 			item("AddedToMergeQueueEvent", min(30), nil),
 			item("MergedEvent", min(40), map[string]any{"commit": map[string]any{"oid": m1}}),
-			item("ClosedEvent", min(40), nil))}}},
+			item("ClosedEvent", min(40)+time.Second, nil))}}}, // GitHub closes a merged pull request a second after its merge
 		"pull|2": detail(two, "Fixes the thing.\n\nDispatch: RPL-2\n", nil,
 			map[string]any{"totalCount": 0, "pageInfo": page("")["pageInfo"], "nodes": []any{}},
 			page("",
@@ -776,5 +783,36 @@ func TestRecorderClampsAStartAfterItsCompletion(t *testing.T) {
 	running := CheckRun{ID: 9, Name: "ci", StartedAt: start}
 	if _, clamped := startNoLaterThanEnd(&running); clamped {
 		t.Fatal("a run still going was changed")
+	}
+}
+
+// TestRecorderReadsAnOversizedChecksQueryOneHeadAtATime: a query of the check runs of several heads
+// that GitHub refuses as too large is read again one head at a time, and the record is the one a
+// query that is not refused gives, with no check unread.
+func TestRecorderReadsAnOversizedChecksQueryOneHeadAtATime(t *testing.T) {
+	record := func(refuse bool) ([]byte, int) {
+		fake := recorderFixture(t)
+		fake.refuseWideChecks = refuse
+		opt := RecordOptions{
+			Now:  func() time.Time { return recorderReadAt },
+			Wait: func(context.Context, time.Time) error { return nil },
+		}
+		rec, err := RecordWindow(context.Background(), fake, fake, "o/r", at(0), at(time.Hour), opt)
+		if err != nil {
+			t.Fatalf("RecordWindow(refuse=%v): %v", refuse, err)
+		}
+		var encoded bytes.Buffer
+		if err := EncodeRecord(&encoded, rec); err != nil {
+			t.Fatal(err)
+		}
+		return encoded.Bytes(), fake.sent["checks"]
+	}
+	whole, wholeSent := record(false)
+	split, splitSent := record(true)
+	if splitSent <= wholeSent {
+		t.Fatalf("the refused query was not read again: %d reads, against %d of the query GitHub answers", splitSent, wholeSent)
+	}
+	if !bytes.Equal(whole, split) {
+		t.Fatalf("the record read one head at a time differs from the record of the whole query:\n--- whole ---\n%s\n--- split ---\n%s", whole, split)
 	}
 }

@@ -608,17 +608,20 @@ func (r *recorder) foldStates(p *pullRead, items []ghItem) []StateAt {
 		}
 		return states
 	}
-	merges := map[int64]bool{}
+	// A merged pull request stays merged: GitHub's ClosedEvent of a merge comes at the merge's own
+	// second or the next (#3831: merged at :29, closed at :30), and no close after a merge is a
+	// state of its own.
+	var merged *time.Time
 	for _, it := range items {
-		if it.Typename == "MergedEvent" {
-			merges[it.CreatedAt.UnixNano()] = true
+		if it.Typename == "MergedEvent" && it.CreatedAt != nil && (merged == nil || it.CreatedAt.Before(*merged)) {
+			merged = it.CreatedAt
 		}
 	}
 	for _, it := range items {
 		state := ""
 		switch it.Typename {
 		case "ClosedEvent":
-			if !merges[it.CreatedAt.UnixNano()] {
+			if merged == nil || it.CreatedAt.Before(*merged) {
 				state = "closed"
 			}
 		case "ReopenedEvent":
@@ -1268,9 +1271,10 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 		}
 		r.note("the checks at %s: unread: %v", short(sha), err)
 	}
-	type checkBatchResult struct {
+	// checkAnswer is what one head's read gave: GitHub's node for it, or why it is unread.
+	type checkAnswer struct {
+		node *ghCommitChecks
 		err  error
-		repo map[string]*ghCommitChecks
 	}
 	var batches [][]string
 	for start := 0; start < len(shas); start += checkBatch {
@@ -1278,35 +1282,57 @@ func (r *recorder) readCheckRuns(ctx context.Context) error {
 	}
 	r.checkHeads = len(shas)
 	r.checkBatches = len(batches)
-	results := make([]checkBatchResult, len(batches))
-	err := r.runParallel(ctx, len(batches), func(ctx context.Context, sub *recorder, i int) error {
+	// answers[i] is the answer of each head of batches[i], in its order. A batch whose query fails
+	// (GitHub refuses a query that is too large: "Resource limits for this query exceeded") is read
+	// again one head at a time, so one heavy head leaves only its own checks unread.
+	answers := make([][]checkAnswer, len(batches))
+	readHeads := func(ctx context.Context, sub *recorder, heads []string) ([]checkAnswer, error) {
 		var answer struct {
 			Repository map[string]*ghCommitChecks `json:"repository"`
 		}
-		err := sub.graphQL(ctx, checksQuery(batches[i], names), map[string]any{"owner": r.owner, "name": r.name}, &answer)
-		if err != nil {
-			if fatal(ctx, err) {
-				return err
-			}
-			results[i] = checkBatchResult{err: err}
+		if err := sub.graphQL(ctx, checksQuery(heads, names), map[string]any{"owner": r.owner, "name": r.name}, &answer); err != nil {
+			return nil, err
+		}
+		out := make([]checkAnswer, len(heads))
+		for k := range heads {
+			out[k] = checkAnswer{node: answer.Repository[fmt.Sprintf("c%d", k)]}
+		}
+		return out, nil
+	}
+	err := r.runParallel(ctx, len(batches), func(ctx context.Context, sub *recorder, i int) error {
+		got, err := readHeads(ctx, sub, batches[i])
+		if err == nil {
+			answers[i] = got
 			return nil
 		}
-		results[i] = checkBatchResult{repo: answer.Repository}
+		if fatal(ctx, err) {
+			return err
+		}
+		answers[i] = make([]checkAnswer, len(batches[i]))
+		for k, sha := range batches[i] {
+			one, err := readHeads(ctx, sub, []string{sha})
+			switch {
+			case err == nil:
+				answers[i][k] = one[0]
+			case fatal(ctx, err):
+				return err
+			default:
+				answers[i][k] = checkAnswer{err: err}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
 	for i, batch := range batches {
-		res := results[i]
-		if res.err != nil {
-			for _, sha := range batch {
-				unread(sha, res.err)
-			}
-			continue
-		}
 		for k, sha := range batch {
-			runs, err := headRuns(sha, names, res.repo[fmt.Sprintf("c%d", k)])
+			got := answers[i][k]
+			if got.err != nil {
+				unread(sha, got.err)
+				continue
+			}
+			runs, err := headRuns(sha, names, got.node)
 			for j := range runs {
 				if was, clamped := startNoLaterThanEnd(&runs[j]); clamped {
 					r.note("the run %d of %s at %s completed at %s, before the %s GitHub gives as its start: its start is recorded as its completion",
