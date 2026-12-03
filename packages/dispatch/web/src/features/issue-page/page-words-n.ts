@@ -149,9 +149,8 @@ export const TYPED_BLOCK_WORDS = freeze({
  * reads it as the page's word); the words of the line under it before the count and before the
  * issue's key, which stand after the id (`<id> names 2 items on CORE-1`); and the noun of each
  * kind of item the list names, which is today's list's `candidateNoun`. They say what the address
- * names, so `unasked` lists them. The list draws none of today's list's other words: neither the
- * sentence that tells the reader to open one or to write more of the id, which is helper text
- * (R22), nor the link back to the issue, which leads nowhere the page's header and view row do not.
+ * names, so `unasked` lists them. The list draws none of today's list's other words
+ * (`ItemMatches.tsx` says why).
  */
 export const ITEM_MATCH_WORDS = freeze({
   matched: "Several items match that link",

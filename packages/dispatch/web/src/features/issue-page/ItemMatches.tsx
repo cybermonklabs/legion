@@ -9,34 +9,16 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { ownerOf } from "../issue/ItemMatchList";
 import type { ItemRoute } from "../issue/useItemLanding";
 import { EditedMark } from "../refs/PostMarks";
 import { PlainText } from "../refs/plain-text";
 import { postDeletion } from "../refs/post-marks";
-import { parseDispatchReference, referenceHref, shortForm } from "../refs/routes";
+import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { DeletedLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { ITEM_MATCH_WORDS } from "./page-words";
-
-/** What each kind of match is called (`ITEM_MATCH_WORDS.kinds`), one word for every kind. */
-const NOUNS: Readonly<Record<IDCandidate["kind"], string>> = ITEM_MATCH_WORDS.kinds;
-
-/** Copied from `issue/ItemMatchList.tsx`'s `ownerOf`, which that file keeps to itself.
- *
- *  Where the match stands: the issue that owns it, or the project document it is written on,
- *  read from that document's own reference (`CORE/design-notes`). A match with neither - a
- *  direct message - stands nowhere a reader can be sent, and names none. */
-function ownerOf(candidate: IDCandidate): string | undefined {
-  if (candidate.issue_key !== undefined && candidate.issue_key !== "") {
-    return candidate.issue_key;
-  }
-  if (candidate.document === undefined || candidate.document === "") {
-    return undefined;
-  }
-  const route = parseDispatchReference(candidate.document);
-  return route === undefined ? candidate.document : shortForm(route);
-}
 
 /**
  * The new issue page's list of the items an id written short names, as the server listed them in
@@ -103,7 +85,7 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
           className={`rounded-full border px-2 font-semibold leading-5 ${pageLabelChip}`}
           {...pageChrome}
         >
-          {NOUNS[candidate.kind]}
+          {ITEM_MATCH_WORDS.kinds[candidate.kind]}
         </span>
         {owner === undefined ? null : (
           <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>

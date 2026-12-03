@@ -69,13 +69,13 @@ function undividedTexts(root: HTMLElement): string[] {
   return found;
 }
 
-// Part N's R9 and R13, and the reviewer's finding 1 on 24988f44: the new page's list of the items
-// an id written short names stands under the issue title's heading, at the page's second level,
-// in the page's colours, with its own words marked as the page's and each match's words as its
-// author's. Each match links to its whole address, and nothing else is linked: the list draws no
-// link back to the issue and no sentence that tells the reader what to do. Drawn by today's list
-// (`ItemMatchList`), the heading would be a second `<h1>`, the words would carry no mark, and the
-// list would draw today's ink, link and badge colours.
+// Part N's R9 and R13: the new page's list of the items an id written short names stands under
+// the issue title's heading, at the page's second level, in the page's colours, with its own
+// words marked as the page's and each match's words as its author's. Each match links to its
+// whole address, and nothing else is linked: the list draws no link back to the issue and no
+// sentence that tells the reader what to do. Drawn by today's list (`ItemMatchList`), the heading
+// would be a second `<h1>`, the words would carry no mark, and the list would draw today's ink,
+// link and badge colours.
 test("the list of an id's matches is headed at the page's second level, links each match whole, marks its words and draws none of today's colours", async () => {
   const list = await drawMatches([
     comment(FIRST, "Anchored note."),

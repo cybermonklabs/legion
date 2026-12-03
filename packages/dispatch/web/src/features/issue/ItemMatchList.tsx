@@ -40,6 +40,7 @@ function ownerOf(candidate: IDCandidate): string | undefined {
   return route === undefined ? candidate.document : shortForm(route);
 }
 
+export { ownerOf };
 /**
  * The matches an id written short names, as the server listed them in its refusal
  * (`ID_AMBIGUOUS`): each one's kind, where it stands, and a link whose address carries its whole
