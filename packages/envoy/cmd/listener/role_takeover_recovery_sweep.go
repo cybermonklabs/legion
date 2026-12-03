@@ -224,7 +224,7 @@ func takeoverRecoveryScanConsumerMatches(info *jetstream.ConsumerInfo, created t
 		info.Config.MaxRequestBatch == config.MaxRequestBatch &&
 		info.Config.MaxRequestMaxBytes == config.MaxRequestMaxBytes &&
 		info.Config.MaxRequestExpires == config.MaxRequestExpires &&
-		maps.Equal(info.Config.Metadata, config.Metadata)
+		info.Config.Metadata["takeover_recovery_attempt"] == config.Metadata["takeover_recovery_attempt"]
 }
 
 // scanTakeoverRecoverySubjects observes the last header of every former-holder subject in subjects.

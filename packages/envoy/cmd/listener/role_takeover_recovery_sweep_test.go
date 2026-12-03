@@ -190,8 +190,7 @@ collect:
 		}
 	}
 	if !scan.complete {
-		info, infoErr := client.JS().ConsumerInfo(bus.Stream, name)
-		t.Fatalf("the stable scan did not certify its complete initial pending set: consumer=%+v err=%v", info, infoErr)
+		t.Fatal("the stable scan did not certify its complete initial pending set")
 	}
 	if plain != 2 || exact != 1 {
 		t.Fatalf("the recovery scan stream filters are %v, want two plain reads and one exact absent-subject read", streamFilters)
