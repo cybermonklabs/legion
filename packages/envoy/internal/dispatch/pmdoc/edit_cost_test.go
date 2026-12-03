@@ -810,8 +810,8 @@ func TestTouchedBlockParseEqualsTheWholeParse(t *testing.T) {
 	checkDocument := func(t *testing.T, name string, doc *Node, mint func() string) (lists int) {
 		t.Helper()
 		r := renderingOf(t, doc)
-		parses(t, name, r, indexes(r.layout.Blocks()))
-		for index := range r.layout.Blocks() {
+		parses(t, name, r, indexes(len(r.layout.ends)))
+		for index := range len(r.layout.ends) {
 			parses(t, fmt.Sprintf("%s block %d alone", name, index), r, []int{index})
 		}
 		measures(t, name, r)
@@ -2490,7 +2490,7 @@ func TestTheFragmentParseReadsFrontMatterOnlyAtTheStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: the whole parse of its rendering: %v", shape.name, err)
 		}
-		for index := 1; index < r.layout.Blocks(); index++ {
+		for index := 1; index < len(r.layout.ends); index++ {
 			bytes := r.markdown[r.layout.start(index):r.layout.ends[index]]
 			got, err := fragment(bytes, false)
 			if err != nil {
