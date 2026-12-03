@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -317,13 +319,14 @@ func titledActor(session string) map[string]any {
 	}}
 }
 
-// actorRequest is the request one sweep write sends: its path values, its body, to which the
-// sweep adds the actor, and, where the write must be made by a session of its own, that session.
-// file, where it is set, sends the body as a multipart upload of a text file of that name, each
-// member a field and the actor its JSON, as an agent uploads a file. made is what the setup made
-// that the request does not name, by what it is, for the write's stored check.
+// actorRequest is the request one sweep write sends: its path values, its query, its body, to which
+// the sweep adds the actor, and, where the write must be made by a session of its own, that
+// session. file, where it is set, sends the body as a multipart upload of a text file of that name,
+// each member a field and the actor its JSON, as an agent uploads a file. made is what the setup
+// made that the request does not name, by what it is, for the write's stored check.
 type actorRequest struct {
 	path    map[string]string
+	query   url.Values
 	body    map[string]any
 	session string
 	file    string
@@ -338,6 +341,13 @@ func (request actorRequest) sent(t *testing.T, session string) any {
 		body = map[string]any{}
 	}
 	body["actor"] = titledActor(session)
+	return request.encoded(t, body)
+}
+
+// encoded is body as request sends it: body itself, or, where request uploads a file, the
+// multipart upload of it, each member a field.
+func (request actorRequest) encoded(t *testing.T, body map[string]any) any {
+	t.Helper()
 	if request.file == "" {
 		return body
 	}
@@ -357,23 +367,36 @@ func (request actorRequest) sent(t *testing.T, session string) any {
 
 // actorSweep is the sweep's world: the route tour's server, with its listener, GitHub and secrets
 // broker faked, on a traced database, the public project each phase writes on, and the counter
-// every name the sweep makes is numbered by.
+// every name the sweep makes is numbered by. caller is the person the sweep writes as where its
+// login is set (TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller), and stand the
+// session a write's setup is handed for that person: a session the person sees, which a write
+// that names a session names, and which as reads as the person. owner is the person each session
+// the sweep ties acts for, bob where it is empty.
 type actorSweep struct {
 	*routeTour
 	refused *refusedStatements
 	project string
+	caller  writeCaller
+	stand   string
+	owner   string
 }
 
-// as is session's write under the shared token, the session named in body's actor, failing t
-// unless it answers want.
-func (s *actorSweep) as(t *testing.T, session, method, target string, body map[string]any, want int) *httptest.ResponseRecorder {
+// as is the write of who, failing t unless it answers want: the sweep's caller at a browser where
+// who is the session that stands for it, and else the session who under the shared token, named
+// in body's actor.
+func (s *actorSweep) as(t *testing.T, who, method, target string, body map[string]any, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	before := s.refused.count()
-	body["actor"] = titledActor(session)
-	response := sessionRequest(t, s.handler, method, target, body)
+	var response *httptest.ResponseRecorder
+	if s.caller.login != "" && who == s.stand {
+		response = dispatchRequest(t, s.handler, method, target, body, s.caller.login)
+	} else {
+		body["actor"] = titledActor(who)
+		response = sessionRequest(t, s.handler, method, target, body)
+	}
 	if response.Code != want {
 		t.Fatalf("%s %s as %s: status=%d body=%s, want %d; refused:\n\t%s",
-			method, target, session, response.Code, cutBody(response.Body.String()), want, s.refused.since(before))
+			method, target, who, response.Code, cutBody(response.Body.String()), want, s.refused.since(before))
 	}
 	return response
 }
@@ -462,12 +485,13 @@ func (s *actorSweep) tie(t *testing.T, session string, projects ...string) {
 		}
 	}
 	// The person the session acts for, as a broker-issued token's write ties it (access.TieSession):
-	// bob, a full member who sees no private project, whom a conversation with the session is read
-	// through (access.SessionContentClause).
+	// the sweep's owner, else bob, a full member who sees no private project, whom a conversation
+	// with the session is read through (access.SessionContentClause).
+	owner := cmp.Or(s.owner, rlsMember)
 	if _, err := s.database.Pool.Exec(t.Context(), `
-		insert into session_owners (session_id, login) values ($1, 'bob') on conflict do nothing
-	`, session); err != nil {
-		t.Fatalf("tie %s to bob: %v", session, err)
+		insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing
+	`, session, owner); err != nil {
+		t.Fatalf("tie %s to %s: %v", session, owner, err)
 	}
 }
 
@@ -735,7 +759,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 					session = request.session
 				}
 				before := refused.count()
-				response := sweep.send(t, row.route, tourRequest{Path: request.path, Body: request.sent(t, session), As: tourBearer("agent-token")}, "")
+				response := sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: tourBearer("agent-token")}, "")
 				answers[index][phase] = response.Code
 				if want := sweepWant(row.write.refused, response.Code); response.Code != want {
 					t.Errorf("answered %d %s, want %d; refused:\n\t%s", response.Code, cutBody(response.Body.String()), want, refused.since(before))
@@ -997,17 +1021,23 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	v2(http.MethodPut, "/asks/{id}/state", onID(ownAsk, func() map[string]any {
 		return map[string]any{"state": "resolved", "reason": "Settled on the issue."}
 	}))
+	// An answer names the ask's edit it answers, none for an ask never edited.
 	askedOfAlice := func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
-		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: map[string]any{"text": "Yes."}}
+		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t))}, body: map[string]any{"text": "Yes.", "expected_edited_at": nil}}
 	}
 	v1(http.MethodPost, "/asks/{id}/answer", scoped(askedOfAlice))
 	v1(http.MethodPost, "/asks/{id}/decline", scoped(askedOfAlice))
 	both(http.MethodPut, "/asks/{id}/followers/{session_id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
 		return actorRequest{path: map[string]string{"id": sweep.aliceAsk(t, sweep.issue(t)), "session_id": session}}
 	}})
-	// The session that asks follows its own ask, so there is a follower to remove.
+	// The session that asks follows its own ask, so there is a follower to remove; a person's ask
+	// has no session follower, so the person makes the session that stands for it follow first.
 	both(http.MethodDelete, "/asks/{id}/followers/{session_id}", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
-		return actorRequest{path: map[string]string{"id": sweep.ask(t, sweep.issue(t), session), "session_id": session}}
+		ask := sweep.ask(t, sweep.issue(t), session)
+		if sweep.caller.login != "" {
+			sweep.as(t, session, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+session, map[string]any{}, http.StatusNoContent)
+		}
+		return actorRequest{path: map[string]string{"id": ask, "session_id": session}}
 	}})
 	both(http.MethodPost, "/artifacts/{id}/approval-requests", onSpec(map[string]any{"summary": "The sweep asks for the spec's approval."}))
 
@@ -1127,11 +1157,14 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// The projects: a new project, its settings on a project of its own, its spec and
 	// architecture sources, its Legion daemon, and the clear of its Legion controller, which any
 	// writer may make (publishing one is its daemon's broker credential's alone).
-	// A credential that acts for no person names the person a project's unowned work lands on.
+	// A credential that acts for no person names the person a project's unowned work lands on; a
+	// person names none, so the project is the person's own (projects_owner_from_default).
 	both(http.MethodPost, "/projects", sessionActorWrite{setup: func(_ *testing.T, sweep *actorSweep, _ string) actorRequest {
-		return actorRequest{body: map[string]any{
-			"key": fmt.Sprintf("SWN%d", sweep.next()), "name": "A project the sweep's session creates", "default_assignee": "alice",
-		}}
+		body := map[string]any{"key": fmt.Sprintf("SWN%d", sweep.next()), "name": "A project the sweep's session creates"}
+		if sweep.caller.login == "" {
+			body["default_assignee"] = "alice"
+		}
+		return actorRequest{body: body}
 	}})
 	v2(http.MethodPatch, "/projects/{key}", onProject(func(*testing.T, *actorSweep) map[string]any {
 		return map[string]any{"gated_steps": []string{"decisions", "spec"}}

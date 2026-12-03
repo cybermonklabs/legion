@@ -322,6 +322,21 @@ const (
 	systemPoolSize  = 16
 )
 
+// requestPoolMinConns is how many connections the request pool keeps open while it is idle
+// (pgxpool's MinConns, which openRequestPool sets). Most requests take one connection at a time,
+// but a hedged search (api's runHedgedMeaningSearch) holds two at once: its meaning read, and the
+// keyword read the hedge starts beside it at DISPATCH_SEARCH_HEDGE_AFTER. On a pool with no idle
+// connection, that keyword read first opens one and sets its role (runAsRequestRole) out of the
+// bound it shares with the meaning statement. Two open connections serve both reads of a hedged
+// search on a quiet process; a busy process holds more than two open anyway.
+//
+// The floor takes nothing more of the database's connection budget per process: it is inside
+// requestPoolSize, which ConnectionsPerProcess counts whole, so a process at its ceiling holds
+// what it held before. It keeps two idle backends open on the database while the process is at
+// rest, where pgxpool would close an idle connection after its idle time, and the pool's health
+// check opens a new one in the background when a connection's lifetime ends.
+const requestPoolMinConns = 2
+
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
 // concurrently. Measured on the real server, eight cold rooms loading at once are no faster at

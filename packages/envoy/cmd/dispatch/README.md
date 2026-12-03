@@ -81,10 +81,11 @@ Each item below names a variable, then its purpose.
   It is off by default.
   Unset or empty, a meaning statement that runs out its 15 s `statement_timeout` is followed by one keyword read of 1 s, the fallback after the bound (`GET /api/v1/search`, Routes, below).
   Set, the keyword statement runs on a second connection of the pool, in a read transaction of its own, under a `statement_timeout` of what is left of the 15 s, so both statements end within the bound (`runHedgedMeaningSearch`, `internal/dispatch/api/search.go`).
+  Both statements run as `dispatch_app` under the searcher's viewer, as every statement of a request does (Database migrations, below).
   The meaning answer wins whenever it comes within the bound: the search answers it in full and cancels the keyword statement if it still runs, whose connection pgx then closes and whose backend Postgres ends within its 1 s `client_connection_check_interval`.
   A meaning statement that runs out is answered, once Postgres has ended it, by the keyword hits, marked `degraded: "meaning_timeout"`, or by `503 SEARCH_TIMEOUT` naming the meaning statement's bound where the keyword read failed or found nothing.
   A search whose meaning statement answers before the hedge runs no second statement, and a search at a past time keeps its own split of the bound, 9 s and then 6 s, whatever the setting (Reads at a past time, below).
-  What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the shared pool's connections (`store.sharedPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
+  What the hedge costs is that second statement: a search whose meaning statement runs past the hedge holds two of the request pool's connections (`store.requestPoolSize`) until it answers, and a broad word's keyword statement reads every row it matches (3.7 s for `merge window` on production).
   Its request line says which way it went: `search_fallback` is `keyword` where the keyword read decided the answer and `keyword-cancelled` where the meaning statement decided it and the search discarded the keyword read (Access log, below).
   Read once at boot; a value that is not a positive Go duration below 15 s refuses startup, naming the variable.
 
@@ -1868,7 +1869,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 
 | Pool | Connections | What takes them |
 | --- | --- | --- |
-| Request (`requestPoolSize`) | 48 | Every request's own statements, as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`): each statement or batch in a transaction of its own that sends the viewer's settings first, and each transaction a request opens. |
+| Request (`requestPoolSize`) | 48 | Every request's own statements, as `dispatch_app` under the caller's viewer (`store.OpenRequestPool`): each statement or batch in a transaction of its own that sends the viewer's settings first, and each transaction a request opens; it keeps 2 of them open while idle (`requestPoolMinConns`), within that count, so a hedged search's keyword read finds one open beside its meaning read. |
 | System (`systemPoolSize`) | 16 | The migrations, the background loops, settlements, the document service, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions), as the login that owns the tables; each request's statements before it has a viewer, its credential's (a personal token's read of its row and the update that records its use) and `access.Resolve`; and the API's own work, which the request store sends here under the mark of the server's own work (`store.WithSystemWork`). |
 | Leases (`store.LeasePoolSize`) | 35 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's two, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
@@ -2649,6 +2650,7 @@ A transaction that `Begin` or `BeginTx` opens sends the settings in the round tr
 A context that carries no viewer is refused before any SQL (`store.ErrNoViewer`), unless it carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool as the owner.
 The server marks its lifetime and the contexts of the API's background loops, and clears the mark on every request's context, so a request that lost its viewer fails rather than reading as the owner.
 A read that must run under a viewer on a context taken from the lifetime, such as a live subscription's start, calls `store.RequireViewer` first.
+So does a hedged search, whose meaning read and keyword read run on connections of their own beside the request that made it, so neither runs as the server's own work (`runHedgedMeaningSearch`).
 One function of schema `public` reads each setting: `dispatch_viewer_sees()`, `dispatch_viewer_person()`, `dispatch_viewer_open()`, `dispatch_viewer_session()`, `dispatch_viewer_private()` and `dispatch_viewer_credential()`, with `dispatch_viewer()` for the viewer as one object and `dispatch_request_role()` for whether the statement runs as `dispatch_app` (migration `20261128165628_row_security_functions`).
 The policies and the functions below read the viewer through these alone.
 Each reads an unset or empty setting as its fail-closed default: no project, not open, no person, no session, a deployment that holds a private project, and no caller.
@@ -2656,14 +2658,15 @@ So a statement sent past the settings, on a bare connection of the request pool,
 The two builds of a release share these names ("Two builds at once", above).
 
 **The role, `dispatch_app`.**
-Migration `20261202101401_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
+Migration `20261202234111_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINHERIT`, where no database of the cluster has made it yet, and grants it to the migrating login `with set true, inherit false`.
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`).
 The migrating login needs `CREATEROLE`, which production's `dispatch` login holds as a Cloud SQL built-in user, a member of `cloudsqlsuperuser` (`infra/gcp/dispatch_cloud.go` creates it with `sql.NewUser` and no user type); on PostgreSQL 16 and later such a login holds `ADMIN` on a role it makes, and may grant it to itself.
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
-The migration is the last of its release: a `do` block, `grant`, `revoke` and `alter default privileges` are statements the census does not read, so they take the census's exemptions from every pending migration after them ("Pre-deploy census", below).
-Because it must stay the release's last migration, a later merge of `main` that brings a newer migration moves its version past `main`'s again.
+The census does not read what the migration's `do` block, `grant`, `revoke` and `alter default privileges` change, so it exempts no pending migration after it from `CensusTableLimit` (`internal/pgmigrate`): after it, a catalog-only change, a concurrent index build and a bounded write of a table above that limit are each refused on size ("Pre-deploy census", below).
+So no migration that a deploy applies after this one may lock a table above the limit, and a later migration that touches only smaller tables, such as one that adds a column to `projects` with no backfill, is admitted.
+Among this branch's own migrations it is the last.
 
 **Each table is in one class.**
 `store.RowSecurityClasses` names the class of every table of schema `public` with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog, so a table a later migration makes fails that test until it is classed.
@@ -2711,11 +2714,13 @@ Its callers write only the rows a write derives from its own text or from the pa
 The facts of the write's actor are the answerer of an ask the write settles, the node of the person who answered and the `answered_by` and `decided_by` tuples to them, and the session the route's actor check accepted, its node and the `authored_by`, `alias_of` and `followed_by` its write states of it (`graphstore.PlanAuthored`, `graphstore.QueueAuthored`, the follow of an ask by its own writer).
 An answer may name a person its writer does not see: the approval carry answers an open approval request in its approver's name, inside the request of whoever uploads the approved text again.
 A session that a shared-token request names only in its body is seen by no viewer but its own while a project is private (`access.SessionClause`), so without the owner's section `graph_nodes`' policy refused its own node and its comment on a public issue answered 404.
-A session group's membership of that same session, which puts itself in a group or takes itself out, is written as the owner too (`delivery`'s `insertMembers`, `store.AsOwner`); every other member a request names stays under the request role, and a member its caller does not see is refused.
+A session group's membership of that same session, which puts itself in a group or takes itself out, is written as the owner too (`delivery`'s `insertMembers` and `deleteMembers`, through `store.QueueAsOwner`); every other member a request names stays under the request role, and a member its caller does not see is refused.
 Where a group write decides on that membership, it reads it as the owner too (`delivery`'s `holdsActor` and `refuseHeldSessions`), so the session takes itself out, renames a group that holds only itself, and is refused `409 SESSION_IN_GROUP` where another group holds it.
+The title rule reads that session's own title as the owner too, by its id alone (`delivery`'s `actorTitle`), so a write that would leave the session outside a group named its title is refused `409 SESSION_GROUP_NAME_IS_SESSION_TITLE` while a project is private, as with every project public.
 The node of the session a delivery attempt's stored row names is written the same way, once a settle of the write's own send reached it or its answer flips the attempt to sent, with that answer's `delivered_to` (`graphstore.QueueSessionRecorded`, `api`'s `queueAnsweredDelivery`).
 A stale document's links that its version no longer holds are retracted by one statement that reads them itself (`graphstore.UnheldLinks`).
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
+A project's create appends its `project.created` event as the owner (`api`'s `createProjectFrom`): the viewer's list is read before the project exists, so events' policy refused a limited member the event of her own new project, whose row `projects`' policy admits by its owner (`20261202234015_limited_member_own_writes`).
 `TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
 
 **An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
@@ -2791,19 +2796,22 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261202060310_events_session_title_owner` makes `events_session_title`, the deferred trigger function that upserts a session's `session_titles` row at the commit, `security definer`, so a write by a session that a shared-token request names in its body commits while a project is private; `create or replace function` writes the catalog alone.
 
-- `20261202081226_row_security_controllers_search_records` gives a policy to the three tables the merge of `main` at `399b1872` brought, with catalog-only statements as above.
+- `20261202081226_row_security_controllers_search_records` gives a policy to `project_controllers`, `search_records` and `search_opened_hits`, with catalog-only statements as above.
   `project_controllers` (class P) takes the project policy of `spec_sources`.
   `search_records` (class SR) passes a record only to the viewer who made it (`dispatch_search_record_made_by_viewer`: a session's search by the viewer's session, a person's, a personal token's or a broker token's by the viewer's person; a caller that names neither names no viewer), and only within the projects that viewer sees, as the read route's rule holds a reader to them (`dispatch_search_record_visible`, which runs as its owner, so a private project the viewer does not see is not read as no project).
+  A record whose search named no project belongs to no project: it passes an open viewer, and its own maker by a strict match (`dispatch_search_record_maker_is_viewer`: the viewer's session or the viewer's person, never a caller that names no viewer), so a limited member reads the record of her own search with no project filter.
   Its check is the maker alone, so a search's own record is never refused.
   `search_opened_hits` (class SH) follows the record it names (`dispatch_search_record_id_visible`), so a hit opened on another viewer's record, while a project is private, answers as one on a record no search has.
   The read route reads both tables as the owner under its own rule (`searchRecordSeenSQL`), and the sweep deletes on the system pool.
 
 - `20261202101359_row_security_spec_check_run_reads` gives `spec_check_run_reads` (class P) the project policy of `spec_check_results`, with catalog-only statements as above.
 
-- `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, brought by the merge of `main` at `e95fb04f` (#5814), with catalog-only statements as above.
+- `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, with catalog-only statements as above.
   `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.
 
-- `20261202101401_dispatch_app_role`, the role above, last.
+- `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `alter policy` lets `projects`' policy admit, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
+
+- `20261202234111_dispatch_app_role`, the role above, last.
 
 A migration added from now on is named `<UTC timestamp>_<name>.up.sql`, the timestamp the moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`), with its census as `<same timestamp>_<name>.census.sql`.
 The numbered versions are the sequence the set grew up with;
@@ -4600,7 +4608,7 @@ The transaction gives `session_authorization`, `role` and `search_path` the valu
 Those tables are:
 
 - the ones its statements name (`pgmigrate.TouchedTables`:
-  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, `create policy … on`, a foreign key's `references`, and the view `alter view` names, whose size the census does not read, since a view holds no row), read as Postgres's lexer reads the migration:
+  the targets of `alter table`, `create index … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update` with or without an alias, `delete from`, `insert into`, `lock table`, `create policy … on`, `alter policy … on`, `drop policy … on`, a foreign key's `references`, and the view `alter view` names, whose size the census does not read, since a view holds no row), read as Postgres's lexer reads the migration:
   not in its comments, its string literals or the body of a function it defines, and in a `DO` block's body, which it runs;
 
 - the table behind each index it drops or alters;
@@ -5420,6 +5428,8 @@ A caller that is not `dispatch_app` - the system pool, the release before this o
 The meaning leg's order by distance keeps `embeddings_cosine` under row security as it stands.
 The joins around the matches keep their keys under row security as well, where PostgreSQL proves none of `split_part`, the cast to uuid, `||` or `coalesce` leakproof: a meaning arm joins its window's item on the uuid read out of the window's id as a column of its own, the page reads each item's text and its covered block's node through a subquery that takes the cast once, and the ask arms join an ask's document by a `case` over its two document columns; at a past time, where the asks shadow reads the block's document out of the ask's events, the ask arms and the page join it on that `case` taken in a subquery of its own, and the related-item check's document frequencies join it by the `case` too.
 Each candidate function is declared at 10 rows, so the statement over it is costed for the few matches a word has, as it was over the index, rather than the thousand a set-returning function is taken to answer.
+Search's keyword arms take each function's matches in a `materialized` CTE of their own, run once for the statement, and join the arm's table to those keys, and the near-copy gate's scoring takes each term's the same way (`matchedOnce`, `duplicateScoreQuery`).
+Called in the arm's `from` list beside its tables, the function's place among the joins was the planner's, and on a misjudged count of the table's rows it put the table outside a nested loop and called the function once for each row: with 1,202 documents and one project private, a full member's search for a word two issues hold ran its document arm 29 s and answered `503 SEARCH_TIMEOUT`, where the arm now runs in under a millisecond (`TestAFullMembersSearchAnswersWithinItsBoundWhileAProjectIsPrivate`).
 The session answers read takes one more function of that migration, a lookup by keys it read rather than a candidate step: `dispatch_ask_answered_events` answers the `ask.answered` events of the asks the read's own events name, by the ask's id in their payload (`events_ask_payload_id`, whose `->>` is not leakproof).
 It applies no rule, since it is given only ids of events the read took under row security, and the statement reads each event it answers by key under row security.
 That read joins each item on its primary key through the uuid its source's id names, taken in a subquery of its own, not on the item's id cast to text.

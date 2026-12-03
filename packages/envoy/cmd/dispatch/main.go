@@ -1333,7 +1333,7 @@ func main() {
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, for the indexes a later release builds on the filled table;
 	// nothing in this release reads it. Two writers keep it, both started here, among the loops,
-	// and stopping with ctx as they do.
+	// and stopping with ctx as they do; each runs as the server's own work (systemWork).
 	//
 	// The worker runs in every process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of

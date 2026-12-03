@@ -128,11 +128,12 @@ The index stays with the table `repo_projects`, which this release still holds: 
 
 The store opens two pools on one login.
 The system pool (`store.Open`) runs as the login that owns the tables, so no policy applies to it: the migrations, every separate pool, the background loops, credential resolution and `access.Resolve` run on it.
-The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261202101401_dispatch_app_role` makes `NOLOGIN`.
+The request pool (`store.OpenRequestPool`) opens after the migrations and runs every statement as `dispatch_app`, a role that migration `20261202234111_dispatch_app_role` makes `NOLOGIN`.
 Before the server serves, its open checks that the role it runs as is `dispatch_app`, not `BYPASSRLS`, no superuser and the owner of no relation of schema `public`.
 Each of its transactions begins with the viewer's settings (`store.WithViewer`), sent with the begin in one round trip, and a statement of `Query`, `QueryRow`, `Exec` or `SendBatch` runs in a transaction of its own, sent as one pipeline.
 It refuses a context with no viewer (`store.ErrNoViewer`), unless the context carries the mark of the server's own work (`store.WithSystemWork`), which sends the statement to the system pool.
 It hands out no connection, copy or separate pool (`store.ErrRequestPoolRefuses`).
+It keeps a floor of connections open while idle (`store.requestPoolMinConns`), inside its size, so a hedged search's second read finds one open.
 Every table is in one class of `store.RowSecurityClasses`, which `TestEveryTableIsClassedForRowSecurity` holds to the catalog.
 A table with content of a project has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner, the release before this one and the read login read every row.
 `dispatch_app` reads and writes a row only where the viewer passes the class's rule: the fast path of an open viewer while no project is private, else a function that runs as its owner (`security definer`) and applies the project rule, `dispatch_sees_project`, through the row's parent.
@@ -140,6 +141,9 @@ The readers of the settings (`dispatch_viewer_sees()` and the others) fail close
 `store.AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it.
 `store.QueueAsOwner` does the same for statements on a write phase's batch: the reference rows and the mention and pointer tuples a write derives from its own text, and the facts of the party it is made in the name of (`graphstore.UncausedTuple.ToActor`): the person node and the `answered_by` and `decided_by` tuples of an answer it settles, and the node of the session its route accepted as its actor with that session's `authored_by`, `alias_of` and `followed_by`, whose far end its writer may not see.
 It writes the node of the session a delivery attempt's stored row names in the same way, with an answered attempt's `delivered_to`.
+A session group write reads its actor session's own title as the owner where the title rule decides on it, and a project's create appends its `project.created` event as the owner.
+The delivery change log's function (`delivery_change_log`) runs as its owner and writes only the log row of the write that fired its trigger.
+`projects`' policy also admits a project whose owner is the viewer's person where it is public or met through the person's browser, as the list formula does, so the create's `INSERT … RETURNING` reads the row it made.
 `internal/pgmigrate`'s census admits `enable row level security`, `create policy` and `alter view … set (security_invoker = …)` as catalog-only statements, and a bounded write into a table with row security that the migrating login owns and does not force.
 `internal/dispatch/asof`'s shadows read each table's present rows under row security, and each row's events at a cut through functions that run as their owner, keyed by that row.
 `cmd/dispatch/README.md` ("Database migrations") and `internal/dispatch/store/README.md` give the rules.

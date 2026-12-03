@@ -1,6 +1,6 @@
--- 20261202101400_row_security_legion_facts.up.sql — row security on the tables of #5814's
--- stored per-issue Legion facts and filings: issue_facts (class P) and issue_filings (class P)
--- (plan D4, INFRA-6168).
+-- 20261202101400_row_security_legion_facts.up.sql — row security on the tables of the stored
+-- per-issue Legion facts and filings: issue_facts (class P) and issue_filings (class P)
+-- (plan D4).
 --
 -- Class P: issue_facts (20261117100000) holds each worked issue's stored Legion facts, keyed by
 -- (project_key, issue_key), written by legionfacts.Run on the system pool and read by the Legion
@@ -12,9 +12,9 @@
 -- one the viewer sees (read once per statement), else dispatch_sees_project, which probes projects
 -- as its owner, so neither policy reads projects under row security.
 --
--- The other three tables #5814 adds are class N (machinery holding no content of a project, no
--- policy and row security off): issue_facts_cursor (feed cursors with no project column;
--- legionfacts.CursorAge reads min(updated_at) under the request role), issue_facts_computed
+-- The other three tables of the Legion facts consumer are class N (machinery holding no content
+-- of a project, no policy and row security off): issue_facts_cursor (feed cursors with no project
+-- column; legionfacts.CursorAge reads min(updated_at) under the request role), issue_facts_computed
 -- (per-project whole-read bookkeeping read and written only on the system pool), and
 -- delivery_changes_pending (the change log's outbox queue written by triggers through
 -- delivery_change_log_pending and drained into delivery_changes on the system pool through
@@ -27,9 +27,9 @@
 -- forced, so the migrations, the system pool, legionfacts.Run and the release before this one read
 -- and write every row as before, and every other role (the read login) passes the first arm. The
 -- policies name no role, so they are made before dispatch_app exists
--- (20261202101401_dispatch_app_role, the last migration of this release, makes it, and its grant
--- covers the tables made earlier). store.RowSecurityClasses names each table's class and reason,
--- and store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
+-- (20261202234111_dispatch_app_role makes it, and its grant covers the tables made earlier).
+-- store.RowSecurityClasses names each table's class and reason, and
+-- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each alter and policy
 -- takes ACCESS EXCLUSIVE on its table for the moment it runs, bounded by the runner's lock_timeout
