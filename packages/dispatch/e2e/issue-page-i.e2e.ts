@@ -2333,13 +2333,11 @@ async function heldHandBacks(page: Page): Promise<number> {
   return Number(await page.evaluate(() => document.documentElement.dataset.heldHandBacks ?? 0));
 }
 
-/** Runs the oldest `count` hand-backs that `holdTheBuildsHandBacks` holds, and answers how many
- *  it still holds. */
-async function runHandBacks(page: Page, count: number): Promise<number> {
+/** Runs the oldest `count` hand-backs that `holdTheBuildsHandBacks` holds. */
+async function runHandBacks(page: Page, count: number): Promise<void> {
   await page.evaluate((runs) => {
     document.dispatchEvent(new CustomEvent("run-hand-backs", { detail: runs }));
   }, count);
-  return heldHandBacks(page);
 }
 
 // End pressed on a caret a collaborator's caret shares reaches the line's end, though the editor
