@@ -127,9 +127,12 @@ func first(names ...string) string {
 }
 func pass(names ...string) string { return first(names...) }
 const last = "LAST"
-func probe() string { return pass("FIRST", last) }
+func probe() string {
+	keys := []string{"LINKED"}
+	return pass("FIRST", last) + pass(keys...)
+}
 `,
-			listed: []string{"FIRST", "LAST"},
+			listed: []string{"FIRST", "LAST", "LINKED"},
 		},
 		{
 			name: "forwarded unknown argument fails at its call site",
@@ -163,10 +166,85 @@ import "os"
 const second = "SECOND"
 var keys = []string{"FIRST", second}
 func probe() {
+	_ = append([]string{}, keys...)
 	for _, key := range keys { os.Getenv(key) }
 }
 `,
 			listed: []string{"FIRST", "SECOND"},
+		},
+		{
+			name: "mutable literal slice used as a copy destination fails",
+			source: `package main
+import "os"
+func probe() {
+	keys := []string{"OLD_NAME"}
+	copy(keys, []string{"NEW_NAME"})
+	for _, key := range keys { os.Getenv(key) }
+}
+`,
+			listed: []string{"OLD_NAME"},
+			want:   []string{probe + ":6: os.Getenv: unresolved environment name"},
+		},
+		{
+			name: "mutable literal slice used as a clear destination fails",
+			source: `package main
+import "os"
+func probe() {
+	keys := []string{"OLD_NAME"}
+	clear(keys)
+	for _, key := range keys { os.Getenv(key) }
+}
+`,
+			listed: []string{"OLD_NAME"},
+			want:   []string{probe + ":6: os.Getenv: unresolved environment name"},
+		},
+		{
+			name: "an aliased package slice written through a slice view fails",
+			source: `package main
+import "os"
+var keys = []string{"OLD_NAME"}
+func probe() {
+	rewrite()
+	for _, key := range keys { os.Getenv(key) }
+}
+`,
+			files: map[string]string{"cmd/cipher/rewrite.go": `package main
+func rewrite() {
+	view := keys[:]
+	view[0] = "NEW_NAME"
+}
+`},
+			listed: []string{"OLD_NAME"},
+			want:   []string{probe + ":6: os.Getenv: unresolved environment name"},
+		},
+		{
+			name: "a slice escaped to an untracked function fails",
+			source: `package main
+import "os"
+import "sort"
+func probe() {
+	keys := []string{"OLD_NAME"}
+	sort.Strings(keys)
+	for _, key := range keys { os.Getenv(key) }
+}
+`,
+			listed: []string{"OLD_NAME"},
+			want:   []string{probe + ":7: os.Getenv: unresolved environment name"},
+		},
+		{
+			name: "mutable literal slice forwarded to a tracked writer fails in its caller",
+			source: `package main
+import "os"
+func rewrite(keys []string) { keys[0] = "NEW_NAME" }
+func pass(keys ...string) { rewrite(keys) }
+func probe() {
+	keys := []string{"OLD_NAME"}
+	pass(keys...)
+	for _, key := range keys { os.Getenv(key) }
+}
+`,
+			listed: []string{"OLD_NAME"},
+			want:   []string{probe + ":8: os.Getenv: unresolved environment name"},
 		},
 		{
 			name: "dependency reader passed as a function value outside module",
@@ -574,10 +652,12 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 	functions := map[types.Object]*ast.FieldList{}
 	exported := map[*ast.FieldList]bool{}
 	keys := agentSecretsKeyInputs{
-		parameters: map[types.Object]agentSecretsKeyParameter{},
-		ranges:     map[types.Object]agentSecretsSourceExpr{},
-		literals:   map[types.Object]agentSecretsSourceExpr{},
-		changed:    map[types.Object]bool{},
+		parameters:   map[types.Object]agentSecretsKeyParameter{},
+		ranges:       map[types.Object]agentSecretsSourceExpr{},
+		literals:     map[types.Object]agentSecretsSourceExpr{},
+		changed:      map[types.Object]bool{},
+		sliceFormals: map[agentSecretsKeySlot]types.Object{},
+		sliceCallers: map[types.Object][]types.Object{},
 	}
 	for _, src := range files {
 		for node := range ast.Preorder(src.file) {
@@ -618,12 +698,15 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 						}
 					}
 					if obj != nil {
-						_, variadic := field.Type.(*ast.Ellipsis)
+						key := agentSecretsKeyParameter{agentSecretsKeySlot: agentSecretsKeySlot{params, slot}}
 						switch {
 						case types.Identical(obj.Type(), types.Typ[types.String]):
-							keys.parameters[obj] = agentSecretsKeyParameter{params: params, slot: slot}
+							keys.parameters[obj] = key
 						case agentSecretsStringSlice(obj.Type()):
-							keys.parameters[obj] = agentSecretsKeyParameter{params: params, slot: slot, slice: true, variadic: variadic}
+							_, key.variadic = field.Type.(*ast.Ellipsis)
+							key.slice = true
+							keys.parameters[obj] = key
+							keys.sliceFormals[key.agentSecretsKeySlot] = obj
 						}
 					}
 					slot++
@@ -677,19 +760,15 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 				return true
 			}
 			use, parent := agentSecretsExprUse(expr, ancestors)
-			// A selector is checked as a unit; its two identifier children are not uses on their own.
-			if _, selector := parent.(*ast.SelectorExpr); selector {
-				if _, bare := expr.(*ast.Ident); bare {
-					return true
-				}
-			}
+			selector, _ := parent.(*ast.SelectorExpr)
 			var reader, label string
 			var params *ast.FieldList
+			var obj types.Object
 			switch e := expr.(type) {
 			case *ast.SelectorExpr:
 				label = e.Sel.Name
 				reader = src.readerSelector(e, ancestors, envImports)
-				obj := src.object(e)
+				obj = src.object(e)
 				if obj == nil {
 					// An unchecked outside call can leave even a qualified function argument
 					// unbound. Look it up to report an escape, not to approve one.
@@ -701,17 +780,23 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 				}
 				params = functions[obj]
 			case *ast.Ident:
-				if src.pkg.info.Defs[e] != nil {
+				if src.pkg.info.Defs[e] != nil || (selector != nil && selector.Sel == e) {
 					return true
 				}
-				label = e.Name
-				obj := src.binding(e, ancestors)
-				params = functions[obj]
-				if callbacks[obj] || (obj == nil && callbackNames[src.file][e.Name]) {
-					reader = e.Name
+				obj = src.binding(e, ancestors)
+				// A selector is checked as a unit for readers, but its receiver may be a slice.
+				if selector == nil {
+					label = e.Name
+					params = functions[obj]
+					if callbacks[obj] || (obj == nil && callbackNames[src.file][e.Name]) {
+						reader = e.Name
+					}
 				}
 			case *ast.FuncLit:
 				label, params = "function literal", e.Type.Params
+			}
+			if _, variable := obj.(*types.Var); variable {
+				keys.collectSliceUse(src, obj, use, parent, ancestors, functions)
 			}
 			if reader == "" && params == nil {
 				return true
@@ -757,6 +842,8 @@ func scanAgentSecretsEnvReads(root, listing string, exceptions []agentSecretsEnv
 			return true
 		})
 	}
+
+	keys.propagateSliceChanges()
 
 	// Start with primitive and callback reads. When one reads a formal parameter, visit each
 	// caller for that slot. Each new forwarding slot joins the worklist once, even in cycles.
@@ -850,9 +937,13 @@ func (site agentSecretsReadUse) direct() bool {
 	return site.call != nil && site.call.Fun == site.use
 }
 
+type agentSecretsKeySlot struct {
+	params *ast.FieldList
+	slot   int
+}
+
 type agentSecretsKeyParameter struct {
-	params          *ast.FieldList
-	slot            int
+	agentSecretsKeySlot
 	slice, variadic bool
 }
 
@@ -862,10 +953,12 @@ type agentSecretsSourceExpr struct {
 }
 
 type agentSecretsKeyInputs struct {
-	parameters map[types.Object]agentSecretsKeyParameter
-	ranges     map[types.Object]agentSecretsSourceExpr // Value variable to the slice it ranges over.
-	literals   map[types.Object]agentSecretsSourceExpr // Variable to its literal slice initializer.
-	changed    map[types.Object]bool
+	parameters   map[types.Object]agentSecretsKeyParameter
+	ranges       map[types.Object]agentSecretsSourceExpr // Value variable to the slice it ranges over.
+	literals     map[types.Object]agentSecretsSourceExpr // Variable to its literal slice initializer.
+	changed      map[types.Object]bool
+	sliceFormals map[agentSecretsKeySlot]types.Object
+	sliceCallers map[types.Object][]types.Object // Formal slice to the slice bindings passed into it.
 }
 
 func agentSecretsStringSlice(typ types.Type) bool {
@@ -928,6 +1021,75 @@ func (k agentSecretsKeyInputs) collect(src agentSecretsSourceFile, node ast.Node
 	case *ast.UnaryExpr:
 		if n.Op == token.AND {
 			markChanged(n.X)
+		}
+	}
+}
+
+// A slice binding is usable only if every use is read-only or forwards to a checked formal.
+// Assigning it to an alias, taking a slice view, or passing it outside scan scope is not proof.
+func (k agentSecretsKeyInputs) collectSliceUse(src agentSecretsSourceFile, obj types.Object, use ast.Expr, parent ast.Node, ancestors []ast.Node, functions map[types.Object]*ast.FieldList) {
+	if k.changed[obj] {
+		return
+	}
+	if _, literal := k.literals[obj]; !literal && !k.parameters[obj].slice {
+		return
+	}
+	switch n := parent.(type) {
+	case *ast.RangeStmt:
+		if n.X == use {
+			return
+		}
+	case *ast.IndexExpr:
+		// A string element does not alias the slice. collect already checks writes
+		// and address-taking through a bound index expression.
+		if n.X == use && src.object(use) == obj {
+			return
+		}
+	case *ast.CallExpr:
+		slot := slices.Index(n.Args, use)
+		if slot < 0 {
+			break
+		}
+		if id, ok := ast.Unparen(n.Fun).(*ast.Ident); ok {
+			if builtin, ok := src.binding(id, ancestors).(*types.Builtin); ok {
+				switch builtin.Name() {
+				case "len", "cap":
+					return
+				case "append":
+					if slot > 0 && n.Ellipsis.IsValid() {
+						return // The expanded source is read, not written.
+					}
+				case "copy":
+					if slot == 1 {
+						return
+					}
+				}
+			}
+		}
+		params, offset := src.callParameters(n.Fun, functions)
+		formal := k.sliceFormals[agentSecretsKeySlot{params, slot - offset}]
+		if formal != nil && (!k.parameters[formal].variadic || n.Ellipsis.IsValid()) {
+			k.sliceCallers[formal] = append(k.sliceCallers[formal], obj)
+			return
+		}
+	}
+	k.changed[obj] = true
+}
+
+// A formal that can be written or escape invalidates slices passed into it, even through cycles.
+func (k agentSecretsKeyInputs) propagateSliceChanges() {
+	var pending []types.Object
+	for formal := range k.sliceCallers {
+		if k.changed[formal] {
+			pending = append(pending, formal)
+		}
+	}
+	for i := 0; i < len(pending); i++ {
+		for _, caller := range k.sliceCallers[pending[i]] {
+			if !k.changed[caller] {
+				k.changed[caller] = true
+				pending = append(pending, caller)
+			}
 		}
 	}
 }
@@ -1191,7 +1353,7 @@ func (f agentSecretsSourceFile) methodExprOffset(expr ast.Expr) int {
 	return 0
 }
 
-func (f agentSecretsSourceFile) acceptsGetter(target ast.Expr, slot int, functions map[types.Object]*ast.FieldList) bool {
+func (f agentSecretsSourceFile) callParameters(target ast.Expr, functions map[types.Object]*ast.FieldList) (*ast.FieldList, int) {
 	expr := ast.Unparen(target)
 	switch e := expr.(type) {
 	case *ast.IndexExpr:
@@ -1199,14 +1361,15 @@ func (f agentSecretsSourceFile) acceptsGetter(target ast.Expr, slot int, functio
 	case *ast.IndexListExpr:
 		expr = ast.Unparen(e.X)
 	}
-	var params *ast.FieldList
 	if literal, ok := expr.(*ast.FuncLit); ok {
-		params = literal.Type.Params
-	} else {
-		params = functions[f.object(expr)]
-		slot -= f.methodExprOffset(expr)
+		return literal.Type.Params, 0
 	}
-	field := agentSecretsParameter(params, slot)
+	return functions[f.object(expr)], f.methodExprOffset(expr)
+}
+
+func (f agentSecretsSourceFile) acceptsGetter(target ast.Expr, slot int, functions map[types.Object]*ast.FieldList) bool {
+	params, offset := f.callParameters(target, functions)
+	field := agentSecretsParameter(params, slot-offset)
 	return field != nil && f.getterType(field.Type)
 }
 
