@@ -227,14 +227,24 @@ func (c *Branches) CommitHolds(
 	if readOnly {
 		return holdAnswerOf(holds)
 	}
+	storeCommitHolds(ctx, pool, repoFull, commit, merge, holds, now)
+	return holdAnswerOf(holds)
+}
+
+// storeCommitHolds stores GitHub's answer for one pair, whether commit's history holds merge in
+// repoFull, in commit_holds under the repository in lower case, checked at now, and keeps it for
+// good: a pair that already has an answer keeps it. It is the one write of commit_holds, for the
+// compare's answer (CommitHolds) and for the attribution step's proof that the repository does not
+// hold commit (readDeployCommit). A write that fails is logged and stores nothing, so the next read
+// of the pair asks GitHub again.
+func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, merge string, holds bool, now time.Time) {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at)
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
 	`, repoFull, commit, merge, holds, now); err != nil {
-		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
 	}
-	return holdAnswerOf(holds)
 }
 
 // holdAnswerOf is GitHub's yes or no as a HoldAnswer.
