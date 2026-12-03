@@ -184,12 +184,9 @@ func (issuePod) claimToken(project, issue string, slot claim.Agent) (claim.Token
 
 // issueSlots adds to the slots of the pod l launches into (l.roles, the kind's roles) where that
 // pod is an issue's: a slot for each agent of its plan in force that gets one (agentSlots), then
-// the slot of l's own claim where no role or plan agent has its name and its launch's role names an
-// App (the reason for that App check is at the slot's own line below). A slot is never shared: each
-// agent runs in the slot of its own name, so no start ends another agent's process. l.agentRoles
-// holds the role of each plan agent's first step by its
-// name, the App its slot holds until a claim of it runs there (gitHubBundles). The controller's pod
-// keeps its one slot, and reads no plan.
+// l's own claim's slot (below). A slot is never shared: each agent runs in the slot of its own
+// name, so no start ends another agent's process. The controller's pod keeps its one slot, and
+// reads no plan.
 //
 // The plan read is bounded (call). A plan that cannot be read fails nothing, as the stored claims'
 // failed read fails nothing in gitHubBundles: the pod gets the slots of the kind's roles and of l's

@@ -762,11 +762,10 @@ func (f *feed) check() error {
 		f.resource, f.since.UTC().Format(time.RFC3339), f.failed)
 }
 
-// call is ctx bounded (apiTimeout) for one request the runtime makes that no client of it bounds
-// whole and that waits on nothing else: a single cluster or GitHub request, or a pod log Stream,
-// which client-go bounds by the client's timeout per attempt and not across its Retry-After retries
-// (rest/request.go, Request.Stream), so the call fails fast rather than hold its caller. What runs
-// under it is one request, which shares the bound with no other read.
+// call is ctx bounded (apiTimeout) for one operation no client of the runtime bounds whole:
+// client-go bounds a Stream by the client's timeout per attempt but not across its Retry-After
+// retries (rest/request.go, Request.Stream), so the operation fails fast rather than hold its
+// caller.
 func call(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, apiTimeout)
 }

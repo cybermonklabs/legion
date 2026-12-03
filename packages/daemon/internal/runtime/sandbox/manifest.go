@@ -433,9 +433,8 @@ type launch struct {
 	// launch.shapeKey, and an issue pod's disk's class, diskSpec); a role started in a pod the
 	// launch keeps reads none of them.
 	microVM *MicroVM
-	// roles are the pod's launcher slots, all of them served by the pod's one container: the roles
-	// of the kind its labels name (podKindOf), and for an issue pod each agent name of its plan
-	// beside them (Runtime.issueSlots).
+	// roles are the pod's launcher slots, all of them served by the pod's one container: the kind's
+	// roles (podKindOf), and for an issue pod the slots issueSlots adds.
 	roles []claim.Role
 	// agentRoles holds the role of each plan agent that gets a slot (Runtime.agentSlots), by its
 	// name: the App its slot holds until a claim of it runs there (gitHubBundles).

@@ -204,9 +204,9 @@ func (r *Runtime) deleteIssueSecrets(ctx context.Context, s *sandbox) error {
 }
 
 // deleteRoleSecrets deletes the role Secret of each of roles in the Sandbox s, each one already
-// gone counted as deleted, and forgets what is held of each slot it deletes: its credential
-// (launcherCredentials.forget) and its launch fence (forgetSlot), so a dropped slot leaves neither
-// in memory. Its callers hold the pod's launch turn: the release of a kept volume
+// gone counted as deleted, and forgets everything the runtime holds of each slot it deletes
+// (forgetSlotHeld), so a dropped slot leaves nothing in memory. Its callers hold the pod's launch
+// turn: the release of a kept volume
 // (deleteIssueSecrets), and a launch that replaces the pod, for each slot the old pod's template
 // names that the new pod is not built with (relaunch), so a slot the new pod drops leaves no Secret
 // behind, whose App token no refresh renews and whose launcher no hello accepts, in a Sandbox that
@@ -219,8 +219,7 @@ func (r *Runtime) deleteRoleSecrets(ctx context.Context, s *sandbox, roles []cla
 		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete Secret %s: %w", name, err)
 		}
-		r.launcherAuth.forget(name)
-		r.forgetSlot(slotKey{sandbox: s.Name, slot: slotOf(role)})
+		r.forgetSlotHeld(s.Name, role)
 	}
 	return nil
 }

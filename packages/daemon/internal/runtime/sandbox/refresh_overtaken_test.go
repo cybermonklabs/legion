@@ -6,6 +6,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -200,17 +202,19 @@ func TestForgettingASandboxDuringASlotLaunchDropsTheFenceAtRelease(t *testing.T)
 	}
 }
 
-// deleteRoleSecrets, which a replacement calls for each slot the new pod drops (relaunch), forgets
-// the slot's launch fence as well as its credential. A slot launched in a kept pod keeps a fence
-// once its launch ends, since its version is no longer zero (dropIdleSlotFence); a replacement that
-// leaves the slot out of its template deletes the slot's Secret, and with it the fence. Without the
-// forget the fence would outlive the dropped slot until the daemon restarts.
+// deleteRoleSecrets forgets everything the runtime holds of a slot it deletes (forgetSlotHeld), the
+// slot's launch fence among it. A launch into a kept pod leaves a fence behind once it ends, its
+// version no longer zero (dropIdleSlotFence). A replacement deletes the Secret of each slot the old
+// template named that the new pod's roles lack (relaunch), so a plan slot the plan no longer names
+// loses its fence with the pod that drops it. Here a pod is built with a plan-agent slot, that slot
+// is launched, the plan drops the agent, and the next launch replaces the pod and drops the slot.
+// The control is dropping the forget from forgetSlotHeld, which leaves the fence behind.
 func TestAReplacementThatDropsASlotForgetsItsLaunchFence(t *testing.T) {
 	t.Parallel()
-	g := newRig(t, nil)
-	name := g.spawn(rootSpec(t)).Sandbox.Name
-	role := claim.RoleTester
-	key := slotKey{sandbox: name, slot: slotOf(role)}
+	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	name := loc.Sandbox.Name
+	key := slotKey{sandbox: name, slot: claim.Agent("implementer-2")}
 	release, err := g.r.markSlotLaunch(g.ctx, key)
 	if err != nil {
 		t.Fatal(err)
@@ -222,8 +226,13 @@ func TestAReplacementThatDropsASlotForgetsItsLaunchFence(t *testing.T) {
 	if !launched {
 		t.Fatal("the launched slot kept no fence for the replacement to drop")
 	}
-	if err := g.r.deleteRoleSecrets(g.ctx, g.sandbox(name), []claim.Role{role}); err != nil {
+	g.store.plan(testTree, map[claim.Agent]claim.Role{})
+	if err := g.kube.CoreV1().Secrets(testNamespace).Delete(g.ctx, roleSecretName(name, claim.RoleImplementer), metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	next := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	if next.Sandbox.PodUID == loc.Sandbox.PodUID {
+		t.Fatalf("the launch kept pod %s, want it replaced so the dropped slot's Secret is deleted", loc.Sandbox.PodUID)
 	}
 	g.r.launchedMu.Lock()
 	_, kept := g.r.slotFences[key]
