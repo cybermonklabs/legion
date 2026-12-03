@@ -4,24 +4,29 @@
 # settings back" step runs. --command prints the line; a server on every setting, with a 1 GiB
 # /dev/shm, passes and prints what it read; a server off any of them fails the step, naming the
 # service and every value that is off; a read docker cannot make, an empty container id and a
-# wrong call each fail it by name.
+# wrong call (four arguments among them, a form the script no longer takes) each fail it by name.
 #
-# The step names the workflow revision that defined the service, and the read-back holds the
-# server to that revision's list. A server started on main's list (A), beside a checkout of a
-# branch whose list adds a setting (B), passes with A named, leaving the checkout at B and
-# shallow, and fails with no revision named or with a value off A's list; a revision that is the
-# checkout's own commit takes the checkout's list and fetches nothing; a full-history checkout
-# fetches a revision it lacks and stays full; a copy in no git checkout reads its own list when
-# no revision is named. Each of these fails by name before docker is asked anything: a revision
-# the server does not hold; one whose tree holds no copy of the script; one whose copy exits 3
-# with --command; one whose copy prints with --command a line of another shape (a first word
-# other than postgres, a setting name that starts with a digit or holds a `;`, a -c without its
-# pair, a word other than -c, or two lines); a malformed or empty sha; a malformed or empty
-# repository (no slash, two slashes, a character outside the shape, or a `.` or `..` owner or
-# name); and a revision named to a copy in no git checkout.
+# The step names the workflow revision that defined the service in its own env:, as
+# WORKFLOW_REPOSITORY and WORKFLOW_SHA, and the read-back holds the server to that revision's
+# list. A server started on main's list (A), beside a checkout of a branch whose list adds a
+# setting (B), passes with A named, leaving the checkout at B and shallow, and fails with a value
+# off A's list; with neither variable set, as the step of a workflow file older than them runs
+# it, the read-back holds the server to the checkout's list, so a server on B's list passes and
+# one on A's fails; a revision that is the checkout's own commit takes the checkout's list and
+# fetches nothing; a full-history checkout fetches a revision it lacks and stays full; a copy in
+# no git checkout reads its own list when no revision is named. Each of these fails by name before
+# docker is asked anything: a revision the server does not hold; one whose tree holds no copy of
+# the script; one whose copy exits 3 with --command; one whose copy prints with --command a line
+# of another shape (a first word other than postgres, a setting name that starts with a digit or
+# holds a `;`, a -c without its pair, a word other than -c, two lines, or a carriage return, each
+# line break shown in the one line of the ::error::); a malformed or empty sha; a malformed or
+# empty repository (no slash, two slashes, a character outside the shape, or a `.` or `..` owner
+# or name); either variable set without the other; and a revision named to a copy in no git
+# checkout.
 #
 # Each case runs the script beside this file, or a revision case's copy of it, with a fake
-# `docker` first on PATH, which records every call. It answers `docker exec <id> psql -U postgres
+# `docker` first on PATH, which records every call, and with WORKFLOW_REPOSITORY and WORKFLOW_SHA
+# unset unless the case sets them. The fake docker answers `docker exec <id> psql -U postgres
 # -XAt -v ON_ERROR_STOP=1 -c "show <a>" -c "show <b>" ...` with one line per `show`, the value the
 # command line asks for (and for log_error_verbosity, which only B's list asks for, the image's
 # default, `default`) unless FAKE_PG_VALUES names another, and `docker inspect --format
@@ -96,8 +101,9 @@ esac
 EOF
 chmod +x "$work/bin/docker"
 
-# run_script <script> [VAR=value ...] -- <arguments>: that script under the fake docker, its output
-# and status in $out and $status, and what it asked docker in $calls.
+# run_script <script> [VAR=value ...] -- <arguments>: that script under the fake docker, with
+# WORKFLOW_REPOSITORY and WORKFLOW_SHA unset unless a VAR=value sets them, its output and status
+# in $out and $status, and what it asked docker in $calls.
 run_script() {
   local under_test=$1 env=()
   shift
@@ -108,7 +114,8 @@ run_script() {
   shift
   : > "$work/docker.log"
   set +e
-  out=$(env PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" "${env[@]}" "$under_test" "$@" 2>&1)
+  out=$(env -u WORKFLOW_REPOSITORY -u WORKFLOW_SHA PATH="$work/bin:$PATH" FAKE_DOCKER_LOG="$work/docker.log" \
+    "${env[@]}" "$under_test" "$@" 2>&1)
   status=$?
   set -e
   calls=$(cat "$work/docker.log")
@@ -202,13 +209,18 @@ check "names the service and says why the id is empty" \
   "$(contains "$out" '^::error::postgres_events: the container id is empty')"
 check "asks docker nothing" "$(is "$calls" "")"
 
-echo "case: a call with neither two nor four arguments"
+echo "case: a call with other than two arguments"
 run -- c0ffee
 check "one argument exits 1" "$(is "$status" 1)"
 check "and says how it is called" "$(contains "$out" 'takes --command, or two arguments, the service.s')"
 run -- c0ffee postgres extra
 check "three arguments exit 1" "$(is "$status" 1)"
 check "and say how it is called" "$(contains "$out" 'takes --command, or two arguments, the service.s')"
+check "and ask docker nothing" "$(is "$calls" "")"
+run -- c0ffee postgres cybermonklabs/legion 0123456789abcdef0123456789abcdef01234567
+check "four arguments, the revision as the last two, exit 1" "$(is "$status" 1)"
+check "and say how it is called, the revision in WORKFLOW_REPOSITORY and WORKFLOW_SHA" \
+  "$(contains "$out" 'takes --command, or two arguments, the service.s .* in WORKFLOW_REPOSITORY and WORKFLOW_SHA, or neither\.')"
 check "and ask docker nothing" "$(is "$calls" "")"
 run -- c0ffee postgres cybermonklabs/legion 0123456789abcdef0123456789abcdef01234567 extra
 check "five arguments exit 1" "$(is "$status" 1)"
@@ -275,8 +287,9 @@ rev_punct_name=$(revision punct-name "echo 'postgres -c a;b=x'")
 rev_unpaired=$(revision unpaired "echo 'postgres -c fsync=off -c'")
 rev_not_c=$(revision not-c "echo 'postgres -c fsync=off -C full_page_writes=off'")
 rev_two_lines=$(revision two-lines "echo 'postgres -c fsync=off'; echo 'postgres -c full_page_writes=off'")
+rev_carriage=$(revision carriage "printf 'postgres -c\rfsync=off\n'")
 unreadable=("$rev_no_copy" "$rev_exits" "$rev_not_postgres" "$rev_digit_name" "$rev_punct_name" "$rev_unpaired"
-  "$rev_not_c" "$rev_two_lines")
+  "$rev_not_c" "$rev_two_lines" "$rev_carriage")
 # The bare clone's HEAD is the source's, so the clones below check out main.
 fixture_git -C "$source_repo" checkout -q main
 fixture_git clone -q --bare "$source_repo" "$work/server/cybermonklabs/legion"
@@ -311,7 +324,7 @@ listed="postgres: the settings list of cybermonklabs/legion"
 defined="the workflow revision that defined the service"
 
 echo "case: a server started on main's list (A), beside a checkout of a branch (B) whose list adds a setting, with A named"
-at checkout -- c0ffee postgres cybermonklabs/legion "$rev_a"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names A's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_a, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
@@ -322,9 +335,14 @@ check "leaves the checkout at B" "$(is "$(fixture_git -C "$work/checkout" rev-pa
 check "and shallow" "$(is "$(fixture_git -C "$work/checkout" rev-parse --is-shallow-repository)" true)"
 check "and its files as they were" "$(is "$(fixture_git -C "$work/checkout" status --porcelain)" "")"
 
-echo "case: the same server and checkout, with no revision named"
+echo "case: the same checkout, with neither WORKFLOW_REPOSITORY nor WORKFLOW_SHA set, as the step of an older workflow file runs it"
+at checkout FAKE_PG_VALUES=log_error_verbosity=verbose -- c0ffee postgres
+check "a server on B's list exits 0" "$(is "$status" 0)"
+check "names the checkout's list as no revision's, and reads its six settings back" \
+  "$(is "$out" "postgres: no workflow revision given, so the settings list of the checked-out commit $rev_b"$'\n'"$read_back_b")"
+check "asks docker only for the read-back" "$(is "$(grep -c '' <<<"$calls")" 2)"
 at checkout -- c0ffee postgres
-check "exits 1" "$(is "$status" 1)"
+check "the server started on A's list exits 1" "$(is "$status" 1)"
 check "names the checkout's list" \
   "$(contains "$out" "^postgres: no workflow revision given, so the settings list of the checked-out commit $rev_b\$")"
 check "names the setting B adds, as the image leaves it" \
@@ -332,25 +350,27 @@ check "names the setting B adds, as the image leaves it" \
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a server off A's list, with A named"
-at checkout FAKE_PG_VALUES=max_connections=100 -- c0ffee postgres cybermonklabs/legion "$rev_a"
+at checkout FAKE_PG_VALUES=max_connections=100 WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- \
+  c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the setting, what it read and what A's list wants" \
   "$(contains "$out" '^::error::the Postgres service postgres reports max_connections=100, not 1010$')"
 check "and refuses nothing else" "$(is "$(grep -c '::error::' <<<"$out")" 1)"
 
 echo "case: a revision that is the checkout's own commit (B), with no server to fetch from"
-at checkout GITHUB_SERVER_URL="file://$work/nowhere" FAKE_PG_VALUES=log_error_verbosity=verbose -- \
-  c0ffee postgres cybermonklabs/legion "$rev_b"
+at checkout GITHUB_SERVER_URL="file://$work/nowhere" FAKE_PG_VALUES=log_error_verbosity=verbose \
+  WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_b" -- c0ffee postgres
 check "a server on B's list exits 0" "$(is "$status" 0)"
 check "names B's list as the checkout's own, and reads its six settings back" \
   "$(is "$out" "$listed@$rev_b, $defined, which is the checked-out commit"$'\n'"$read_back_b")"
-at checkout GITHUB_SERVER_URL="file://$work/nowhere" -- c0ffee postgres cybermonklabs/legion "$rev_b"
+at checkout GITHUB_SERVER_URL="file://$work/nowhere" WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_b" -- \
+  c0ffee postgres
 check "a server without the setting B adds exits 1" "$(is "$status" 1)"
 check "naming it" \
   "$(contains "$out" '^::error::the Postgres service postgres reports log_error_verbosity=default, not verbose$')"
 
 echo "case: a full-history checkout, with a revision it lacks (C, on A's list) named"
-at full -- c0ffee postgres cybermonklabs/legion "$rev_c"
+at full WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_c" -- c0ffee postgres
 check "exits 0" "$(is "$status" 0)"
 check "names C's list, beside B, and reads A's five settings back" \
   "$(is "$out" "$listed@$rev_c, $defined, beside the checked-out commit $rev_b"$'\n'"$read_back_a")"
@@ -360,7 +380,7 @@ check "and at B" "$(is "$(fixture_git -C "$work/full" rev-parse HEAD)" "$rev_b")
 
 echo "case: a revision the server does not hold"
 missing=0123456789abcdef0123456789abcdef01234567
-at checkout -- c0ffee postgres cybermonklabs/legion "$missing"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$missing" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the service, the revision and the fetch that failed" \
   "$(contains "$out" "^::error::postgres: git could not fetch the workflow revision cybermonklabs/legion@$missing from file://$work/server/cybermonklabs/legion into the checkout")"
@@ -369,14 +389,14 @@ check "asks docker nothing" "$(is "$calls" "")"
 at_revision="the workflow revision cybermonklabs/legion"
 
 echo "case: a revision whose tree holds no copy of the script"
-at checkout -- c0ffee postgres cybermonklabs/legion "$rev_no_copy"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_no_copy" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the service, the revision and the file git could not read at it" \
   "$(contains "$out" "^::error::postgres: git could not read $self at $at_revision@$rev_no_copy\$")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a revision whose copy of the script exits 3 with --command"
-at checkout -- c0ffee postgres cybermonklabs/legion "$rev_exits"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_exits" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
 check "names the service, the revision and the status its copy exited with" \
   "$(contains "$out" "^::error::postgres: $self --command at $at_revision@$rev_exits exited 3, so it gives no settings list\$")"
@@ -386,7 +406,7 @@ check "asks docker nothing" "$(is "$calls" "")"
 # <line> with --command, and its checks: it exits 1, an ::error:: names the service, the revision
 # and the line, and docker is asked nothing.
 printed_other() {
-  at checkout -- c0ffee postgres cybermonklabs/legion "$1"
+  at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$1" -- c0ffee postgres
   check "exits 1" "$(is "$status" 1)"
   check "names the service, the revision and the line its copy printed" \
     "$(contains "$out" "^::error::postgres: $self --command at $at_revision@$1 printed '$2', not postgres and one or more -c <name>=<value>\$")"
@@ -409,49 +429,68 @@ echo "case: a revision whose copy prints a word other than -c before a pair"
 printed_other "$rev_not_c" "postgres -c fsync=off -C full_page_writes=off"
 
 echo "case: a revision whose copy prints two lines with --command"
-at checkout -- c0ffee postgres cybermonklabs/legion "$rev_two_lines"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_two_lines" -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
-check "names the service, the revision and both lines its copy printed, and prints nothing else" \
-  "$(is "$out" "::error::postgres: $self --command at $at_revision@$rev_two_lines printed 'postgres -c fsync=off"$'\n'"postgres -c full_page_writes=off', not postgres and one or more -c <name>=<value>")"
+check "names the service, the revision and both lines its copy printed, the line break shown as \\n, in one line and nothing else" \
+  "$(is "$out" "::error::postgres: $self --command at $at_revision@$rev_two_lines printed 'postgres -c fsync=off\\npostgres -c full_page_writes=off', not postgres and one or more -c <name>=<value>")"
+check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: a revision whose copy prints a carriage return with --command, which ends a line for the runner too"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_carriage" -- c0ffee postgres
+check "exits 1" "$(is "$status" 1)"
+check "names the service, the revision and what its copy printed, the carriage return shown as \\r, in one line and nothing else" \
+  "$(is "$out" "::error::postgres: $self --command at $at_revision@$rev_carriage printed 'postgres -c\\rfsync=off', not postgres and one or more -c <name>=<value>")"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a malformed sha and an empty repository"
-at checkout -- c0ffee postgres cybermonklabs/legion "${rev_a:0:12}"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="${rev_a:0:12}" -- c0ffee postgres
 check "a short sha exits 1" "$(is "$status" 1)"
-check "naming the service, the argument and its value" \
-  "$(contains "$out" "^::error::postgres: the workflow sha argument is '${rev_a:0:12}', not a commit's sha")"
+check "naming the service, the variable and its value" \
+  "$(contains "$out" "^::error::postgres: WORKFLOW_SHA is '${rev_a:0:12}', not a commit's sha")"
 check "asks docker nothing" "$(is "$calls" "")"
-at checkout -- c0ffee postgres cybermonklabs/legion "${rev_a^^}"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="${rev_a^^}" -- c0ffee postgres
 check "an upper-case sha exits 1" "$(is "$status" 1)"
 check "asks docker nothing" "$(is "$calls" "")"
-at checkout -- c0ffee postgres "" "$rev_a"
+at checkout WORKFLOW_REPOSITORY= WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "an empty repository exits 1" "$(is "$status" 1)"
-check "saying the step's expression evaluated empty" \
-  "$(contains "$out" '^::error::postgres: the workflow repository argument is empty: the step.s ${{ job.workflow_repository }} evaluated empty$')"
+check "naming the variable and saying the step's expression evaluated empty" \
+  "$(contains "$out" '^::error::postgres: WORKFLOW_REPOSITORY is empty: the ${{ job.workflow_repository }} the read-back step.s env: sets it to evaluated empty$')"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: an empty sha"
-at checkout -- c0ffee postgres cybermonklabs/legion ""
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA= -- c0ffee postgres
 check "exits 1" "$(is "$status" 1)"
-check "saying the step's expression evaluated empty" \
-  "$(contains "$out" '^::error::postgres: the workflow sha argument is empty: the step.s ${{ job.workflow_sha }} evaluated empty$')"
+check "naming the variable and saying the step's expression evaluated empty" \
+  "$(contains "$out" '^::error::postgres: WORKFLOW_SHA is empty: the ${{ job.workflow_sha }} the read-back step.s env: sets it to evaluated empty$')"
+check "asks docker nothing" "$(is "$calls" "")"
+
+echo "case: one of the two variables set without the other"
+at checkout WORKFLOW_REPOSITORY=cybermonklabs/legion -- c0ffee postgres
+check "WORKFLOW_REPOSITORY alone exits 1" "$(is "$status" 1)"
+check "naming the service, the variable left unset and the expression it stands for" \
+  "$(contains "$out" '^::error::postgres: WORKFLOW_SHA is unset while WORKFLOW_REPOSITORY is set: the read-back step.s env: must set WORKFLOW_SHA to ${{ job.workflow_sha }} beside WORKFLOW_REPOSITORY$')"
+check "asks docker nothing" "$(is "$calls" "")"
+at checkout WORKFLOW_SHA="$rev_a" -- c0ffee postgres
+check "WORKFLOW_SHA alone exits 1" "$(is "$status" 1)"
+check "naming the service, the variable left unset and the expression it stands for" \
+  "$(contains "$out" '^::error::postgres: WORKFLOW_REPOSITORY is unset while WORKFLOW_SHA is set: the read-back step.s env: must set WORKFLOW_REPOSITORY to ${{ job.workflow_repository }} beside WORKFLOW_SHA$')"
 check "asks docker nothing" "$(is "$calls" "")"
 
 echo "case: a repository of another shape than <owner>/<repository>"
 for repository in owner a/b/c 'own er/x' 'o$x/y'; do
-  at checkout -- c0ffee postgres "$repository" "$rev_a"
+  at checkout WORKFLOW_REPOSITORY="$repository" WORKFLOW_SHA="$rev_a" -- c0ffee postgres
   check "'$repository' exits 1" "$(is "$status" 1)"
-  check "naming the service, the argument and its value" \
-    "$(contains "$out" "^::error::postgres: the workflow repository argument is '$repository', not <owner>/<repository>\$")"
+  check "naming the service, the variable and its value" \
+    "$(contains "$out" "^::error::postgres: WORKFLOW_REPOSITORY is '$repository', not <owner>/<repository>\$")"
   check "and asks docker nothing" "$(is "$calls" "")"
 done
 
 echo "case: a repository whose owner or name is . or .., which the shape lets through"
 for repository in ../other owner/.. ./x owner/.; do
-  at checkout -- c0ffee postgres "$repository" "$rev_a"
+  at checkout WORKFLOW_REPOSITORY="$repository" WORKFLOW_SHA="$rev_a" -- c0ffee postgres
   check "'$repository' exits 1" "$(is "$status" 1)"
-  check "naming the service, the argument, its value and why it is refused" \
-    "$(contains "$out" "^::error::postgres: the workflow repository argument is '$repository', not <owner>/<repository>: a \`.\` or \`..\` segment names no repository, and the value is put into the fetch URL\$")"
+  check "naming the service, the variable, its value and why it is refused" \
+    "$(contains "$out" "^::error::postgres: WORKFLOW_REPOSITORY is '$repository', not <owner>/<repository>: a \`.\` or \`..\` segment names no repository, and the value is put into the fetch URL\$")"
   check "and asks docker nothing" "$(is "$calls" "")"
 done
 
@@ -460,7 +499,7 @@ at loose -- c0ffee postgres
 check "exits 0 with no revision named" "$(is "$status" 0)"
 check "names its own list and reads it back" \
   "$(is "$out" "postgres: no workflow revision given, so the settings list of this copy of the script, as git reads no checked-out commit at $work/loose/.github/scripts"$'\n'"$read_back_a")"
-at loose -- c0ffee postgres cybermonklabs/legion "$rev_a"
+at loose WORKFLOW_REPOSITORY=cybermonklabs/legion WORKFLOW_SHA="$rev_a" -- c0ffee postgres
 check "with a revision named exits 1" "$(is "$status" 1)"
 check "naming the service and where git found no checkout" \
   "$(contains "$out" "^::error::postgres: git could not read the checked-out commit at $work/loose/.github/scripts, which")"
