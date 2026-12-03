@@ -573,12 +573,12 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // plan rows, for the merge and for a step of the key owner, whose start waits for nothing. The agent
 // is busy where the issue's running steps, read from the store in this transaction, since each
 // start before this one in it can have changed them, give it a step of another task whose own start
-// is not held by a wait on open children (record.StartHeldByChildren, on the stored issue read
-// fresh in tx only when issue.ChildrenWait != nil — s.issue keeps ChildrenWait, and the rule is
+// is not held by a wait on open children (agentBusyIn, on the stored issue read fresh in tx only
+// when issue.ChildrenWait != nil — s.issue keeps ChildrenWait, and record.StartHeldByChildren is
 // false when it is nil — and s.plan, which every caller of Engine.start read fresh in tx), or where
 // a step of another task has waited for it since earlier, so a freed agent goes to the step that
 // waited longest among those that can start, by scanning record.Store.AgentWaiters and skipping any
-// waiting step whose own start the children wait holds by the same rule. The step
+// waiting step whose own start the children wait holds (record.StartHeldByChildren). The step
 // a move just put at s's task's place is a running step until this start (moveTask), and it is of
 // s's task, so it is no busy step. A step
 // that waits keeps the moment its wait began, so its place in the line holds, and the log names the
@@ -607,11 +607,9 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 	if err != nil {
 		return false, err
 	}
-	runs := slices.IndexFunc(running, func(step record.RunningStep) bool {
-		return step.Agent == agent && step.Task != w.Task && !record.StartHeldByChildren(on, s.plan, step.Task, step.Phase)
-	})
+	holder, busy := agentBusyIn(running, on, s.plan, agent, w.Task)
 	behind := ""
-	if runs < 0 {
+	if !busy {
 		waiters, err := e.store.AgentWaiters(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return false, err
@@ -626,7 +624,7 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 			break
 		}
 	}
-	if runs < 0 && behind == "" {
+	if !busy && behind == "" {
 		if w.Wait == record.StepWaitNone {
 			return false, nil
 		}
@@ -645,13 +643,29 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		w.Wait, w.WaitSince = record.StepWaitAgent, &since
 	}
 	args := []any{"issue", issue.Key, "tree", issue.Tree, "task", w.Task, "place", placeWords(w.Place), "role", role, "agent", agent}
-	if runs >= 0 {
-		args = append(args, "runs", fmt.Sprintf("%s %d", running[runs].Task, running[runs].Place.Position))
+	if busy {
+		args = append(args, "runs", fmt.Sprintf("%s %d", holder.Task, holder.Place.Position))
 	} else {
 		args = append(args, "behind", behind)
 	}
 	e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
 	return true, nil
+}
+
+// agentBusyIn is the step of running, the issue's running steps, that holds agent busy for a step
+// of task, and whether there is one: a step agent works for another task, whose own start issue's
+// wait on its open children does not hold (record.StartHeldByChildren, on issue and plan). A step
+// whose start that wait holds has no start under way, so it holds its agent for no other step. It
+// is the one busy rule of a step's agent: the hand-on of a freed agent (handOn) and the start of a
+// step (waitForAgent) each ask it.
+func agentBusyIn(running []record.RunningStep, issue record.Issue, plan *record.StoredPlan, agent claim.Agent, task string) (record.RunningStep, bool) {
+	at := slices.IndexFunc(running, func(step record.RunningStep) bool {
+		return step.Agent == agent && step.Task != task && !record.StartHeldByChildren(issue, plan, step.Task, step.Phase)
+	})
+	if at < 0 {
+		return record.RunningStep{}, false
+	}
+	return running[at], true
 }
 
 // placeWords is place as a log line names it: `step <i>`, `retro` or `merge`.
