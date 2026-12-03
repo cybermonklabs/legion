@@ -1062,15 +1062,25 @@ test("an approval whose Verification changed since its request is approved from 
         // The mark's shown words, its first text, beside the words it reads out alone.
         const words = document.createRange();
         words.selectNodeContents(mark.firstChild ?? mark);
-        // The item's key, the title's first text: drawn whole before the mark.
+        // The item's key: the first text of the title that the page itself draws. The status
+        // icon before it is an SVG whose `<title>` child is a text node the browser never
+        // draws, and a range over that node has no box at all, so a walk that takes the first
+        // text node reads 0 for the key and holds nothing (the finding of 2026-12-03).
+        const walker = document.createTreeWalker(title, NodeFilter.SHOW_TEXT);
+        let keyNode: Node | null = null;
+        for (let node = walker.nextNode(); node !== null && keyNode === null; ) {
+          const holder = node.parentElement;
+          const drawn =
+            holder !== null && holder.closest("svg") === null && (node.textContent ?? "").trim();
+          if (drawn) keyNode = node;
+          else node = walker.nextNode();
+        }
+        if (keyNode === null) throw new Error("the strip's title draws no key");
         const key = document.createRange();
-        key.selectNodeContents(
-          document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode() ?? title
-        );
+        key.selectNodeContents(keyNode);
         return {
-          keyRight: key.getBoundingClientRect().right,
+          keyLeft: key.getBoundingClientRect().left,
           lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
-          markLeft: mark.getBoundingClientRect().left,
           markRight: mark.getBoundingClientRect().right,
           moreRight: more.getBoundingClientRect().right,
           previousLeft: previous.getBoundingClientRect().left,
@@ -1078,8 +1088,10 @@ test("an approval whose Verification changed since its request is approved from 
         };
       });
       expect(fit.lines, "the strip's mark wraps").toBe(1);
-      expect(fit.keyRight, "the strip's mark covers the item's key").toBeLessThanOrEqual(
-        fit.markLeft + 0.5
+      // The strip draws the mark before the title (`inbox/PhoneReadingView.tsx`), so the key
+      // begins where the mark ends: neither is drawn over the other.
+      expect(fit.keyLeft, "the strip's mark covers the item's key").toBeGreaterThanOrEqual(
+        fit.markRight - 0.5
       );
       expect(fit.markRight, "the strip's mark runs under its controls").toBeLessThanOrEqual(
         fit.previousLeft + 0.5

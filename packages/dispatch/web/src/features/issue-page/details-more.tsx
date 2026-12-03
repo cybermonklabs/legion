@@ -136,6 +136,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // here.
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
   const item = namesItem && turn?.following === following ? turn : undefined;
+  const turnId = item?.id;
   // A handoff's page address and `/steps` name a place in the history: the entry that holds the
   // handoff, or the newest run, for the following of the address the reader is at.
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
@@ -180,7 +181,17 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
       });
     }
-  }, [following, holdLandedPlace, opensCollaborators, opensPanel]);
+    // The turn the address names is brought into view too, once for each following of it, as
+    // an address reached by a load brings it in: reached inside the app the whole list is
+    // drawn in the group and the entry is marked, and a turn below the first screen would
+    // otherwise stay there (`issue-page-m.e2e.ts`, "an agents' turn's address marks it").
+    if (turnId !== undefined) {
+      const entry = `[data-history-item="${CSS.escape(turnId)}"]`;
+      requestAnimationFrame(() =>
+        onceInDetails(entry, (found) => placeInView(found, { block: "nearest" }))
+      );
+    }
+  }, [following, holdLandedPlace, opensCollaborators, opensPanel, turnId]);
   // The sidebar's History group is always drawn (the design's 11.2), and holds the three newest
   // events until "Show the history" draws the whole list in their place; an address of the
   // history - `/activity`, a handoff, `/steps`, a turn - draws the whole list at once.

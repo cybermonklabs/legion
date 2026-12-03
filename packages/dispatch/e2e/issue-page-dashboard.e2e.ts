@@ -48,7 +48,6 @@ import { fileURLToPath } from "node:url";
 import {
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
-  ASK_HAND_ON_WORDS,
   ASK_KIND_WORDS,
   ASK_LINE_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
@@ -1062,7 +1061,10 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
 
       // Every item: the questions below the first five add the urgency word, an option, the
       // kind's word, which the card's head draws on every card, Answer, which sends a
-      // question's answer, and "Asked of", the line that hands a question on.
+      // question's answer, and "Waiting on", the line that says whose turn a question is. That
+      // line reads "Asked of" only where it names an agent a question was handed on to
+      // (`ask-body/AskHandOn.tsx`); every open question of this seed waits on the reader, a
+      // person, so it says "Waiting on" and names them beside it.
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
       await expectMarked(page, seed, `every item ${at}`, {
@@ -1071,7 +1073,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
           ...labels,
           ASK_KIND_WORDS.question,
           ASK_LINE_WORDS.urgency.high,
-          ASK_HAND_ON_WORDS.asked_of,
+          ASK_LINE_WORDS.waiting_on,
           ASK_FORM_WORDS.answer,
           ...authorLine.chrome,
         ],

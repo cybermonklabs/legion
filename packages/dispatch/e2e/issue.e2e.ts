@@ -747,13 +747,15 @@ test("issue header keeps each group whole, its properties in the sidebar, and th
     // is left of Details' control, stands only from 761 to 1279 px (11.2).
     await expect(issueDetailsButton(page)).toHaveCount(0);
 
-    // The State group keeps the status and the priority on one line; Close ends the header's
-    // last line, after the labels.
+    // The state line keeps the status and the priority together, and it stands before the
+    // title at 760 px and below (the design's 11.1). Close is no longer the end of the
+    // header's last line: it is a control of its own at the right of the tree, with Pin
+    // (11.1 row 9, 11.3), so it stands above the state line.
     // The status and the priority stand twice on the page now: in the header's state line and
-    // in the sidebar's own rows (the design's 11.1 and 11.2), so the header's are read in it.
+    // in the sidebar's own rows (11.2), so the header's are read in it.
     const stateRow = await top(header.getByLabel("Status"));
     expect(await top(header.getByLabel(/^Priority of /))).toBe(stateRow);
-    expect(await top(close)).toBeGreaterThan(stateRow);
+    expect(await top(close)).toBeLessThan(stateRow);
     expect(await top(page.getByTestId("issue-labels"))).toBeGreaterThan(stateRow);
     expect(await inView(indicator, 390)).toBe(true);
     expect(await inView(close, 390)).toBe(true);

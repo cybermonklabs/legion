@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { AskOptionWithTrees } from "../../api/types";
+import { usePageWords } from "../../components/tooltips";
 import {
   cardHoverBorder,
   pageHairBorder,
@@ -59,7 +60,10 @@ const TONES = {
  *  shrinks to the row and `MarkdownBody`'s own `break-words` folds a long word. The row's parent
  *  `<fieldset>` needs `min-w-0` too: its UA default `min-inline-size: min-content` would let the
  *  longest unbroken word widen the fieldset past a narrow card before anything here applies. The
- *  label and the description are drawn inline through the caller's renderer (R17). */
+ *  label and the description are drawn inline through the caller's renderer (R17). Both are the
+ *  asker's words, so inside `NoTooltips` they carry the page's mark of a value (R21): a framed
+ *  card draws its options outside the answer form, which carries that mark for the rest of the
+ *  body (`AskBody`), so the column carries it itself. */
 function OptionText({
   option,
   palette,
@@ -71,9 +75,10 @@ function OptionText({
   renderText: AskTextRenderer;
   source?: TextSource;
 }): ReactNode {
+  const page = usePageWords();
   const tones = TONES[palette];
   return (
-    <span className="min-w-0">
+    <span className="min-w-0" {...page?.authorText}>
       <span className={`font-medium ${tones.label}`}>
         {renderText({
           markdown: option.label,

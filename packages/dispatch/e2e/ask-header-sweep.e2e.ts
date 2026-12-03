@@ -850,11 +850,27 @@ test("the margin card's head and byline while its copy control says Copied keep 
  *  (`CARD_BYLINE`). */
 const BLOCK_CARD: Drawn = CARD_BYLINE;
 
-/** A decision block's own header where a card under it draws the provenance: the urgency and
- *  `Decision`, on one line at every width. */
+/** The width from which a carded decision block's header holds its three parts on one line:
+ *  the urgency pill, `Decision` and the state label, measured at 2026-12-03 on the blocks this
+ *  row seeds, with a finger's control heights (the iphone project), which need the most room.
+ *  Narrower than that the line wraps, as the design's layout rule has it wrap rather than cut
+ *  (Part 5, 21.2). */
+const CARDED_BLOCK_ONE_LINE = 288;
+
+/** A decision block's own header where a card under it draws the provenance: the urgency,
+ *  `Decision` and the state label. The card a block hosts draws no head of its own, so the
+ *  block's header is the one place that names the state (`ask-body/AskHeader.tsx`), and the
+ *  three stand on one line from `CARDED_BLOCK_ONE_LINE` up. */
 const CARDED_BLOCK: Drawn = {
-  fields: { decision: "strong", urgency: "[data-dispatch-ask-pill]" },
-  lines: [[0, 1, 1]],
+  fields: {
+    decision: "strong",
+    state: "[data-ask-state-label]",
+    urgency: "[data-dispatch-ask-pill]",
+  },
+  lines: [
+    [CARDED_BLOCK_ONE_LINE, 1, 1],
+    [0, 1, 2],
+  ],
   row: "header",
 };
 
@@ -922,21 +938,21 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     // The record draws no badge of its own beside the state: it says in words how the question
     // closed - "Withdrawn when ‹who› closed the issue" for an ask the close withdrew
-    // (`refs/AgentName.tsx`'s `resolutionFrame`) - and the block's frame over it draws no state
-    // label, since the card under it carries the provenance (CR-3; the design's Part 2, 9.2
-    // row 1).
+    // (`refs/AgentName.tsx`'s `resolutionFrame`). A settled ask a block hosts draws neither a
+    // head nor a byline of its own: the block's frame stands over it and names the state (the
+    // design's Part 2, 9.6; CR-3), so the block's header is the one header there is to hold,
+    // and the record's own words are read above.
     await expect(resolvedBlock.locator("article [data-ask-body]").first()).toContainText(
       /Withdrawn when .+ closed the issue/
     );
+    await expect(
+      resolvedBlock.locator("article [data-ask-byline], article [data-ask-record-row]"),
+      "a closed issue's resolved block's record draws a line of its own"
+    ).toHaveCount(0);
     await holds(
       resolvedBlock.locator("header[data-ask-header]"),
       CARDED_BLOCK,
       "a closed issue's resolved block's header"
-    );
-    await holds(
-      resolvedBlock.locator("article [data-ask-byline]").first(),
-      BLOCK_CARD,
-      "a closed issue's resolved block's record"
     );
   } finally {
     await alice.close();

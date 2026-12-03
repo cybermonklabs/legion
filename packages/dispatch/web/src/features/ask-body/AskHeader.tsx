@@ -308,7 +308,8 @@ function askHeaderFacts(
   // The reference stands in the header in every state. The card the block's footer hosts draws
   // no head of its own inside a block (`inbox/AskCard.tsx`; the design's Part 2, 9.6: the
   // block's frame draws the kind and the question), and the card's head is where the copy
-  // control otherwise is, so a carded block keeps the control here.
+  // control and the state word otherwise are, so a carded block keeps both here: the control
+  // below, and the label `stateLabel` draws for every block that is not malformed.
   const copied = reference;
 
   const attributes: Record<string, string> = { "data-ask-header": "" };
