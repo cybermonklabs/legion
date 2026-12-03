@@ -175,8 +175,8 @@ func anthropicMessageStart(u usage) string {
 func anthropicOpening(b *strings.Builder, u usage, blocks ...sseBlock) func(name, data string) {
 	event := func(name, data string) { fmt.Fprintf(b, "event: %s\ndata: %s\n\n", name, data) }
 	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-5-5",`+
-		`"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":%d,"output_tokens":1,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}`,
-		u.input, u.cacheRead, u.cacheWrite))
+		`"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":%d,"output_tokens":%d,"cache_read_input_tokens":%d,"cache_creation_input_tokens":%d}}}`,
+		u.input, min(u.output, 1), u.cacheRead, u.cacheWrite))
 	for i, block := range blocks {
 		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, i, block.start))
 		for _, delta := range block.deltas {
