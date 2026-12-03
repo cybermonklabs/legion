@@ -1,0 +1,333 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestTheCensusDrawsEveryKindTheRouteAddresses(t *testing.T) {
+	const id = "30303030-3030-4030-8030-303030303030"
+	const commentRef = "dispatch://CENS-1/comment/" + id
+	const messageRef = "dispatch://CENS-1/message/" + id
+	const askRef = "dispatch://CENS-1/ask/" + id
+	addresses := map[string]string{
+		"issue": "dispatch://CENS-1", "artifact": "dispatch://CENS-1/spec", "block": "dispatch://CENS-1/spec#b-body",
+		"ask": askRef, "ask_block": askRef + "#b-question", "comment": commentRef, "comment_block": commentRef + "#b-body",
+		"message": messageRef, "message_block": messageRef + "#b-body", "component": "dispatch://CENS/component/core",
+		"person": "dispatch://person/alice@example.com", "session": "dispatch://agent/" + id, "role": "dispatch://role/planner",
+		// These registry kinds do not have a dispatch:// spelling.
+		"page": "", "supertag": "", "attribute": "",
+	}
+	addressable := []string{}
+	registry := refs.VisibilityKinds()
+	for _, kind := range registry {
+		raw, described := addresses[kind]
+		if !described {
+			t.Errorf("registry kind %q has no address example or explicit exclusion", kind)
+			continue
+		}
+		if raw == "" {
+			continue
+		}
+		ref, ok := text.ParseRef(raw, text.Origins{})
+		if !ok {
+			t.Errorf("the address example for %s does not parse: %q", kind, raw)
+			continue
+		}
+		target, ok := refs.TargetOf(ref)
+		if ref.IsParty() {
+			if ok || ref.Kind != kind {
+				t.Errorf("party example %q parsed as %+v with target %+v (%v)", raw, ref, target, ok)
+			}
+			continue
+		}
+		if !ok || target.Kind != kind {
+			t.Errorf("%s is the address example for %s but names %+v (%v)", raw, kind, target, ok)
+		}
+		addressable = append(addressable, kind)
+	}
+	for kind := range addresses {
+		if !slices.Contains(registry, kind) {
+			t.Errorf("example for %q, which is no longer in the registry", kind)
+		}
+	}
+	if !slices.Equal(addressable, refsCensusKinds[:]) {
+		t.Errorf("census kinds %v; route-addressable registry kinds %v", refsCensusKinds, addressable)
+	}
+}
+
+func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("seed census fixture: %v", err)
+		}
+	}
+	exec(`insert into people (email) values ('alice'), ('bob')`)
+	exec(`insert into projects (key, name, default_assignee) values ('CENS', 'Census', 'alice')`)
+	exec(`insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CENS-1', 'CENS', 1, 'Census', '{"kind":"user","id":"alice"}', 'U')`)
+	token := func(person string) string {
+		plaintext := "dsp_" + person + "-census-fixture"
+		hash := sha256.Sum256([]byte(plaintext))
+		exec(`insert into agent_tokens (owner, name, token_hash, prefix, scopes)
+			values ($1, 'census', $2, $3, '{}')`, person, hash[:], plaintext[4:12])
+		return plaintext
+	}
+	alice, bob := token("alice"), token("bob")
+	comment := func(body string, reply *string) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body, reply_to, answers)
+			values ('CENS-1', '{"kind":"user","id":"alice"}', $1, $2::uuid, $2::uuid) returning id::text`, body, reply).Scan(&id); err != nil {
+			t.Fatalf("seed comment: %v", err)
+		}
+		return id
+	}
+	address := func(id string) string { return "dispatch://CENS-1/comment/" + id }
+	zero := address(comment("nothing cites this comment", nil))
+	root := comment("one reply reaches this comment", nil)
+	publicReply := comment("one public reply with two graph rows", &root)
+	var graphRows int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_edges where from_kind = 'comment' and from_id = $1 and to_kind = 'comment' and to_id = $2`, publicReply, root).Scan(&graphRows); err != nil || graphRows != 2 {
+		t.Fatalf("graph replies_to and answers rows: got %d, err %v; want 2", graphRows, err)
+	}
+	privateTarget := comment("another root with a private reply", nil)
+	privateReply := comment("one private reply", &privateTarget)
+	author := model.Actor{Kind: "user", ID: "alice"}
+	visibility, err := graphstoretest.VisibilityFor(graphstore.VisibilityAuthor, graphstore.ProvesAuthor(author))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
+		Kind: graphstore.KindComment, ID: privateReply, Supertag: graphstore.KindComment,
+		Visibility: visibility, State: graphstore.StateLive, MadeAt: time.Now(), MadeBy: author, SourceEvent: graphstore.NoEvent,
+	}}, nil); err != nil {
+		t.Fatalf("write author-private graph node: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	const serverURL = "https://dispatch.test"
+	broker := events.NewBroker()
+	documents := docs.New(docs.Deps{Store: database, Events: broker, Origins: text.ServerOrigins(serverURL, nil, nil)})
+	shutdownCtx := testwait.Context(t)
+	t.Cleanup(func() {
+		if err := docstest.Shutdown(t, shutdownCtx, documents); err != nil {
+			t.Errorf("shut down Dispatch document service: %v", err)
+		}
+	})
+	deps, err := dispatchapi.NewDeps(dispatchapi.DepsInput{Store: database, Docs: documents, Events: broker, ServerURL: serverURL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	t.Cleanup(dispatchapi.Register(mux, t.Context(), deps).Wait)
+	const person = "dispatch://person/alice@example.com"
+	missing := address("30303030-3030-4030-8030-303030303030")
+	for _, row := range []struct {
+		name, target, token string
+		status, edges       int
+	}{
+		{"unreferenced", zero, alice, 200, 0},
+		{"refused party", person, alice, 400, 0},
+		{"missing comment", missing, alice, 404, 0},
+		{"folded reply", address(root), alice, 200, 1},
+		{"author sees private source", address(privateTarget), alice, 200, 1},
+		{"another reader does not see private source", address(privateTarget), bob, 200, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/references?to="+url.QueryEscape(row.target), nil)
+			req.Header.Set("Authorization", "Bearer "+row.token)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != row.status {
+				t.Fatalf("route status: %d, want %d: %s", w.Code, row.status, w.Body)
+			}
+			if w.Code != http.StatusOK {
+				return
+			}
+			var actual struct{ Edges []model.GraphEdge }
+			if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil || len(actual.Edges) != row.edges {
+				t.Fatalf("route edges: %d, err %v; want %d: %s", len(actual.Edges), err, row.edges, w.Body)
+			}
+			dist, report, err := runOrdinaryRefsFixture(t, mux, row.token, 1, row.target)
+			if err != nil || dist.Members != 1 || dist.P50 != len(actual.Edges) || dist.WithNone != 1-len(actual.Edges) {
+				t.Fatalf("census: %+v, err %v; want one member with %d edges", dist, err, len(actual.Edges))
+			}
+			if want := map[string]int{"200": 1}; !mapsEqualCensusStatuses(report, want) {
+				t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
+			}
+		})
+	}
+	t.Run("replace refusals and retry the same target", func(t *testing.T) {
+		// Only the first request for root is interrupted. All other requests reach the real API.
+		var attempts atomic.Int32
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("to") == address(root) && attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+		dist, report, err := runOrdinaryRefsFixture(t, handler, alice, 2, person, missing, address(root), zero)
+		if err != nil || dist.Members != 2 || dist.WithNone != 1 || dist.P50 != 0 || dist.P75 != 1 || dist.Max != 1 {
+			t.Fatalf("census: %+v, err %v; want the 1-edge and 0-edge targets", dist, err)
+		}
+		if want := map[string]int{"200": 2, "400": 1, "404": 1, "503": 1}; !mapsEqualCensusStatuses(report, want) {
+			t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
+		}
+		if report.Reader.Owner != "alice" || report.WithNoneShare != 0.5 {
+			t.Errorf("census report: %+v, want alice with half unreferenced", report)
+		}
+	})
+	t.Run("four 503s leave no census", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("to") == address(root) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
+		_, report, err := runOrdinaryRefsFixture(t, handler, alice, 1, address(root), zero)
+		if err == nil || !strings.Contains(err.Error(), "incomplete") || !strings.Contains(err.Error(), address(root)) {
+			t.Errorf("error: %v, want an incomplete census naming %s", err, address(root))
+		}
+		if want := map[string]int{"503": 4}; !mapsEqualCensusStatuses(report, want) {
+			t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
+		}
+	})
+
+	t.Run("largest stops only after proving the twentieth", func(t *testing.T) {
+		// The first candidate has the loosest bound but no edges. The rest have one each,
+		// so the last candidate (bound 1) cannot beat twentieth place even if it ties.
+		var candidates strings.Builder
+		candidates.WriteString("# unlisted_upper_bound\t1\n")
+		fmt.Fprintf(&candidates, "3\t%s\n", zero)
+		fmt.Fprintf(&candidates, "2\t%s\n", address(root))
+		for range 19 {
+			id := comment("candidate", nil)
+			comment("reply to candidate", &id)
+			fmt.Fprintf(&candidates, "2\t%s\n", address(id))
+		}
+		fmt.Fprintf(&candidates, "1\t%s\n", missing)
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("to") == missing {
+				t.Error("read candidate whose upper bound could not beat twentieth place")
+			}
+			mux.ServeHTTP(w, r)
+		})
+		out, args := refsCensusFixture(t, handler, alice)
+		input := credentialFileAt(t, "candidates.tsv", candidates.String())
+		if err := runRefsCensus(append([]string{"largest", "--candidates", input}, args...)); err != nil {
+			t.Fatal(err)
+		}
+		var largest []referenceCensusNode
+		readCensusFixtureJSON(t, out, &largest)
+		var addresses []string
+		readCensusFixtureJSON(t, out+".addresses.json", &addresses)
+		if len(largest) != 20 || len(addresses) != 20 || slices.Contains(addresses, zero) || !slices.Contains(addresses, address(root)) {
+			t.Fatalf("largest census has %d nodes and addresses %v", len(largest), addresses)
+		}
+		for i, node := range largest {
+			if !slices.Equal(node.Edges, []referenceKindCount{{Kind: "comment", Count: 1}}) {
+				t.Errorf("rank %d: %+v, want one edge by far-end kind comment", i+1, node.Edges)
+			}
+		}
+		for _, row := range []struct{ from, to, want string }{
+			{"# unlisted_upper_bound\t1", "# unlisted_upper_bound\t2", "unlisted"},
+			{"2\t" + address(root), "0\t" + address(root), "upper bound"},
+		} {
+			input := credentialFileAt(t, "bad-candidates.tsv", strings.Replace(candidates.String(), row.from, row.to, 1))
+			_, retryArgs := refsCensusFixture(t, mux, alice)
+			if err := runRefsCensus(append([]string{"largest", "--candidates", input}, retryArgs...)); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Errorf("invalid bound setting %q: got %v, want error mentioning %q", row.to, err, row.want)
+			}
+		}
+	})
+}
+
+func refsCensusFixture(t *testing.T, handler http.Handler, token string) (string, []string) {
+	t.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	if err := server.Listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	out := filepath.Join(t.TempDir(), "counts.json")
+	return out, []string{"--dispatch", server.URL, "--token-file", credentialFileAt(t, "token", token+"\n"), "--rate", "10000", "--out", out}
+}
+
+func runOrdinaryRefsFixture(t *testing.T, handler http.Handler, token string, n int, targets ...string) (censusDistribution, refsCensusReport, error) {
+	t.Helper()
+	var draws strings.Builder
+	for _, target := range targets {
+		fmt.Fprintf(&draws, "comment\t100\t%s\n", target)
+	}
+	out, args := refsCensusFixture(t, handler, token)
+	input := credentialFileAt(t, "draws.tsv", draws.String())
+	err := runRefsCensus(append([]string{"ordinary", "--draws", input, "--n", fmt.Sprint(n)}, args...))
+	var report refsCensusReport
+	readCensusFixtureJSON(t, out+".report.json", &report)
+	var dist censusDistribution
+	if err == nil {
+		readCensusFixtureJSON(t, out, &dist)
+	} else if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+		t.Fatalf("incomplete census left an output file: %v", statErr)
+	}
+	return dist, report, err
+}
+
+func readCensusFixtureJSON(t *testing.T, path string, dst any) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+}
+
+func mapsEqualCensusStatuses(report refsCensusReport, want map[string]int) bool {
+	return len(report.Reads) == 1 && maps.Equal(report.Reads["comment"], want)
+}

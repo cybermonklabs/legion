@@ -291,16 +291,16 @@ func seedFieldCount(body []byte, obj map[string]json.RawMessage, rows []json.Raw
 		return len(list), nil
 	}
 	var edges []struct {
-		From struct {
+		Node struct {
 			Kind string `json:"kind"`
-		} `json:"from"`
+		} `json:"node"`
 	}
 	if err := json.Unmarshal(raw, &edges); err != nil {
 		return 0, err
 	}
 	var count int
 	for _, edge := range edges {
-		if edge.From.Kind == kind {
+		if edge.Node.Kind == kind {
 			count++
 		}
 	}

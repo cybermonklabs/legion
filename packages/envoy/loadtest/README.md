@@ -21,6 +21,7 @@ same step before and after its change, and compares the two rows.
 | `seed_asks.go` | `loadgen seed-asks`: plan the ask, comment, reader and inbound-reference populations, write them through Dispatch and verify them through their read routes |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
+| `refs_census.go` | `loadgen refs-census`: measure the ordinary distribution and the twenty largest totals of inbound references through Dispatch |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
@@ -1081,7 +1082,7 @@ comment the API can no longer create.
 
 The `references` field must contain `ordinary` (the same distribution shape) and `largest`
 (exactly twenty `{"edges":[{"kind":"comment","count":123}]}` rows) sorted by total inbound edge
-count, greatest first. Use the source kind from the API's `edges[].from.kind`, not the relation
+count, greatest first. Use the source kind from the API's `edges[].node.kind`, not the relation
 name in `edges[].kind`. The committed census contains `null` until these counts are measured;
 the writer and `--plan-only --require-references` refuse it. A plain `--plan-only` can report
 the measured portion and says explicitly that its request total does not include references.
@@ -1094,6 +1095,47 @@ sizes. The second has one login per line for `loadgen run --readers`. After rese
 run `loadgen seed-asks --verify` before driving the mix. Verification reads every largest case
 and up to 200 ordinary members per population, checks exact counts, and rejects answers below
 90% of the seeded text lengths or below the production byte minimum for a largest object.
+
+## The references census
+
+Use the same Dispatch reader for both commands. Pass its bearer in a token file, not on the
+command line. The census makes one request at a time and starts at most two per second by
+default; `--rate` changes the start rate and applies to retries too. It does not follow redirects.
+
+```bash
+loadgen refs-census ordinary --dispatch "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" \
+  --draws refs-draws.tsv --n 2000 --out ordinary.json
+loadgen refs-census largest --dispatch "$DISPATCH_URL" --token-file "$DISPATCH_TOKEN_FILE" \
+  --candidates refs-candidates.tsv --out largest.json
+```
+
+- `refs-draws.tsv` has no header. Each line is `<kind><TAB><live row count><TAB><dispatch:// address>`.
+  Repeat the total for the kind on each of its lines, in order by the MD5 of the database row's
+  ID. Include every kind with live rows that the route addresses: issues, artifacts, document
+  blocks, asks and their parts, comments and their blocks, messages and their blocks, and
+  components. The command gives each kind its share of the sample, rounding up the kinds with
+  the largest fractional remainders until the quotas sum to `--n`. `400` and `404` reads take
+  the next draw of that kind; neither counts as an unreferenced node.
+- `refs-candidates.tsv` starts with `# unlisted_upper_bound<TAB><bound>`. Each remaining line is
+  `<upper bound><TAB><dispatch:// address>`. Bounds must apply to the route's full inbound edge
+  counts. The command reads in descending bound order until the twentieth verified total is at
+  least the next unread candidate's bound and the unlisted bound. It skips `404` targets, which
+  are missing or not visible to this reader. A `400` or insufficient bounds leave the ranking unproven.
+- Both commands count the unpaged `GET /api/v1/references?to=...` answer as sent, and retry a
+  target up to three times on 5xx or transport failure. An exhausted retry or a short draw list
+  leaves the census incomplete; use a fresh output path for each run.
+
+`ordinary.json` contains the sample count, count with no edges, nearest-rank percentiles and
+sample maximum. `ordinary.json.report.json` holds the identity from `GET /api/v1/whoami`, the
+share with no edges, and the number of attempts by target kind and HTTP status (`transport`
+when no answer could be read). It also records attempts on an incomplete ordinary run.
+`largest.json` contains the twenty rows, each counting `edges[].node.kind`, sorted by total
+edges. `largest.json.addresses.json` lists the corresponding addresses in the same order.
+
+Copy `ordinary.json` and `largest.json` into the seed census's `references.ordinary` and
+`references.largest` fields, respectively. Set `references.ordinary.max` to the sum of
+`references.largest[0].edges[].count`, the verified population maximum. Never commit the inputs
+or sidecar files: they contain addresses or the reader's identity.
 
 ## The spec loop's seed
 

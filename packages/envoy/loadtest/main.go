@@ -1,8 +1,8 @@
 // Command loadgen is the Dispatch load-test harness: it seeds a local stack through Dispatch's
 // API, runs one load step (sessions on NATS, an event generator, a request generator, dashboard
 // live sockets, samplers and profiles) and renders the tables of one or more steps. stack.sh,
-// run-step.sh and run-series.sh drive it; every endpoint and token comes from the stack's
-// stack.json (guard.go).
+// run-step.sh and run-series.sh drive the local stack; their endpoints and tokens come from
+// stack.json (guard.go). Census commands read explicitly named endpoints.
 package main
 
 import (
@@ -23,6 +23,7 @@ commands:
   seed-asks        add census-sized asks, threads and inbound references, or verify the seed
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
+  refs-census      measure ordinary and largest inbound references through Dispatch's API
   server-latency   reduce a Dispatch access log by route for the step's request window
   read-limits-verdict
                    check delivered request counts and server latency against the read limits
@@ -103,6 +104,8 @@ func main() {
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
 		err = runRefsFetch(os.Args[2:])
+	case "refs-census":
+		err = runRefsCensus(os.Args[2:])
 	case "server-latency":
 		os.Exit(runServerLatency(os.Args[2:], os.Stderr))
 	case "read-limits-verdict":

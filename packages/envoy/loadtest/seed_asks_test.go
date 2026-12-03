@@ -197,3 +197,33 @@ func TestTheReadBackFailsForAShortLargestObject(t *testing.T) {
 		t.Fatalf("got %v, want short text refusal despite sufficient total response bytes", err)
 	}
 }
+
+func TestTheReadBackCountsLargestReferenceKinds(t *testing.T) {
+	const ref = "dispatch://LGA/artifact/notes"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/references" || r.URL.Query().Get("to") != ref {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"node":{"kind":"artifact"},"edges":[{"kind":"mentions","direction":"in","node":{"kind":"comment_block"}},{"kind":"mentions","direction":"in","node":{"kind":"block"}},{"kind":"owned_by","direction":"in","node":{"kind":"comment"}}]}`)
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "test", 1)
+	counts := []seedCount{
+		{Population: "references", Field: "edges", Want: 3},
+		{Population: "references_comment_block", Field: "edges:comment_block", Want: 1},
+		{Population: "references_block", Field: "edges:block", Want: 1},
+		{Population: "references_comment", Field: "edges:comment", Want: 1},
+	}
+	if err := verifySeedAsks(t.Context(), a, []askSeedCheck{seedReferenceCheck(ref, true, counts)}); err != nil {
+		t.Fatal(err)
+	}
+	counts[1].Want = 2
+	err := verifySeedAsks(t.Context(), a, []askSeedCheck{seedReferenceCheck(ref, true, counts)})
+	for _, want := range []string{ref, "references_comment_block", "got 1, want 2"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want refusal naming %s", err, want)
+		}
+	}
+}
