@@ -156,10 +156,11 @@ func (m *Machine) oweWrite(method string, err error) {
 // over the claim's row (settleRefusal). A nil err is no failure, and is returned nil.
 //
 // It is the rule's form for a write whose failure leaves memory ahead of the row and nothing else
-// to say so: persist, persistStop, a confirmation (confirmCarrying) and a provider error's note
-// (providerErrorClears), whose claim and delivery memory both changed first, and a project pause's
-// stop that a retirement writes first (retirePending). A write whose owed failure keeps a mark of
-// its own takes writeFailed instead.
+// to say so: persist, persistStop, a confirmation (confirmCarrying), a provider error's note
+// (providerErrorClears) and a running verdict's write of what it cleared with the delivery whose
+// marks it changed (writeCleared), whose claim and delivery memory both changed first, and a
+// project pause's stop that a retirement writes first (retirePending). A write whose owed failure
+// keeps a mark of its own takes writeFailed instead.
 func (m *Machine) claimWriteFailed(method string, err error) error {
 	if err != nil && m.sortWriteFailure(method, err) == WriteOwed {
 		m.oweWrite(method, err)

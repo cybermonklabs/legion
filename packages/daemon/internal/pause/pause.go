@@ -451,7 +451,7 @@ func (s *Service) Refresh(ctx context.Context) error {
 	}
 	pauses, resumes := s.owed.due(open, found)
 	s.owed.mu.Unlock()
-	s.paused.Store(open.ID) // the zero Pause, id 0, while none is open
+	s.paused.Store(open.ID)
 	if s.effects == nil {
 		return nil
 	}
