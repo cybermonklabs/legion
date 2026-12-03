@@ -15,10 +15,12 @@ import (
 
 // The listener's 404 to a send marked with a role that kept nothing carries the code role_not_kept
 // (listenerwire.CodeRoleNotKept), and the client reads it as ErrRoleNotKept, its text the
-// listener's own reason, word for word, so a delivery records what it recorded before. The
-// controls are the same 404 with no code, which a role publish's refusal and a listener of an
-// earlier release answer, and a 404 for a session the listener does not know: each is the plain
-// refusal it was, never ErrRoleNotKept.
+// listener's own reason, word for word, so a delivery records what it recorded before. A 404 that
+// names a lapsed holder carries that claim's holder_epoch too (INFRA-7348), which the client
+// ignores: it reads the same ErrRoleNotKept with the same text. The controls are the same 404 with
+// no code, which a role publish's refusal and a listener of an earlier release answer, and a 404
+// for a session the listener does not know: each is the plain refusal it was, never
+// ErrRoleNotKept.
 func TestSendReadsARoleSendThatKeptNothingByItsCode(t *testing.T) {
 	const reason = "no holder for role R; nothing was kept, because the send names no source_session: " +
 		"a kept copy that no session took within its hour would expire with no notice to its sender"
@@ -27,6 +29,7 @@ func TestSendReadsARoleSendThatKeptNothingByItsCode(t *testing.T) {
 		roleNotKept bool
 	}{
 		{"changed: the 404 with code role_not_kept", `{"code":"role_not_kept","error":"` + reason + `","reason":"unclaimed","claim_revision":0}`, true},
+		{"changed: the 404 with code role_not_kept naming a lapsed holder and its holder_epoch", `{"code":"role_not_kept","error":"` + reason + `","reason":"holder_lapsed","holder":"ses_gone","holder_epoch":1764786000000000,"holder_state":"gone","claim_revision":3,"claim_released":false}`, true},
 		{"preserved: the same 404 with no code", `{"error":"` + reason + `","reason":"unclaimed","claim_revision":0}`, false},
 		{"preserved: a 404 for a session the listener does not know", `{"error":"no live session s1"}`, false},
 	} {

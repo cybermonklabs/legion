@@ -349,6 +349,24 @@ filter subjects, ack wait, max ack pending, max deliver and inactive threshold) 
 keeps the durable's start. The durable then delivers again each message past the ack floor that
 the old durable had acknowledged out of order.
 
+## Raising the role claims' holder epochs after a restore
+
+Each role claim in `envoy_roles` carries a holder epoch, which only a change of holder raises. A
+restore of the role bucket from an older copy can bring back a claim at an epoch below one the
+listeners have already answered. After such a restore, and before any listener starts on the
+restored store, raise every standing claim with the listener's image and its own NATS settings
+(`NATS_URLS`, `ENVOY_MACHINE_ID`, the listener's NATS credential, and `ENVOY_EDGE_PROJECTS` at an
+edge). It opens `envoy_roles` alone and creates no bucket or stream:
+
+```bash
+envoy-listener raise-holder-epochs
+```
+
+It prints one line, `raised <n>; left <m> that a write changed first; left <k> unreadable; failed
+<f>`, and exits 0 only when `m`, `k` and `f` are 0. Run it while no listener serves the bucket, as
+the rehearsed restore of INFRA-6725's storage child runs it. A second run raises every claim
+again, which is safe.
+
 ## Dispatch configuration
 
 Generate the agent token once and record it, with the external database URL, in

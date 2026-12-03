@@ -4,10 +4,34 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 )
+
+// OpenRoleClaims opens the role claim bucket (bus.RoleClaimBucket) alone on conn, as the server
+// holds it, for RaiseHolderEpochs: it creates no bucket and no stream, raises no bucket's copies,
+// opens no other bucket, starts no watcher and restores nothing, since the raise runs while no
+// listener serves the bucket (envoy-listener raise-holder-epochs). A bucket the server does not
+// hold ends the open with the error that says so (bus.OpenKeyValue). Of options it reads the
+// clock (WithClock) and the logger (WithLogger).
+func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registry, error) {
+	opts := openOpts{replicas: 1, now: time.Now, log: slog.Default()}
+	for _, o := range options {
+		o(&opts)
+	}
+	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	if err != nil {
+		return nil, err
+	}
+	roleKV, err := bus.OpenKeyValue(ctx, conn, js, bus.RoleClaimBucket)
+	if err != nil {
+		return nil, err
+	}
+	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, openedAt: opts.now()}, nil
+}
 
 // HolderEpochRaise counts the outcomes of one RaiseHolderEpochs pass over the
 // standing claims of the role bucket.

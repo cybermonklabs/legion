@@ -68,11 +68,14 @@ func lastSeenOf(sessions *session.SessionRegistry, sessionID string, entry sessi
 }
 
 // roleSetResponse is POST /v1/roles/set's answer to a claim that landed: the claimant's interest
-// record, and a warning when the claim named its role in the old form, its name alone, which names
-// the new form, the project first (store.Registry.ClaimedRole).
+// record, the holder epoch of the grant the claim made (store.RoleClaim.HolderEpoch of the record
+// store.Registry.SetRoleWithPrevious answers, never a later read, which can name a claim that
+// landed since), and a warning when the claim named its role in the old form, its name alone,
+// which names the new form, the project first (store.Registry.ClaimedRole).
 type roleSetResponse struct {
 	store.Interest
-	Warnings []string `json:"warnings,omitempty"`
+	HolderEpoch uint64   `json:"holder_epoch,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 const unwiredRepositoryWarningTimeout = 750 * time.Millisecond
@@ -450,7 +453,8 @@ func notSent(err error) bool {
 // (roleHeldByAnotherProcess, through store.ErrRoleHeld): a 409 whose body names role and, as
 // holder, the session the standing claim is held under, which is the claimant's own. Its error
 // opens with grantGuardPrefix and goes on to err, which names the arm that refused. No
-// Retry-After rides it.
+// Retry-After rides it. The body carries holder_epoch too, the standing claim's holder epoch,
+// where that claim carries one (holderEpoch, 0 for none, leaves the key out).
 //
 // The status and the body are that refusal's, and not the bus-unavailable 503's, for what the
 // clients do with each. A relaunched Legion pane claims under the session id of the process it
@@ -465,12 +469,16 @@ func notSent(err error) bool {
 // wait a standing claim of another process gets. claude-envoy asks for no longer than
 // ROLE_CLAIM_WAIT_MS, the live window and 10 s, so a refusal that outlasts that still stops its
 // pane.
-func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, err error) {
-	writeJSON(w, http.StatusConflict, map[string]string{
+func writeGrantGuardRefusal(w http.ResponseWriter, role, holder string, holderEpoch uint64, err error) {
+	answer := map[string]any{
 		"error":  fmt.Sprintf("%s: %s", grantGuardPrefix, err),
 		"role":   role,
 		"holder": holder,
-	})
+	}
+	if holderEpoch != 0 {
+		answer["holder_epoch"] = holderEpoch
+	}
+	writeJSON(w, http.StatusConflict, answer)
 }
 
 // storeAnswered reports whether err, from the store work of a /v1 route that writes, done within
@@ -2755,7 +2763,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 						slog.String("holder_client_instance_id", claim.ClientInstanceID),
 						slog.String("client_instance_id", claimantInstanceID),
 						slog.String("arm", decideErr.Error()))
-					writeGrantGuardRefusal(w, body.Role, claim.HolderSessionID, decideErr)
+					writeGrantGuardRefusal(w, body.Role, claim.HolderSessionID, claim.HolderEpoch(), decideErr)
 					return
 				case errors.Is(decideErr, store.ErrMalformedRoleClaim):
 					// A stored claim no read can decode is no outage: the 500 the role lookup
@@ -2773,7 +2781,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
-			item, _, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:         body.SessionID,
 				MachineID:         machineID,
 				ClientInstanceID:  claimantInstanceID,
@@ -2836,6 +2844,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"holder":         stale.Holder,
 					"claim_revision": stale.Actual,
 				}
+				if stale.HolderEpoch != 0 {
+					answer["holder_epoch"] = stale.HolderEpoch
+				}
 				if named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, stale.Holder); namedErr != nil {
 					writeBusUnavailable(w, namedErr)
 					return
@@ -2851,6 +2862,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					"error":  err.Error(),
 					"role":   held.Role,
 					"holder": held.Holder,
+				}
+				if held.HolderEpoch != 0 {
+					answer["holder_epoch"] = held.HolderEpoch
 				}
 				if named, namedErr := scope.namesHolderConfirmed(ctx, d.sessions, held.Holder); namedErr != nil {
 					writeBusUnavailable(w, namedErr)
@@ -2888,7 +2902,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: handoverErr.Error(), Code: listenerwire.CodeHandoverUnrecorded})
 				return
 			}
-			answer := roleSetResponse{Interest: item}
+			answer := roleSetResponse{Interest: item, HolderEpoch: granted.HolderEpoch()}
 			if roleWarning != "" {
 				answer.Warnings = []string{roleWarning}
 			}
@@ -2930,6 +2944,14 @@ func roleHeldElsewhere(role string) map[string]any {
 // of a lapsed holder's claim, which stands until the role reaper takes it, or 0 for a role no
 // record claims. A scheduler reads it and hands it back as POST /v1/roles/set's
 // if_claim_revision, so its claim is refused if the role moved in between.
+//
+// Both answers carry holder_epoch beside the holder they name, the holder epoch of that claim
+// (store.RoleClaim.HolderEpoch), which only a change of the role's holder raises. The key is left
+// out where no holder is named and where the claim carries no epoch, one the build before the
+// holder epoch granted and no renewal has bound. The claim is read from the role bucket stream's
+// leader (leaderRoleClaims), as each resolution that must not read the claim from before a
+// takeover reads it, and not with a direct get, which a copy one write behind the leader can
+// answer: so a read that starts after Envoy answered a claim names that claim's holder and epoch.
 //
 // Both answers carry client_instance_id too, the process the claim names as its holder
 // (store.RoleClaim.ClientInstanceID): on the 200 beside the live holder, and on the 404 beside a
@@ -2973,7 +2995,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
-		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
+		result, err := roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role)
 		if errors.Is(err, store.ErrMalformedRoleClaim) {
 			writeRoleClaimUnreadable(w, role, err)
 			return
@@ -3005,6 +3027,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			Dir:              result.Entry.Dir,
 			HandedBack:       result.HolderHandedBack,
 			Holder:           result.Holder,
+			HolderEpoch:      result.HolderEpoch,
 			HolderState:      result.HolderState,
 			Host:             result.Entry.HostOrMachine(),
 			LastSeen:         &result.Entry.UpdatedAt,
@@ -3979,14 +4002,22 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// handed-back claim and a role with no claim record are none: the record said what
 		// stands.
 		//
+		// A role the registration states a holder epoch for (holder_epochs) is renewed only over
+		// a claim read from the role bucket stream's leader whose epoch is not later than the
+		// stated one (store.Registry.RenewRoleClaimsStating); one whose claim carries a later epoch
+		// is renewed by nothing, which is no failure, and is answered in role_refusals as
+		// superseded. The status stays 200, and the registration's other effects go on.
+		//
 		// At the edge the renewal is held to the token's projects as a new claim is
 		// (edgeTopicHold.holdsRole, which holds every role off the edge): a claim of a role of
 		// none of them was released above, and one granted since is not renewed.
-		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole)
+		stated, statedNames := statedHolderEpochs(body.HolderEpochs)
+		renewal, err := d.registry.RenewRoleClaimsStating(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, hold.holdsRole, stated)
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
 			slog.Any("roles", renewal.Set),
-			slog.Any("renewed", renewal.Renewed))
+			slog.Any("renewed", renewal.Renewed),
+			slog.Any("superseded", renewal.Superseded))
 		if err != nil {
 			logger.Warn("listener subscribe left a role claim unrenewed",
 				slog.String("session_id", body.SessionID),
@@ -4039,8 +4070,48 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Capabilities: body.Capabilities,
 			Topics:       item.Topics,
 			Principal:    principal,
-		}, listenerwire.SubscribeResponse{Interest: item, Warnings: warnings, Delivery: delivery.answer}, logger)
+		}, listenerwire.SubscribeResponse{Interest: item, Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.Superseded, statedNames)}, logger)
 	}
+}
+
+// statedHolderEpochs is a request's holder_epochs keyed by each role's claim key
+// (store.RoleClaimKeyOf), the key the store reads that role's claim under, beside the name the
+// request gave each key, which its role_refusals name the role by (roleEffectRefusals). The
+// request names a role as POST /v1/roles/set takes it, in either form; a key the request states
+// in both forms is held to the lower of the two epochs, so a request never passes on the form it
+// happened to list last. A request that states none answers nil for both.
+func statedHolderEpochs(stated map[string]uint64) (store.HolderEpochs, map[string]string) {
+	if len(stated) == 0 {
+		return nil, nil
+	}
+	epochs := make(store.HolderEpochs, len(stated))
+	names := make(map[string]string, len(stated))
+	for name, epoch := range stated {
+		key := store.RoleClaimKeyOf(strings.TrimSpace(name))
+		if held, twice := epochs[key]; twice && held <= epoch {
+			continue
+		}
+		epochs[key], names[key] = epoch, name
+	}
+	return epochs, names
+}
+
+// roleEffectRefusals is the role_refusals of an answer whose effects the store refused on the
+// roles of superseded (claim keys), each named as the request named it (statedHolderEpochs), and
+// none where it refused none, so the answer then leaves the key out.
+func roleEffectRefusals(superseded []string, names map[string]string) []listenerwire.RoleEffectRefusal {
+	if len(superseded) == 0 {
+		return nil
+	}
+	refusals := make([]listenerwire.RoleEffectRefusal, 0, len(superseded))
+	for _, role := range superseded {
+		name, named := names[role]
+		if !named {
+			name = role
+		}
+		refusals = append(refusals, listenerwire.RoleEffectRefusal{Role: name, Reason: listenerwire.RoleEffectSuperseded})
+	}
+	return refusals
 }
 
 // knownRecordWriteTimeout bounds the one write of a session's known-session record a registration
@@ -4189,8 +4260,12 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// The role claims released are the ones this process holds, never the whole session's:
 		// a session id names no process, and a second process that resumed this one's id hands
 		// back a role it does not hold. This route never forces a release; DELETE
-		// /v1/interests/<session_id> is the one that does.
-		removed, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID})
+		// /v1/interests/<session_id> is the one that does. A role the request states a holder
+		// epoch for (holder_epochs) is neither released nor marked where its claim, read from the
+		// role bucket stream's leader, carries a later epoch: its lane topic stays, and the role
+		// is answered in role_refusals as superseded, while the request's other effects go on.
+		stated, statedNames := statedHolderEpochs(body.HolderEpochs)
+		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated})
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return
@@ -4223,10 +4298,11 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// every named topic was kept, and a removal from a session the bucket holds no record
 		// for all answer the empty list, and the store's nil is written as that empty list
 		// rather than as null.
+		removed := removal.Removed
 		if removed == nil {
 			removed = []string{}
 		}
-		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removed})
+		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removed, RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})
 	})
 	v1.HandleFunc("/v1/roles/set", roleSetHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/roles/", roleGetHandler(d, logger))

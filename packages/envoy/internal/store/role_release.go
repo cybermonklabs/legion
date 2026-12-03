@@ -48,6 +48,13 @@ type RoleReleaseAuthority struct {
 	// (ReleaseRefusedRoleClaims) uses it too: that registration is the session's own, so no
 	// process of that session keeps it.
 	Force bool
+	// HolderEpochs is the holder epoch the release's request states for each role it acts on
+	// (HolderEpochs), which only POST /v1/interests/unsubscribe states. A role named here is
+	// read from the role bucket stream's leader for every decision of its release, and its claim
+	// is neither freed nor marked where that claim carries a later epoch: the release is a
+	// former holder's, refused as superseded (errRoleEffectSuperseded), and the role's lane
+	// topic stays. A role not named here is released as before.
+	HolderEpochs HolderEpochs
 	// handsBack is this release's statement that it is its caller's own hand-back of the roles
 	// whose lane topics it names, so a claim it may not free is marked handed back rather than
 	// left as it stands (RoleClaim.HandedBack, Registry.markRoleClaimHandedBack). It is
@@ -57,6 +64,14 @@ type RoleReleaseAuthority struct {
 	// nothing back, whatever it carries.
 	handsBack bool
 }
+
+// errRoleEffectSuperseded is the answer of a release, or of its hand-back's mark, refused on one
+// role because the claim its conditional write would be made over carries a later holder epoch
+// than the one the request stated (roleClaimWriteSuperseded). Nothing of that role was written.
+// The release of many roles (releaseRoleClaims, releaseAllRoleClaims) reads it as that role's
+// refusal, keeps the role's lane topic and goes on to the next role; it never leaves this
+// package, since only a release that states epochs can meet it.
+var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
 // frees reports whether this release may delete claim, the stored claim of a role the release
 // names, from the session sessionID. The claim must be that session's, and then the release must
@@ -94,26 +109,34 @@ func (a RoleReleaseAuthority) frees(claim RoleClaim, sessionID string) bool {
 // is not a role lane's, a wildcard, a role no record claims, a role another session holds, and
 // a role this release did free.
 //
+// It answers too the roles it refused as superseded (errRoleEffectSuperseded), sorted and
+// without repeats: a role the release states an epoch for whose claim carries a later one. Each
+// such role's lane topic is among the ones left standing, whoever the claim names now, since
+// nothing of the role was this release's to touch.
+//
 // A release that is its caller's hand-back (RoleReleaseAuthority.handsBack) marks a claim it may
 // not free rather than leaving it as it stands (releaseReadRoleClaim). Nothing here infers that:
 // whether a list of topics is the caller's own hand-back is something only Registry.Remove knows,
 // and only it may say so.
-func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
-	var kept []string
+func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, []string, error) {
+	var kept, superseded []string
 	for _, topic := range topics {
 		role, ok := roleOfTopic(topic)
 		if !ok {
 			continue
 		}
 		stands, err := r.releaseRoleClaim(ctx, sessionID, role, release)
-		if err != nil {
-			return nil, err
+		if errors.Is(err, errRoleEffectSuperseded) {
+			superseded = append(superseded, role)
+		} else if err != nil {
+			return nil, nil, err
 		}
 		if stands {
 			kept = append(kept, topic)
 		}
 	}
-	return kept, nil
+	slices.Sort(superseded)
+	return kept, slices.Compact(superseded), nil
 }
 
 // releaseRoleClaim reads role's claim and, when release authorises freeing it from sessionID
@@ -133,7 +156,7 @@ func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topi
 // or skips one no KV call can delete. Nothing can say whose that claim is either, so it stands
 // for no topic, and the one the caller named is removed from the record like any other.
 func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string, release RoleReleaseAuthority) (bool, error) {
-	claim, err := r.RoleClaim(ctx, role)
+	claim, err := release.HolderEpochs.of(role).readClaim(ctx, r, role)
 	if errors.Is(err, bus.ErrRefused) {
 		r.logger().Warn("role registry left a stored claim it cannot read to the role reaper", slog.Int("key_bytes", len(role)), slog.String("error", err.Error()))
 		return false, nil
@@ -219,10 +242,17 @@ const roleClaimReleaseAttempts = 3
 // the caller asked to free a claim this release authorises and it is still held, and a release
 // that could not free it must not report that it did. A read of the claim that did not answer
 // fails it the same way, since the release cannot tell which record it met.
+//
+// A release that states an epoch for role (RoleReleaseAuthority.HolderEpochs) re-reads the claim
+// from the role bucket stream's leader, and over a record that carries a later epoch it neither
+// deletes nor marks: it answers errRoleEffectSuperseded, with the claim standing as this
+// session's, so its lane topic stays (writeRoleClaim, roleClaimWriteSuperseded).
 func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority) (bool, error) {
+	stated := release.HolderEpochs.of(role)
 	outcome, stood, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
+		stated:   stated,
 		// The grant this release read, through the holder's renewals and an adoption, and no
 		// fresh grant, while this release may free it.
 		writes: func(claim RoleClaim) bool { return release.frees(claim, sessionID) && claim.sameGrant(read) },
@@ -234,6 +264,8 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("release role %s's claim held by %s: %w", role, sessionID, err)
+	case outcome == roleClaimWriteSuperseded:
+		return true, errRoleEffectSuperseded
 	case outcome == roleClaimWriteRaced:
 		return false, fmt.Errorf("release role %s's claim held by %s: the claim was renewed under each of this release's %d conditional deletes and is left standing", role, sessionID, roleClaimReleaseAttempts)
 	case outcome != roleClaimWriteStood:
@@ -248,7 +280,7 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 	if !release.handsBack {
 		return stands, nil
 	}
-	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood)
+	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood, stated)
 }
 
 // markRoleClaimHandedBack writes read back with RoleClaim.HandedBack set, the mark a hand-back
@@ -289,11 +321,14 @@ func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role str
 //
 // A mark that could not be written under any attempt, and a read or write that did not answer,
 // fail the release naming the role, exactly as an exhausted delete does: the caller asked for a
-// hand-back, and a release that left no mark must not report that it made one.
-func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim) error {
+// hand-back, and a release that left no mark must not report that it made one. A hand-back that
+// states an epoch for role (stated) reads again from the role bucket stream's leader and marks no
+// claim that carries a later one: it answers errRoleEffectSuperseded.
+func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim, stated roleEpochStatement) error {
 	outcome, _, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
+		stated:   stated,
 		// The claim this hand-back read, through a renewal or an adoption, and no fresh grant.
 		writes: func(claim RoleClaim) bool {
 			return claim.HolderSessionID == sessionID && !claim.HandedBack && claim.sameGrant(read) &&
@@ -313,6 +348,8 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 	switch {
 	case err != nil:
 		return fmt.Errorf("mark role %s's claim held by %s handed back: %w", role, sessionID, err)
+	case outcome == roleClaimWriteSuperseded:
+		return errRoleEffectSuperseded
 	case outcome == roleClaimWriteRaced:
 		return fmt.Errorf("mark role %s's claim held by %s handed back: the claim was written again under each of this release's %d conditional writes and is left unmarked", role, sessionID, roleClaimReleaseAttempts)
 	}
@@ -431,11 +468,19 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 // grant made since that read is left standing, as it is where the view names the role, and a
 // release that failed has already ended this one. That scan releases each claim from the record
 // it delivered rather than reading it again, and says there what that costs.
-func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) error {
+//
+// It answers the roles it refused as superseded, sorted: each role the release states an epoch
+// for (RoleReleaseAuthority.HolderEpochs) whose claim carries a later one, which it neither
+// freed nor touched, and whose lane topic Registry.Remove keeps in the session's record.
+func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
 	weighed, viewErr := r.weighedRoles(sessionID, topics)
+	var superseded []string
 	for _, role := range weighed {
-		if _, err := r.releaseRoleClaim(ctx, sessionID, role, release); err != nil {
-			return err
+		_, err := r.releaseRoleClaim(ctx, sessionID, role, release)
+		if errors.Is(err, errRoleEffectSuperseded) {
+			superseded = append(superseded, role)
+		} else if err != nil {
+			return nil, err
 		}
 	}
 	// weighedRoles returns only RolesHeldBy's refusal, which is only ErrRoleViewNotReady -
@@ -444,9 +489,14 @@ func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, t
 	// failed returned above, so the loop weighed every role of weighed, and the scan leaves them
 	// all alone.
 	if viewErr != nil {
-		return r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		scanned, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		if err != nil {
+			return nil, err
+		}
+		superseded = append(superseded, scanned...)
+		slices.Sort(superseded)
 	}
-	return nil
+	return superseded, nil
 }
 
 // releaseAllRoleClaimsByScan releases every claim sessionID holds that the role bucket holds a
@@ -526,7 +576,7 @@ func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, t
 // heartbeating never becomes. The other direction stays safe either way, because the delete
 // releaseReadRoleClaim sends is conditional on the revision the scan read: a claim another
 // session wins after the scan is kept, not deleted.
-func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) error {
+func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) ([]string, error) {
 	r.logger().Info("role registry fell back to a scan of the role bucket to release a session's claims; its claim view cannot be served",
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
@@ -546,8 +596,9 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	defer refusedKeys.report(r.logger(), sessionID)
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
-		return fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}
+	var superseded []string
 	for _, scanned := range claims {
 		role := scanned.Role
 		if slices.Contains(weighed, role) {
@@ -561,11 +612,22 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 			undecodable.met(role, scanned.Err)
 			continue
 		}
-		if _, err := r.releaseReadRoleClaim(ctx, sessionID, role, scanned.Claim, release); err != nil {
-			return err
+		// A role the release states an epoch for is decided on the leader's record and not on
+		// the scan's copy, which can still hold a delete marker or a former holder's claim
+		// (releaseRoleClaim reads it so); every other role on the record the scan delivered.
+		var err error
+		if release.HolderEpochs.of(role).named {
+			_, err = r.releaseRoleClaim(ctx, sessionID, role, release)
+		} else {
+			_, err = r.releaseReadRoleClaim(ctx, sessionID, role, scanned.Claim, release)
+		}
+		if errors.Is(err, errRoleEffectSuperseded) {
+			superseded = append(superseded, role)
+		} else if err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return superseded, nil
 }
 
 // claimsLeft counts the claims one run of releaseAllRoleClaimsByScan left in the bucket for one

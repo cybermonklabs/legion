@@ -49,7 +49,7 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 
-			removed, err := reg.Remove(context.Background(), holder, []string{roleTopic, releaseKeptTopic}, tc.authority)
+			removal, err := reg.Remove(context.Background(), holder, []string{roleTopic, releaseKeptTopic}, tc.authority)
 			if err != nil {
 				t.Fatalf("release %s's interests: %v", holder, err)
 			}
@@ -59,14 +59,14 @@ func TestAReleaseKeepsTheLaneTopicOfAClaimItDidNotFree(t *testing.T) {
 				// Both topics the request named are gone, which leaves no record at all,
 				// and both are what the release answers it removed.
 				assertInterestMissing(t, reg, holder)
-				assertRemovedTopics(t, removed, roleTopic, releaseKeptTopic)
+				assertRemovedTopics(t, removal.Removed, roleTopic, releaseKeptTopic)
 				return
 			}
 			assertRoleHolder(t, reg, role, holder)
 			assertInterestTopicsForSession(t, reg, holder, roleTopic)
 			// The answer is the topics that left the record, so the kept lane topic is not in
 			// it even though the request named it.
-			assertRemovedTopics(t, removed, releaseKeptTopic)
+			assertRemovedTopics(t, removal.Removed, releaseKeptTopic)
 		})
 	}
 }
@@ -82,7 +82,7 @@ func TestAReleaseThatKeepsEveryTopicItNamedLeavesTheRecordWhole(t *testing.T) {
 	roleTopic := contracts.RoleTopicPrefix + role
 	reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 
-	removed, err := reg.Remove(context.Background(), holder, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance})
+	removal, err := reg.Remove(context.Background(), holder, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimSecondInstance})
 	if err != nil {
 		t.Fatalf("release %s's claim of %s from a second process: %v", holder, role, err)
 	}
@@ -90,7 +90,7 @@ func TestAReleaseThatKeepsEveryTopicItNamedLeavesTheRecordWhole(t *testing.T) {
 	assertRoleHolder(t, reg, role, holder)
 	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, roleTopic)
 	// Nothing left the record, so the release answers no topic at all.
-	assertRemovedTopics(t, removed)
+	assertRemovedTopics(t, removal.Removed)
 }
 
 // The whole of the incident, on one session id: a first process takes the role and renews it; it
@@ -139,13 +139,13 @@ func TestASecondProcessThatTookALapsedClaimKeepsItThroughTheFirstsRelease(t *tes
 	claimRoleAs(t, reg, session, "example-host", role, roleClaimSecondInstance)
 
 	// 4. The first process's release arrives, naming itself.
-	removed, err := reg.Remove(ctx, session, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance})
+	removal, err := reg.Remove(ctx, session, []string{roleTopic}, RoleReleaseAuthority{ClientInstanceID: roleClaimInstance})
 	if err != nil {
 		t.Fatalf("the first process's release of %s: %v", role, err)
 	}
 	// The second process holds the claim, so the lane topic stays and the release answers that
 	// it removed nothing.
-	assertRemovedTopics(t, removed)
+	assertRemovedTopics(t, removal.Removed)
 	taken := storedRoleClaim(t, reg, role)
 	if taken.HolderSessionID != session || taken.ClientInstanceID != roleClaimSecondInstance || taken.HandedBack {
 		t.Fatalf("the claim after the first process's release is %+v, want %s's claim of process %q, unmarked", taken, session, roleClaimSecondInstance)

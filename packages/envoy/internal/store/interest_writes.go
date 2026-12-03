@@ -713,31 +713,38 @@ func (h LaneHolders) Keeps(sessionID, topic string) bool {
 // administrator's force frees them all; neither leaves a mark, since a mark is for the hand-back
 // that could free nothing, whether the claim it marks names a process or none.
 //
+// A release that states holder epochs (RoleReleaseAuthority.HolderEpochs) is refused on each
+// role it states an epoch for whose claim carries a later one: that role's claim is neither
+// freed nor marked, its lane topic stays in the record and out of Removed, and the role is
+// answered in Superseded. A deregistration keeps those lane topics too: it removes the record's
+// other topics rather than deleting the record. Every other role and topic goes as before.
+//
 // A session id under the chunk keys' prefix (kvchunk.Prefix) names no session, and a delete of it
 // would delete a chunk a stored manifest names, so its removal is refused (kvchunk.ReservedKey, a
 // bus.ErrRefused the routes answer 400) before anything is read or released.
-func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
+func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (InterestRemoval, error) {
 	if kvchunk.IsChunkKey(sessionID) {
-		return nil, kvchunk.ReservedKey(sessionID)
+		return InterestRemoval{}, kvchunk.ReservedKey(sessionID)
 	}
 	if len(topics) == 0 {
 		record, _, err := r.getWithRevision(ctx, sessionID, readBucket)
 		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) && !errors.Is(err, ErrMalformedInterest) {
-			return nil, err
+			return InterestRemoval{}, err
 		}
-		if err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release); err != nil {
-			return nil, err
+		superseded, err := r.releaseAllRoleClaims(ctx, sessionID, record.Topics, release)
+		if err != nil {
+			return InterestRemoval{}, err
 		}
-		return nil, r.removeInterestTopics(ctx, sessionID, topics)
+		return InterestRemoval{Superseded: superseded}, r.deregisterInterests(ctx, sessionID, record.Topics, superseded)
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
-	kept, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
+	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
 	if err != nil {
-		return nil, err
+		return InterestRemoval{}, err
 	}
 	removed := topicsExcept(topics, kept)
 	if len(removed) == 0 {
-		return removed, nil
+		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	// Removing a topic removes every form of it the record holds (Remove), so the answer names
 	// those too: a client that followed both forms reads that the one it did not name is gone,
@@ -746,12 +753,46 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 	others := r.otherFormsHeld(ctx, sessionID, removed)
 	err = r.removeInterestTopics(ctx, sessionID, removed)
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return nil, nil
+		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
-		return nil, err
+		return InterestRemoval{}, err
 	}
-	return slices.Concat(removed, others), nil
+	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded}, nil
+}
+
+// InterestRemoval is what one Registry.Remove did: the topics it removed, which POST
+// /v1/interests/unsubscribe reports as removed (none for a deregistration), and the roles its
+// release refused as superseded, sorted, which that route reports as its role refusals. A
+// removal that states no holder epochs refuses none.
+type InterestRemoval struct {
+	Removed    []string
+	Superseded []string
+}
+
+// deregisterInterests ends sessionID's interests for a deregistration that read topics, the
+// record's topics, and whose release refused the roles of superseded: it deletes the whole
+// record (removeInterestTopics with no topics), as a deregistration always has, unless the record
+// carries the lane topic of a refused role, which is the interest half of a claim the release did
+// not touch. Then it removes the record's other topics and keeps those lane topics.
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, superseded []string) error {
+	var kept []string
+	for _, topic := range topics {
+		if role, ok := roleOfTopic(topic); ok && slices.Contains(superseded, role) {
+			kept = append(kept, topic)
+		}
+	}
+	if len(kept) == 0 {
+		return r.removeInterestTopics(ctx, sessionID, nil)
+	}
+	removed := topicsExcept(topics, kept)
+	if len(removed) == 0 {
+		return nil
+	}
+	if err := r.removeInterestTopics(ctx, sessionID, removed); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return err
+	}
+	return nil
 }
 
 // otherFormsHeld is each topic sessionID's record holds that is another form of one of topics

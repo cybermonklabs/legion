@@ -138,9 +138,9 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 
 	remove := func(id string, topics ...string) {
 		t.Helper()
-		removed, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
-		if err != nil || (len(topics) != 0 && !slices.Equal(removed, topics)) {
-			t.Fatalf("remove %v from %s = %v, %v", topics, id, removed, err)
+		removal, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
+		if err != nil || (len(topics) != 0 && !slices.Equal(removal.Removed, topics)) {
+			t.Fatalf("remove %v from %s = %v, %v", topics, id, removal.Removed, err)
 		}
 	}
 	remove("ses_unsubscribes", extra)
