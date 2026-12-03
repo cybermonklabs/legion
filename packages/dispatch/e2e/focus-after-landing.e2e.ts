@@ -4,7 +4,14 @@
  * without replacing the server's reads or writes with recorded answers.
  */
 import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, snoozeAsk } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  requestApproval,
+  snoozeAsk,
+  withOpenedAsk,
+} from "./api";
 import {
   afterPress,
   captureControl,
@@ -238,5 +245,54 @@ for (const [write, title] of inboxWrites) {
         await expectHandoff(target, name);
       });
     }
+  }
+}
+
+// R2 of the spec, for the Inbox's open approval: once the change request that Request changes
+// in its dialog sends has landed, the approval leaves the Inbox, and the focus goes where the
+// Inbox's hand-off puts it, never to the page body. Measured in Chromium against the real
+// server at 54ef4652: at 1024 px as the last item the focus is on BODY, three runs of three.
+for (const width of [READING_PANE_WIDTH, 1024]) {
+  for (const another of [true, false]) {
+    const items = another ? "with another ask left" : "as the last item";
+    // SLOW(>=2s): seed an approval, open it in its pane and wait for the real review and redraw.
+    test(`Request changes on an approval at ${width} px ${items} hands the focus on once its review lands`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ height: 900, width });
+      await seedProject();
+      const next = another ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
+      const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+      const artifact = issue.primary_artifact_id;
+      const { ask } = withOpenedAsk(await requestApproval(artifact, {}, asSession()));
+      await page.goto("/");
+      const head = await askControls(page, ask.id);
+      await head.getByRole("button", { exact: true, name: "Request changes" }).press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Request changes" });
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole("textbox").fill("Name the rollback step.");
+      const submit = dialog.getByRole("button", { exact: true, name: "Request changes" });
+      await pressAndRelease(submit, "POST", new RegExp(`/api/v1/artifacts/${artifact}/reviews$`));
+
+      await expect(inboxRow(page, ask.id)).toHaveCount(0);
+      await expect(dialog).toHaveCount(0);
+      const inColumns = width === READING_PANE_WIDTH;
+      let target: Locator;
+      let name: string;
+      if (next !== undefined) {
+        if (inColumns) {
+          await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", next.ask.id);
+        } else {
+          await expect(readingView(page)).toHaveAttribute("data-inbox-reading-row", next.ask.id);
+        }
+        name = "the next item's reading pane scroller";
+        target = paneScroller(page);
+      } else {
+        await expect(paneScroller(page)).toHaveCount(0);
+        name = inColumns ? "Inbox items" : "Inbox";
+        target = page.getByRole("region", { exact: true, name });
+      }
+      await expectHandoff(target, name);
+    });
   }
 }
