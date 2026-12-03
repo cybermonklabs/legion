@@ -219,7 +219,7 @@ type Claim struct {
 	// claims.session_agent.
 	SessionAgent plan.AgentID
 	// Abandoned is the session this claim stopped resuming when it last forgot one
-	// (forgetSession), and why. The session itself stays in its store — nothing of it is deleted
+	// (forgetStored), and why. The session itself stays in its store — nothing of it is deleted
 	// — so this is the one record of where it went, for the operator who may want to read it and
 	// for the agent that replaces it, which is told of it in the first task it is given
 	// (abandonedTask). It is persisted, since that first task can be a launch and a daemon
@@ -232,7 +232,7 @@ type Claim struct {
 	// last of them ended, and whether the session has finished a turn at all (dispatch://INFRA-2045
 	// R1).
 	// It is persisted, so a daemon restart reads the count the daemon before it kept, and it goes
-	// with the session it is of (forgetSession).
+	// with the session it is of (forgetStored).
 	SessionRun SessionRun
 	// EndedWork is what the last let-go of the claim's process ended of the work its agent had
 	// running, for the next process to be told (EndedWork, recordEnd). It is persisted, since the
@@ -633,9 +633,9 @@ type Claim struct {
 	// AgentResumeGeneration is the generation of the launch that had Oh My Pi resume the claim's
 	// session by its id itself (`--resume=<session id>`, runtime.SpawnSpec.ResumeByAgent), and 0
 	// where no such launch is outstanding. start sets it, and only while it is 0, with the launch
-	// it names; register clears it in the write that records the session and its file, and
-	// forgetSession clears it with the session. No other code writes it. The store keeps it in
-	// claims.agent_resume_generation.
+	// it names; register clears it in the write that records the session and its file, and the
+	// forget clears it with the session (forgetStored). No other code writes it. The store keeps it
+	// in claims.agent_resume_generation.
 	AgentResumeGeneration uint64
 	// ReviewLaunchHead is the head a reviewer's launch gave it (runtime.SpawnSpec.ReviewHead, ""
 	// for a launch given none), and ReviewLaunchGeneration that launch's generation: where the
@@ -712,7 +712,7 @@ type Claim struct {
 	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
-	// (forgetSession) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an
+	// (forgetStored) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an
 	// attempt limit here, since a limit would fail every claim of a project at once in a provider
 	// outage.
 	ProviderErrorRun int
@@ -1480,7 +1480,7 @@ type Deps struct {
 	// rather than at the end of its live window (dispatch://INFRA-392), so a message to a role
 	// released or suspended raises its wake rather than being stored for a session nothing reads.
 	// The claim's own session id is what it carries, read before any path that clears it
-	// (forgetSession). Nil tells no one — a daemon with no Envoy listener — and a claim that
+	// (forgetStored). Nil tells no one — a daemon with no Envoy listener — and a claim that
 	// recorded no session tells nothing. It is called inside the machine's decision, so it returns
 	// at once and does the call elsewhere.
 	SessionGone func(session string)
@@ -4675,7 +4675,7 @@ func (s RegisteredPods) clone() RegisteredPods {
 //
 //   - A claim that shows a session it held, now (Session) or abandoned (Claim.Abandoned), may have
 //     registered an agent in any pod, which nothing stored names, so the set is Unknown.
-//     forgetSession writes the abandoned record whenever it drops a session, in the write that
+//     forgetStored writes the abandoned record whenever it drops a session, in the write that
 //     drops it, and nothing clears it: the next abandonment replaces it. The daemon's update round
 //     names every member that had not answered whose set is unknown, for any pod
 //     (internal/daemon's workOnRoundPod): the rule errs towards naming a role that lost work.
@@ -5413,7 +5413,7 @@ func (a AbandonedSession) OfAnotherAgent(agent plan.AgentID) bool {
 // process may still run, and deleting its registration would leave a live agent unreachable until
 // its next heartbeat wrote it again.
 //
-// It reads the session id from the claim before anything clears it (forgetSession), and a claim
+// It reads the session id from the claim before anything clears it (forgetStored), and a claim
 // that recorded none — never registered, or already forgotten — has nothing to stop. A relaunch
 // of the claim registers the same session again — in the same decision after a death, or at a
 // later wake after a suspension — which is the state the listener should then read, so the stop
@@ -5460,8 +5460,9 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 }
 
 // forgetSession drops the session the claim records now, leaving the claim as one no agent has
-// registered for: the next launch is a fresh spawn that provisions its workspace anew. It applies
-// the forget to the claim (forgetStored) and to the machine's memory-only state (forgetMemory).
+// registered for: the next launch is a fresh spawn that provisions its workspace anew. It records
+// the session it drops as abandoned and applies the forget to the machine's memory and the claim's
+// stored fields in one place (forget).
 //
 // It runs after the old process's record is written, and on a claim that runs nothing — queued,
 // suspended, failed or retired — whose process was already let go, or that never had one, so no
@@ -5471,9 +5472,16 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // why is the sentence the abandoned session is recorded under, which can carry a runtime's or a
 // provider's text, so it is kept as a far side's error text is (storetext.FarSideError).
 func (m *Machine) forgetSession(why string) {
-	abandoned := m.abandonedSession(why)
+	m.forget(m.abandonedSession(why))
+}
+
+// forget applies a forget to the machine in one place, in the order its two halves require:
+// forgetMemory reads the session and the ended-work record the claim holds and logs what the old
+// session's process ended, then forgetStored clears them and marks the record told, so the memory
+// half runs first.
+func (m *Machine) forget(abandoned AbandonedSession) {
 	m.forgetMemory(abandoned)
-	forgetStored(&m.claim, true, abandoned, "")
+	forgetStored(&m.claim, abandoned)
 }
 
 // abandonedSession is the record of the session the claim holds now, left behind for why, or the
@@ -5491,8 +5499,8 @@ func (m *Machine) abandonedSession(why string) AbandonedSession {
 	}
 }
 
-// forgetMemory applies the forget's memory-only state to the machine, over an abandoned the claim's
-// row already holds. Where a session is dropped (abandoned names one) the cause of an earlier
+// forgetMemory applies the forget's memory-only state to the machine; the stored-field changes go
+// beside it (forgetStored). Where a session is dropped (abandoned names one) the cause of an earlier
 // forget the machine kept for the fresh agent's launches goes with it (Machine.lostCause; one that
 // drops nothing keeps it), and the record of what the old session's process ended, if it still
 // tells, is logged as not told to the fresh agent — the stored change that marks it told is
@@ -5512,22 +5520,17 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	m.admitted.Store(nil)
 }
 
-// forgetStored records on c the stored-field changes a start makes. Where agent is set, c records
-// it as the agent of the session the next launch begins or takes (Claim.SessionAgent), whether or
-// not a session is left, so the admission that writes c names the agent of a never-launched claim's
-// first session and of a session a claim held without a recorded agent. Where forget is set, it
-// also makes every stored-field change of forgetting the session the claim records: the session and
-// its file are cleared, and where c holds one to leave — abandoned names it — the session is
-// recorded as abandoned, with why it was (AbandonedSession), since nothing else keeps where it went
-// and the fresh agent is told of it in its first task (abandonedTask). The turns reported for that
-// session go with it (Claim.TurnOutcomes): the next agent is one the provider has refused nothing
-// of, so the claim's run of refused turns starts again. The mark of a start Oh My Pi resumed by the
-// session's id goes with it too (Claim.AgentResumeGeneration).
+// forgetStored makes on c every stored-field change of forgetting the session the claim records:
+// the session and its file are cleared, and where c holds one to leave — abandoned names it — the
+// session is recorded as abandoned, with why it was (AbandonedSession), since nothing else keeps
+// where it went and the fresh agent is told of it in its first task (abandonedTask). The turns
+// reported for that session go with it (Claim.TurnOutcomes): the next agent is one the provider has
+// refused nothing of, so the claim's run of refused turns starts again. The mark of a start Oh My
+// Pi resumed by the session's id goes with it too (Claim.AgentResumeGeneration).
 //
-// The admission writes c whole in its one store write (revive), so a relaunch from the row before
-// the launch's first write starts the agent in a session of its own and never resumes one left
-// behind. This is where the row is given the forget; the machine's memory-only state is applied
-// beside it (forgetMemory).
+// It changes c alone. Where c is the row an admission is about to write, the row lands with the
+// forget; where c is the machine's own claim, the change stands in memory and reaches the row only
+// at the next claim write. The machine's memory-only state is applied beside it (forgetMemory).
 //
 // A fresh session is not told the old session's record of what the last let-go of its process
 // ended (EndedWork): a record that still tells is marked told, by no delivery (ToldBy empty), so no
@@ -5547,23 +5550,18 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // that was told once would never be told again until a turn of it ended with no error at all. The
 // session's run of ended launches goes with it too (Claim.SessionRun): the new session has ended no
 // launch and finished no turn.
-func forgetStored(c *Claim, forget bool, abandoned AbandonedSession, agent plan.AgentID) {
-	if forget {
-		if abandoned.Session != "" {
-			c.Abandoned = abandoned
-			if e := &c.EndedWork; e.Tells() {
-				e.Told, e.ToldBy = true, ""
-			}
+func forgetStored(c *Claim, abandoned AbandonedSession) {
+	if abandoned.Session != "" {
+		c.Abandoned = abandoned
+		if e := &c.EndedWork; e.Tells() {
+			e.Told, e.ToldBy = true, ""
 		}
-		c.Session, c.SessionFile = "", ""
-		c.AgentResumeGeneration = 0
-		c.TurnOutcomes = nil
-		c.ProviderErrorRun = 0
-		c.SessionRun = SessionRun{}
 	}
-	if agent != "" {
-		c.SessionAgent = agent
-	}
+	c.Session, c.SessionFile = "", ""
+	c.AgentResumeGeneration = 0
+	c.TurnOutcomes = nil
+	c.ProviderErrorRun = 0
+	c.SessionRun = SessionRun{}
 }
 
 // fail puts the claim where nothing relaunches it: its timers stop, its locator goes, and the

@@ -3474,10 +3474,14 @@ func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 // the failure it still carries and the session it records, which is what `legion claims list`
 // reads off the live machine and what the next persist writes. So a retry in a new session passes
 // that session to the admission to leave behind (revive): the admission asks whether it may be left
-// before it writes (mayForget), which changes nothing, and writes it left behind beside the
-// record's clear. A launch check that refuses after the admission — launchAfter's own, or a parked
-// wake's recheck when its turn comes — finds the session and the record cleared on the live machine
-// and on the row the admission wrote.
+// before it writes (mayForget), which changes nothing, and writes the session left behind on the
+// row — cleared, with the record of where it went. The failure record and the budgets are not on
+// that write: the admission's admitted clears them in memory, after the write (revive), so the row
+// the admission wrote still holds them as AdmitClaim wrote them until the next claim write carries
+// the clear to it. A launch check that refuses after the admission — launchAfter's own, or a parked
+// wake's recheck when its turn comes — finds the session left behind and the record cleared on the
+// live machine, and on the row the admission wrote the session left behind with the record still as
+// it was.
 //
 // The agent of a claim held for OpenAI's cyber-policy refusal (Claim.HeldForCyberPolicy) is
 // launched again by a retry someone decided alone: the held phase's retry (RequestRetry.Decided)

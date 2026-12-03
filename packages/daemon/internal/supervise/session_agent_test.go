@@ -355,9 +355,10 @@ func TestReviveLeavesAnotherAgentsSessionWhoeverCallsIt(t *testing.T) {
 
 // A decision that brings the claim back writes the forget whole on the claim the admission writes
 // (revive, forgetStored): the session cleared, the session left behind recorded, the record of what
-// the old process ended marked told, the refused-turn run and the session's run of ended launches
-// cleared, and start's agent recorded as the session's — a never-launched claim's row names the
-// first agent its start names. So a relaunch from the row before the launch's first write — the
+// the old process ended marked told, the refused-turn run, the session's run of ended launches and
+// the mark of a resume by the session's id cleared, and start's agent recorded as the session's — a
+// never-launched claim's row names the first agent its start names. So a relaunch from the row
+// before the launch's first write — the
 // daemon's boot relaunch of a released launch (RequestSpawn.Unfinished), or a relaunch after a
 // launching write the store refused (rebuild) — starts the new agent in a session of its own, never
 // resumes one left behind, and tells it none of the old session's work. The fault: a stored field
@@ -386,6 +387,13 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 		s.refuseWhere(nil)
 		h.advance(testProbe)
 	}
+	startForB := func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }
+	wantHandOverToB := func(t *testing.T, s Claim) {
+		if s.Session != "" || s.SessionAgent != keyAgentB || s.Abandoned.Session != session || s.Abandoned.Agent != stepAgentA {
+			t.Fatalf("the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",
+				s.Session, s.SessionAgent, s.Abandoned, keyAgentB, session, stepAgentA)
+		}
+	}
 	for _, tc := range []struct {
 		name     string
 		claim    func() Claim
@@ -396,40 +404,31 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 		{
 			name:     "a start for another agent, relaunched after a refused launching write",
 			claim:    releasedOfA,
-			request:  func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} },
+			request:  startForB,
 			relaunch: probeRelaunch,
-			wantRow: func(t *testing.T, s Claim) {
-				if s.Session != "" || s.SessionAgent != keyAgentB || s.Abandoned.Session != session || s.Abandoned.Agent != stepAgentA {
-					t.Fatalf("the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",
-						s.Session, s.SessionAgent, s.Abandoned, keyAgentB, session, stepAgentA)
-				}
-			},
+			wantRow:  wantHandOverToB,
 		},
 		{
 			name:     "a start for another agent, relaunched by the daemon's boot",
 			claim:    releasedOfA,
-			request:  func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} },
+			request:  startForB,
 			relaunch: bootRelaunch,
-			wantRow: func(t *testing.T, s Claim) {
-				if s.Session != "" || s.SessionAgent != keyAgentB || s.Abandoned.Session != session || s.Abandoned.Agent != stepAgentA {
-					t.Fatalf("the row records session %q of agent %q, abandoned %+v; want no session, agent %s, and %q left behind as %s's",
-						s.Session, s.SessionAgent, s.Abandoned, keyAgentB, session, stepAgentA)
-				}
-			},
+			wantRow:  wantHandOverToB,
 		},
 		{
-			name: "a start for another agent carries the ended work and the refused-turn run whole",
+			name: "a start for another agent carries the ended work, the refused-turn run and the resume mark whole",
 			claim: func() Claim {
 				c := releasedOfA()
 				c.EndedWork, c.ProviderErrorRun, c.TurnOutcomes, c.SessionRun = endedTells, 4, refusedRun, SessionRun{Ends: 1}
+				c.AgentResumeGeneration = 5
 				return c
 			},
-			request:  func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} },
+			request:  startForB,
 			relaunch: probeRelaunch,
 			wantRow: func(t *testing.T, s Claim) {
-				if !s.EndedWork.Told || s.ProviderErrorRun != 0 || len(s.TurnOutcomes) != 0 || s.SessionRun.Ends != 0 {
-					t.Fatalf("the row tells %t, keeps %d provider errors, %d turns and a session run ending %d launches; want %s told nothing of %s's work and its session's records cleared",
-						s.EndedWork.Told, s.ProviderErrorRun, len(s.TurnOutcomes), s.SessionRun.Ends, keyAgentB, stepAgentA)
+				if !s.EndedWork.Told || s.ProviderErrorRun != 0 || len(s.TurnOutcomes) != 0 || s.SessionRun.Ends != 0 || s.AgentResumeGeneration != 0 {
+					t.Fatalf("the row tells %t, keeps %d provider errors, %d turns, a session run ending %d launches and resume mark %d; want %s told nothing of %s's work and its session's records cleared",
+						s.EndedWork.Told, s.ProviderErrorRun, len(s.TurnOutcomes), s.SessionRun.Ends, s.AgentResumeGeneration, keyAgentB, stepAgentA)
 				}
 			},
 		},
@@ -444,7 +443,6 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			request: func(h *harness) Event {
 				return RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
 			},
-			relaunch: nil,
 			wantRow: func(t *testing.T, s Claim) {
 				if s.Session != "" || !s.EndedWork.Told || s.Abandoned.Session != session {
 					t.Fatalf("the row of the fresh-session retry records session %q, tells %t, abandoned %q; want no session, the ended work told, and %q left behind",
@@ -453,10 +451,9 @@ func TestTheHandOverForAnotherAgentIsWrittenAtTheAdmission(t *testing.T) {
 			},
 		},
 		{
-			name:     "a never-launched claim records the agent its start names",
-			claim:    queuedClaim,
-			request:  func(h *harness) Event { return RequestSpawn{Claim: h.token, Start: StartWork{Agent: keyAgentB}} },
-			relaunch: nil,
+			name:    "a never-launched claim records the agent its start names",
+			claim:   queuedClaim,
+			request: startForB,
 			wantRow: func(t *testing.T, s Claim) {
 				if s.SessionAgent != keyAgentB || s.Session != "" || s.Abandoned.Session != "" {
 					t.Fatalf("the never-launched claim's row records agent %q, session %q, abandoned %q; want agent %s, no session, none abandoned",

@@ -2247,7 +2247,7 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 // the telling back (untellInFlight). Both records are the claim's fields, so they go in the same
 // write as the confirmation, and a restart reads both or neither. The one record told anywhere
 // else is the old session's record of a let-go, which the abandonment of that session ends by no
-// delivery (forgetSession, where that rule is written).
+// delivery (forgetStored, where that rule is written).
 //
 // News of the approved design is told the same way, by the copy this write makes the delivery's
 // credit (Delivery.Carried): news, what the prompt this turn answers carried, never the news the

@@ -208,7 +208,7 @@ func (m *Machine) newestTurnOutcome(o TurnOutcome) bool {
 // RetryHeld refuses the rest), and none of them decided to send that content again, so each
 // leaves the session behind: the claim's failure sentence is the reason the abandoned session is
 // recorded under (retry), and the run of provider-error turns starts over with it
-// (Machine.forgetSession).
+// (forgetStored).
 //
 // The two cases at the end are the project controller's, and each is decided in the launch, not
 // here: whatever this answers, the launch after the session's second end in a row since a
