@@ -13,6 +13,7 @@ import { blockFragment } from "../refs/block-reference";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute, itemRoute } from "../refs/routes";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import {
   ApprovalRequestReview,
   requestDocumentsApproved,
@@ -305,9 +306,13 @@ export function ThreadPaneHead({
         className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
         thread={thread}
       />
-      <Link className={`text-sm ${linkText} ${linkHoverText}`} data-inbox-owner="" to={page}>
+      <WorkspaceLink
+        className={`text-sm ${linkText} ${linkHoverText}`}
+        data-inbox-owner=""
+        to={page}
+      >
         Open page
-      </Link>
+      </WorkspaceLink>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
       <DismissControl shown thread={thread} />
     </PaneHead>

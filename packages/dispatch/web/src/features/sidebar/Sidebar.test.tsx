@@ -147,7 +147,7 @@ test("the rail lists the pinned agents, oldest pin first, with their state and u
 
   await screen.findByRole("link", { name: "Planner" });
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  expect(rowTexts()).toEqual(["Planner2asleep", "Reviewerasleep", "Testerasleep"]);
+  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
   expect(screen.queryByRole("link", { name: "Nobody pinned me" })).toBeNull();
   const rows = pinnedRows();
   expect(
@@ -176,9 +176,7 @@ test("a pinned session Dispatch no longer lists reads as not running", async () 
   );
 });
 
-// The word each row shows is the registry's (`live-views.ts`): the view in front is live, the
-// one left lingers, and the rail computes none of it.
-test("each row says what its live view is doing", async () => {
+test("pinned rows do not display the state of their open or sleeping views", async () => {
   const { queryClient } = renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
@@ -187,9 +185,7 @@ test("each row says what its live view is doing", async () => {
     views.show(PLANNER);
     views.show(REVIEWER);
   });
-  await waitFor(() => expect(rowTexts()[1]).toBe("Reviewerlive"));
-  expect(rowTexts()[0]).toBe("Planner2live 30s");
-  expect(rowTexts()[2]).toBe("Testerasleep");
+  expect(rowTexts()).toEqual(["Planner2", "Reviewer", "Tester"]);
 });
 
 // A person who has pinned nothing is told where the pin is, rather than left with a heading over
@@ -239,7 +235,7 @@ test("a rail row unpins its agent", async () => {
   // A row comes with the pins and its name with the agent list, a read that can answer later.
   await user.click(await screen.findByRole("button", { name: "Unpin Reviewer from the sidebar" }));
 
-  await waitFor(() => expect(rowTexts()).toEqual(["Planner2asleep", "Testerasleep"]));
+  await waitFor(() => expect(rowTexts()).toEqual(["Planner2", "Tester"]));
   expect(putAgentState.mock.calls.map(([session, input]) => [session, input])).toEqual([
     [REVIEWER, { pinned: false }],
   ]);

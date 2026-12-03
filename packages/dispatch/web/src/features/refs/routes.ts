@@ -21,6 +21,7 @@ import { EVERYONE_FILTER_VALUE } from "../inbox/sections";
 import { blockFragment, itemOfBlock, parseBlockReference, withBlock } from "./block-reference";
 import {
   artifactRoute,
+  buildAgentLivePath,
   buildIssuePath,
   buildProjectPath,
   type DispatchRoute,
@@ -852,7 +853,7 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
         : addressPath(artifact, new URLSearchParams({ v: String(route.version) }));
     }
     case "agent-session":
-      return `/agents/${encodeURIComponent(route.session)}/live`;
+      return buildAgentLivePath({ left: route.session, right: null });
     case "role":
       // The Agents page narrowed to the role, written by that page's own address grammar
       // (`agentsAddress`), so the link is the address its role picker writes. A role token is

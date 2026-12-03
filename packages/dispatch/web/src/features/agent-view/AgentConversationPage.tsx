@@ -33,7 +33,6 @@ import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AgentRuntimeThread } from "./AgentRuntimeThread";
@@ -247,13 +246,12 @@ function slashHint(hasCommands: boolean): string {
  */
 export function AgentConversationPage({
   front,
+  paneControls,
   sessionId,
 }: {
-  /** Whether this is the view the person is looking at. The shell keeps the view they left
-   *  mounted for the watch window (`MountedLiveViews`, D6), and a view that is not in front
-   *  reads the session as ever while leaving the page in front its title and its read marks
-   *  (D7). */
+  /** A visible pane marks replies read. A mounted view behind it does not. */
   front: boolean;
+  paneControls?: ReactNode;
   /** The session this view shows. It comes from the shell, not from the route: the view outlives
    *  the address that opened it. */
   sessionId: string;
@@ -267,10 +265,8 @@ export function AgentConversationPage({
   // another session starts with nothing seen.
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
-  // The page knows the session id and the registry, not a stamped title: the agent is named by
-  // its registry title, else its short id. Only the view in front names the tab.
+  // The registry gives the composer and pin control the same name as the header.
   const label = useAgentText().sessionText(sessionId, undefined);
-  useDocumentTitle(label, front);
   // The pin is the person's, not this browser's (INFRA-812): pinning here lists the session in
   // the rail, as pinning its row on the Agents page does, and either place unpins it.
   const pinned = usePinnedAgents().includes(sessionId);
@@ -474,6 +470,7 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
+        {paneControls}
       </header>
       {stored.isError ? (
         <p className={`mt-2 text-sm ${dangerText}`}>

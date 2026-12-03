@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
   PERSON_PATH,
 } from "../../web/src/features/refs/page-routes";
@@ -19,6 +20,7 @@ const app = readFileSync(fileURLToPath(new URL("../../web/src/app.tsx", import.m
 const pathConstants: Record<string, string> = {
   AGENT_ARTIFACT_PATH,
   AGENT_LIVE_PATH,
+  AGENT_WORKSPACE_PATH,
   ANSWERS_PATH,
   PERSON_PATH,
 };

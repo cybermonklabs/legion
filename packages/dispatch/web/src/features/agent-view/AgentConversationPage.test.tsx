@@ -489,7 +489,7 @@ test("the live view attributes other people's messages to the session to their a
 
 // The header is the agent's own live conversation (exclusion E3): `AgentName` names it by its
 // registry title and marks it running, with no link to the page it is on. The state mark adds no
-// text, so the heading reads exactly the agent's name, as the tab title does.
+// text, so the heading reads exactly the agent's name.
 test("the live view's header names the agent with its running state and no link", async () => {
   renderLiveView({
     agentState: {},
@@ -503,7 +503,6 @@ test("the live view's header names the agent with its running state and no link"
   expect(name?.getAttribute("data-agent-state")).toBe("running");
   expect(within(heading).getByRole("img", { name: "Running" })).toBeTruthy();
   expect(heading.querySelector("a")).toBeNull();
-  await waitFor(() => expect(document.title).toContain("Planner"));
 });
 
 // Stored times carry microseconds, so two messages written within one millisecond still have an

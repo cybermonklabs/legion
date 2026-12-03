@@ -172,6 +172,16 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
+    // The scan covers the standalone empty state. Browser workspace checks drive the shared
+    // layout with live conversations in both panes and at the phone width.
+    layers: ["scan"],
+    name: "agent-workspace",
+    path: () => "/agents/workspace",
+    pattern: "/agents/workspace",
+    ready: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
+  },
+  {
+    kind: "reviewed",
     layers: bothLayers,
     name: "broadcasts",
     path: () => "/agents/broadcasts",

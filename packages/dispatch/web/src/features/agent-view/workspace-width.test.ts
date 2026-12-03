@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+
+import {
+  clampColumnWidth,
+  DEFAULT_COLUMN_WIDTH,
+  fitsTwoPanes,
+  MIN_PANE_WIDTH,
+  PANE_GAP,
+  paneWidths,
+  WORKSPACE_WIDTH_STEP,
+} from "./workspace-width";
+
+test("the column defaults to 240, moves by 24, and clamps from 200 to 480 pixels", () => {
+  expect(clampColumnWidth(120)).toBe(200);
+  expect(clampColumnWidth(999)).toBe(480);
+  expect(clampColumnWidth(DEFAULT_COLUMN_WIDTH)).toBe(240);
+  expect(clampColumnWidth(DEFAULT_COLUMN_WIDTH + WORKSPACE_WIDTH_STEP)).toBe(264);
+});
+
+test("splitting requires 804 pixels in the area and neither pane can be narrower than 390", () => {
+  expect(fitsTwoPanes(807)).toBe(true);
+  expect(fitsTwoPanes(804)).toBe(true);
+  expect(fitsTwoPanes(803)).toBe(false);
+  expect(fitsTwoPanes(647)).toBe(false);
+  expect(paneWidths(804, 0.9)).toEqual({ left: MIN_PANE_WIDTH, right: MIN_PANE_WIDTH });
+  const { left, right } = paneWidths(807, 0.5);
+  expect(left).toBeGreaterThanOrEqual(MIN_PANE_WIDTH);
+  expect(right).toBeGreaterThanOrEqual(MIN_PANE_WIDTH);
+  expect(left + right + PANE_GAP).toBe(807);
+  expect(paneWidths(1280, 0.7)).toEqual({ left: 866, right: 390 });
+});

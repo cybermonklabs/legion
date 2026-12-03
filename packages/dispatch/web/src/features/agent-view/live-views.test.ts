@@ -7,11 +7,14 @@ import { LiveViews } from "./live-views";
 const PLANNER = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 const REVIEWER = "01a0e090-4848-7473-acc5-fc96e6a646d4";
 const TESTER = "01a0e090-4848-7473-acc5-fc96e6a646d5";
+const LOGIN = "live-view-test";
+const STORAGE_KEY = `dispatch.agents.open:${LOGIN}`;
 
 afterEach(() => {
   realClock();
   window.__dispatchNoViewSleep = undefined;
   window.__dispatchLiveViews = undefined;
+  window.sessionStorage.removeItem(STORAGE_KEY);
 });
 
 /** A store on a clock the test drives, as every view-state rule is a rule about time. The rows
@@ -40,7 +43,6 @@ test("the view in front is live and the view left last lingers", () => {
 // every browser check there is: this is the row that holds it to thirty.
 test("the lingering view is still mounted at 29 seconds and asleep at 31", () => {
   const views = storeOnFakeClock();
-  views.setPinned([PLANNER]);
   views.show(PLANNER);
   views.show(REVIEWER);
 
@@ -56,7 +58,6 @@ test("the lingering view is still mounted at 29 seconds and asleep at 31", () =>
 
 test("opening a third view puts the first to sleep at once", () => {
   const views = storeOnFakeClock();
-  views.setPinned([PLANNER, REVIEWER, TESTER]);
   views.show(PLANNER);
   views.show(REVIEWER);
   jest.advanceTimersByTime(1_000);
@@ -72,7 +73,6 @@ test("opening a third view puts the first to sleep at once", () => {
 
 test("leaving every live view lets the last one linger and then sleep", () => {
   const views = storeOnFakeClock();
-  views.setPinned([PLANNER]);
   views.show(PLANNER);
 
   views.show(null);
@@ -97,43 +97,70 @@ test("a sleeping view keeps its draft and its place", () => {
   expect(views.place(PLANNER)).toEqual({ id: "dispatch:m-4", top: -120 });
 });
 
-// D8: every link into a live view makes an entry, pinned or not, and an unpinned one that falls
-// out of the front and lingering pair is discarded - unless it holds an unsent draft, which is
-// never thrown away.
-test("an unpinned sleeping view is discarded, and one holding a draft is kept", () => {
+test("an open sleeping view keeps its reading place without a draft or a pin", () => {
   const views = storeOnFakeClock();
   views.show(PLANNER);
   views.setPlace(PLANNER, { id: "dispatch:m-4", top: -120 });
   views.show(REVIEWER);
-  views.setDraft(REVIEWER, "the half-written message");
 
   views.show(TESTER);
   jest.advanceTimersByTime(AGENT_STREAM_WATCH_TTL_MS);
 
-  // The unpinned view with nothing written is gone; opening its link makes it again from the
-  // session's replay.
-  expect(views.place(PLANNER)).toBeNull();
-  expect(window.__dispatchLiveViews?.views?.[PLANNER]).toBeUndefined();
-
-  expect(views.draft(REVIEWER)).toBe("the half-written message");
-  expect(views.state(REVIEWER)).toBe("asleep");
+  expect(views.place(PLANNER)).toEqual({ id: "dispatch:m-4", top: -120 });
+  expect(views.opened()).toEqual([PLANNER, REVIEWER, TESTER]);
+  expect(window.__dispatchLiveViews?.views?.[PLANNER]).toEqual({ draftChars: 0, state: "asleep" });
 });
 
-test("a pinned sleeping view is kept, and unpinning one that holds nothing discards it", () => {
+test("closing drops the draft and place even when the unmount tries to save them again", () => {
   const views = storeOnFakeClock();
-  views.setPinned([PLANNER]);
+  views.restore(LOGIN);
+  views.show(PLANNER);
+  const place = { id: "dispatch:m-4", top: -120 };
+  views.setDraft(PLANNER, "unsent");
+  views.setPlace(PLANNER, place);
+
+  views.close(PLANNER);
+  views.setDraft(PLANNER, "unsent");
+  views.setPlace(PLANNER, place);
+  expect(views.mounted()).toEqual([]);
+  expect(views.opened()).toEqual([]);
+  expect(views.draft(PLANNER)).toBe("");
+  expect(views.place(PLANNER)).toBeNull();
+  expect(window.__dispatchLiveViews?.views?.[PLANNER]).toBeUndefined();
+});
+
+test("a split cannot keep a lingering view when opened, replaced, or reduced to one pane", () => {
+  const views = storeOnFakeClock();
   views.show(PLANNER);
   views.show(REVIEWER);
-  views.show(TESTER);
+  expect(views.state(PLANNER)).toBe("live 30s");
 
+  views.show(REVIEWER, TESTER);
+  expect(views.mounted()).toEqual([REVIEWER, TESTER]);
   expect(views.state(PLANNER)).toBe("asleep");
-  expect(window.__dispatchLiveViews?.views?.[PLANNER]).toEqual({
-    draftChars: 0,
-    state: "asleep",
-  });
+  expect(views.state(TESTER)).toBe("live");
+  views.show(PLANNER, TESTER);
+  expect(views.mounted()).toEqual([PLANNER, TESTER]);
+  expect(views.state(REVIEWER)).toBe("asleep");
+  views.show(PLANNER);
+  expect(views.mounted()).toEqual([PLANNER]);
+  expect(views.state(TESTER)).toBe("asleep");
+});
 
-  views.setPinned([]);
-  expect(window.__dispatchLiveViews?.views?.[PLANNER]).toBeUndefined();
+test("a reload restores only the open order for that login", () => {
+  const views = storeOnFakeClock();
+  views.restore(LOGIN);
+  views.show(PLANNER, REVIEWER);
+  views.reorder(REVIEWER, 0);
+  views.setDraft(PLANNER, "only in this page");
+
+  const reloaded = new LiveViews();
+  reloaded.restore(LOGIN);
+  expect(reloaded.opened()).toEqual([REVIEWER, PLANNER]);
+  expect(reloaded.mounted()).toEqual([]);
+  expect(reloaded.draft(PLANNER)).toBe("");
+  reloaded.restore(`${LOGIN}-different`);
+  expect(reloaded.opened()).toEqual([]);
 });
 
 test("the snapshot names each view's state and draft length", () => {

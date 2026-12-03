@@ -5,7 +5,6 @@ import {
   shortSessionId,
 } from "@legion/contracts/actor-label";
 import type { ReactNode } from "react";
-import { generatePath, Link } from "react-router-dom";
 
 import type { Actor } from "../../api/types";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
@@ -21,8 +20,9 @@ import {
   unknownDotBorder,
 } from "../../theme/shell-classes";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
-import { AGENT_LIVE_PATH } from "./page-routes";
+import { buildAgentLivePath } from "./page-routes";
 import { relativeTimeLabel } from "./relative-time";
+import { WorkspaceLink } from "./WorkspaceLink";
 
 /**
  * A session as `AgentName` draws it (`AgentName.tsx`): its state mark, its name and its link to
@@ -250,7 +250,7 @@ export function SessionAgentName({
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
   const state = registry.state(sessionId);
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
-  const to = generatePath(AGENT_LIVE_PATH, { sessionId: encodeURIComponent(sessionId) });
+  const to = buildAgentLivePath({ left: sessionId, right: null });
 
   let named: ReactNode;
   let liveLink: ReactNode = null;
@@ -258,14 +258,14 @@ export function SessionAgentName({
     named = variant.control(shownName);
     const openLabel = `Open live conversation with ${name}${attribution}`;
     liveLink = (
-      <Link
+      <WorkspaceLink
         aria-label={openLabel}
         className={`ml-1 px-1 ${linkClass}`}
         title={tooltips ? openLabel : undefined}
         to={to}
       >
         <span aria-hidden="true">↗</span>
-      </Link>
+      </WorkspaceLink>
     );
   } else if (variant.kind === "static") {
     named = shownName;
@@ -275,14 +275,14 @@ export function SessionAgentName({
     // app is: the link blue alone does not reach 3:1 against the text around it in dark, so
     // colour on its own would be the only thing marking it a link (axe's `link-in-text-block`).
     named = (
-      <Link
+      <WorkspaceLink
         className={inline ? `${linkClass} dispatch-inline-link underline` : linkClass}
         onClick={variant.onNavigate}
         replace={variant.replace === true}
         to={to}
       >
         {shownName}
-      </Link>
+      </WorkspaceLink>
     );
   }
 
