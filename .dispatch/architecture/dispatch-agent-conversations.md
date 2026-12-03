@@ -18,13 +18,10 @@ Send delivers a chat message to the same session and cancels the terminal form.
 It does not submit the form or approve a tool.
 The preview and its reply instructions disappear when the tool result arrives.
 
-To verify real use after the release, read existing requests and session records.
-Do not start a session or send a test message in production.
-Use `access_log` in [`packages/dispatch/e2e/acceptance/lib.sh`](../../packages/dispatch/e2e/acceptance/lib.sh) to read the production request log.
+The access log identifies successful writes. It does not show that the session used an uploaded file or received a message.
 
-1. Start with a `dispatch: request` line for a successful `POST`.
-   Require `status=201`, `caller_kind=user`, a browser `user_agent`, and a `web_build` that contains the change.
-   Read the session ID from `path`.
+1. The correlation starts with a `dispatch: request` line for a browser `POST` with `status=201` and `caller_kind=user`.
+   The `user_agent` identifies the browser, `web_build` identifies the web app build, and `path` contains the session ID.
 
 2. For **Attach file**, use `route=/api/v1/agents/{session_id}/artifacts` with `upload_source=file-picker`.
    Resolve the stored `artifact_id` and `artifact_version` in that session to its Dispatch reference.
@@ -38,21 +35,3 @@ Use `access_log` in [`packages/dispatch/e2e/acceptance/lib.sh`](../../packages/d
    Match its tool call ID to the assistant's `ask` call.
    Count the reply only when that interruption belongs to the tagged turn.
    A `201` alone does not show that Oh My Pi received the message.
-
-Report the time, route, build and session for each match.
-Keep an action pending until those records show it.
-
-Before merge, build the contracts and web app once from `packages/dispatch`.
-Run each spec separately. Leave `PLAYWRIGHT_BASE_URL` unset so the harness starts a local Go Dispatch server.
-Use the isolated database described in [End-to-end tests](../../packages/dispatch/README.md#end-to-end-tests).
-
-```sh
-bun run build:contracts && bun run build:web
-bunx playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone --workers=1 e2e/agent-attach-file.e2e.ts
-bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 e2e/agent-native-question.e2e.ts
-```
-
-Capture stderr from each run for the local server's request log.
-In the chooser run, check `upload_source=file-picker`. In the Ask run, check `message_source=live-view`.
-Production access is not required before merge.
-The browser harness supplies the native tool result. It does not prove receipt by a production host.

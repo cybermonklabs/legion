@@ -827,7 +827,6 @@ export function AgentThread({
             ref={fileInputRef}
             type="file"
           />
-          {/* The flexible message box, then Attach file, the phone's keyboard toggle, and Send. */}
           <div className="flex items-end gap-2">
             {/* Never taller than 40% of the screen, scrolling inside past that: after a resize
                 the textarea's autosize can leave it far taller than its text (a load at a

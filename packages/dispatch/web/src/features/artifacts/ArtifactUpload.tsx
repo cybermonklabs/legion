@@ -1,3 +1,4 @@
+import { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "@legion/contracts/dispatch-api-constants";
 import { isPictureType, pictureCaption } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
@@ -51,6 +52,8 @@ export interface UploadResult {
   artifact: Artifact;
   version: Version;
 }
+
+type UploadSource = typeof DISPATCH_FILE_PICKER_UPLOAD_SOURCE;
 
 /** The media type of `file` as Dispatch reads it: the server parses what the browser declared
  *  with `mime.ParseMediaType` (`artifactKind` in the server's `api/artifacts.go`), which drops
@@ -135,7 +138,7 @@ export class UploadBaseUnreadableError extends Error {
 export async function uploadFile(
   owner: ArtifactOwner,
   file: File,
-  options: { base: UploadBase; name?: string; summary?: string; filePicker?: boolean },
+  options: { base: UploadBase; name?: string; summary?: string; uploadSource?: UploadSource },
   bounds: WriteBounds
 ): Promise<UploadResult> {
   if ("unreadable" in options.base) {
@@ -148,8 +151,8 @@ export async function uploadFile(
       file,
       name: uploadName(file, options.name),
       summary: options.summary,
-      ...(options.filePicker ? { filePicker: true } : {}),
       ...(base === undefined ? {} : { precondition: { document: base } }),
+      uploadSource: options.uploadSource,
     },
     bounds
   );
@@ -336,13 +339,18 @@ export function useDraftUpload<Draft = void>(
   // Each file is one write under a key of its own, its refusal shown here beside the draft, and
   // its file kept across a reload with it.
   const upload = useKeyedWrite<
-    { result: UploadResult },
-    { base: UploadBase; draft: Draft; file: File; owner: ArtifactOwner; filePicker: boolean }
+    UploadResult,
+    {
+      base: UploadBase;
+      draft: Draft;
+      file: File;
+      owner: ArtifactOwner;
+      uploadSource?: UploadSource;
+    }
   >({
     method: "POST",
-    write: async ({ base, file, owner, filePicker }, bounds) => ({
-      result: await uploadFile(owner, file, { base, filePicker }, bounds),
-    }),
+    write: ({ base, file, owner, uploadSource }, bounds) =>
+      uploadFile(owner, file, { base, uploadSource }, bounds),
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
@@ -350,7 +358,7 @@ export function useDraftUpload<Draft = void>(
     // the field says so (`upload.unanswered`).
     onSuccess: (landed, { draft, file, owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
-      if (landed !== null) insert(uploadedFileText(owner, file, landed.result), draft);
+      if (landed !== null) insert(uploadedFileText(owner, file, landed), draft);
     },
     onSettled: () => {
       setPending((count) => count - 1);
@@ -366,37 +374,39 @@ export function useDraftUpload<Draft = void>(
     files: readonly File[],
     owner: ArtifactOwner,
     draft: Draft,
-    filePicker: boolean
+    uploadSource?: UploadSource
   ): Promise<void> => {
     for (const file of files) {
       setPending((count) => count + 1);
-      upload.mutate({ base: await captureUploadBase(owner, file), draft, file, owner, filePicker });
+      const base = await captureUploadBase(owner, file);
+      upload.mutate({ base, draft, file, owner, uploadSource });
     }
   };
   const receive = (
     files: FileList | null,
     owner: ArtifactOwner,
     draft: Draft,
-    source: "file-picker" | ClipboardEvent<HTMLElement> | DragEvent<HTMLElement>
-  ) => {
-    if (files === null || files.length === 0) {
-      return;
-    }
-    const filePicker = source === "file-picker";
-    if (!filePicker) source.preventDefault();
+    uploadSource?: UploadSource
+  ): boolean => {
+    if (files === null || files.length === 0) return false;
     upload.forgetUnanswered();
-    // The files are taken here: a clipboard event's own list is good for this task alone.
-    void send([...files], owner, draft, filePicker);
+    // Copy the files before a chooser resets or a clipboard or drop event ends.
+    void send([...files], owner, draft, uploadSource);
+    return true;
   };
   return {
-    drop: (event, owner, draft) => receive(event.dataTransfer.files, owner, draft, event),
+    drop: (event, owner, draft) => {
+      if (receive(event.dataTransfer.files, owner, draft)) event.preventDefault();
+    },
     error: upload.error,
     isError: upload.isError,
     isPending: upload.isPending,
     madeUnanswered:
       upload.unanswered === undefined ? null : upload.unanswered.variables.file.name || "the file",
     method: upload.method,
-    paste: (event, owner, draft) => receive(event.clipboardData.files, owner, draft, event),
+    paste: (event, owner, draft) => {
+      if (receive(event.clipboardData.files, owner, draft)) event.preventDefault();
+    },
     pending,
     refusedDraft: upload.variables?.draft,
     retry: () => {
@@ -412,7 +422,7 @@ export function useDraftUpload<Draft = void>(
           ? upload.stopped((variables) => variables === last)
           : undefined;
         if (stopped === undefined) {
-          void send([last.file], last.owner, last.draft, last.filePicker);
+          void send([last.file], last.owner, last.draft, last.uploadSource);
           return;
         }
         // The very same press, base and all: nothing is read for it, so the write counts as
@@ -423,7 +433,7 @@ export function useDraftUpload<Draft = void>(
     },
     selectFiles: (event, owner, draft) => {
       const input = event.currentTarget;
-      receive(input.files, owner, draft, "file-picker");
+      receive(input.files, owner, draft, DISPATCH_FILE_PICKER_UPLOAD_SOURCE);
       input.value = "";
     },
   };

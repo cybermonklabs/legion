@@ -1,4 +1,7 @@
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELIVERY_CAPABILITIES,
+  DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+} from "@legion/contracts/dispatch-api-constants";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import {
   hashKey,
@@ -311,7 +314,7 @@ const keptRequest = shape.record({
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
   kind: keptKind,
-  messageSource: shape.optional(shape.oneOf("live-view")),
+  messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   owner: keptOwner,
   pickedDelivery: shape.optional(keptDelivery),
   plainDelivery: keptDelivery,
@@ -446,13 +449,8 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     request: restoredRequest(request),
     stoppedSend: stoppedSend === undefined ? undefined : restoredRequest(stoppedSend),
   }),
-  resume: ({ request }, wire) => {
-    if (wire === null) return sendAttempt(request);
-    // The kept wire request has the original body. Its source lives with the press instead.
-    const { messageSource } = request;
-    const resumed = messageSource === undefined ? wire : { ...wire, messageSource };
-    return (bounds) => api.send(resumed, bounds);
-  },
+  resume: ({ request }, wire) =>
+    wire === null ? sendAttempt(request) : (bounds) => api.send(wire, bounds),
   started: (client, write, settled, late) => {
     const name = write.detail.mutationKey;
     if (late) {

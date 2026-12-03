@@ -103,6 +103,7 @@ import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_UPLOAD_SOURCE_FIELD,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -3772,6 +3773,8 @@ export class DispatchClient {
     if (input.precondition !== undefined)
       form.set("precondition", JSON.stringify(input.precondition));
     if (input.actor !== undefined) form.set("actor", JSON.stringify(input.actor));
+    if (input.uploadSource !== undefined)
+      form.set(DISPATCH_UPLOAD_SOURCE_FIELD, input.uploadSource);
     form.set("file", input.file, input.name);
     return this.#form(path, form, row, key);
   }

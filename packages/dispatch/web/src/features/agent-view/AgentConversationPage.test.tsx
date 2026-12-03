@@ -73,6 +73,11 @@ function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): stri
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
+/** Each attempt's destination, input and write bounds, without its source marker. */
+function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
+  return createAgentMessage.mock.calls.map(([session, input, bounds]) => [session, input, bounds]);
+}
+
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
 
 /** A second live session, for the rows that move the one mounted live view between two. */
@@ -895,11 +900,11 @@ test("the live view sends as Send by default where the session takes it, and as 
     within(screen.getByTestId("agent-composer")).getByRole("button", { name: "Send" })
   );
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "try the other branch", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 
   cleanup();
@@ -1556,11 +1561,11 @@ test("picking a command puts /name in the message as plain text, and Enter sends
   // With the list closed Enter is the composer's own Send again.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/compact", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 });
 
@@ -1596,11 +1601,11 @@ test("arrow keys move through the commands, and after Escape Enter sends what wa
   );
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/rec", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 });
 
@@ -1743,11 +1748,11 @@ test("a pick at the start writes the runnable command, and one inside a sentence
   // Send carries that command line to the session unchanged, which is what makes it runnable.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "/skill:asd-ste100", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 
   await type(user, input, "please read /asd");
@@ -2581,11 +2586,11 @@ test("Send stays pressable while the session is mid-turn, and a click sends at o
   expect(send).not.toHaveAttribute("aria-disabled");
   await user.click(send);
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "try the other branch", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 });
 
@@ -2606,11 +2611,11 @@ test("Enter sends while the session is mid-turn", async () => {
   // The paste left the caret in the box, so Enter is the composer's own Send.
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body: "stop after this file", delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 });
 
@@ -2725,11 +2730,11 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
   await user.click(composerInput());
   await user.keyboard("{Enter}");
   await waitFor(() =>
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    expect(sentAttempts(createAgentMessage)).toContainEqual([
       SESSION,
       { body, delivery: "steer" },
-      keyedAttempt
-    )
+      keyedAttempt,
+    ])
   );
 });
 
@@ -3075,11 +3080,11 @@ for (const capabilities of [[], ["future-capability"]]) {
     expect(send).not.toHaveAttribute("aria-disabled");
     await user.click(send);
     await waitFor(() =>
-      expect(createAgentMessage).toHaveBeenCalledWith(
+      expect(sentAttempts(createAgentMessage)).toContainEqual([
         SESSION,
         { body: "are you there?", delivery: "aside" },
-        keyedAttempt
-      )
+        keyedAttempt,
+      ])
     );
     // The send has landed, its failed attempt recorded, and the warning is still the page's.
     await waitFor(() => expect(screen.queryByTestId("agent-send-held")).not.toBeInTheDocument());

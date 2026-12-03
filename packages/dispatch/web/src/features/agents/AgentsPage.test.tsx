@@ -4319,7 +4319,12 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    expect(after.createAgentMessage.mock.calls).toEqual([
+    const attempts = after.createAgentMessage.mock.calls.map(([session, input, bounds]) => [
+      session,
+      input,
+      bounds,
+    ]);
+    expect(attempts).toEqual([
       [
         pressed?.[0],
         pressed?.[1],

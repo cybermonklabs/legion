@@ -112,7 +112,7 @@ export interface SentRequest {
     | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
-  /** The original press's source, retained when either surface retries it. */
+  /** The original press's source, used when a Retry or a reload builds a request from this detail. */
   readonly messageSource?: AgentMessageSource;
   /** The mode a message with no delivery command goes in when it answers no thread
    *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
@@ -453,12 +453,9 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
     }
     const message = agentMessage(sent);
     const { messageSource } = sent;
-    return (bounds) =>
-      api.createAgentMessage(
-        owner.sessionId,
-        message,
-        messageSource === undefined ? bounds : { ...bounds, messageSource }
-      );
+    return messageSource === undefined
+      ? (bounds) => api.createAgentMessage(owner.sessionId, message, bounds)
+      : (bounds) => api.createAgentMessage(owner.sessionId, message, bounds, messageSource);
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));

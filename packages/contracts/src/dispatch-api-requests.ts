@@ -11,6 +11,7 @@ import type {
   TargetCandidate,
   WriteAdvice,
 } from "./dispatch-api.generated";
+import type { DISPATCH_FILE_PICKER_UPLOAD_SOURCE } from "./dispatch-api-constants";
 import type { DisplayTree } from "./dispatch-api-core";
 import type { DispatchEvent } from "./dispatch-api-events";
 
@@ -67,9 +68,14 @@ interface CreateArtifactOptions {
  *  multipart, which carries its bytes as its file part and still needs one. */
 export type CreateArtifactInput = CreateArtifactOptions &
   (
-    | { readonly file: Blob; readonly content?: undefined }
-    | { readonly content: string; readonly file?: undefined }
-    | { readonly file?: undefined; readonly content?: undefined }
+    | {
+        readonly file: Blob;
+        readonly content?: undefined;
+        /** Marks a file picker upload. Dispatch uses it on the session route only. */
+        readonly uploadSource?: typeof DISPATCH_FILE_PICKER_UPLOAD_SOURCE;
+      }
+    | { readonly content: string; readonly file?: undefined; readonly uploadSource?: never }
+    | { readonly file?: undefined; readonly content?: undefined; readonly uploadSource?: never }
   );
 
 /** What `DispatchClient.read` composes from `GET /api/v1/issues/{key}` and that issue's events

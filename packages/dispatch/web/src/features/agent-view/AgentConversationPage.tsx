@@ -1,5 +1,8 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELIVERY_CAPABILITIES,
+  DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+} from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -380,7 +383,8 @@ export function AgentConversationPage({
   // out from here holds nothing of the row's - its issue picker, its Reply - which addresses its
   // own sends; both surfaces still show every message to the session (`useSessionSends`).
   const onSend = useCallback(
-    (body: string) => sends.send(["agent-live", sessionId], body, mode, "live-view"),
+    (body: string) =>
+      sends.send(["agent-live", sessionId], body, mode, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE),
     [mode, sends, sessionId]
   );
   // The switch's status follows the whole keyed write, from the press until Dispatch answers,
