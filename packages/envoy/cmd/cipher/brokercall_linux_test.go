@@ -28,16 +28,17 @@ import (
 )
 
 // TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown: the broker makes the enrollment
-// at once, and its answer would reach the helper an hour later, past the op's bound. `enroll
-// --helper` exits 1 naming ENROLL_OUTCOME_UNKNOWN and saying the outcome is unknown, and writes
-// no enrollment file, while the broker holds the row. The helper's two clocks are fakes the row
-// moves. On the broker's, the helper's first poll of the machine login waits exactly the device
-// authorization's 5 s interval. On the op's, the enroll arms its bound at exactly 20 s, the
-// helper's timer at 21 s and the connection's deadline at 25 s, gives no answer before the row
-// moves that clock, and answers once the row moves it to the bound alone. The answer is the one
-// the bound's end of the request gives (requestReach.settle): its cause says the request may have
-// reached the broker, not the cause the helper's timer would give. The same command again,
-// answered at once, exits 0 with that row's id, and the broker still holds that one live row.
+// at once, and its answer never reaches the helper: the transport holds it until the helper's
+// bound ends the call. `enroll --helper` exits 1 naming ENROLL_OUTCOME_UNKNOWN and saying the
+// outcome is unknown, and writes no enrollment file, while the broker holds the row. The helper's
+// two clocks are fakes the row moves. On the broker's, the helper's first poll of the machine
+// login waits exactly the device authorization's 5 s interval. On the op's, the enroll arms its
+// bound at exactly 20 s, the helper's timer at 21 s and the connection's deadline at 25 s, gives
+// no answer before the row moves that clock, and answers once the row moves it to the bound
+// alone. The answer is the one the bound's end of the request gives (requestReach.settle): its
+// cause says the request may have reached the broker, not the cause the helper's timer would
+// give. The same command again, answered at once, exits 0 with that row's id, and the broker
+// still holds that one live row.
 func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T) {
 	t.Parallel()
 	// The row's own durations, never read from the code under test: the device authorization's
@@ -54,8 +55,8 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 	opFake, loginFake := clocktest.New(start), clocktest.New(start)
 	rig := ciphertest.NewRig(t)
 	binary := buildAgentSecrets(t)
-	slow := &slowEnrollments{base: http.DefaultTransport, hold: time.Hour}
-	_, sock := serveRealHelperWith(t, rig.URL, rig.Operator, &http.Client{Transport: slow}, func(srv *helper.Server) {
+	slow := &slowEnrollments{base: http.DefaultTransport}
+	srv, sock := serveRealHelperWith(t, rig.URL, rig.Operator, &http.Client{Transport: slow}, func(srv *helper.Server) {
 		srv.Clock = opFake
 		srv.Broker.Clock = loginFake
 	})
@@ -69,7 +70,8 @@ func TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown(t *testing.T)
 		}
 		loginFake.Advance(pollWait)
 	}
-	if code, exit, stderr := machineLoginAround(t, rig, binary, sock, "approve", nil, firstPoll); exit != 0 {
+	h := &loginHelper{srv: srv, sock: sock, poll: func(*testing.T) { firstPoll() }}
+	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {
 		t.Fatalf("approved machine login (code %s): exit %d, stderr %q; want 0", code, exit, stderr)
 	}
 	if status, err := helper.CallContext(testwait.Context(t), sock, helper.Request{Op: "login-status"}); err != nil || status.LoginState != "issued" {

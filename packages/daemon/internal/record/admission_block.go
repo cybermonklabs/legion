@@ -19,7 +19,9 @@ import (
 // It is declared here, below both readers, because the admission pass that writes the event cannot
 // import api. Its JSON is the route's own: the keys api.Admission writes, in its order, and every
 // list an array, never null (MarshalJSON). The route's `p0Bound` is no key of it: the bound in
-// force is read beside the judgement (api.P0BoundStateTx) and is nothing Dispatch reads. P0Holders
+// force is read beside the judgement (api.P0BoundStateTx) and is nothing Dispatch reads. Nor is
+// the whole state's `slots`, the slots reading, which only the whole state serves, for `legion
+// state` alone (projection.Project). P0Holders
 // is the count of the holders admission treats as P0 (record.HoldersOf), which the Dispatch
 // board's header copies (dispatch://INFRA-5636), 0 included. No field holds a time, so a block
 // judged twice over the same records encodes the same. One word of the held list does read the
