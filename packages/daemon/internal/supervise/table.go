@@ -157,19 +157,24 @@ type StreamLateRefusal struct {
 // carried of news of the approved design is the pending delivery's own news, read where the
 // acknowledgement is decided (acked): the fence passes only an acknowledgement of the pending id
 // (fenceOutcome), and every rendering of the news takes a new id (currentNews, currentRootTask).
+// FixCopyPod is the pod (podOf) whose shim echoed the fix's working copy at the send's adoption
+// (adopt), "" where the adoption named no fix's commit, did not run, or failed.
 type PromptAcked struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
+	FixCopyPod string
 }
 
 // PromptRefused is a send's prompt refused, or lost to the transport, posted by the send's own
-// goroutine.
+// goroutine. FixCopyPod is PromptAcked's: an adoption that echoed the fix's working copy before
+// the prompt failed names its pod.
 type PromptRefused struct {
 	Claim      claim.Token
 	Generation uint64
 	DeliveryID string
 	Err        error
+	FixCopyPod string
 }
 
 // TimerKind names the waits a machine times.
