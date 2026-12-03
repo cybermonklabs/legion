@@ -3,17 +3,15 @@
  * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
- * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads six of them:
+ * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads five of them:
  * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
- * `LIVE_SOCKET_BUILD_RETIRED_CLOSE`, `LIVE_SOCKET_WEB_BUILD_PARAM` and `isEventType`. The other
- * constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema
- * either: it imports only types, the ones it derives from that module's constants and `EventType`,
- * the union `dispatch-api-events.ts` declares. The dashboard takes a value of this module through
- * its own subpath, `@legion/contracts/dispatch-api-limits`, never through
- * `@legion/contracts/dispatch-api` or the package index: either would bring the area modules'
- * schemas with the value.
+ * `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the
+ * dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
+ * imports only types, the ones it derives from that module's constants. The dashboard takes a
+ * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
+ * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
+ * modules' schemas with the value.
  */
-
 import type {
   ASK_TURNS,
   DELIVERY_CAPABILITIES,
@@ -21,7 +19,6 @@ import type {
   IDEMPOTENCY_KEY_COMMITTED,
   SEARCH_OPERATORS,
 } from "./dispatch-api-constants";
-import type { EventType } from "./dispatch-api-events";
 
 export type AskTurn = (typeof ASK_TURNS)[number];
 
@@ -299,102 +296,3 @@ export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
  * matches no subject to it: an envelope on it is no fact.
  */
 export const DISPATCH_SERVER_STARTED_SUBJECT = "notifications.dispatch.server.started";
-
-/** Each member of `EventType` once: a record over the union, so the compiler refuses a type left
- *  out of it and a key that is no type. The union is `dispatch-api-events.ts`'s, beside its
- *  payloads' schemas; this record, the list and `isEventType` below are here, for the reason the
- *  head of this module gives: the dashboard's event feed reads `isEventType` on every frame, and
- *  from beside the union it would bring the union's payload schemas, and zod, with it. The list
- *  is also a closed list `scripts/gen-go.ts` writes into Go, as this module's others are. */
-const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
-  "access_group.changed": true,
-  "architecture.sync_failed": true,
-  "architecture.synced": true,
-  "artifact.approved": true,
-  "artifact.changes_requested": true,
-  "artifact.created": true,
-  "artifact.human_edited": true,
-  "artifact.removed": true,
-  "artifact.renamed": true,
-  "artifact.version": true,
-  "ask.anchor_refreshed": true,
-  "ask.answered": true,
-  "ask.asked_of": true,
-  "ask.edited": true,
-  "ask.follower_added": true,
-  "ask.follower_removed": true,
-  "ask.handed_back": true,
-  "ask.opened": true,
-  "ask.resolved": true,
-  "block.invalid": true,
-  "block.repaired": true,
-  "child.added": true,
-  "child.removed": true,
-  "child.status": true,
-  "comment.anchor_refreshed": true,
-  "comment.answered": true,
-  "comment.created": true,
-  "comment.deleted": true,
-  "comment.delivery": true,
-  "comment.edited": true,
-  "comment.reopened": true,
-  "comment.resolved": true,
-  "decision.kept": true,
-  "deploy.recorded": true,
-  "handoff.recorded": true,
-  "issue.claimed": true,
-  "issue.closed": true,
-  "issue.created": true,
-  "issue.deployed": true,
-  "issue.pull_request_attribution_changed": true,
-  "issue.released": true,
-  "issue.role_holders_changed": true,
-  "issue.updated": true,
-  "message.accepted": true,
-  "message.answered": true,
-  "message.created": true,
-  "message.deleted": true,
-  "message.delivery": true,
-  "message.edited": true,
-  "priority.updated": true,
-  "project.access_changed": true,
-  "project.controller_changed": true,
-  "project.created": true,
-  "project.updated": true,
-  "result.recorded": true,
-  "result.retracted": true,
-  "role.undelivered": true,
-  "settings.architecture_source.updated": true,
-  "settings.project_default_assignee.updated": true,
-  "settings.repo_project.updated": true,
-  "settings.spec_source.updated": true,
-  "subscription.remove_requested": true,
-  "subscription.removed": true,
-  "suggestion.accepted": true,
-  "suggestion.rejected": true,
-  "thread.follower_added": true,
-  "thread.follower_removed": true,
-  "user_agent_state.updated": true,
-  "user_state.updated": true,
-  "user_thread_state.updated": true,
-};
-
-/**
- * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
- * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
- * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
- */
-export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
-  Object.keys(EVENT_TYPE_MEMBERS) as EventType[]
-).sort();
-
-/**
- * Whether `value` names an event type of the `DispatchEvent` union, so a reader of a frame can
- * narrow its `type` before it reads the frame as that event. `Object.hasOwn`, not `in`:
- * `EVENT_TYPE_MEMBERS` inherits `Object.prototype`, so `in` would read `constructor` or
- * `toString` as an event type.
- */
-export function isEventType(value: string): value is EventType {
-  return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
-}
