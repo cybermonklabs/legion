@@ -145,7 +145,7 @@ type claimTarget struct {
 //
 // For the step's worker, compaction and fresh session check that the claim still works the
 // step (worksStep, supervise.Standing). The machine checks under its lock before acting,
-// except that a suspension checks before cancelling a start in flight.
+// except that a fresh session's suspension checks before cancelling a start in flight.
 // If the step moved, the check refuses with ErrStepLeft.
 // A claim the body names must hold the role the body names (409 CLAIM_NOT_OF_ROLE). One
 // that is not the step's worker does not depend on which claim works the step.

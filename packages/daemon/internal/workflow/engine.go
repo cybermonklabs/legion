@@ -2528,19 +2528,20 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 }
 
 // stepMovedRefusal refuses a restart of role's phase of issue asked for one claim, asked, where the
-// record names another claim on role's step now (workerClaim), read here under the fact's lock: the
+// record names another claim on role's step now (stepWorker), read here under the fact's lock: the
 // start the restart queues hands the step's entry to that other claim, whose step was entered for
 // it after the caller read the step, and starting it again would send the retry's task to an agent
 // the caller did not ask about. A restart that names no claim is the architect's of the role's
 // step as it stands, and is never refused here. The operator's retry names its claim's token
 // whole, the role's own included (api's restartWorkedPhase, intake.RestartPhase.Claim), so a step
 // that moved from the role's own claim to a keyed agent's is refused too.
+// An issue whose key names no claim has no worker to refuse a restart for.
 func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, asked claim.Token) (*intake.Refusal, error) {
 	if asked == "" {
 		return nil, nil
 	}
-	now, err := e.workerClaim(ctx, tx, issue, role)
-	if err != nil || now == asked {
+	now, err := e.stepWorker(ctx, tx, issue, role, nil)
+	if err != nil || now == "" || now == asked {
 		return nil, err
 	}
 	return refused("PHASE_NOT_RESTARTED", fmt.Sprintf("the %s's step of %s is the claim %s's now, not %s's, so nothing restarted it",
@@ -3676,23 +3677,23 @@ func claimNamed(issue record.Issue, role claim.Role, token claim.Token) (claim.T
 	return record.SuperviseClaimNamed(project, issue.Key, role, token)
 }
 
-// workerNamed is the claim a supervise row for the worker on role's step of issue names
-// (claimNamed of the worker's claim): none where that worker is the role's own token, which it is
-// wherever no plan names a key. The worker is read from workers where the caller read the issue's
-// phases rows in this fact, and in tx otherwise (Engine.workerClaim). An issue whose key names no
-// claim (recordsSteps) has no worker token to read, and its rows name none
-// (record.SuperviseClaimNamed).
-func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+// stepWorker is the claim of the worker on role's step. An issue whose key names no claim
+// (recordsSteps) has no worker. Read the worker from workers if the caller already read the
+// issue's phases rows in this fact, or from the record in tx otherwise (workerClaim).
+func (e *Engine) stepWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) (claim.Token, error) {
 	if !recordsSteps(issue) {
 		return "", nil
 	}
-	var worker claim.Token
-	var err error
 	if workers != nil {
-		worker, err = workers.of(role)
-	} else {
-		worker, err = e.workerClaim(ctx, tx, issue, role)
+		return workers.of(role)
 	}
+	return e.workerClaim(ctx, tx, issue, role)
+}
+
+// workerNamed is the claim a supervise row for the worker on role's step of issue names
+// (claimNamed of stepWorker): none for the role's own token, or if the issue has no worker.
+func (e *Engine) workerNamed(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, workers *stepWorkers) (claim.Token, error) {
+	worker, err := e.stepWorker(ctx, tx, issue, role, workers)
 	if err != nil {
 		return "", err
 	}
@@ -3747,8 +3748,8 @@ type claimTarget struct {
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
 // (record.IssueRoles: Legion's own and each role of the deployment that ran on it) whose worker
-// claim (record.WorkerClaim) is none of the stored claims and none of except is a target by that
-// worker claim, named only where it is not the role's own token, and the executor treats a
+// claim (stepWorker) is neither empty, one of the stored claims, nor one of except is a target
+// by that worker claim. Name it only where it is not the role's own token. The executor treats a
 // request for a claim that does not exist as done.
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
 	workers, err := e.workersOf(ctx, tx, issue)
@@ -3777,13 +3778,11 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		named[c.Token] = true
 	}
 	for _, role := range record.IssueRoles(workers.rows) {
-		// Every issue the record holds has a key of Dispatch's shape, so each of its roles names a
-		// claim token (claim.NewToken): a failure here is a record the daemon did not write.
-		worker, err := workers.of(role)
+		worker, err := e.stepWorker(ctx, tx, issue, role, &workers)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
 		}
-		if !named[worker] {
+		if worker != "" && !named[worker] {
 			token, err := record.SuperviseClaimNamed(workers.project, issue.Key, role, worker)
 			if err != nil {
 				return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)

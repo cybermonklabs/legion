@@ -954,7 +954,7 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (
 	return session, err
 }
 
-// reviewersClaim is the claim of the worker on issue's reviewer's step (workerClaim) and the
+// reviewersClaim is the claim of the worker on issue's reviewer's step (stepWorker) and the
 // session the claims record holds for it (record.Store.ClaimSession), the session of that claim's
 // current launch: the one reading of who issue's reviewer is, for every judgement of a review-App
 // review (byReviewer). The claim is the one the reviewer's row names where the row runs a step of
@@ -965,9 +965,10 @@ func (e *Engine) ReviewerSession(ctx context.Context, tx pgx.Tx, issue string) (
 // judged on it; so is a row with no step, and an issue with no plan rows. The session is "" when
 // the claim has no row or records none: the outbox makes the claim with none, and only the
 // registration of the reviewer's agent writes one.
+// An issue whose key names no claim has no reviewer claim and no session to read.
 func (e *Engine) reviewersClaim(ctx context.Context, tx pgx.Tx, issue record.Issue) (claim.Token, string, error) {
-	token, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
-	if err != nil {
+	token, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
+	if err != nil || token == "" {
 		return "", "", err
 	}
 	session, err := e.store.ClaimSession(ctx, tx, token)
@@ -1594,6 +1595,7 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, issue record.Issue
 // a round it decided go nowhere, and it is the role reading the head's checks on GitHub, which
 // is where what the notice names is answered. The architect's notice names no role topic, since
 // no decision of the reviewer's would move this round.
+// Only an issue with a reviewer claim sends the role message.
 func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, r round, by string) error {
 	if told(row, r) {
 		return nil
@@ -1601,13 +1603,15 @@ func (e *Engine) tellStuckMergeState(ctx context.Context, tx pgx.Tx, issue recor
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
 	}
-	reviewer, err := e.workerClaim(ctx, tx, issue, claim.RoleReviewer)
+	reviewer, err := e.stepWorker(ctx, tx, issue, claim.RoleReviewer, nil)
 	if err != nil {
 		return err
 	}
-	if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(reviewer),
-		Body: "The round you approved is stuck: " + r.reason + "."}); err != nil {
-		return err
+	if reviewer != "" {
+		if err := e.enqueue(ctx, tx, issue.Key, record.RoleMessage{Role: string(reviewer),
+			Body: "The round you approved is stuck: " + r.reason + "."}); err != nil {
+			return err
+		}
 	}
 	d := row.Decision
 	findings := toldFindings(d, r.head)

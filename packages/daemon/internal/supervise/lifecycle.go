@@ -443,12 +443,9 @@ func (m *Machine) Retree(ctx context.Context, tree string) error {
 }
 
 // ErrStepLeft is a machine's refusal of a request whose reading of the record no longer holds
-// under the machine's lock (Standing): the claim it read as the worker on a role's step works it no
-// more. Nothing of the claim changed.
+// under the machine's lock, or at the cancel of a start in flight (Standing). The claim no
+// longer works the step the request was made for. Nothing of the claim changed.
 var ErrStepLeft = errors.New("the record no longer asks this claim for the step the request was made for")
-
-// ErrNotUnlaunched is the refusal of a guarded close when the claim is not queued without a locator.
-var ErrNotUnlaunched = errors.New("the claim is not queued without a locator")
 
 // standingKey is the context key Standing puts a request's standing under.
 type standingKey struct{}

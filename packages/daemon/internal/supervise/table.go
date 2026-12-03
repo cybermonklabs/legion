@@ -726,12 +726,11 @@ type RequestStop struct {
 // the root's included. It is the workflow's own decision and is not put to TreeClosable — the
 // workflow still holds the issue record of the tree it is closing, which is the very record
 // TreeClosable refuses on, so asking would refuse exactly the closes it is entitled to make.
-type RequestTreeClose struct {
-	Claim claim.Token
-	// OnlyUnlaunched refuses with ErrNotUnlaunched unless the claim is still queued
-	// without a locator. A refused spawn uses this to retire a claim it did not launch.
-	OnlyUnlaunched bool
-}
+type RequestTreeClose struct{ Claim claim.Token }
+
+// RequestSpawnRetire is the operator spawn's retire of a claim it stored but did not launch,
+// because the step it made the claim for moved. It reaches only a queued claim with no locator.
+type RequestSpawnRetire struct{ Claim claim.Token }
 
 // RequestIssueClose is the workflow closing a child issue as done (workflow's leave): the claim
 // ends as a tree close ends it, keeping its whole session - the id, which the volume reaping reads
@@ -1003,6 +1002,7 @@ func (RequestResume) isEvent()        {}
 func (RequestRuleResume) isEvent()    {}
 func (RequestStop) isEvent()          {}
 func (RequestTreeClose) isEvent()     {}
+func (RequestSpawnRetire) isEvent()   {}
 func (RequestIssueClose) isEvent()    {}
 func (RequestOperatorClose) isEvent() {}
 func (RequestRetry) isEvent()         {}
@@ -1062,6 +1062,7 @@ const (
 	onRuleResume    eventKind = "request_rule_resume"
 	onStop          eventKind = "request_stop"
 	onTreeClose     eventKind = "request_tree_close"
+	onSpawnRetire   eventKind = "request_spawn_retire"
 	onIssueClose    eventKind = "request_issue_close"
 	onOperatorClose eventKind = "request_operator_close"
 	onRetry         eventKind = "request_retry"
@@ -1151,6 +1152,8 @@ func kindOf(ev Event) eventKind {
 		return onStop
 	case RequestTreeClose:
 		return onTreeClose
+	case RequestSpawnRetire:
+		return onSpawnRetire
 	case RequestIssueClose:
 		return onIssueClose
 	case RequestOperatorClose:
@@ -1196,6 +1199,8 @@ func requestName(ev Event) (string, bool) {
 		return "stop", true
 	case RequestTreeClose, RequestOperatorClose, RequestIssueClose:
 		return "close", true
+	case RequestSpawnRetire:
+		return "retire unlaunched spawn", true
 	case RequestRetry, RequestAskedRetry:
 		return "retry", true
 	case RequestForgetSession:
@@ -1617,6 +1622,11 @@ func fillTable(t *builder) {
 
 	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
+
+	t.row(onSpawnRetire, "release and retire the claim the operator's spawn stored but did not launch", spawnRetire, []ClaimState{StateRetired}, StateQueued)
+	t.ignore(onSpawnRetire, "only a queued claim without a locator can be retired by its spawn",
+		StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
+		StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired)
 
 	t.row(onIssueClose, "the workflow's close of the issue as done: release the claim and retire it, its session kept for a reopen", issueClose,
 		[]ClaimState{StateRetired}, stoppable...)
@@ -3593,6 +3603,15 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 // workflow's own decision: it stops every claim of a tree whose linger expired, and the issue
 // record it still holds for that tree is exactly what TreeClosable refuses on, so it is not asked.
 func treeClose(m *Machine, ctx context.Context, _ Event) error { return m.end(ctx, noEnd) }
+
+// spawnRetire refuses a queued claim that already has a process locator.
+func spawnRetire(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.Locator != nil {
+		name, _ := requestName(ev)
+		return &RefusedError{State: m.claim.State, Request: name, Reason: "the claim already has a locator"}
+	}
+	return m.end(ctx, noEnd)
+}
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
 // runtime, which ends at most this role's process and forgets the claim, and retires it (end). It

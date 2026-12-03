@@ -157,7 +157,7 @@ func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 
 // One agent whose phase a wait on children ends, and of whose claim the dropped merge forward was
 // asked in another role, is told to finish that merge and push it, and is not told to write
-// nothing while that role merges (dispatch://INFRA-4112). In the plan `implementer:a tester:a`
+// nothing while that role merges. In the plan `implementer:a tester:a`
 // key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the ask of
 // the implementer made in testing, by a daemon before this one (legacyRoundAsk: no conflict asks a
 // merge in the tester's round now, classify.ConflictDefersForRound), is that agent's. The
