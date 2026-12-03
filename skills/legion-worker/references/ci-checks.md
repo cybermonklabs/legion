@@ -4,9 +4,31 @@ Read it when a check of the issue's Verification document carries `ci_check`, be
 
 ## What it is
 
-`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: Dispatch matches the name exactly, and a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser / merge`).
+`ci_check` names the GitHub check run that proves the check at the head, as GitHub writes it: a job of a called workflow writes its check run as `<caller> / <job>` (on cybermonklabs/legion, `test / test` or `dispatch-browser / merge`).
+Dispatch takes the run of that exact name, and only a run of the repository's CI App: GitHub Actions, App 15368, unless the repository's `.dispatch/ci-checks.yaml` names another.
+A run of the same name by any other App proves nothing, and the check reads `absent`, naming that App.
 Such a check has no `run`, its `when` is `before_merge`, and it names its `negative_control`.
 The architect writes it as `skill://legion-architect/references/design-gate.md` says.
+
+## A renamed or split CI job
+
+A pull request that renames or splits a CI job adds the old name and its new names to `.dispatch/ci-checks.yaml`, so each check naming the old job resolves the same at every head:
+
+```yaml
+app_id: 15368      # the CI App's id; GitHub Actions where none
+apps:
+  CodeQL: 57789    # a name another App makes
+checks:
+  test / test:     # the old name, mapped to 1 to 100 names
+    - go / unit
+    - go / race
+```
+
+- A head with a run of the old name is decided by it; a head with none, by the new names' runs: a pass only where each passed, `absent` naming each with no run.
+
+- A file with another member, or an old name that maps to itself or is mapped to, is refused and logged, and the version Dispatch holds stays.
+
+- Dispatch reads the file from the branch a project imports its architecture from, at each push and every five minutes; elsewhere each name resolves exactly, by GitHub Actions.
 
 ## No role runs it
 
@@ -51,7 +73,9 @@ When the run gives no result, the line reads `CI run <name> has no result (<case
   The implementer adds that job's own `lane:<output>` label, never `full-ci`, then pushes, because the workflow starts on a push and not on a label.
   The label stays on while a `ci_check` of the issue names such a job, and comes off when none does: a pull request runs a held-back job only for a need its body names, a check that names the job is that need, and while the label is on each push runs the job again.
   On cybermonklabs/legion the label acts on the pull request's runs alone: the merge queue runs a slow suite when the queue's own generator selects it against the queue's base, whatever the labels, so a change can merge with no run of a held-back job its paths select and no check names, and ci-ok's `not run at this head:` line names that job on the pull request.
-  No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`). The browser suite's ordinary pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`. When the run selects the full lane (`lane:dispatch_browser` or `full-ci`), it replaces that subset: its `@pr` rows prove in `dispatch-browser / <job>`, and no `dispatch-browser-pr / <job>` run exists.
+  No job runs on a pull request in part: on cybermonklabs/legion test, pi-legion and envoy-infra-go are held back, while tooling-checks, pi-legion-build and envoy-infra-build, their builds and checks, run on every pull request, each job's check named `<job> / <job>` (`test / test`, `tooling-checks / tooling-checks`).
+  The browser suite's ordinary pull-request lane is dispatch-browser-pr, whose checks are named `dispatch-browser-pr / <job>`.
+  When the run selects the full lane (`lane:dispatch_browser` or `full-ci`), it replaces that subset: its `@pr` rows prove in `dispatch-browser / <job>`, and no `dispatch-browser-pr / <job>` run exists.
   On cybermonklabs/legion a check of the edited-migrations, gofmt, OpenAPI or pmdoc steps names `envoy-go-build / envoy-go-build`, which every pull request runs; envoy-go-checks is envoy's script tests, a held-back slow suite, and a check naming it for those steps passes under its label with none of them run.
 
 ## A name that no run answers

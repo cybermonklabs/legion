@@ -3989,6 +3989,7 @@ The lines of `delivery_pull_requests`, `delivery_runs` and `delivery_settings` w
 The pass logs each field it writes at INFO with `field`, `from`, `to` and `rows`, and each line that fails at ERROR with its field, and it then goes on to the next line.
 It writes no other column, `updated_at` included, and appends no event.
 It never writes `repo_projects`, the event log, or the text of documents, comments, asks and messages, which keep their words.
+Nor does it write `ci_check_maps.repo`: the architecture importer stores each version of a repository's CI checks map under the repository's canonical name already, under the pairs this pass writes by (`architecture.Importer`'s `canonicalRepo`, `refs.Renames.Canonical`), and nothing updates such a row.
 Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
 Nor does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from the row's body again at each insert and update, so a write of that column would not hold.
 After its writes it counts the rows of those fields that still name an old name.
@@ -7545,7 +7546,12 @@ Each item below names a path with its method and identity, then its purpose.
   A read at a commit (`?at=`) also checks that commit, in each repository where it heads an open or a merged pull request of the issue; a commit that heads none reads `not_derived_at` (below), and an issue with no open or merged pull request head at all reads `no_head` instead.
   A merged set without an order reads unknown.
   The read asks every distinct head's check runs once, whichever checks read that head, on every page, within one shared ten-second deadline (`api/results_ci.go`, `deriveCIResults`).
-  Of the runs named exactly as `ci_check` says, the one of the highest id decides.
+  Of the runs named exactly as `ci_check` says, by the App whose run counts for that name, the one of the highest id decides.
+  A run counts only where its App is the one the CI checks map of the head's repository gives its name (`cichecks.Map.AppOf`): the App the map's `apps` names for it, else the map's `app_id`, else GitHub Actions, App 15368; a run of the same name by any other App proves nothing, and where it is the only run of the name the case is `absent` and the `detail` names its App.
+  The map is the newest version of the repository's `.dispatch/ci-checks.yaml` that the architecture import keeps in `ci_check_maps`, read for every repository of the read's heads in one statement, and only where a head is read (`readCIChecksMaps`); a repository with no row reads as the empty map.
+  Where a head holds no run of the name and the map gives the name other names in its place, their runs decide the check there (`ciMappedAnswerOf`): a fail where one failed, `not_completed` where one has not concluded, `absent` naming each name with no run, no result for the first `neutral`, `skipped` or `cancelled` in the file's order, and a pass only where each passed.
+  A head that holds a run of the check's own name is decided by it, so a head made before a rename reads the same before and after the map names the new ones.
+  The rules filter the pages the read takes and ask GitHub for no page more.
   An issue holding no such check makes no read of check runs at all.
 
   - A check that carries `ci_repo` is read at the heads of the issue's pull requests in that repository alone, their names compared without case, one trailing `.git` trimmed off the name as GitHub strips it (`refs.ExternalRepo`), and an old name of a renamed repository read as its new name (`refs.Renames.Canonical`), under which every row is stored (`api/results_ci.go`, `ciHeadsOf`, `ciRepoScopeOf`).
@@ -7568,6 +7574,7 @@ Each item below names a path with its method and identity, then its purpose.
 
   - Each passing or failing head contributes the result derived from its own run:
     `id` `ci-run:<check run id>`, `role` `ci`, `actor` `{kind: "github_app", id: <the slug of the App that made the run>}`, `session` `""`, `run` the run's name, `surface` and `negative_control` the check's, `commit_sha` the head read, `created_at` the run's `completed_at`, `observed` the conclusion, then the run's output title and summary cut together to 2,000 runes, then its URL, one a line, `check_sha256` the check's own digest, the counts 0, `screenshots` `[]`, and no `event_seq`.
+    A pass or a fail through the map derives one result: `id` `ci-run:` and the ids of the mapped runs that concluded, in the file's order, joined with `+`; `run` their names joined with ` + `; `observed` each run's name and its own observed text, each run's output cut to an equal share of the 2,000 runes; `created_at` the last of their completions; `actor` the App of the first; and the check's `ci` keeps the name the check writes as its `run`.
     It is judged as a recorded result is (`comparisonReader`), so its `commit_stands` and the check's `pass_stands` read as a recorded result's would.
 
   A check carrying `ci_check` that breaks one of those rules, or that holds a recorded result, reads as an ordinary check with its recorded results.
