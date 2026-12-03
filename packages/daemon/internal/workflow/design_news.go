@@ -100,7 +100,7 @@ func (c NewsChange) to() int {
 }
 
 // NewsMember is one member of a tree as the root architect's summary names it: its key, its phase,
-// the role that works it there (Role, record.Issue.RoleAt: the role of the phase, and at step the
+// the role that works it there (Role, record.Issue.WorkerAt: the role of the phase, and at step the
 // role of the running step, which the plan names), what its news is (State), and, for a member
 // owed news, the items its holder is owed. Architect is the key of the issue whose architect holds
 // the member in accepting, where that is an architect other than the tree root's: the member's own,

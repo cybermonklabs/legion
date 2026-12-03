@@ -528,7 +528,7 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 }
 
 // The owner's stop_task of a task at a step of a role the deployment defines names that role, the
-// one the plan gives the step (record.Issue.RoleAt), where the phase step names none: at step 2 of
+// one the plan gives the step (record.Issue.WorkerAt), where the phase step names none: at step 2 of
 // `implementer checker`, the issue is held from step, the checker's process is stopped
 // (step_stop), and the task-stopped notice names the checker.
 func TestAnOwnersStopAtADeploymentStepNamesItsRole(t *testing.T) {
