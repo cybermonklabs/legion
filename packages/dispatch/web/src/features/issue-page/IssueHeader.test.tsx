@@ -655,9 +655,10 @@ test("the header keeps state actions available while approval awaits", async () 
       within(stateActions).getByRole("combobox", { name: "Priority of CORE-1" })
     ).not.toBeNull();
     // The approval stands in the sidebar's Review group now (the design's 11.2), drawn into
-    // the page's own box a commit after the header.
+    // the page's own box a commit after the header, and its controls once what stands above
+    // the group has landed (`IssueSidebarGroups`'s `useSettledAboveIt`), so they are awaited.
     const review = await screen.findByTestId("issue-review");
-    expect(within(review).getByRole("button", { name: "Awaiting approval" })).not.toBeNull();
+    expect(await within(review).findByRole("button", { name: "Awaiting approval" })).not.toBeNull();
     expect(within(review).getByRole("button", { name: "Approve" })).not.toBeNull();
     // Close is an action, not a property, so it sits behind row one's one actions control.
     await openIssueActions();

@@ -144,17 +144,20 @@ const REVIEW_GROUP_ID = "issue-sidebar-review";
  *  `useTypeLanded`): the group is loading, rather than an empty box under its heading. */
 const REVIEW_LOADING = "Loading…";
 
-/** How long a wait starting now may run under `limit`.
+/** How long a wait of the group may run from now, where it stands `afterTheBody` or on the
+ *  first screen.
  *
  *  On the first screen the bound is root R43's, which counts from the navigation, so what is
  *  left of it is what this wait may take; a group mounted later than the bound - a page the
  *  reader moved to inside the app, long after this document loaded - has none of it left and
- *  draws at once, which is right there: its place on that screen does not hang on the body
- *  below it. After the body the bound is the group's own patience with a page that is still
- *  filling, which starts when the group does: a reader who moves to another issue inside the
- *  app meets the same filling body as one who loaded it. */
-function waitLeft(limit: number, ofTheNavigation: boolean): number {
-  return ofTheNavigation ? Math.max(0, limit - performance.now()) : limit;
+ *  draws at once, which is right there: its place on that screen does not hang on what the
+ *  page is still filling below it. After the body the bound is the group's own patience with a
+ *  body that is still filling, which starts when the group does: a reader who moves to another
+ *  issue inside the app meets the same filling body as one who loaded it. */
+function boundLeft(afterTheBody: boolean): number {
+  return afterTheBody
+    ? AFTER_THE_BODY_LIMIT_MS
+    : Math.max(0, FIRST_SCREEN_LIMIT_MS - performance.now());
 }
 
 /**
@@ -163,39 +166,33 @@ function waitLeft(limit: number, ofTheNavigation: boolean): number {
  * and 'Request changes' just appear on the page wherever they happen to flow after the page
  * reloads").
  *
- * Two things must hold before it lets go, and a quiet page holds both within a frame of its
- * reads answering:
+ * The group lets go at the first window of `SETTLED_QUIET_MS` in which nothing that can move it
+ * where it stands has moved, and never later than the bound of that place. What can move it
+ * differs by where the sidebar stands (the design's 11.2), and nothing else is waited for:
  *
- * - No read is out. What fills the body is the answers to those reads, one list item at a time
- *   - the Dashboard draws each item of what waits on the reader only once that item's own read
- *   has answered (`dashboard/WaitingList.tsx`) - so a page with a read still out is a page that
- *   can still grow above the group. The count is read from the query client at the end of each
- *   window, and a window that ends with a read out runs again.
- * - Nothing it hangs from has changed box over the window (`SETTLED_QUIET_MS`), which covers
- *   what grows with no read of its own behind it: a picture decoding, the type swapping from
- *   its fallback, a document's Markdown drawing. Two boxes are watched, and only those two: the
- *   page's own height, which carries the group down the page where the sidebar stands after the
- *   body, and the column of groups the Review group stands in, whose height is what moves it
- *   where that sidebar stands beside the body. The reads of the rest of the app move neither,
- *   so none of them is watched.
- *
- * Never later than the bound of the place the group stands in (`limit`), which is a cap on a
- * page that never goes quiet and not the wait a loaded page takes: a page whose reads answer
- * lets the group go at the first quiet window after them.
+ * - On the first screen, from 761 px up, the sidebar is a column beside the body or a fold
+ *   under the header, so the body's own filling moves nothing of the group: what moves it is
+ *   the column of groups it stands in, which the groups above it grow, and the header that
+ *   column hangs under. Those two boxes are watched and the page's reads are not: a read that
+ *   fills the body beside the group would otherwise hold the controls back to the cap on every
+ *   issue of real length (INFRA-6758's architect on the preview of `8642fe22`: the group drawn
+ *   at 2,257 to 2,651 ms, against 956 to 1,246 ms at `b959aba2`).
+ * - At 760 px and below the sidebar stands after the body, so the whole body is above the
+ *   group: there the body's box is watched, and the page's reads with it, since the Dashboard
+ *   draws each item of what waits on the reader only once that item's own read has answered
+ *   (`dashboard/WaitingList.tsx`), and a gap between two of those answers is what a quiet
+ *   window alone reads as the end of the filling.
  */
-function useSettledAboveIt(
-  limit: number,
-  ofTheNavigation: boolean,
-  box: RefObject<HTMLElement | null>
-): boolean {
+function useSettledAboveIt(afterTheBody: boolean, box: RefObject<HTMLElement | null>): boolean {
   const reads = useQueryClient();
   const [settled, setSettled] = useState(false);
   useEffect(() => {
     let quiet: number | undefined;
-    // The end of the window: nothing it hangs from changed over it, so the group lets go unless
-    // a read is out at this moment, which is a page that can still grow above it.
+    // The end of the window: nothing that can move the group changed over it, so it lets go -
+    // unless the body is what stands above it and a read is still out, which is a body that can
+    // still grow; then the window runs again.
     const landed = () => {
-      if (reads.isFetching() > 0) {
+      if (afterTheBody && reads.isFetching() > 0) {
         quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
         return;
       }
@@ -205,22 +202,32 @@ function useSettledAboveIt(
       window.clearTimeout(quiet);
       quiet = window.setTimeout(landed, SETTLED_QUIET_MS);
     };
-    // A page with nothing out and nothing moving is landed now, with no window to wait out.
-    landed();
-    // The observer reports each box as it starts watching, which starts the window.
+    // The window starts with the group, and starts again at every change of a box below.
+    restart();
     const watching = new ResizeObserver(restart);
-    watching.observe(document.body);
-    const column = box.current?.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`);
-    if (column != null) watching.observe(column);
-    // A place read as landed is the place the group keeps: the controls are drawn there and a
-    // read that lands later moves nothing of theirs, so the answer never goes back.
-    const bound = window.setTimeout(() => setSettled(true), waitLeft(limit, ofTheNavigation));
+    if (afterTheBody) {
+      watching.observe(document.body);
+    } else {
+      const column = box.current?.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`);
+      if (column != null) watching.observe(column);
+      // The header the column hangs under, where the page draws one above it: the new page's
+      // own header stands over the row that holds the body and the sidebar, so its growing
+      // carries the group down with it. Today's page draws the sidebar in the margin's column,
+      // which no header of the page stands over.
+      const header = document.querySelector("[data-issue-header]");
+      if (header !== null && box.current !== null && !header.contains(box.current)) {
+        watching.observe(header);
+      }
+    }
+    // A place read as landed is the place the group keeps: the controls are drawn there and
+    // whatever lands later moves nothing of theirs, so the answer never goes back.
+    const bound = window.setTimeout(() => setSettled(true), boundLeft(afterTheBody));
     return () => {
       window.clearTimeout(quiet);
       window.clearTimeout(bound);
       watching.disconnect();
     };
-  }, [box, limit, ofTheNavigation, reads]);
+  }, [afterTheBody, box, reads]);
   return settled;
 }
 
@@ -238,11 +245,7 @@ function useSettledAboveIt(
  * once. A request the browser will not make lets the controls be drawn rather than holding
  * them back.
  */
-function useTypeLanded(
-  box: RefObject<HTMLElement | null>,
-  limit: number,
-  ofTheNavigation: boolean
-): boolean {
+function useTypeLanded(box: RefObject<HTMLElement | null>, afterTheBody: boolean): boolean {
   const [landed, setLanded] = useState(false);
   useEffect(() => {
     const element = box.current;
@@ -267,7 +270,7 @@ function useTypeLanded(
     );
     // Never longer than the bound the place the group stands in holds every wait of it to: a
     // request that is never answered leaves the request answerable all the same.
-    const letGoAnyway = window.setTimeout(letGo, waitLeft(limit, ofTheNavigation));
+    const letGoAnyway = window.setTimeout(letGo, boundLeft(afterTheBody));
     try {
       // Let go on either end of it: a face that loaded, and a request the set refused.
       void Promise.all(faces.map((face) => fonts.load(face))).then(letGo, letGo);
@@ -278,7 +281,7 @@ function useTypeLanded(
       watching = false;
       window.clearTimeout(letGoAnyway);
     };
-  }, [box, limit, ofTheNavigation]);
+  }, [afterTheBody, box]);
   return landed;
 }
 
@@ -466,9 +469,8 @@ export function IssueSidebarGroups({
   // 760 px and below, where the sidebar stands after the body.
   const reviewBox = useRef<HTMLDivElement>(null);
   const afterTheBody = useMediaQuery(HEADER_SCROLLS_QUERY);
-  const waitLimit = afterTheBody ? AFTER_THE_BODY_LIMIT_MS : FIRST_SCREEN_LIMIT_MS;
-  const settledAboveIt = useSettledAboveIt(waitLimit, !afterTheBody, reviewBox);
-  const typeLanded = useTypeLanded(reviewBox, waitLimit, !afterTheBody);
+  const settledAboveIt = useSettledAboveIt(afterTheBody, reviewBox);
+  const typeLanded = useTypeLanded(reviewBox, afterTheBody);
   const showApprovalActions = approvalState === "awaiting" || approvalState === "stale";
   const pullRequests: ExternalLink[] = [];
   const otherLinks: ExternalLink[] = [];

@@ -6763,16 +6763,18 @@ test(`${ROW_26}, an issue whose Dashboard is of real length @phone`, async ({ pa
       if (width === 1440) {
         // The group stands on the first screen at this width, so it is drawn within root R43's
         // 2.5 s of the navigation whatever the page is still reading: the Dashboard's list is
-        // still held back here, and its wait for a page with no read out ends at that bound
-        // (Verification v58). The wait below is the row's own patience, far longer than the
-        // bound, so a group that is never drawn fails on the bound's words and not on a
-        // timeout of its own.
+        // still held back here, and its own wait ends at that bound (Verification v58). The
+        // wait below is the row's own patience, far longer than the bound, so a group that is
+        // never drawn fails on the bound's words and not on a timeout of its own.
         for (const name of APPROVAL_CONTROLS) {
           await expect(
             review.getByRole("button", { name: new RegExp(`^${name}\\b`) }).first(),
             `${named}: ${name} is drawn within root R43's ${FIRST_SCREEN_MS} ms of the navigation, with the Dashboard's list still to come`
           ).toBeVisible({ timeout: FIRST_SCREEN_WAIT });
         }
+        // The watch reads the page frame by frame, so the frame that drew the controls is read
+        // before what it holds is asked for.
+        await nextFrames(page);
         const drawn = await tracksOf(page);
         for (const control of Object.keys(APPROVAL_CONTROL_WATCH)) {
           const track = drawn.tracks[control];
