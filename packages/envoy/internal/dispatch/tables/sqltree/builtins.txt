@@ -1,4 +1,4 @@
-# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins sqlcheck/builtins.txt -migrate -dsn <database-url>
+# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins internal/dispatch/tables/sqltree/builtins.txt -migrate -dsn <database-url>
 pg_catalog	RI_FKey_cascade_del
 pg_catalog	RI_FKey_cascade_upd
 pg_catalog	RI_FKey_check_ins

@@ -1,11 +1,12 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -21,27 +22,22 @@ func relationOf(rel *pg.RangeVar) relation {
 }
 
 func (r relation) String() string {
-	if r.catalog != "" {
-		return r.catalog + "." + r.schema + "." + r.name
-	}
-	if r.schema != "public" {
-		return r.schema + "." + r.name
-	}
-	return r.name
+	return sqltree.RelationName(&pg.RangeVar{Catalogname: r.catalog, Schemaname: r.schema, Relname: r.name})
 }
 
 type writeReader struct {
-	owner   string
-	records map[string]tables.Record
-	created map[relation]bool
+	owner      string
+	base, head map[string]tables.Record
+	functions  map[string][]string
+	created    map[relation]bool
 }
 
-func (w *writeReader) check(rel relation, creates bool) error {
+func (w *writeReader) check(rel relation, records map[string]tables.Record, creates bool) error {
 	if rel.name == "" {
 		return fmt.Errorf("cannot read the statement's table target")
 	}
 	if rel.catalog == "" && rel.schema == "public" {
-		if record, ok := w.records[rel.name]; ok {
+		if record, ok := records[rel.name]; ok {
 			if record.Owner != w.owner {
 				return fmt.Errorf("owner %q cannot write or alter table %q, owned by %q", w.owner, rel, record.Owner)
 			}
@@ -62,7 +58,7 @@ func (w *writeReader) check(rel relation, creates bool) error {
 }
 
 func (w *writeReader) write(rel *pg.RangeVar) error {
-	return w.check(relationOf(rel), false)
+	return w.check(relationOf(rel), w.head, false)
 }
 
 func (w *writeReader) readSQL(sql string) error {
@@ -91,49 +87,20 @@ func (w *writeReader) readSQL(sql string) error {
 // Match statement targets rather than every RangeVar: a SELECT source or foreign-key
 // reference is not a write. Recurse into expressions and CTEs for nested statements.
 func (w *writeReader) walk(tree protoreflect.Message) error {
-	if err := w.checkNode(tree.Interface()); err != nil {
-		return err
-	}
-	var err error
-	tree.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		if field.Message() == nil {
-			return true
-		}
-		if field.IsList() {
-			list := value.List()
-			for i := range list.Len() {
-				if err = w.walk(list.Get(i).Message()); err != nil {
-					return false
-				}
-			}
-		} else {
-			err = w.walk(value.Message())
-		}
-		return err == nil
-	})
-	return err
+	return sqltree.Walk(tree, func(node protoreflect.Message) error { return w.checkNode(node.Interface()) })
 }
 
 func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
+	targets, readable := sqltree.WriteTargets(node)
+	if !readable {
+		return fmt.Errorf("%s", sqltree.TruncateCascade)
+	}
+	for _, target := range targets {
+		if err := w.write(target); err != nil {
+			return err
+		}
+	}
 	switch n := node.(type) {
-	case *pg.InsertStmt:
-		return w.write(n.Relation)
-	case *pg.UpdateStmt:
-		return w.write(n.Relation)
-	case *pg.DeleteStmt:
-		return w.write(n.Relation)
-	case *pg.MergeStmt:
-		return w.write(n.Relation)
-	case *pg.CopyStmt:
-		if n.IsFrom {
-			return w.write(n.Relation)
-		}
-	case *pg.TruncateStmt:
-		for _, target := range n.Relations {
-			if err := w.write(target.GetRangeVar()); err != nil {
-				return err
-			}
-		}
 	case *pg.CreateStmt:
 		if n.Partbound != nil { // CREATE TABLE ... PARTITION OF changes its parent too.
 			for _, parent := range n.InhRelations {
@@ -142,11 +109,11 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 				}
 			}
 		}
-		return w.check(relationOf(n.Relation), true)
+		return w.check(relationOf(n.Relation), w.head, true)
 	case *pg.IntoClause:
-		return w.check(relationOf(n.Rel), true)
+		return w.check(relationOf(n.Rel), w.head, true)
 	case *pg.ViewStmt:
-		return w.check(relationOf(n.View), !n.Replace)
+		return w.check(relationOf(n.View), w.head, !n.Replace)
 	case *pg.AlterTableStmt:
 		if n.Objtype != pg.ObjectType_OBJECT_INDEX && n.Objtype != pg.ObjectType_OBJECT_TYPE {
 			if err := w.write(n.Relation); err != nil {
@@ -174,38 +141,67 @@ func (w *writeReader) checkNode(node protoreflect.ProtoMessage) error {
 		return w.write(n.Relation)
 	case *pg.RenameStmt:
 		if n.Relation != nil && n.RenameType != pg.ObjectType_OBJECT_INDEX && n.RelationType != pg.ObjectType_OBJECT_TYPE {
-			if err := w.write(n.Relation); err != nil {
-				return err
-			}
 			if tableObject(n.RenameType) {
 				rel := relationOf(n.Relation)
+				if err := w.check(rel, w.base, false); err != nil {
+					return err
+				}
 				rel.name = n.Newname
-				return w.check(rel, true)
+				return w.check(rel, w.head, true)
 			}
+			return w.write(n.Relation)
 		}
 	case *pg.AlterObjectSchemaStmt:
 		if tableObject(n.ObjectType) {
-			if err := w.write(n.Relation); err != nil {
+			rel := relationOf(n.Relation)
+			if err := w.check(rel, w.base, false); err != nil {
 				return err
 			}
-			rel := relationOf(n.Relation)
 			rel.schema = n.Newschema
-			return w.check(rel, true)
+			return w.check(rel, w.head, true)
 		}
 	case *pg.DropStmt:
-		if tableObject(n.RemoveType) || tableMember(n.RemoveType) {
+		member := tableMember(n.RemoveType)
+		records := w.head
+		if tableObject(n.RemoveType) {
+			records = w.base
+		}
+		if tableObject(n.RemoveType) || member {
 			for _, target := range n.Objects {
-				if err := w.writeObject(target, tableMember(n.RemoveType)); err != nil {
+				if err := w.check(objectRelation(target, member), records, false); err != nil {
 					return err
 				}
 			}
 		}
 	case *pg.CommentStmt:
 		if tableObject(n.Objtype) || tableMember(n.Objtype) {
-			return w.writeObject(n.Object, tableMember(n.Objtype))
+			return w.check(objectRelation(n.Object, tableMember(n.Objtype)), w.head, false)
 		}
+	case *pg.FuncCall:
+		return w.call(n)
 	case *pg.ExecuteStmt, *pg.CallStmt, *pg.DoStmt:
 		return fmt.Errorf("cannot read the body executed by %T", n)
+	}
+	return nil
+}
+
+func (w *writeReader) call(fn *pg.FuncCall) error {
+	name, ok := sqltree.CallName(fn)
+	if !ok {
+		return fmt.Errorf("unreadable SQL function name")
+	}
+	if name.MayBePublic() {
+		if writes, known := w.functions[name.Name]; known {
+			for _, table := range writes {
+				if err := w.check(relation{schema: "public", name: table}, w.head, false); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	if !name.IsBuiltin() {
+		return fmt.Errorf("unresolved SQL function %s", name)
 	}
 	return nil
 }
@@ -229,7 +225,7 @@ func tableMember(kind pg.ObjectType) bool {
 	return false
 }
 
-func (w *writeReader) writeObject(node *pg.Node, member bool) error {
+func objectRelation(node *pg.Node, member bool) relation {
 	parts := node.GetList().GetItems()
 	if member && len(parts) > 0 {
 		parts = parts[:len(parts)-1]
@@ -247,7 +243,7 @@ func (w *writeReader) writeObject(node *pg.Node, member bool) error {
 	case 1:
 		rel.name = parts[0].GetString_().GetSval()
 	}
-	return w.check(rel, false)
+	return rel
 }
 
 func (w *writeReader) readBody(stmt *pg.Node, source string) error {
@@ -257,20 +253,7 @@ func (w *writeReader) readBody(stmt *pg.Node, source string) error {
 		if fn.SqlBody != nil { // SQL-standard BEGIN ATOMIC or RETURN.
 			return w.walk(fn.SqlBody.ProtoReflect())
 		}
-		language = "sql"
-		for _, option := range fn.Options {
-			opt := option.GetDefElem()
-			switch opt.GetDefname() {
-			case "language":
-				language = opt.Arg.GetString_().GetSval()
-			case "as":
-				items := opt.Arg.GetList().GetItems()
-				if len(items) == 1 {
-					body = items[0].GetString_().GetSval()
-					hasBody = items[0].GetString_() != nil
-				}
-			}
-		}
+		language, body, hasBody = sqltree.FunctionBody(fn)
 	} else {
 		language = "plpgsql" // DO without a language uses PL/pgSQL.
 		for _, option := range stmt.GetDoStmt().Args {
@@ -286,20 +269,14 @@ func (w *writeReader) readBody(stmt *pg.Node, source string) error {
 		}
 		return w.readSQL(body)
 	case "plpgsql":
-		parsed, err := pgquery.ParsePlPgSqlToJSON(source)
+		function, err := sqltree.ParsePLpgSQLFunction(source)
+		if errors.Is(err, sqltree.ErrPLpgSQLFunction) {
+			return fmt.Errorf("expected one PL/pgSQL body")
+		}
 		if err != nil {
 			return err
 		}
-		var tree []struct {
-			Function map[string]any `json:"PLpgSQL_function"`
-		}
-		if err := json.Unmarshal([]byte(parsed), &tree); err != nil {
-			return err
-		}
-		if len(tree) != 1 || len(tree[0].Function) == 0 {
-			return fmt.Errorf("expected one PL/pgSQL body")
-		}
-		return w.walkPLpgSQL(tree[0].Function)
+		return w.walkPLpgSQL(function)
 	default:
 		return fmt.Errorf("cannot read language %q", language)
 	}
@@ -327,14 +304,20 @@ func (w *writeReader) walkPLpgSQL(node any) error {
 					return fmt.Errorf("PL/pgSQL expression has no SQL text")
 				}
 				switch expr["parseMode"] {
-				case float64(0): // RAW_PARSE_DEFAULT: a SQL statement, including DML.
-					if err := w.readSQL(sql); err != nil {
+				case sqltree.ParseStatement:
+				case sqltree.ParseExpression:
+					sql = "SELECT " + sql
+				case sqltree.ParseAssignment1, sqltree.ParseAssignment2, sqltree.ParseAssignment3:
+					left, right, err := sqltree.AssignmentParts(sql)
+					if err != nil {
 						return err
 					}
-				case float64(2), float64(3), float64(4), float64(5):
-					// Expression and assignment modes cannot contain direct write statements.
+					sql = "SELECT " + left + ", " + right
 				default:
 					return fmt.Errorf("unknown PL/pgSQL parse mode %v", expr["parseMode"])
+				}
+				if err := w.readSQL(sql); err != nil {
+					return err
 				}
 			default:
 				if err := w.walkPLpgSQL(value); err != nil {

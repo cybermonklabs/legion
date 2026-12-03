@@ -29,21 +29,6 @@ const (
 
 type baselineFiles map[string]tables.Baseline
 
-func decodeBaseline(name string, data []byte, known func(string) bool) (tables.Baseline, error) {
-	if name != "functions.txt" {
-		return tables.ParseBaseline(bytes.NewReader(data), known)
-	}
-	functions, err := tables.ParseFunctionBaseline(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	b := make(tables.Baseline, len(functions))
-	for name, tablesWritten := range functions {
-		b[tables.BaselineKey{Rule: "owner", Holder: tables.Holder{Kind: "function", Name: name}}] = tables.Allowance{Writes: tablesWritten}
-	}
-	return b, nil
-}
-
 func readFiles(dir string, known func(string) bool) (baselineFiles, error) {
 	files := make(baselineFiles)
 	err := filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
@@ -71,7 +56,7 @@ func readFiles(dir string, known func(string) bool) (baselineFiles, error) {
 			return err
 		}
 		name := filepath.ToSlash(rel)
-		b, err := decodeBaseline(name, data, known)
+		b, err := tables.ParseBaselineFile(name, bytes.NewReader(data), known)
 		if err != nil {
 			return fmt.Errorf("%s: %w", file, err)
 		}
@@ -198,7 +183,7 @@ func checkBaseline(ctx context.Context, root, dir, rev string) error {
 			return err
 		}
 		rel := strings.TrimPrefix(name, baselinePath+"/")
-		b, err := decodeBaseline(rel, data, func(rule string) bool { return baseRules[rule] })
+		b, err := tables.ParseBaselineFile(rel, bytes.NewReader(data), func(rule string) bool { return baseRules[rule] })
 		if err != nil {
 			return fmt.Errorf("%s:%s: %w", rev, name, err)
 		}

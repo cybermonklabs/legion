@@ -12,7 +12,6 @@ import (
 // DB is the part of a pool or transaction the catalog reads use.
 type DB interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
 type Table struct {
@@ -96,28 +95,24 @@ type BuiltinFunction struct {
 // ReadBuiltinFunctions lists the functions owned by PostgreSQL or an installed
 // extension, in schema and name order.
 func ReadBuiltinFunctions(ctx context.Context, db DB) ([]BuiltinFunction, error) {
-	return readBuiltinFunctions(ctx, db, true)
-}
-
-func readBuiltinFunctions(ctx context.Context, db DB, extensions bool) ([]BuiltinFunction, error) {
 	rows, err := db.Query(ctx, `
 		select distinct n.nspname::text collate "C" as schema, p.proname::text collate "C" as name
 		from pg_catalog.pg_proc p
 		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = 'pg_catalog'
-		   or ($1 and exists (
+		   or exists (
 		        select 1 from pg_catalog.pg_depend d
 		        where d.classid = 'pg_catalog.pg_proc'::regclass and d.objid = p.oid
 		          and d.objsubid = 0 and d.refclassid = 'pg_catalog.pg_extension'::regclass
 		          and d.deptype = 'e'
-		   ))
-		order by schema, name`, extensions)
+		   )
+		order by schema, name`)
 	return collect[BuiltinFunction](rows, err, "built-in and extension functions")
 }
 
 // FormatBuiltinFunctions writes sqlcheck's schema-and-name inventory.
 func FormatBuiltinFunctions(functions []BuiltinFunction) string {
-	const header = "# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins sqlcheck/builtins.txt -migrate -dsn <database-url>\n"
+	const header = "# Generated from packages/envoy: go run ./internal/dispatch/tables/cmd/tables -builtins internal/dispatch/tables/sqltree/builtins.txt -migrate -dsn <database-url>\n"
 	var out strings.Builder
 	out.WriteString(header)
 	for _, fn := range functions {
@@ -129,15 +124,29 @@ func FormatBuiltinFunctions(functions []BuiltinFunction) string {
 	return out.String()
 }
 
-// ReadFunctionDefinition returns a complete CREATE FUNCTION statement. Use the OID from
-// ReadFunctions or ReadTriggers to distinguish overloads.
-func ReadFunctionDefinition(ctx context.Context, db DB, oid uint32) (string, error) {
-	var definition string
-	err := db.QueryRow(ctx, `select pg_catalog.pg_get_functiondef($1)`, oid).Scan(&definition)
+// ReadFunctionDefinitions returns each SQL or PL/pgSQL function's CREATE FUNCTION
+// statement, keyed by OID to distinguish overloads.
+func ReadFunctionDefinitions(ctx context.Context, db DB) (map[uint32]string, error) {
+	rows, err := db.Query(ctx, `
+		select p.oid, pg_catalog.pg_get_functiondef(p.oid)
+		from pg_catalog.pg_proc p
+		join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+		join pg_catalog.pg_language l on l.oid = p.prolang
+		where n.nspname = 'public' and p.prokind = 'f' and l.lanname in ('sql', 'plpgsql')`)
 	if err != nil {
-		return "", fmt.Errorf("read catalog definition for function %d: %w", oid, err)
+		return nil, fmt.Errorf("read catalog function definitions: %w", err)
 	}
-	return definition, nil
+	var oid uint32
+	var definition string
+	definitions := make(map[uint32]string)
+	_, err = pgx.ForEachRow(rows, []any{&oid, &definition}, func() error {
+		definitions[oid] = definition
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read catalog function definitions: %w", err)
+	}
+	return definitions, nil
 }
 
 func collect[T any](rows pgx.Rows, err error, subject string) ([]T, error) {

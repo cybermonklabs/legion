@@ -1,41 +1,16 @@
 package sqlcheck
 
 import (
-	_ "embed"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
 	pg "github.com/pganalyze/pg_query_go/v6"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
-
-// The generated inventory holds schema/name pairs for PostgreSQL and extension
-// functions. An unresolved function must not be assumed to write nothing.
-//
-//go:embed builtins.txt
-var builtinNames string
-
-type functionName struct{ schema, name string }
-
-var builtins = readBuiltinNames(builtinNames)
-
-func readBuiltinNames(text string) map[functionName]bool {
-	m := make(map[functionName]bool)
-	for line := range strings.Lines(text) {
-		line = strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		schema, name, ok := strings.Cut(line, "\t")
-		if ok && schema != "" && name != "" {
-			m[functionName{schema, name}] = true
-			m[functionName{name: name}] = true // Unqualified calls use the connection's search path.
-		}
-	}
-	return m
-}
 
 type sqlDetails struct {
 	statements    []string
@@ -82,6 +57,12 @@ func parseSQL(text string, functions map[string][]string, list bool) *sqlDetails
 	return d
 }
 
+// These are the DML verbs below (SELECT also has VALUES, TABLE and WITH
+// forms), the CREATE/ALTER/DROP families (including RENAME under ALTER),
+// and the remaining DDL verbs (including REVOKE in the GRANT families).
+// Only the parser decides whether a matching constant is a statement.
+var standaloneKeyword = regexp.MustCompile(`(?i)\b(select|values|table|with|insert|update|delete|merge|copy|truncate|create|alter|drop|comment|security|grant|revoke|reindex|refresh|import)\b`)
+
 func standaloneSQL(stmt *pg.Node) bool {
 	switch stmt.Node.(type) {
 	case *pg.Node_SelectStmt, *pg.Node_InsertStmt, *pg.Node_UpdateStmt, *pg.Node_DeleteStmt,
@@ -112,7 +93,7 @@ func standaloneSQL(stmt *pg.Node) bool {
 
 // Visit populated fields so writes and function calls are seen in all
 // expressions, even in writable CTEs and subqueries of a read statement.
-func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions map[string][]string) {
+func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions map[string][]string) error {
 	node := tree.Interface()
 	if stmt, ok := node.(interface{ GetWithClause() *pg.WithClause }); ok {
 		if with := stmt.GetWithClause(); with != nil {
@@ -129,31 +110,25 @@ func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions ma
 			}
 		}
 	}
+	targets, readable := sqltree.WriteTargets(node)
+	if !readable {
+		d.opaque(sqltree.TruncateCascade)
+	}
+	for _, rel := range targets {
+		if rel == nil {
+			if _, copyFrom := node.(*pg.CopyStmt); copyFrom {
+				d.opaque("COPY FROM has no table target")
+			}
+			continue
+		}
+		d.write(rel)
+	}
 	switch n := node.(type) {
 	case *pg.RangeVar:
 		if n.Schemaname != "" || n.Catalogname != "" || !slices.Contains(ctes, n.Relname) {
-			d.reads = addName(d.reads, relationName(n))
-			d.table(relationName(n), n.Location)
-		}
-	case *pg.InsertStmt:
-		d.write(n.Relation)
-	case *pg.UpdateStmt:
-		d.write(n.Relation)
-	case *pg.DeleteStmt:
-		d.write(n.Relation)
-	case *pg.MergeStmt:
-		d.write(n.Relation)
-	case *pg.CopyStmt:
-		if n.IsFrom {
-			if n.Relation == nil {
-				d.opaque("COPY FROM has no table target")
-			} else {
-				d.write(n.Relation)
-			}
-		}
-	case *pg.TruncateStmt:
-		for _, rel := range n.Relations {
-			d.write(rel.GetRangeVar())
+			name := sqltree.RelationName(n)
+			d.reads = addName(d.reads, name)
+			d.table(name, n.Location)
 		}
 	case *pg.IntoClause:
 		d.write(n.Rel)
@@ -192,42 +167,27 @@ func (d *sqlDetails) walk(tree protoreflect.Message, ctes []string, functions ma
 	case *pg.DoStmt:
 		d.opaque("SQL DO has a body whose writes cannot be read here")
 	}
-	tree.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
-		if field.Message() == nil || field.Name() == "with_clause" {
-			return true
-		}
-		if field.IsList() {
-			list := value.List()
-			for i := range list.Len() {
-				d.walk(list.Get(i).Message(), ctes, functions)
-			}
-		} else {
-			d.walk(value.Message(), ctes, functions)
-		}
-		return true
+	return sqltree.WalkChildren(tree, "with_clause", func(child protoreflect.Message) error {
+		return d.walk(child, ctes, functions)
 	})
 }
 
 func (d *sqlDetails) call(fn *pg.FuncCall, functions map[string][]string) {
-	name, ok := sqlName(fn.Funcname)
-	if !ok || len(name) > 2 {
+	name, ok := sqltree.CallName(fn)
+	if !ok {
 		d.opaque("unreadable SQL function name")
 		return
 	}
-	schema, local := "", name[len(name)-1]
-	if len(name) == 2 {
-		schema = name[0]
-	}
-	if schema == "" || schema == "public" {
-		if writes, exists := functions[local]; exists {
+	if name.MayBePublic() {
+		if writes, exists := functions[name.Name]; exists {
 			for _, table := range writes {
 				d.recordWrite(table, fn.Location)
 			}
 			return
 		}
 	}
-	if !builtins[functionName{schema, local}] {
-		d.opaque(fmt.Sprintf("unresolved SQL function %s", strings.Join(name, ".")))
+	if !name.IsBuiltin() {
+		d.opaque(fmt.Sprintf("unresolved SQL function %s", name))
 	}
 }
 
@@ -253,19 +213,9 @@ func tableName(parts []string) string {
 	return strings.Join(parts, ".")
 }
 
-func relationName(rel *pg.RangeVar) string {
-	if rel.Catalogname != "" {
-		return rel.Catalogname + "." + rel.Schemaname + "." + rel.Relname
-	}
-	if rel.Schemaname != "" && rel.Schemaname != "public" {
-		return rel.Schemaname + "." + rel.Relname
-	}
-	return rel.Relname
-}
-
 func (d *sqlDetails) write(rel *pg.RangeVar) {
 	if rel != nil {
-		d.recordWrite(relationName(rel), rel.Location)
+		d.recordWrite(sqltree.RelationName(rel), rel.Location)
 	}
 }
 

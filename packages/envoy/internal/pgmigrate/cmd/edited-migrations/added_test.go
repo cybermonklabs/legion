@@ -3,6 +3,7 @@ package main
 //ci:reads .dispatch/architecture/** The migration policy tests load the architecture notes through tables.Load.
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,8 +41,13 @@ func loadTestMigrations(t *testing.T, files map[string]string) []pgmigrate.Migra
 
 func checkTestMigration(t *testing.T, records *tables.Set, sql, wantRefusal string) {
 	t.Helper()
+	checkTestMigrationWithBase(t, records.Records, records, sql, wantRefusal)
+}
+
+func checkTestMigrationWithBase(t *testing.T, base map[string]tables.Record, head *tables.Set, sql, wantRefusal string) {
+	t.Helper()
 	migrations := loadTestMigrations(t, map[string]string{testFile: sql})
-	result := checkAddedMigrations(testDir, migrations, records)
+	result := checkAddedMigrations(testDir, migrations, base, head)
 	if wantRefusal == "" {
 		if len(result.refusals) != 0 || len(result.paths) != 1 || result.paths[0] != testDir+"/"+testFile {
 			t.Fatalf("added migration = %+v, want %s accepted", result, testFile)
@@ -78,6 +84,15 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"created table", `create table scratch (id int); insert into public.scratch values (1);`, ""},
 		{"IF NOT EXISTS keeps the owner", `create table if not exists events (id int);`, `table "events", owned by "platform"`},
 		{"other schema", `update other.issues set title = 'x';`, `table "other.issues" has no owner record`},
+		{"truncate cascade", `truncate table issues cascade;`, "TRUNCATE CASCADE"},
+		{"unqualified function write", `select delivery_changes_drain(1);`, `owner "issues" cannot write or alter table "delivery_changes", owned by "deploys"`},
+		{"public function write", `select public.delivery_changes_drain(1);`, `table "delivery_changes", owned by "deploys"`},
+		{"PL/pgSQL expression", `do $$ begin if delivery_changes_drain(1) = 0 then null; end if; end $$;`, `table "delivery_changes", owned by "deploys"`},
+		{"PL/pgSQL assignment", `do $$ declare n int; begin n := delivery_changes_drain(1); end $$;`, `table "delivery_changes", owned by "deploys"`},
+		{"unknown function", `select unknown_writer();`, "unresolved SQL function unknown_writer"},
+		{"function in another schema", `select other.delivery_changes_drain(1);`, "unresolved SQL function other.delivery_changes_drain"},
+		{"catalog function", `select pg_catalog.now();`, ""},
+		{"owned function without writes", `select ask_search_suffix('x');`, ""},
 		{"DO with dynamic EXECUTE", `do $$ declare q text := current_setting('app.sql'); begin execute q; end $$;`, "dynamic EXECUTE"},
 		{"DO with static foreign write", `do $$ begin delete from events; end $$;`, `table "events", owned by "platform"`},
 		{"DO with static own write", `do $$ begin update issues set title = 'x'; end $$;`, ""},
@@ -85,6 +100,28 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"replacement trigger function", `create or replace function issues_search() returns trigger language plpgsql as $$ begin new.search := to_tsvector(new.title); return new; end $$;`, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) { checkTestMigration(t, records, "-- owner: issues\n"+row.sql, row.refusal) })
+	}
+}
+
+func TestDropsAndRenamesUseTheRecordsOnEachSide(t *testing.T) {
+	t.Parallel()
+	base := loadTestRecords(t)
+	head := *base
+	head.Records = maps.Clone(base.Records)
+	delete(head.Records, "issues")
+	delete(head.Records, "events")
+	head.Records["renamed_issues"] = tables.Record{Table: "renamed_issues", Owner: "issues"}
+	head.Records["renamed_events"] = tables.Record{Table: "renamed_events", Owner: "platform"}
+	for _, row := range []struct{ name, sql, refusal string }{
+		{"drop own", "drop table public.issues;", ""},
+		{"drop foreign", "drop table public.events;", `owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{"rename own", "alter table issues rename to renamed_issues;", ""},
+		{"rename foreign source", "alter table events rename to renamed_issues;", `owner "issues" cannot write or alter table "events", owned by "platform"`},
+		{"rename foreign destination", "alter table issues rename to renamed_events;", `owner "issues" cannot write or alter table "renamed_events", owned by "platform"`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			checkTestMigrationWithBase(t, base.Records, &head, "-- owner: issues\n"+row.sql, row.refusal)
+		})
 	}
 }
 
@@ -130,7 +167,8 @@ func TestContractTagsPrintsEachDistinctTagOnce(t *testing.T) {
 		first:                 "-- owner: issues\n" + part("legion-envoy-v35.69.0") + part("legion-envoy-v30.11.0"),
 		second:                "-- owner: issues\n" + part("legion-envoy-v35.69.0"),
 	})
-	result := checkAddedMigrations(testDir, migrationsAddedTo(base, head), loadTestRecords(t))
+	records := loadTestRecords(t)
+	result := checkAddedMigrations(testDir, migrationsAddedTo(base, head), records.Records, records)
 	if len(result.refusals) != 0 {
 		t.Fatalf("added migrations were refused: %v", result.refusals)
 	}

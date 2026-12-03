@@ -3,7 +3,6 @@ package tables_test
 import (
 	"bytes"
 	"encoding/csv"
-	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/tables/catalogstore"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	"github.com/sjawhar/envoy/internal/testwait"
 	pgquery "github.com/wasilibs/go-pgquery"
 )
@@ -58,6 +58,10 @@ func captureCatalogFixtures(t *testing.T) {
 	if err != nil || len(functions) == 0 {
 		t.Fatalf("read catalog functions: %d rows, error %v", len(functions), err)
 	}
+	functionDefinitions, err := catalogstore.ReadFunctionDefinitions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	definitions := make([]string, len(capturedFunctions))
 	bodies := make([]string, len(capturedFunctions))
@@ -75,9 +79,9 @@ func captureCatalogFixtures(t *testing.T) {
 		if oid == 0 {
 			t.Fatalf("no %s function named %s", want.language, want.name)
 		}
-		definition, err := catalogstore.ReadFunctionDefinition(ctx, db, oid)
-		if err != nil || strings.TrimSpace(definition) == "" {
-			t.Fatalf("read definition of %s: %q, error %v", want.name, definition, err)
+		definition := functionDefinitions[oid]
+		if strings.TrimSpace(definition) == "" {
+			t.Fatalf("no definition for %s (OID %d)", want.name, oid)
 		}
 		definitions[i] = definition
 		if want.language == "plpgsql" {
@@ -166,14 +170,8 @@ func checkCatalogFixtures(t *testing.T) {
 
 func checkPLpgSQL(t *testing.T, name string, data []byte) {
 	t.Helper()
-	var tree []struct {
-		Function map[string]json.RawMessage `json:"PLpgSQL_function"`
-	}
-	if err := json.Unmarshal(data, &tree); err != nil {
+	if _, err := sqltree.DecodePLpgSQLFunction(data); err != nil {
 		t.Fatalf("parse %s: %v", name, err)
-	}
-	if len(tree) != 1 || len(tree[0].Function) == 0 {
-		t.Fatalf("%s: expected one nonempty PLpgSQL_function node", name)
 	}
 }
 

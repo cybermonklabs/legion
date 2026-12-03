@@ -42,19 +42,7 @@ func newScanner(root string, load recordLoader) (*Scanner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load table records and module claims from %s: %w", root, err)
 	}
-	functions := make(map[string][]string, len(set.FunctionOwners))
-	for name := range set.FunctionOwners {
-		functions[name] = nil
-	}
-	for table, record := range set.Records {
-		for _, name := range record.WrittenBy {
-			functions[name] = append(functions[name], table)
-		}
-	}
-	for _, writes := range functions {
-		slices.Sort(writes)
-	}
-	return &Scanner{root: root, tables: set, functions: functions}, nil
+	return &Scanner{root: root, tables: set, functions: set.FunctionWrites()}, nil
 }
 
 // FunctionBaseline reports schema functions that write another owner's table.
@@ -276,7 +264,9 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 				}
 				// Don't count a SQL argument as both a constant and a call.
 				// The receiver and other arguments may contain SQL of their own.
-				ast.Inspect(call.Fun, inspect)
+				if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+					ast.Inspect(sel.X, inspect)
+				}
 				for _, expr := range call.Args {
 					if expr != consumed {
 						ast.Inspect(expr, inspect)
@@ -285,10 +275,19 @@ func (s *Scanner) walk(fset *token.FileSet, info *types.Info, root ast.Node, fil
 				return false
 			}
 		}
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if _, watched := watchedSelection(info.Selections[sel]); watched {
+				detail := fmt.Sprintf("module %q: SQL method %s taken as a value", file.owner, sel.Sel.Name)
+				key := tables.BaselineKey{Rule: dynamicRule, Holder: holder}
+				result.findings = append(result.findings, finding{pos: sel.Pos(), key: key, detail: detail})
+			}
+		}
 		if expr, ok := n.(ast.Expr); ok {
 			if text, ok := constantText(info, expr); ok {
-				if d := parse(text); d.standalone {
-					visit(expr.Pos(), d)
+				if standaloneKeyword.MatchString(text) {
+					if d := parse(text); d.standalone {
+						visit(expr.Pos(), d)
+					}
 				}
 				return false // The whole constant counts, not its concatenated parts.
 			}

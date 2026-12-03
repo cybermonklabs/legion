@@ -11,8 +11,7 @@ import (
 
 // The three migrations of the document-search table: 20261101182447 creates it with its GIN
 // index, 20261101182454 adds the function and the trigger that keep it at each document's latest
-// version, and 20261101182501 creates the one row that records how far the boot's fill of it has
-// got (store.FillDocumentSearch).
+// version, and 20261101182501 creates the progress row for the original document-search fill.
 const (
 	documentSearchTable    = 20261101182447
 	documentSearchTrigger  = 20261101182454
@@ -20,8 +19,7 @@ const (
 )
 
 // The trigger on events that keeps session_titles (20261117100008) filled, recording each stamped
-// title; 20261117100016 after it creates the one row that stands for the boot's fill of the events
-// stored before it (store.FillSessionTitles).
+// title; 20261117100016 created the progress row for the original fill of earlier events.
 const sessionTitlesTrigger = 20261117100015
 
 // 20261101182454 and 20261117100015 are each a function and a trigger and nothing else, which is

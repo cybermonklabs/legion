@@ -933,9 +933,8 @@ const mainAt4975RelatedKeywordLegs = `
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`
 
-// mainAt4975RelatedMeaningArms, mainAt4975RelatedMeaningArmsScoped and
-// mainAt4975RelatedMeaningArmsJoined are mainAt4975SearchMeaningArms and its two scopes with the
-// acting credential at $14, where the related-item check's plain meaning statements bind it.
+// mainAt4975RelatedMeaningArms and mainAt4975RelatedMeaningArmsScoped are main's unscoped
+// and project-scoped related-item arms, with the acting credential at $14.
 const (
 	mainAt4975RelatedMeaningArms = `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
@@ -1199,136 +1198,6 @@ meaning_message as (
    order by meaning_message_candidates.id, r desc, window_id
 ),
 `
-	mainAt4975RelatedMeaningArmsJoined = `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
-     and /* visibility predicate: issue */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($14::jsonb)->>'kind', 'id', case when ($14::jsonb)->>'kind' = 'person' then user_threads_login(($14::jsonb)->>'id') else ($14::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = i.key), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or i.updated_at >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
-         false as own, r
-    from meaning_issue_candidates where r >= $10
-),
-meaning_document_candidates as (
-  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join artifacts a on a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end)
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11 and ($2 = '' or p.key = $2)
-     and /* visibility predicate: artifact */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($14::jsonb)->>'kind', 'id', case when ($14::jsonb)->>'kind' = 'person' then user_threads_login(($14::jsonb)->>'id') else ($14::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = a.ref_key), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or v.created_at >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_document as (
-  select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_document_candidates where r >= $10
-   order by meaning_document_candidates.id, r desc, window_id
-),
-meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join comments c on c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and /* visibility predicate: comment */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($14::jsonb)->>'kind', 'id', case when ($14::jsonb)->>'kind' = 'person' then user_threads_login(($14::jsonb)->>'id') else ($14::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_comment as (
-  select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_comment_candidates where r >= $10
-   order by meaning_comment_candidates.id, r desc, window_id
-),
-meaning_ask_candidates as (
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, e.id as window_id, e.covers,
-         i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join asks k on k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and /* visibility predicate: ask */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($14::jsonb)->>'kind', 'id', case when ($14::jsonb)->>'kind' = 'person' then user_threads_login(($14::jsonb)->>'id') else ($14::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, (case when pg_input_is_valid(anchor->>'artifact_id', 'uuid') then (anchor->>'artifact_id')::uuid end)), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_ask_candidates where r >= $10
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-meaning_message_candidates as (
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join messages m on m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
-     and /* visibility predicate: message */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($14::jsonb)->>'kind', 'id', case when ($14::jsonb)->>'kind' = 'person' then user_threads_login(($14::jsonb)->>'id') else ($14::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, r
-    from meaning_message_candidates where r >= $10
-   order by meaning_message_candidates.id, r desc, window_id
-),
-`
 )
 
 // mainAt4975RelatedMeaningTail is mainAt4975SearchMeaningTail as the related-item check's plain
@@ -1434,20 +1303,15 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
 `
 
-// mainAt4975RelatedMeaningQuery, mainAt4975RelatedMeaningScopedQuery and
-// mainAt4975RelatedMeaningJoinedQuery are main's relatedMeaningQuery, relatedMeaningScopedQuery
-// and relatedMeaningJoinedQuery: the related-item check's meaning stage for a check that leaves
-// nothing out, over the fourteen parameters relatedSearch binds it.
+// mainAt4975RelatedMeaningQuery and mainAt4975RelatedMeaningScopedQuery are main's plain
+// related-item meaning statements, over the fourteen parameters relatedSearch binds.
 const (
 	mainAt4975RelatedMeaningQuery       = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningArms + mainAt4975RelatedMeaningTail
 	mainAt4975RelatedMeaningScopedQuery = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningArmsScoped + mainAt4975RelatedMeaningTail
-	mainAt4975RelatedMeaningJoinedQuery = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningArmsJoined + mainAt4975RelatedMeaningTail
 )
 
-// mainAt4975RelatedMeaningExcludingArms, mainAt4975RelatedMeaningExcludingArmsScoped and
-// mainAt4975RelatedMeaningExcludingArmsJoined are mainAt4975SearchMeaningArms and its two scopes
-// with the acting credential at $15, where the related-item check's excluding meaning statements
-// bind it, the owners they leave out being $14.
+// mainAt4975RelatedMeaningExcludingArms and mainAt4975RelatedMeaningExcludingArmsScoped
+// are main's related-item arms with excluded owners at $14 and the acting credential at $15.
 const (
 	mainAt4975RelatedMeaningExcludingArms = `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
@@ -1711,136 +1575,6 @@ meaning_message as (
    order by meaning_message_candidates.id, r desc, window_id
 ),
 `
-	mainAt4975RelatedMeaningExcludingArmsJoined = `meaning_issue_candidates as (
-  select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
-     and /* visibility predicate: issue */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($15::jsonb)->>'kind', 'id', case when ($15::jsonb)->>'kind' = 'person' then user_threads_login(($15::jsonb)->>'id') else ($15::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'issue' and visible_node.id = i.key), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or i.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or i.updated_at >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit $7
-),
-meaning_issue as (
-  select 'issue' as kind, 'meaning' as list, issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, id, null::text as block_id,
-         null::text as window_id, null::text[] as covers,
-         issue_title, issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, updated_at,
-         false as own, r
-    from meaning_issue_candidates where r >= $10
-),
-meaning_document_candidates as (
-  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, v.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join artifacts a on a.id = (case when split_part(e.id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(e.id, '#', 1))::uuid end)
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11 and ($2 = '' or p.key = $2)
-     and /* visibility predicate: artifact */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($15::jsonb)->>'kind', 'id', case when ($15::jsonb)->>'kind' = 'person' then user_threads_login(($15::jsonb)->>'id') else ($15::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'artifact' and visible_node.id = a.ref_key), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or a.created_by->>'id' = q.author_filter)
-     and (q.updated_since is null or v.created_at >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_document as (
-  select distinct on (meaning_document_candidates.id) 'document' as kind, 'meaning' as list, issue_key, case when issue_key is null then id else null::uuid end, id, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_document_candidates where r >= $10
-   order by meaning_document_candidates.id, r desc, window_id
-),
-meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join comments c on c.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and /* visibility predicate: comment */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($15::jsonb)->>'kind', 'id', case when ($15::jsonb)->>'kind' = 'person' then user_threads_login(($15::jsonb)->>'id') else ($15::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'comment' and visible_node.id = c.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or c.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_comment as (
-  select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_comment_candidates where r >= $10
-   order by meaning_comment_candidates.id, r desc, window_id
-),
-meaning_ask_candidates as (
-  select k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end as block_id, e.id as window_id, e.covers,
-         i.title as issue_title, i.status as issue_status,
-         p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join asks k on k.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'ask_part' and e.embedding is not null and e.model = $11 and ($2 = '' or coalesce(i.project_key, p.key) = $2)
-     and /* visibility predicate: ask */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($15::jsonb)->>'kind', 'id', case when ($15::jsonb)->>'kind' = 'person' then user_threads_login(($15::jsonb)->>'id') else ($15::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'ask' and visible_node.id = k.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or k.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_ask as (
-  select distinct on (meaning_ask_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, case when issue_key is null then coalesce(artifact_id, block_artifact_id) else null::uuid end,
-         coalesce(artifact_id, block_artifact_id, (case when pg_input_is_valid(anchor->>'artifact_id', 'uuid') then (anchor->>'artifact_id')::uuid end)), id::text, block_id,
-         window_id, covers,
-         issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at,
-         false, r
-    from meaning_ask_candidates where r >= $10
-   order by meaning_ask_candidates.id, r desc, window_id
-),
-meaning_message_candidates as (
-  select m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at,
-         1 - (e.embedding <=> $9::vector) as r
-    from embeddings e
-    join messages m on m.id = (case when split_part(split_part(e.id, '#', 1), '/', 2) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (split_part(split_part(e.id, '#', 1), '/', 2))::uuid end)
-    join issues i on i.key = m.issue_key, q
-   where e.kind = 'message_block' and e.embedding is not null and e.model = $11 and ($2 = '' or i.project_key = $2)
-     and /* visibility predicate: message */` + mainAt4975VisibilityHead + `
-	end = jsonb_build_object('kind', ($15::jsonb)->>'kind', 'id', case when ($15::jsonb)->>'kind' = 'person' then user_threads_login(($15::jsonb)->>'id') else ($15::jsonb)->>'id' end), false)
-		from graph_nodes visible_node where visible_node.kind = 'message' and visible_node.id = m.id::text), true)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)
-   order by e.embedding <=> $9::vector
-   limit 1000
-),
-meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, r
-    from meaning_message_candidates where r >= $10
-   order by meaning_message_candidates.id, r desc, window_id
-),
-`
 )
 
 // mainAt4975RelatedMeaningExcludingTail is mainAt4975RelatedMeaningTail with relatedExcludedOwners'
@@ -1948,14 +1682,12 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
 `
 
-// mainAt4975RelatedMeaningExcludingQuery, mainAt4975RelatedMeaningScopedExcludingQuery and
-// mainAt4975RelatedMeaningJoinedExcludingQuery are main's relatedMeaningExcludingQuery,
-// relatedMeaningScopedExcludingQuery and relatedMeaningJoinedExcludingQuery: the meaning stage
-// every write runs, over the fifteen parameters relatedSearch binds it.
+// mainAt4975RelatedMeaningExcludingQuery and mainAt4975RelatedMeaningScopedExcludingQuery
+// are main's related-item meaning statements that exclude owners, over the fifteen
+// parameters relatedSearch binds.
 const (
 	mainAt4975RelatedMeaningExcludingQuery       = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningExcludingArms + mainAt4975RelatedMeaningExcludingTail
 	mainAt4975RelatedMeaningScopedExcludingQuery = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningExcludingArmsScoped + mainAt4975RelatedMeaningExcludingTail
-	mainAt4975RelatedMeaningJoinedExcludingQuery = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningExcludingArmsJoined + mainAt4975RelatedMeaningExcludingTail
 )
 
 // The pieces of main's statements at a cut, as main built them at commit 588af9ce: searchAsOfQuery

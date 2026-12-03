@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
@@ -25,7 +26,7 @@ func newAnalyzer(root string, load recordLoader) *analysis.Analyzer {
 		if err != nil {
 			return err
 		}
-		_, err = readBaseline(os.DirFS(s.root), path.Join(tables.BaselineDir, "functions.txt"))
+		_, err = readBaseline(os.DirFS(s.root), path.Join(tables.BaselineDir, tables.FunctionBaselineFile))
 		return err
 	})
 	return &analysis.Analyzer{
@@ -102,12 +103,7 @@ func readBaseline(repo fs.FS, name string) (tables.Baseline, error) {
 		return nil, err
 	}
 	defer file.Close()
-	var b tables.Baseline
-	if path.Base(name) == "functions.txt" && path.Dir(name) == tables.BaselineDir {
-		_, err = tables.ParseFunctionBaseline(file)
-	} else {
-		b, err = tables.ParseBaseline(file, IsRule)
-	}
+	b, err := tables.ParseBaselineFile(strings.TrimPrefix(name, tables.BaselineDir+"/"), file, IsRule)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}

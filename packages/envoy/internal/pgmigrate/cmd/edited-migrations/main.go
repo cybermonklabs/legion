@@ -26,6 +26,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -94,7 +95,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners: %v\n", err)
 				return 2
 			}
-			added = checkAddedMigrations(store.dir, newFiles, records)
+			baseRecords, err := loadBaseRecords(repository, *base)
+			if err != nil {
+				fmt.Fprintf(stderr, "edited-migrations: load Dispatch table owners at %s: %v\n", *base, err)
+				return 2
+			}
+			added = checkAddedMigrations(store.dir, newFiles, baseRecords, records)
 			for _, err := range added.refusals {
 				fmt.Fprintf(report, "edited-migrations: %v\n", err)
 			}
@@ -111,6 +117,39 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(report, "edited-migrations: ok")
 	return 0
+}
+
+// loadBaseRecords reads the base's YAML, not the embedded records from this tree.
+func loadBaseRecords(repository, base string) (map[string]tables.Record, error) {
+	const dir = "packages/envoy/internal/dispatch/tables"
+	listing, err := git("-C", repository, "ls-tree", "-rz", "--full-tree", "--name-only", base, "--", dir+"/records", dir+"/owners")
+	if err != nil || len(listing) == 0 {
+		return nil, err // A revision before the records were introduced has no base owners.
+	}
+	files := fstest.MapFS{}
+	for name := range strings.SplitSeq(strings.TrimSuffix(string(listing), "\x00"), "\x00") {
+		if !strings.HasSuffix(name, ".yaml") {
+			continue
+		}
+		text, err := git("-C", repository, "cat-file", "blob", base+":"+name)
+		if err != nil {
+			return nil, err
+		}
+		files[strings.TrimPrefix(name, dir+"/")] = &fstest.MapFile{Data: text}
+	}
+	records, err := fs.Sub(files, "records")
+	if err != nil {
+		return nil, err
+	}
+	owners, err := fs.Sub(files, "owners")
+	if err != nil {
+		return nil, err
+	}
+	set, err := tables.LoadRecords(records, owners)
+	if err != nil {
+		return nil, err
+	}
+	return set.Records, nil
 }
 
 // loadStore loads the base's set of dir, every file of dir as the base commit holds it, and this

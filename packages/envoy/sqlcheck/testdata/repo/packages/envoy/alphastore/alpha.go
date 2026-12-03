@@ -16,6 +16,7 @@ func writes(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, wb *store.WriteBat
 	_ = "copy entry_log from stdin"                                                      // want `sqlowner owner: .*entry_log`
 	_ = "copy entry_log to stdout"
 	_ = "truncate entries, entry_log"                                           // want `sqlowner owner: .*entry_log`
+	_ = "truncate entries cascade"                                              // want `sqlowner dynamic: .*TRUNCATE CASCADE`
 	_ = "with wrote as (delete from entry_log returning *) select * from wrote" // want `sqlowner owner: .*entry_log`
 	_ = "select public.record_log()"                                            // want `sqlowner owner: .*entry_log`
 	_ = " select read_entries()"
@@ -46,4 +47,13 @@ func dynamic(ctx context.Context, r runner, suffix string, tx pgx.Tx, id pgx.Ide
 	r.Query(ctx, "delete from missing_table")   // want `sqlowner dynamic: .*write target "missing_table" has no table record`
 	r.Query(ctx, "execute prepared_stmt")       // want `sqlowner dynamic: .*SQL EXECUTE`
 	tx.CopyFrom(ctx, id, nil, nil)              // want `sqlowner dynamic: .*CopyFrom needs a constant pgx.Identifier`
+}
+
+func methodValues(ctx context.Context, conn *pgxpool.Conn, r runner, pool *store.Pool, take func(any)) {
+	f := conn.Exec // want `sqlowner dynamic: .*SQL method Exec taken as a value`
+	f(ctx, "select 1")
+	take(r.Query)              // want `sqlowner dynamic: .*SQL method Query taken as a value`
+	take((*pgxpool.Conn).Exec) // want `sqlowner dynamic: .*SQL method Exec taken as a value`
+	(conn.Exec)(ctx, "select 1")
+	take(pool.AcquireFunc)
 }

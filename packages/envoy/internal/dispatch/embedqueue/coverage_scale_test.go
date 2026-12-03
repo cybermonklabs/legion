@@ -239,12 +239,39 @@ type statePoint struct {
 }
 
 // coverageScalePoint is what one scale measured: the corpus's items (every covered kind's, as the
-// report counts them), the window index builds, and each state's point, in scaleStates' order.
+// report counts them), the window index builds, the initial recount, and each state's point.
 type coverageScalePoint struct {
-	scale  coverageScale
-	items  int64
-	builds []windowIndexBuild
-	states []statePoint
+	scale   coverageScale
+	items   int64
+	builds  []windowIndexBuild
+	initial countsRun
+	states  []statePoint
+}
+
+func (p coverageScalePoint) longestRecount() (time.Duration, string) {
+	longest, label := p.initial.whole, "initial"
+	for i, state := range scaleStates {
+		if recount := p.states[i].recount.whole; recount > longest {
+			longest, label = recount, state.name
+		}
+	}
+	return longest, label
+}
+
+func TestCoverageScaleIncludesTheInitialRecountInItsBound(t *testing.T) {
+	const quarter = coverageRecountTimeout / 4
+	const initial = quarter + time.Second
+	point := coverageScalePoint{initial: countsRun{whole: initial}, states: make([]statePoint, len(scaleStates))}
+	point.states[0].recount.whole = quarter
+	got, label := point.longestRecount()
+	if got != initial || 4*got <= coverageRecountTimeout || label != "initial" {
+		t.Fatalf("longest recount = %v (%s); want the initial recount to exceed a quarter of %v", got, label, coverageRecountTimeout)
+	}
+	const slower = initial + time.Second
+	point.states[0].recount.whole = slower
+	if got, label := point.longestRecount(); got != slower || label != scaleStates[0].name {
+		t.Fatalf("longest recount = %v (%s); want the slower state %s", got, label, scaleStates[0].name)
+	}
 }
 
 // TestCoverageStatementScale times the coverage recount on a synthetic corpus at each scale
@@ -456,9 +483,8 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	timer := &statementTimer{}
 	timed := &store.Store{Pool: storetest.Traced(t, database.Pool, timer, nil)}
 	counts := CountsDeps{Store: timed, recountBound: scaleMeasurementBound}
-	if err := counts.recount(ctx); err != nil {
-		t.Fatalf("initialize counts at scale %s: %v", scale.text, err)
-	}
+	point.initial = timeCountsRun(t, timer, "scale "+scale.text+": the initial recount", func() error { return counts.recount(ctx) })
+	t.Logf("scale %s: the initial recount took %s", scale.text, point.initial)
 	for i, state := range scaleStates {
 		stage := "scale " + scale.text + ", state " + state.name
 		var measured statePoint
@@ -828,8 +854,8 @@ func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
 }
 
 // judgeCoverageScale holds the longest whole recount at the largest measured scale (S)
-// to one quarter of coverageRecountTimeout (recountBound). It fits the whole
-// recount's time in each state of scaleStates to the two smallest scales' points, logging the item
+// (including the initial recount) to one quarter of coverageRecountTimeout (recountBound).
+// It fits each state's whole recount time to the two smallest scales' points, logging the item
 // count at which it would reach recountBound by a linear fit and by a power law t = a × s^k
 // (k = ln(t2/t1) / ln(s2/s1)), and the smaller of the two as a multiple of the 1 × corpus's items;
 // the slowest state is the one whose multiple is the smallest, and a state whose recount does not
@@ -862,12 +888,7 @@ func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageS
 	}
 
 	var failures []string
-	longest, longestState := time.Duration(0), ""
-	for i, state := range scaleStates {
-		if recount := largest.states[i].recount.whole; recount > longest {
-			longest, longestState = recount, state.name
-		}
-	}
+	longest, longestState := largest.longestRecount()
 	if 4*longest > recountBound {
 		failures = append(failures, fmt.Sprintf("four times the longest whole recount at scale %s, %s in state %s, passes coverageRecountTimeout, %v",
 			largest.scale.text, inMilliseconds(4*longest), longestState, recountBound))

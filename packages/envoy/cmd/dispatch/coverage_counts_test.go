@@ -339,6 +339,7 @@ func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
 		})
 	}
 }
+
 // TestTheCoverageRouteAnswersFoldBehindPastTheBound starts a server with coverage counts,
 // with the fold held by the counts lock on the test's own connection
 // (pg_advisory_lock, which the fold's transaction lock waits on) and 100,001 delta rows unfolded,

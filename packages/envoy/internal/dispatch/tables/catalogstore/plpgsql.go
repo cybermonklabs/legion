@@ -1,37 +1,18 @@
 package catalogstore
 
 import (
-	"encoding/json"
 	"fmt"
 
-	pg "github.com/pganalyze/pg_query_go/v6"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 	pgquery "github.com/wasilibs/go-pgquery"
 )
 
-// RawParseMode in PostgreSQL's parser/parser.h. The exported SQL parser uses mode 0.
-const (
-	parseStatement   = 0
-	parseExpression  = 2
-	parseAssignment1 = 3
-	parseAssignment2 = 4
-	parseAssignment3 = 5
-)
-
 func (b body) readPLpgSQL(definition string) error {
-	source, err := pgquery.ParsePlPgSqlToJSON(definition)
+	function, err := sqltree.ParsePLpgSQLFunction(definition)
 	if err != nil {
 		return err
 	}
-	var tree []struct {
-		Function map[string]any `json:"PLpgSQL_function"`
-	}
-	if err := json.Unmarshal([]byte(source), &tree); err != nil {
-		return err
-	}
-	if len(tree) != 1 || len(tree[0].Function) == 0 {
-		return fmt.Errorf("expected one PLpgSQL_function node")
-	}
-	return b.walkPLpgSQL(tree[0].Function)
+	return b.walkPLpgSQL(function)
 }
 
 // The parser wraps every SQL fragment (also conditions, defaults, cursor queries, and USING
@@ -72,38 +53,19 @@ func (b body) readPLExpression(value any) error {
 		return fmt.Errorf("PLpgSQL_expr has no query")
 	}
 	switch expr["parseMode"] {
-	case float64(parseStatement):
+	case sqltree.ParseStatement:
 		return b.readSQL(sql)
-	case float64(parseExpression):
+	case sqltree.ParseExpression:
 		return b.readSQL("SELECT " + sql)
-	case float64(parseAssignment1), float64(parseAssignment2), float64(parseAssignment3):
-		return b.readPLAssignment(sql)
+	case sqltree.ParseAssignment1, sqltree.ParseAssignment2, sqltree.ParseAssignment3:
+		left, right, err := sqltree.AssignmentParts(sql)
+		if err != nil {
+			return err
+		}
+		return b.readSQL("SELECT " + left + ", " + right)
 	default:
 		return fmt.Errorf("unknown PL/pgSQL parse mode %v", expr["parseMode"])
 	}
-}
-
-func (b body) readPLAssignment(sql string) error {
-	scan, err := pgquery.Scan(sql)
-	if err != nil {
-		return err
-	}
-	// The target may call a function in an array subscript. An equals sign inside that
-	// subscript is not the assignment operator.
-	depth := 0
-	for _, token := range scan.Tokens {
-		switch token.Token {
-		case pg.Token_ASCII_40, pg.Token_ASCII_91: // ( [
-			depth++
-		case pg.Token_ASCII_41, pg.Token_ASCII_93: // ) ]
-			depth--
-		case pg.Token_COLON_EQUALS, pg.Token_ASCII_61:
-			if depth == 0 {
-				return b.readSQL("SELECT " + sql[:token.Start] + ", " + sql[token.End:])
-			}
-		}
-	}
-	return fmt.Errorf("PL/pgSQL assignment has no assignment operator")
 }
 
 func (b body) readPLDynamic(value any, field string) error {

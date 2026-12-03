@@ -24,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later.",
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
-		Shape: routeShape{Status: http.StatusOK, Response: model.SearchCoverage{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: model.SearchCoverage{}},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal, searchCoverageFoldBehindRefusal},
 	}
 })

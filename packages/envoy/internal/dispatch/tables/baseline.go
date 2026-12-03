@@ -12,6 +12,19 @@ import (
 // BaselineDir is relative to the repository root.
 const BaselineDir = "packages/envoy/internal/dispatch/tables/baseline"
 
+const (
+	FunctionBaselineFile = "functions.txt"
+	LintPackagesFile     = "lint-packages.txt"
+)
+
+// ParseBaselineFile reads a baseline file named relative to BaselineDir.
+func ParseBaselineFile(name string, r io.Reader, knownRule func(string) bool) (Baseline, error) {
+	if name == FunctionBaselineFile {
+		return parseFunctionBaseline(r)
+	}
+	return ParseBaseline(r, knownRule)
+}
+
 // Holder identifies a function, method, package declaration or SQL function.
 type Holder struct {
 	Kind string
@@ -67,7 +80,7 @@ func (b FunctionBaseline) Allows(function, table string) bool {
 // ParseFunctionBaseline reads the SQL function form of the owner baseline:
 // owner function <name> writes=<table>,…
 func ParseFunctionBaseline(r io.Reader) (FunctionBaseline, error) {
-	b, err := parseBaseline(r, func(rule string) bool { return rule == "owner" }, true)
+	b, err := parseFunctionBaseline(r)
 	if err != nil {
 		return nil, err
 	}
@@ -76,6 +89,10 @@ func ParseFunctionBaseline(r io.Reader) (FunctionBaseline, error) {
 		baseline[key.Name] = allowance.Writes
 	}
 	return baseline, nil
+}
+
+func parseFunctionBaseline(r io.Reader) (Baseline, error) {
+	return parseBaseline(r, func(rule string) bool { return rule == "owner" }, true)
 }
 
 func parseBaseline(r io.Reader, knownRule func(string) bool, functions bool) (Baseline, error) {

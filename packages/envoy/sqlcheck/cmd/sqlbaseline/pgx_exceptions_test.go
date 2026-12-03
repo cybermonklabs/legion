@@ -78,11 +78,11 @@ func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := fstest.MapFS{
-				boundariesPath:                             {Data: config(tc.baseline, tc.shared)},
+				boundariesPath: {Data: config(tc.baseline, tc.shared)},
 				".dispatch/architecture/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nThe server.\n")},
 				".dispatch/architecture/dispatch-api.md":    {Data: []byte("---\nparent: dispatch-server\npaths: [packages/envoy/claimed]\n---\nThe API.\n")},
-				"packages/envoy/claimed/old.go":              {Data: []byte("package claimed\n")},
-				"packages/envoy/shared/new.go":               {Data: []byte("package shared\n")},
+				"packages/envoy/claimed/old.go":             {Data: []byte("package claimed\n")},
+				"packages/envoy/shared/new.go":              {Data: []byte("package shared\n")},
 			}
 			err := checkPGXExceptions(repo, "base", base)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {

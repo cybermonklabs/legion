@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,7 +83,7 @@ func writeLintPackages(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	const output = "internal/dispatch/tables/lint-packages.txt"
+	output := filepath.Join("../..", filepath.Dir(tables.BaselineDir), tables.LintPackagesFile)
 	return os.WriteFile(output, []byte(strings.Join(patterns, "\n")+"\n"), 0o644)
 }
 

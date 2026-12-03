@@ -39,11 +39,12 @@ type addedMigrations struct {
 	refusals    []error
 }
 
-func checkAddedMigrations(dir string, migrations []pgmigrate.Migration, records *tables.Set) addedMigrations {
+func checkAddedMigrations(dir string, migrations []pgmigrate.Migration, base map[string]tables.Record, head *tables.Set) addedMigrations {
 	var result addedMigrations
+	functions := head.FunctionWrites()
 	for _, migration := range migrations {
 		file := path.Join(dir, migration.Name)
-		tags, err := checkAddedMigration(migration, records)
+		tags, err := checkAddedMigration(migration, base, head, functions)
 		if err != nil {
 			result.refusals = append(result.refusals, fmt.Errorf("%s: %w", file, err))
 			continue
@@ -76,7 +77,7 @@ func (a addedMigrations) write(addedFile string, printTags bool, stdout io.Write
 	return nil
 }
 
-func checkAddedMigration(migration pgmigrate.Migration, records *tables.Set) ([]string, error) {
+func checkAddedMigration(migration pgmigrate.Migration, base map[string]tables.Record, head *tables.Set, functions map[string][]string) ([]string, error) {
 	header, line := migration.SQL, 1
 	if migration.NonTransactional {
 		_, header, _ = strings.Cut(header, "\n")
@@ -87,14 +88,14 @@ func checkAddedMigration(migration pgmigrate.Migration, records *tables.Set) ([]
 	if !ok || owner == "" {
 		return nil, fmt.Errorf("line %d must be -- owner: <owner ID>", line)
 	}
-	if _, known := records.Owners[owner]; !known {
+	if _, known := head.Owners[owner]; !known {
 		return nil, fmt.Errorf("line %d names unknown owner %q", line, owner)
 	}
 	tags, err := readContracts(migration.SQL)
 	if err != nil {
 		return nil, err
 	}
-	reader := writeReader{owner: owner, records: records.Records}
+	reader := writeReader{owner: owner, base: base, head: head.Records, functions: functions}
 	if err := reader.readSQL(migration.SQL); err != nil {
 		return nil, err
 	}

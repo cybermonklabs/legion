@@ -81,13 +81,13 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 	envoy := filepath.Join(root, "packages", "envoy")
 	all := len(patterns) == 0
 	if all {
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Join(root, filepath.FromSlash(tables.BaselineDir))), "lint-packages.txt"))
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Join(root, filepath.FromSlash(tables.BaselineDir))), tables.LintPackagesFile))
 		if err != nil {
 			return err
 		}
 		patterns = strings.Fields(string(data))
 		if len(patterns) == 0 {
-			return errors.New("lint-packages.txt names no Go packages")
+			return fmt.Errorf("%s names no Go packages", tables.LintPackagesFile)
 		}
 	}
 	pkgs, err := packages.Load(&packages.Config{Context: ctx, Dir: envoy, Mode: packages.LoadSyntax}, patterns...)
@@ -126,7 +126,7 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 		return nil
 	}
 	if all {
-		current["functions.txt"] = scanner.FunctionBaseline()
+		current[tables.FunctionBaselineFile] = scanner.FunctionBaseline()
 	}
 	return updateFiles(dir, existing, current, init, all, out)
 }

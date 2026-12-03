@@ -5,7 +5,7 @@ paths: [packages/envoy]
 ---
 The Go-based event transport provides webhook ingress, NATS routing and delivery, the native Dispatch server, and the MCP bridge.
 Dispatch's database is PostgreSQL 18 with pgvector: `envoy-infra`'s `gcp:Dispatch` defaults a new instance to `POSTGRES_18`, and `internal/testpg`, `scripts/dev-postgres.sh` and `deploy/compose/dispatch.acceptance.compose.yml` pin one pgvector-on-18 image by digest.
-The infrastructure uses a ceiling of 120 Postgres connections per Dispatch app pod (`dispatchConnectionsPerPod`), matching `store.ConnectionsPerProcess`.
+The infrastructure uses a ceiling of 122 Postgres connections per Dispatch app pod (`dispatchConnectionsPerPod`), matching `store.ConnectionsPerProcess`.
 `dispatch-embedqueue` holds the queue that keeps meaning search's vectors current, including the issue vectors built from titles and specs.
 A CI step in `lint` runs `sqlowner` for SQL placement and table-write ownership and `dispatch-pgx-in-stores` for pgx imports, over the packages listed in `internal/dispatch/tables/lint-packages.txt`.
 The next step, `sqlbaseline -check`, compares the SQL allowances and the pgx import exceptions with the base.

@@ -81,6 +81,11 @@ func watchedMethod(recv types.Type, name string, sig *types.Signature) (watchedA
 }
 
 func watchedCall(info *types.Info, call *ast.CallExpr) (watchedArg, bool) {
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if selection := info.Selections[sel]; selection != nil {
+			return watchedSelection(selection)
+		}
+	}
 	fn, ok := typeutil.Callee(info, call).(*types.Func)
 	if !ok {
 		return watchedArg{}, false
@@ -90,18 +95,21 @@ func watchedCall(info *types.Info, call *ast.CallExpr) (watchedArg, bool) {
 		// The store's helper queues its third argument on a pgx.Batch.
 		return watchedArg{statementArg, 2}, fn.Pkg() != nil && fn.Pkg().Path() == storePath && fn.Name() == "QueueExec"
 	}
+	return watchedMethod(sig.Recv().Type(), fn.Name(), sig)
+}
+
+func watchedSelection(selection *types.Selection) (watchedArg, bool) {
+	if selection == nil || selection.Kind() == types.FieldVal {
+		return watchedArg{}, false
+	}
+	fn := selection.Obj().(*types.Func)
+	sig := fn.Signature()
 	recv := sig.Recv().Type()
-	var methodExpr bool
-	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-		if selection := info.Selections[sel]; selection != nil {
-			methodExpr = selection.Kind() == types.MethodExpr
-			if types.IsInterface(selection.Recv()) {
-				recv = selection.Recv()
-			}
-		}
+	if types.IsInterface(selection.Recv()) {
+		recv = selection.Recv()
 	}
 	arg, ok := watchedMethod(recv, fn.Name(), sig)
-	if methodExpr {
+	if selection.Kind() == types.MethodExpr {
 		arg.index++ // The receiver is an explicit argument in T.Method(x, ...).
 	}
 	return arg, ok

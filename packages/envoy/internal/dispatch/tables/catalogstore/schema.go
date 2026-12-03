@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
+	"github.com/sjawhar/envoy/internal/dispatch/tables/sqltree"
 )
 
 // Schema is the inventory and body analysis of Dispatch's public schema.
@@ -15,6 +16,7 @@ type Schema struct {
 	Tables    []Table
 	Triggers  []Trigger
 	Functions []Function
+	Builtins  []BuiltinFunction
 	Effects   map[uint32]Effects
 }
 
@@ -50,40 +52,31 @@ func ReadSchema(ctx context.Context, db DB) (Schema, error) {
 	if schema.Functions, err = ReadFunctions(ctx, db); err != nil {
 		return Schema{}, err
 	}
-	builtin, err := readBuiltins(ctx, db)
+	if schema.Builtins, err = ReadBuiltinFunctions(ctx, db); err != nil {
+		return Schema{}, err
+	}
+	bodies, err := ReadFunctionDefinitions(ctx, db)
 	if err != nil {
 		return Schema{}, err
 	}
+	var builtin []string
+	for _, fn := range schema.Builtins {
+		if fn.Schema == "pg_catalog" {
+			builtin = append(builtin, fn.Name)
+		}
+	}
 	definitions := make([]Definition, len(schema.Functions))
 	for i, fn := range schema.Functions {
-		definitions[i].Function = fn
-		if fn.HasSQLBody() {
-			definitions[i].SQL, err = ReadFunctionDefinition(ctx, db, fn.OID)
-			if err != nil {
-				return Schema{}, err
-			}
-		}
+		definitions[i] = Definition{Function: fn, SQL: bodies[fn.OID]}
 	}
 	schema.Effects = AnalyzeFunctions(definitions, builtin)
 	return schema, nil
 }
 
-func readBuiltins(ctx context.Context, db DB) ([]string, error) {
-	functions, err := readBuiltinFunctions(ctx, db, false)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, len(functions))
-	for i, fn := range functions {
-		names[i] = fn.Name
-	}
-	return names, nil
-}
-
 type parsedFunction struct {
 	Function
 	body
-	calls []callName
+	calls []sqltree.FunctionName
 	err   error
 }
 
@@ -102,8 +95,8 @@ func AnalyzeFunctions(definitions []Definition, builtinNames []string) map[uint3
 		fn.Function = definition.Function
 		if fn.HasSQLBody() {
 			fn.body, fn.err = readBody(fn.Language, definition.SQL)
-			fn.calls = slices.SortedFunc(maps.Keys(fn.body.calls), func(a, b callName) int {
-				return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.schema, b.schema))
+			fn.calls = slices.SortedFunc(maps.Keys(fn.body.calls), func(a, b sqltree.FunctionName) int {
+				return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Schema, b.Schema))
 			})
 		}
 		public[fn.Name] = append(public[fn.Name], fn)
@@ -138,9 +131,9 @@ func readEffects(root *parsedFunction, public map[string][]*parsedFunction, buil
 		maps.Copy(notifies, fn.notifies)
 		for _, call := range fn.calls {
 			switch {
-			case (call.schema == "" || call.schema == "public") && len(public[call.name]) > 0:
-				queue = append(queue, public[call.name]...)
-			case (call.schema == "" || call.schema == "pg_catalog") && builtins[call.name]:
+			case call.MayBePublic() && len(public[call.Name]) > 0:
+				queue = append(queue, public[call.Name]...)
+			case (call.Schema == "" || call.Schema == "pg_catalog") && builtins[call.Name]:
 			default:
 				return Effects{Err: fmt.Errorf("function %s: unreadable body of %s: unresolved function %s", root.Name, fn.Name, call)}
 			}
