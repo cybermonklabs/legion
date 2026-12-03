@@ -128,6 +128,8 @@ func newGenerator(set *tables.Set, fsys fs.FS, modulePath string) (*generator, e
 	if err != nil {
 		return nil, fmt.Errorf("walk %s: %w", envoyTree, err)
 	}
+	all := set.ModuleClaims()
+	dirClaims := directoryClaims(all)
 	var dirs []string
 	holder := map[string]string{}
 	for _, pkg := range pkgs {
@@ -136,13 +138,12 @@ func newGenerator(set *tables.Set, fsys fs.FS, modulePath string) (*generator, e
 		}
 		g.importable[pkg.Dir] = true
 		dirs = append(dirs, pkg.Dir)
-		holder[pkg.Dir] = set.PackageModule(pkg.Dir)
+		holder[pkg.Dir] = packageHolder(set, dirClaims, pkg.Dir)
 		if tables.IsTestSupport(pkg.Dir) {
 			g.testSupport = append(g.testSupport, pkg.Dir)
 		}
 	}
 
-	all := set.ModuleClaims()
 	for _, m := range set.Modules {
 		g.modules = append(g.modules, m.ID)
 		own := slices.DeleteFunc(slices.Clone(all), func(c tables.ModuleClaim) bool { return c.Module != m.ID || c.Note != "dispatch-"+m.ID })

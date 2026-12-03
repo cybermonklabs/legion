@@ -32,7 +32,8 @@ type policy struct {
 }
 
 func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) {
-	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: set.ModuleClaims(), dirClaims: map[string]string{},
+	claims := set.ModuleClaims()
+	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
 		importable: map[string]bool{}, libNotes: map[string]bool{}, closures: map[string][]string{},
 		contracts: envoyTree + "/internal/contracts"}
 	pkgs, err := set.TreePackages()
@@ -42,11 +43,6 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 	for _, pkg := range pkgs {
 		if slices.ContainsFunc(pkg.Files, isNonTestGo) {
 			p.importable[pkg.Dir] = true
-		}
-	}
-	for _, c := range p.claims {
-		if c.Kind == tables.DirectoryClaim {
-			p.dirClaims[c.Path] = c.Module
 		}
 	}
 	moduleNotes := map[string]bool{}
@@ -195,17 +191,34 @@ func (p *policy) claimsFile(file string) bool {
 	})
 }
 
-// holder gives the module that holds the package in dir: the module of the deepest directory claim
-// at or above it. Below packages/envoy/dispatchwire a package is held only where a module claims
-// its top directory under the root, as lib claims the kit's and each module its own family.
-func (p *policy) holder(dir string) string {
+// holder gives the module that holds the package in dir (packageHolder).
+func (p *policy) holder(dir string) string { return packageHolder(p.set, p.dirClaims, dir) }
+
+// packageHolder gives the module that holds the package in dir, a repository-relative directory:
+// the module of the deepest directory claim at or above it (tables.Set.PackageModule). Below
+// packages/envoy/dispatchwire a package is held only where a module claims its top directory under
+// the root, as lib claims the kit's and each module its own family, so lib's claim of the root holds
+// the root's own package and no other (the plan's reading 3). dirClaims gives the module of each
+// directory claim, by its path.
+func packageHolder(set *tables.Set, dirClaims map[string]string, dir string) string {
 	if rest, ok := strings.CutPrefix(dir, wireRoot+"/"); ok {
 		top, _, _ := strings.Cut(rest, "/")
-		if _, claimed := p.dirClaims[wireRoot+"/"+top]; !claimed {
+		if _, claimed := dirClaims[wireRoot+"/"+top]; !claimed {
 			return ""
 		}
 	}
-	return p.set.PackageModule(dir)
+	return set.PackageModule(dir)
+}
+
+// directoryClaims gives the module of each directory claim of claims, by its path.
+func directoryClaims(claims []tables.ModuleClaim) map[string]string {
+	modules := map[string]string{}
+	for _, c := range claims {
+		if c.Kind == tables.DirectoryClaim {
+			modules[c.Path] = c.Module
+		}
+	}
+	return modules
 }
 
 // packageDir gives the directory under packages/envoy of an import of this Go module.

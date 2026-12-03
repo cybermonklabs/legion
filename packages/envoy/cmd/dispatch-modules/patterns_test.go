@@ -97,6 +97,18 @@ func TestPatternsPrintsTheCoveringPatterns(t *testing.T) {
 		sameCoverageInOrder(t, envoy, got)
 	})
 
+	t.Run("the two-file fixture of TestAPreparedCarryPassesCheck at its carry's head", func(t *testing.T) {
+		t.Parallel()
+		root := sharedPieceCarryHead(t)
+		envoy := filepath.Join(root, envoyTree)
+		got := printed(t, envoy)
+		// The carry emptied internal/sharedpiece/part.go, its one claimed file, and deleted it.
+		if !slices.Contains(got, "./internal/sharedpiece/...") {
+			t.Errorf("patterns prints %v, want ./internal/sharedpiece/...: shared.go's package holds no claimed file and still loads", got)
+		}
+		sameCoverageInOrder(t, envoy, got)
+	})
+
 	t.Run("the real checkout", func(t *testing.T) {
 		t.Parallel()
 		got := printed(t, realEnvoy)
