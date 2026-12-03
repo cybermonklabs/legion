@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Verification 2d2318fe: the daemon's host starter puts each answer in a 2 GiB systemd user
+# The daemon's host starter puts each answer in a 2 GiB systemd user
 # scope with no swap, preserves its stdin and exit status, and survives a scoped OOM kill.
 #
-#   gh workflow run e2e.yaml --ref legion/INFRA-7150 -f script=answer-scope-host.sh
+#   gh workflow run e2e.yaml --ref <branch> -f script=answer-scope-host.sh
 #   bash scripts/e2e/answer-scope-host.sh
 #   ANSWER_SCOPE_HOST_CONTROL=1 bash scripts/e2e/answer-scope-host.sh
 #   ANSWER_SCOPE_HOST_CONTROL=2 bash scripts/e2e/answer-scope-host.sh

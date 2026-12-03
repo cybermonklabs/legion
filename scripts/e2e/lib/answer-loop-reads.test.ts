@@ -249,8 +249,8 @@ function read(body: string): { code: number; text: string } {
 }
 
 /** An `answers: answered` line of an answer on GPT-6.1, with the attributes the loop logs and the
- * cache counts it logged for the second of two answers through the model gateway on 2026-11-18,
- * its cache reads summed over its calls. Its costUSD is its tokens at GPT-6.1's prices. */
+ * cache counts for the second of two answers, with cache reads summed over its calls.
+ * Its costUSD is its tokens at GPT-6.1's prices. */
 const gptLine = {
   time: "2026-11-18T16:00:12.000Z",
   level: "INFO",
@@ -328,11 +328,9 @@ describe("the daemon's log, boot by boot", () => {
     expect(run("answer_dropped session-architect null").code).toBe(1);
   });
 
-  // Proof run 46652348391 (files): the daemon ended the architect's answer as its claim started,
-  // and the next pass found the claim running and forwarded the question at once, logging the
-  // move to `forwarded` and no `the agent's claim runs the conversation` line, which only the
-  // gate's refusal of an answer's start logs before the same move. Either path is the forward A7
-  // requires, after the ended answer and for its question.
+  // A later pass can find the claim already running and log only the move to `forwarded`.
+  // If the gate refuses the start of an answer, it also logs `the agent's claim runs the
+  // conversation`. Either path meets A7 after the ended answer and for that same question.
   test("answer_dropped reads the forward on both of the loop's paths, after the ended answer", () => {
     const ended = {
       msg: "answers: the answer ended with nothing posted; the question waits for a later pass",
@@ -722,10 +720,10 @@ describe("the daemon's log, boot by boot", () => {
     expect(run('gh_line_is "" review sjawhar any').code).toBe(1);
   });
 
-  // Proof run 44163479734: the Claude Code reviewer read go.mod with two good gh calls, made a
-  // third with no arguments, which the tool refused, and answered. The fixture holds that answer
-  // (q-read), an implementer's comment followed by a read that failed (q-write), a later answer
-  // of the same reviewer whose one call another owner's repository refused (q-later), an answer
+  // The reviewer reads go.mod with two good gh calls, then makes a third with no arguments,
+  // which the tool refuses. The fixture holds that answer (q-read), an implementer's comment
+  // followed by a read that failed (q-write), a later answer of the same reviewer whose one
+  // call another owner's repository refused (q-later), an answer
   // the leak guard refused twice (q-leak), and one line of each kind logged with an empty id.
   const ghLinesLog = 'daemon_log="$gh_lines_log"; boot_offset=0';
   const ghLine = (question: string, call: string) =>
@@ -1587,11 +1585,8 @@ describe("the stopped agents' conversations", () => {
     expect(run(`conversation_holds empty '"type":"compaction"'`).code).toBe(1);
   });
 
-  // Proof run 43996451813 (the deployment repository, at cb8eb857): A15 and A7 under postgres read
-  // "the conversation holds" as no, each beside `jq: error: writing output failed: Broken pipe`. A
-  // conversation read from the session table is one jq string; grep -q stops at its first match,
-  // and under the rig's pipefail jq's write into the closed pipe fails the whole read. A read that
-  // found its needle must not answer that it did not, however long the conversation is.
+  // A conversation read from the session table is one jq string. If grep -q stops at its
+  // first match, under pipefail jq's write into the closed pipe can fail the whole read.
   test("conversation_holds finds a needle early in a long conversation read from the session table", () => {
     const rows = join(dir, "long-conversation-rows.json");
     writeFileSync(rows, JSON.stringify([{ text: `stage4b-fixture\n${"x".repeat(1 << 20)}\n` }]));
@@ -1666,9 +1661,9 @@ describe("the stopped agents' conversations", () => {
     expect(read("appended_exchanges empty")).toEqual({ code: 0, text: "0" });
   });
 
-  // A9 judged the resumed architect by its last reply, and in proof run 43996451813 that reply
-  // answered a person's earlier reply the architect took in the same turn, not the task. The read
-  // takes every reply after the task, the last entry not the agent's own that holds the needle.
+  // The last reply may answer an earlier message the architect took in the same turn, not the
+  // task. The read takes every reply after the task, the last entry not the agent's own that
+  // holds the needle.
   test("assistant_texts_after reads every reply of the turn the needle's entry started", () => {
     const inOrder = "'question in-order-1 of run 4242'";
     // Both replies after it are read, the key in the first, and the reply before it is not.
@@ -2023,8 +2018,7 @@ printf '%s\\n' "$read_said"`);
   });
 
   test("question_occurrences counts a question by the whole suffix it was asked with, not by its marker", () => {
-    // A resumed agent's request as proof run 44858316560 recorded it: the question asked once,
-    // then the agent's own reply naming the marker again.
+    // The resumed request carries the question once and the agent's reply repeats the marker.
     const request = JSON.stringify({
       messages: [
         {
@@ -2292,6 +2286,32 @@ describe("the listener's log", () => {
   });
 });
 
+test("a8_own_wait_seconds adds the listener's retry window and acknowledgement timeout", () => {
+  const root = join(dir, "a8-listener-source");
+  const listener = join(root, "packages", "envoy", "cmd", "listener");
+  const unplaceable = join(listener, "unplaceable_delivery.go");
+  const durable = join(listener, "durable.go");
+  mkdirSync(listener, { recursive: true });
+  const window = "const defaultUnplaceableRetryWindow = 17 * time.Second\n";
+  const retry = "const (\n\tconsumerAckWait = 4 * time.Second\n)\n";
+  writeFileSync(unplaceable, window);
+  writeFileSync(durable, retry);
+
+  const command = `a8_own_wait_seconds ${shq(root)}`;
+  expect(read(command)).toEqual({ code: 0, text: "21" });
+
+  writeFileSync(unplaceable, `// ${window}`);
+  const missingWindow = run(command);
+  expect(missingWindow.code).toBe(1);
+  expect(missingWindow.err).toContain("could not read defaultUnplaceableRetryWindow");
+
+  writeFileSync(unplaceable, window);
+  writeFileSync(durable, retry.replace("consumerAckWait", "differentConstant"));
+  const missingRetry = run(command);
+  expect(missingRetry.code).toBe(1);
+  expect(missingRetry.err).toContain("could not read consumerAckWait");
+});
+
 describe("the listener's answers", () => {
   const controller = "legion-e2eal-controller-4242-files";
   const lane = "notifications.legion.alf4242.controller";
@@ -2325,8 +2345,7 @@ describe("the listener's answers", () => {
     });
     expect(run(`consumer_registration ${shq(laneless)} ${controller}`).code).toBe(0);
     expect(run(`consumer_registration ${shq(laneless)} ${controller} ${lane}`).code).toBe(1);
-    // The listener's refusal of a registration that asks for no consumer (main's #2603) names no
-    // delivery at all, which is what the rig's self-subscribed stand-ins were answered.
+    // The listener's refusal of a registration that asks for no consumer names no delivery.
     const refused = JSON.stringify({
       error: "this listener delivers to a session only from its own consumer",
       reason: "not_requested",
@@ -2385,9 +2404,7 @@ register_asker`);
 });
 
 // A daemon publishes a controller notice only once the session its record names as the controller
-// holds the controller's role live at the listener (internal/daemon's controllerHolds, main's
-// #5866). Proof run 46652348391's files pass registered no session, every notice waited, and A6's
-// first leg found no agent-decision notice at the controller stand-in. The rig registers the
+// holds the controller's role live at the listener (controllerHolds). The rig registers the
 // stand-in with each pass's daemon as `legion controller start` registers the operator's own:
 // the operator's bearer buys the capability, and the stand-in's session registers with it.
 describe("the controller stand-in's registration with a pass's daemon", () => {
@@ -2664,11 +2681,8 @@ done`);
     expect(read("call_organization 'not a record'")).toEqual({ code: 0, text: "" });
   });
 
-  // Proof run 44095624771 (the deployment repository, at 73cbecf0): under the files store six
-  // answers strictly alternated two organizations, A10-1 5fd73c3e, A10-2 d0529c17, A10-2r1
-  // 5fd73c3e and so on, and each read the cache its own organization's answer before it wrote:
-  // A10-2r1 read the 3184 tokens A10-1 wrote. A pairing of neighbours found none and failed the
-  // leg on a cache that was read.
+  // When calls alternate between organizations, each reads the cache its own organization
+  // wrote. Pairing only neighbours misses that cache read.
   test("same_organization_pair pairs an answer with the latest earlier one its organization served", () => {
     const [a, b] = ["5fd73c3e", "d0529c17"];
     expect(read(`same_organization_pair ${a} ${b} ${a} ${b} ${a} ${b}`)).toEqual({
@@ -2811,8 +2825,8 @@ done`);
     }
   });
 
-  // Measured through the model gateway on 2026-11-18: a streamed Responses answer names one
-  // reasoning item's encrypted content three times, a shorter one in `response.output_item.added`
+  // A streamed Responses answer can name one reasoning item's encrypted content three times:
+  // a shorter one in `response.output_item.added`
   // and two of one length that differ in `response.output_item.done` and `response.completed`, and
   // the next step carried the done event's byte for byte. The fixture's three differ the same way,
   // so a read of `response.completed` fails the passing case here.
@@ -2852,14 +2866,9 @@ done`);
     expect(read(`${third}; reasoning_carried "$calls"`).text).toBe("1 2");
   });
 
-  // A chain the daemon's own loop answered through the model gateway on 2026-11-19 as A10's
-  // GPT-6.1 leg asks it (testdata/answer-loop/model-calls-gpt-reasoning.jsonl), recorded by a
-  // throwaway harness over answer.Answer on proof run 44461333495's merger conversation, its gh
-  // calls answered with the bytes go.mod holds. Each id and encrypted content is a stand-in that
-  // keeps which of them are equal, and each request keeps the input items the reads look at. The
-  // two cache answers returned no reasoning in any step, as all four of that proof run's GPT-6.1
-  // answers did; the third, asked gpt-reason-reversed, returned rs_r2 beside its gh call, and its
-  // later request carried the done event's content.
+  // The fixture follows A10's GPT-6.1 leg: each id and encrypted content is a stand-in that
+  // preserves equality. The two cache answers return no reasoning, then gpt-reason-reversed
+  // returns rs_r2 beside its gh call and the later request carries the done event's content.
   const chain = (n: number) =>
     `evidence=$gpt_reasoning_evidence; calls=$(${replayCalls(`answer_calls daemon-files 'A10-gpt-${n})' 'A10-gpt-${n + 1})'`)})`;
   const carriedOf = (n: number) => `"$(${chain(n)}; reasoning_carried "$calls")"`;
@@ -3241,6 +3250,35 @@ done`);
 });
 
 describe("the model route's answer", () => {
+  test("chat_preflight leaves the LiteLLM key tail and hash out of its refusal", () => {
+    const work = join(dir, "chat-preflight");
+    mkdirSync(work);
+    const call = (code: number, body: string) =>
+      read(`${rig("chat_preflight")}
+work=${shq(work)}; model_route=gateway; model_key_command=test_key; port_proxy=0
+test_key() { printf '%s\\n' sk-example-wxyz; }
+curl() {
+  while [ "$1" != -o ]; do shift; done
+  ${body} >"$2"
+  printf '%s\\n' ${code}
+}
+chat_preflight test-chat-model`);
+
+    const refused = call(401, 'cat "$fixtures/gpt-preflight-refused.json"');
+    expect(refused.code).toBe(0);
+    expect(refused.text).not.toContain("wxyz");
+    expect(refused.text).not.toContain("0123456789abcdef");
+    expect(refused.text).toContain("test-chat-model: POST /v1/chat/completions answered 401");
+    expect(refused.text).toContain("Authentication Error");
+    expect(call(200, `printf '%s' '{"choices":[{"message":{"content":"ready"}}]}'`)).toEqual({
+      code: 0,
+      text: "",
+    });
+    expect(call(200, 'cat "$fixtures/gpt-preflight-completed.json"').text).toContain(
+      "no completed chat reply"
+    );
+  });
+
   test("preflight_refusal passes a completed response and names what any other answer said", () => {
     const body = (name: string) => `"$fixtures/${name}"`;
     expect(read(`preflight_refusal 200 ${body("gpt-preflight-completed.json")}`)).toEqual({
@@ -3474,9 +3512,7 @@ describe("Dispatch", () => {
 
   // A7's control reads row A1's thread at the end of the run, after the controls resumed the
   // architect, which may post on its own ask thread. The reply to the person's reply is the loop's
-  // answer, the one that carries its mark, not a later post of the same session: proof run
-  // 45542053007 at 423b8bf3 read the resumed architect's own post of 05:37:05Z there, found no
-  // mark, and failed A7's control under files.
+  // answer, the one that carries its mark, not a later post of the same session.
   test("ask_reply_after prints the agent's answer to a person's reply, not a later post of the same agent", () => {
     const answer = read("ask_reply_after ask-5 reply-a1 session-architect");
     expect(answer.code).toBe(0);
@@ -3605,9 +3641,8 @@ describe("Dispatch", () => {
     expect(read("comment_record ''")).toEqual({ code: 0, text: "" });
   });
 
-  // A3 read the mention's delivery off the comment's own POST answer, which Dispatch gives before
-  // it settles the mention, so the delivery read pending in proof run 43996451813. The read is of
-  // the comment as Dispatch holds it now.
+  // Dispatch can answer the comment POST before it settles the mention. Read the stored comment
+  // to see whether the delivery has settled.
   test("comment_delivered_to and one_delivery_in read Dispatch's delivery records", () => {
     expect(run("comment_delivered_to comment-77 session-tester").code).toBe(0);
     expect(run("comment_delivered_to comment-110 session-implementer").code).toBe(0);
@@ -3799,8 +3834,7 @@ describe("Dispatch", () => {
 
   // A21 asks the role mention of a failed implementer only once the registry's entry for its
   // session reads under the role token the mention names. The route answers the entry inside
-  // `agent`, or bare. An entry the daemon of 043f9c67 wrote `released` reads the same, since no
-  // reader takes that field any more.
+  // `agent`, or bare. Neither form depends on the `released` field.
   test("registry_entry_of reads an entry under its role token", () => {
     const entry = (fields: string) =>
       `'{"agent":{"session_id":"session-implementer","role_token":"ALX-11-implementer","issue":"ALX-11","live":false${fields}}}'`;
@@ -4322,9 +4356,7 @@ run_a13`);
     });
   });
 
-  // Proof run 44095624771 built A13's base from main's tip at dispatch, a2b379d1, which carries
-  // #4281's `requested_by.proven` and the branch did not, so the criterion read main's change as
-  // the branch's. The base is the merge base of the revision and the checkout's head.
+  // Building A13's base from a tip ahead of the branch can misattribute changes to the branch.
   test("merge_base_commit builds a base ahead of the branch at their merge base, and a base behind it as itself", () => {
     const repo = join(dir, "merge-base-repo");
     mkdirSync(repo, { recursive: true });
@@ -4365,7 +4397,7 @@ run_a13`);
 
   test("a13_same reads the listener's two answers as the same but for what each call minted", () => {
     // Both sends were stored for the stopped session; they differ in their envelope's ids, its
-    // dedupe key, its trace id and its issue time alone, as the proof run's captures did.
+    // dedupe key, its trace id and its issue time alone.
     expect(run("a13_same send.body").code).toBe(0);
     // Both role publishes were kept for the role's next holder, each until its own copy's hour
     // ends (`kept_until`), which is the field the ids alone did not cover.
@@ -5641,8 +5673,7 @@ a17_nothing_written && echo quiet || echo "written: $read_said"`)
     expect(run(`legion_state=${running}; tree_is_live ALX-1 held`).code).toBe(1);
   });
 
-  // A6's seeded parent has an open child, so a daemon whose parent waits for its open children
-  // (main's #4592) takes it from implementing to awaiting_children at boot and keeps it a live root.
+  // A6's seeded parent has an open child, so it moves to awaiting_children at boot and stays live.
   test("tree_is_live takes further phases a root may stand at, A6's parent waiting for its open child among them, and never a root outside the live trees", () => {
     const state = (phase: string, trees = '["ALX-1"]') =>
       `'{"admission":{"trees":${trees}},"issues":{"ALX-1":{"phase":"${phase}"}}}'`;

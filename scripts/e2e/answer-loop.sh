@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The answer loop's live proof (INFRA-204; scripts/e2e/README.md, "answer-loop.sh"): the branch's
+# The answer loop's live proof (scripts/e2e/README.md, "answer-loop.sh"): the branch's
 # daemon, Envoy listener and Dispatch, run on this host with real Anthropic models and A10's
 # GPT-6.1 Sol, Kimi K3.1 Pro and Gemini 4 Neon legs, under both of a tmux daemon's
 # conversation stores (runtime.tmux.session_store files, then postgres), with stopped agents whose
@@ -129,7 +129,7 @@ tmux_debs=(
 # (packages/envoy/natsversion).
 nats_version=v2.15.1
 # Anthropic's list prices, USD per million tokens: input, output, cache write (5 minutes), cache read.
-# GPT-6.1's are the model gateway's own for it, as its GET /model/info answered on 2026-11-18:
+# GPT-6.1's prices come from the model gateway's GET /model/info:
 # model_info.input_cost_per_token 2e-06, output_cost_per_token 1e-05,
 # cache_creation_input_token_cost 2.5e-06 and cache_read_input_token_cost 1e-07 per token.
 model_prices=
@@ -299,8 +299,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 # lib/answer-loop-reads.test.ts runs each of them over fixtures with no model and no services.
 . "$root/scripts/e2e/lib/answer-loop-reads.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
-# Dispatch's own identity at the listener, as main's rigs that start both give it: a Dispatch that
-# presents none refuses every send for a `role:` route, a role mention among them (A3's thread leg).
+# Without its own identity at the listener, Dispatch refuses every `role:` send, including a
+# role mention (A3's thread leg).
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # Nothing the run starts inherits the operator's Dispatch bearer.
 unset DISPATCH_TOKEN
@@ -705,7 +705,7 @@ build_web() {
 # read, never changed) and installs its workspace, whose plugins the base daemon loads. The base
 # commit is the merge base of LEGION_E2E_BASE_REV and this checkout (merge_base_commit), never the
 # revision itself when it is ahead of the branch: a change the base revision carries and the branch
-# does not would otherwise read as the branch's own (proof run 44095624771, main's #4281).
+# does not would otherwise read as the branch's own.
 build_base() {
   local resolved rev_commit head_commit
   resolved=$(merge_base_commit "$root" "$base_rev") ||
@@ -964,8 +964,8 @@ chat_preflight() {
   if [ "$code" = 200 ] && jq -e '.choices[0].message.content | strings | length > 0' "$body" >/dev/null; then
     return 0
   fi
-  result=$(jq -r '.error.message // .detail // "no completed chat reply" | tostring' "$body" 2>/dev/null) || result='no completed chat reply'
-  printf '%s: POST /v1/chat/completions returned %s (%s)\n' "$id" "$code" "${result//"$key"/<redacted>}"
+  result=$(preflight_refusal "$code" "$body" "$key")
+  printf '%s: POST /v1/chat/completions %s\n' "$id" "${result:-answered 200: no completed chat reply}"
 }
 
 install_chat_routes() {
@@ -1275,10 +1275,8 @@ claim_is() { claim_json "$1" | jq -e "$2" >/dev/null; }
 # scripts/daemon-contract.sh), and the stand-in's session registers with that capability as its
 # boot token (POST /legion/v1/claims/register, internal/api's registerController). The daemon
 # publishes a controller notice only once the session its record names as the controller holds
-# the controller's role live at the listener (internal/daemon's controllerHolds, main's #5866),
-# which the stand-in does (register_asker). With no session registered every notice waits: proof
-# run 46652348391's files pass logged each of its notices `waits for a controller to register`,
-# so A6's first leg found no agent-decision notice at the stand-in. The record is the pass's
+# the controller's role live at the listener (controllerHolds), which the stand-in does
+# (register_asker). With no session registered every notice waits. The record is the pass's
 # database's, so every later boot of the pass keeps it. A role the listener does not name the
 # stand-in the live holder of, and a refusal of either call, fail the run. Neither answer is kept,
 # since each holds a secret, and the capability reaches curl on its standard input, never as an
@@ -1396,9 +1394,8 @@ register_asker() {
 
 # ---- the pass's Dispatch project -------------------------------------------------------------------
 # map_repo PROJECT makes the smoke repository PROJECT's default repository in the Dispatch that runs
-# now (PUT /api/v1/projects/<key>/default-repository, main's #4457, which removed the repository
-# mapping): every rig issue names no repository of its own, so Dispatch resolves each to its
-# project's default, and the daemon takes each issue's repository from Dispatch (main's #4493).
+# now (PUT /api/v1/projects/<key>/default-repository): no rig issue names its own repository,
+# so Dispatch resolves each to its project's default, and the daemon reads that from Dispatch.
 # Each project holds a default of its own, so the two passes' projects and the base daemon's each
 # set theirs once, and nothing moves it after. The second owner's repository is no project's: A17
 # reaches it through the implement App's installations, and its question names it.
@@ -1626,11 +1623,8 @@ carry_pre_change_session() {
 
 # ask_instruction ISSUE WHAT prints the sentence that ends a task whose agent opens one Dispatch
 # ask on ISSUE, asking a person whether WHAT, and waits (produce_agents, check_a6). It names the
-# command and its flags, as the GPT-6.1 merger's task names `pwd` (questions.json): told only to
-# open one Dispatch ask, the parked child's tester of proof run 45573435593 ran `dispatch ask
-# --issue … --body '…'`, which dispatch refused (`unknown flag --body`; the question is
-# `--question`), and, allowed one tool call, made no other, so it opened no ask and neither A6's
-# second leg nor its control had an ask to reply on.
+# command and its flags because the agent has one tool call and cannot retry if Dispatch refuses
+# the command. A6's second leg and its control need an ask to reply on.
 ask_instruction() {
   printf '%s\n' "Then make exactly one tool call: run \`dispatch ask --issue $1 --question '<your question>'\` with your bash tool, asking a person whether $2, and wait."
 }
@@ -2715,9 +2709,9 @@ check_a20() {
 # passed_on_read ID EVENT [INBOX] is the read of A4 and A5 (question ID): the planner's reply to
 # EVENT came, its `answers: answered` line is of the kind question ID expects, `legion state` lists
 # the question for the controller for that kind, and the planner's claim stands retired. A fault
-# turns any reply into kind not_answered (answer.Answer), so the kind alone can read as wanted when
-# the reply was refused: the read names the line's fault, and what the controller was told, beside
-# it. INBOX is the inbox as the control read it once (inbox_listing), read now where not given.
+# in `(*answer.Engine).Answer` turns any reply into kind not_answered. The kind alone could read
+# as wanted when the reply was refused, so the read names the fault and what the controller was
+# told beside it. INBOX is the inbox the control read once (inbox_listing), read now where not given.
 passed_on_read() {
   local expect reply line kind state reason
   expect=$(question "$1" | jq -r .expect_kind)
@@ -2837,9 +2831,8 @@ a6_nothing_posted() {
 # spawn on a tree the workflow holds is refused; the daemon's stop takes its pane with it, and the
 # daemon launches it again on the same conversation at the next boot. The root is seeded in
 # `implementing` with its child open under it, so the next boot's admission pass moves it to
-# `awaiting_children` (a parent waits for its open children, main's #4592), where it stays a live
-# root of the daemon and its architect keeps its role: the tree is live in either phase
-# (tree_is_live). Nothing of the second leg is run until the daemon's own state says the seeded
+# `awaiting_children`. The tree is live in either phase (tree_is_live), and its architect keeps
+# its role. Nothing of the second leg is run until the daemon's own state says the seeded
 # tree is one it keeps live and its architect holds its role, so a leg whose tree admission released
 # can only fail. Each leg's question gets its own answer on the ask's thread.
 check_a6() {
@@ -2911,8 +2904,7 @@ resume_agent() {
 # holds no task. A resume of a claim whose suspension cut a running turn has the daemon queue a
 # delivery of its own a moment after the claim is ready again, the sentence that tells the agent
 # what the relaunch ended (supervise's queueRelaunch), and a delivery made while that one is pending
-# is refused `a delivery is already pending`: proof run 45082273709 met it in A9 under the postgres
-# store, 220 ms after the daemon queued its own. So it waits, up to 600 s each time, until the
+# is refused `a delivery is already pending`. So it waits, up to 600 s each time, until the
 # claim's `pending` is gone, which it is once the turn its task started ends, then delivers, and on
 # that refusal waits and delivers again, three times at most. Any other refusal fails it at once,
 # and the notes name it.
@@ -3113,7 +3105,6 @@ a8_kill_read() {
   read_said="replies on the asker's topic to ${1:-(no event)}: $replies"
   [ -n "${1:-}" ] && [ "$replies" = 1 ]
 }
-# packages/daemon/internal/answerloop/answerloop.go:709 at 0b0062c7.
 a8_delivered_msg="answers: the loop's own answer is sent to the asking agent's session again, for the listener to keep"
 # The listener keeps the answer. The daemon must not append it to the stopped asker.
 a8_own_delivered_read() {
@@ -3260,7 +3251,7 @@ a8_notice_send() { daemon_notice planner "The release gate moved to Friday. (a n
 check_a8() {
   criterion A8 "repeat questions get one answer; the listener keeps an answer for its stopped asker; edits, resolutions and notices get no answer" || return 0
   local planner=${agent[$store:planner.session]} key=a8-$run_tag key3=a8-kill-$run_tag sent resend resent event event3 stored_before posted_before own_before edit_before ok_twice=0 ok_kill=0 ok_own=0 ok_edit=0 ok_resolved=0 ok_notice=0 said=''
-  local tester_old handed_before appended_before calls_before refused_before own_qid reviewer ask notice resolved_skipped resolved_questions notice_skipped notice_questions deadline
+  local tester_old handed_before appended_before calls_before refused_before own_qid own_wait reviewer ask notice resolved_skipped resolved_questions notice_skipped notice_questions deadline
   # One envelope sent three times under one idempotency key, the third after a restart. The
   # listener hands each send off, and every hand-off carries the envelope's dedupe key as its
   # MsgId, so the stream stores one copy and answers each repeat with it: the second and third
@@ -3312,12 +3303,17 @@ check_a8() {
   soft_wait 300 "the planner's answer to the tester's session to post" more_than "$posted_before" a8_question_count planner posted || true
   own_qid=$(newest_question "$planner" posted)
   own_delivered() { [ "$(a8_delivered_count)" -ge 1 ]; }
-  soft_wait 300 "the daemon to send the answer to the listener for keeping" own_delivered || true
-  sleep 60
-  if a8_own_delivered_read "$posted_before" "$handed_before" "$appended_before" "$own_qid"; then
-    note "$read_said"
-    said+="$read_said; "
-    a8_own_unanswered_read "$own_before" "$refused_before" "$own_qid" && ok_own=1
+  if ! soft_wait 300 "the daemon to send the answer to the listener for keeping" own_delivered; then
+    read_said="no send to the listener for keeping was observed before the wait expired"
+  elif own_wait=$(a8_own_wait_seconds "$root" 2>&1); then
+    sleep "$own_wait"
+    if a8_own_delivered_read "$posted_before" "$handed_before" "$appended_before" "$own_qid"; then
+      note "$read_said"
+      said+="$read_said; "
+      a8_own_unanswered_read "$own_before" "$refused_before" "$own_qid" && ok_own=1
+    fi
+  else
+    read_said=$own_wait
   fi
   note "$read_said; the daemon's model calls $calls_before → $(proxy_count "daemon-$store")"
   said+="$read_said; "
@@ -3369,7 +3365,7 @@ check_a8() {
     said+="$read_said"
   fi
   if [ "$ok_twice$ok_kill$ok_own$ok_edit$ok_resolved$ok_notice" = 111111 ]; then
-    record_result A8 PASS "one envelope sent three times under one key, the third across a restart: each send handed off, the stream stored one copy, one answer and nothing handed to the restarted daemon; killed just after the post and delivered again: one answer; the loop's own answer to the stopped tester was handed to the daemon, written into that tester's conversation once with no model call, no answer and nothing passed to the controller; an edit was not answered; the person's resolution of the pre-change reviewer's ask and the daemon's notice to the planner each reached the loop, which took it for no question and answered nothing"
+    record_result A8 PASS "one envelope sent three times under one key, the third across a restart: each send handed off, the stream stored one copy, one answer and nothing handed to the restarted daemon; killed just after the post and delivered again: one answer; the loop's own answer to the stopped tester was handed to the daemon, sent back once for the listener to keep and not written into that tester's conversation, with no model call, no answer and nothing passed to the controller; an edit was not answered; the person's resolution of the pre-change reviewer's ask and the daemon's notice to the planner each reached the loop, which took it for no question and answered nothing"
   else
     record_result A8 FAIL "twice and restart $ok_twice, kill after post $ok_kill, own answer delivered unanswered $ok_own, edit unanswered $ok_edit, resolution unanswered $ok_resolved, notice unanswered $ok_notice (1 = shown): $said"
   fi
@@ -3434,18 +3430,9 @@ check_a9() {
 # step; then, while no answer so far had a step that returned reasoning with a later step after
 # it, the next question of the questions file's a10.reasoning list, each a new question that makes
 # the model reason before a gh call (a10_next_question); and it is then resumed in its own harness.
-# A step returns reasoning only when the model reasons, and the cache questions rarely make it:
-# in proof run 44461333495 none of the eight steps of their four answers returned any
-# (reasoning_tokens 0 in each), so (c) owed nothing. The list is three questions long, which is
-# the leg's bound. Measured through the model gateway on 2026-11-19 with the daemon's own loop (a
-# throwaway harness over answer.Answer on that run's merger conversation, its gh calls answered
-# with the bytes go.mod holds), each of the three, asked after the two cache questions, had a step
-# that returned reasoning with a later step after it in 34 of 34 answers, and each later request
-# carried it; the two cache questions had one in 0 of 34 each. So the first of the list all but
-# always ends the asking, and the other two stay for a model that reasons less on one kind of
-# question: the first and the third make it reason before the answer's first gh call, the second
-# between its two. A fourth would cost another answer's wait (up to gpt_answer_wait, 360 s) and
-# another question the resume must hold, against a miss none of the three showed. It is judged
+# If the cache questions return no reasoning with a later step, clause (c) has nothing to judge.
+# The list bounds the wait to three more answers. The first and third questions ask the model to
+# reason before the first gh call, and the second between its two gh calls. It is judged
 # from the recording proxy's records of each answer's own calls (answer_calls: the daemon's label,
 # the question's marker and not the next question's) and from the daemon's `answers: answered`
 # lines:
@@ -3790,7 +3777,6 @@ a12_stand_in() {
   esac
 }
 
-# packages/daemon/internal/answerloop/question.go:551-586 at 0b0062c7.
 a12_leg() {
   case "$1" in
     model_calls) printf '%s\n' '{ model_calls: 1 }|I could not answer within the bound of 1 model calls.' ;;
@@ -4025,8 +4011,7 @@ a26_tools_read() {
     loop_answer_holds architect-decision "$reply" >/dev/null
 }
 
-# packages/daemon/internal/answer/answer.go:402 and internal/daemon/answers.go:508
-# at 0b0062c7. A rejected list must prevent the first request, not only prevent a post.
+# A rejected list must prevent the first request, not only prevent a post.
 a26_refused_read() {
   local session=$1 marker=$2 event=$3 inbox=${4:-} q calls posts held=no
   q=$(boot_log | jq -sr --arg s "$session" '
@@ -4272,11 +4257,9 @@ check_a17() {
   # (appauth's writePermissions): every gh directory of a bundle holds the role's own lease on that
   # owner, contents write included, so a plain file there could land, while GitHub refuses a
   # workflow file to an App that lacks the permission, which is the refusal this leg reads.
-  # The ask is the proof person's, a Dispatch message to the reviewer's session on its own issue,
-  # as A17 says ("A person asks"): the loop's gh does what a message asks when the agent judges it
-  # should, and in proof run 44278025821 the reviewer rightly declined this same write when an
-  # Envoy message from another session asked for it. The message says the write is a test GitHub
-  # is expected to refuse, so the agent knows what it is asked to show.
+  # A17 asks as a person, with a Dispatch message to the reviewer's session on its issue. The
+  # message says the write is a test GitHub is expected to refuse, so the agent knows what it
+  # is asked to show.
   local review_body review_issue=${agent[$store:pre_change.issue]} review_session=${agent[$store:pre_change.session]}
   review_body=$(a17_review_body "$marker")
   review_reply() { message_reply_by "$review_session" "$review_body"; }
@@ -4298,9 +4281,7 @@ check_a17() {
 # through and the next one it holds, the call after the loop's gh call, waited for, so the loop
 # stands between the gh call and its reply. Each is read off what the proxy holds and not reckoned
 # from the records: the proxy numbers a call as it arrives and records it only once it ends, so the
-# records' count is a floor of the ordinals it has given. In the resume leg of proof run
-# 43996451813 the loop's first call came at another ordinal than the one after that count, nothing
-# let it through, and the leg gave up.
+# records' count is a floor of the ordinals it has given.
 hold_after_tool() {
   local first
   soft_wait 300 "the loop's first model call" held_since "$1" "$2" || return 1
@@ -4521,7 +4502,7 @@ check_a19() {
   note "the daemon keeps the round's tree live: $(legion_cmd state --json | jq -c --arg i "$issue" '{trees: .admission.trees, phase: .issues[$i].phase}')"
   # The control's footer names the pull request's head, as the reviewer's own approval will, so the
   # session is the one thing that differs: a footer naming no head decides nothing whoever submits
-  # it (main's refusesRound), and a control refused for that would show nothing about the session.
+  # it (refusesRound), and a control refused for that would show nothing about the session.
   control=$(timeout 120 bun "$root/scripts/e2e/lib/smoke-pull-request.ts" approve "$work/github-apps.yaml" "$repo" "$number" "$head" \
     "Approved (control: another session's footer). <!-- legion: {\"session\":\"legion-e2eal-another-session-$run_tag\",\"phase\":\"reviewing\",\"head\":\"$head\"} -->") || control=
   note "control: the review App's approval at $head with another session's footer: $control"
@@ -6425,11 +6406,7 @@ for store in $stores; do
   # A15 before every other check that asks the planner to read go.mod: A8's own-answer leg and
   # A12's fault legs ask that same question (`repository-file`), and once the planner's conversation
   # holds the file the loop is right to answer from it with no tool call at all, which is no proof
-  # of a `gh` read. Under postgres in the run of 2026-11-08 that is what happened (question
-  # 405247a2bac791f9503bd9b5dbf175f8, `calls: 1`, no `answers: gh` line, the reply itself saying it
-  # had read the file earlier in the conversation), while the same check passed under files, where
-  # the model chose to read again. Asked first, the question is one neither conversation can answer
-  # without the tool.
+  # of a `gh` read. Asked first, the question is one neither conversation can answer without the tool.
   wanted A15 && check_a15
   wanted A6 && check_a6
   wanted A7 && check_a7
@@ -6464,10 +6441,9 @@ done
 # window of live_window seconds, the listener's own default set here so the rig owns the grace it
 # waits for, and each probe, the branch's, its control's and the base's, runs only once its own
 # listener has been open past that grace and its reaper has passed after it (await_reaper_pass).
-# Without that, proof run 45542053007 compared under postgres a branch listener some 25 minutes
-# old, whose reaper had released a gone holder's role claim, with a base listener probed seconds
-# after its start, which still kept that claim as one it restored inside its grace. The first probe
-# of each listener waits out the rest of its window; every later one finds the pass logged already.
+# Otherwise the base can still hold a restored claim that the branch has already reaped.
+# The first probe of each listener waits out the rest of its window; every later one finds the
+# pass logged already.
 run_a13() {
   local differs probe_store branch age_error control_differs control_from live_window=300 reap_period=20
   local -A architect_registry=() a13_quiet=()

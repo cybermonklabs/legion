@@ -132,7 +132,7 @@ func (w *workflowRuntime) attachAnswers(ctx context.Context, cfg config.Config, 
 	if err != nil {
 		return nil, fmt.Errorf("resolve the answer engine's directory: %w", err)
 	}
-	tools, stopTools, err := w.answersTools(ctx, cfg, p, s.runtime, st)
+	tools, stopTools, err := w.answersTools(ctx, cfg, p, s.runtime, st, environ)
 	if err != nil {
 		return nil, fmt.Errorf("the answer loop: %w", err)
 	}
@@ -235,14 +235,13 @@ func (w *workflowRuntime) answersLoop(cfg config.Config, p plan, s *supervision,
 // agent's write is refused by, which are the rules the outbox's branch create runs
 // (plan.privateNameRules). A deployment that names no rule file hands the host none, and the
 // loop's guard runs no private-name rule, as no role's does.
-func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p plan, rt runtime.Runtime, st *store.Store) (ghTools, func(), error) {
+func (w *workflowRuntime) answersTools(ctx context.Context, cfg config.Config, p plan, rt runtime.Runtime, st *store.Store, environ []string) (ghTools, func(), error) {
 	legion, err := os.Executable()
 	if err != nil {
 		return ghTools{}, nil, fmt.Errorf("resolve this daemon's executable for the gh tool's wrapper: %w", err)
 	}
 	// environ is the daemon's own environment, which the guard runs the check and its own
 	// visibility read in (ghtool.Host), and which a tmux daemon's check is resolved in.
-	environ := os.Environ()
 	var check ghtool.LeakChecker = ghtool.MachineLeakCheck{Environ: environ}
 	stop := func() {}
 	if tag := p.answers.leakCheckTag; tag != "" {
@@ -588,7 +587,7 @@ const decisionPassedSource = string(record.AgentDecisionNotice)
 //
 // A decision the parked-decision relay carries itself is the one this queues nothing for (relayed): that
 // relay tells the controller in its own parked-decision notice and keeps the decision for the
-// root's next start, and this loop merges second, so it records the decision passed — a
+// root's next start. This loop records the decision passed —
 // redelivery and a restart queue nothing later either — and logs the one line that says whose it
 // is. What the same message asks the agent is still answered: only the decision is the relay's.
 // Decide, the pass of an unreleased agent's decision at its hand-off, reads the relay then
@@ -603,8 +602,8 @@ const decisionPassedSource = string(record.AgentDecisionNotice)
 // Whether the relay carries it is read of the ask's own issue (Decision.AskIssue), the issue that
 // relay reads, and never of the agent's conversation issue: a phase worker opens its findings as
 // an ask on the controller's report issue (skill://legion-worker/references/findings.md), an
-// issue in no tree the daemon records, and the relay sends nothing for an ask of one. Held back
-// on the agent's parked tree alone, a person's answer to such an ask reached nobody.
+// issue in no tree the daemon records, and the relay sends nothing for an ask of one. So the loop
+// passes such a decision on even when the agent's own tree is parked.
 type routedDecisions struct {
 	outbox *outbox
 	now    func() time.Time
@@ -685,7 +684,7 @@ func (d routedDecisions) pass(ctx context.Context, decision answerloop.Decision,
 	return nil
 }
 
-// relayCarries says whether sjawhar/legion#2163's parked-decision relay carries decision itself,
+// relayCarries says whether the parked-decision relay carries decision itself,
 // judged by that relay's own rules and on the issue the ask stands on, which is the issue it
 // reads: the ask's kind, which the relay's two paths gate on (relayOwns), and the tree that issue
 // stands in with who decided (workflow.RelaysDecision). Everything else is this loop's to pass on

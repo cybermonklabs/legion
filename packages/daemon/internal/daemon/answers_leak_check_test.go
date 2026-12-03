@@ -272,7 +272,7 @@ func TestAKubernetesDaemonsAnswerLoopRunsTheCheckItInstalledFromTheRuntimesReade
 	stateDir := t.TempDir()
 	w := &workflowRuntime{log: quietLogger()}
 	cfg := config.Config{StateDir: stateDir, Answers: &config.Answers{}, LeakCheck: reader.setting()}
-	tools, stop, err := w.answersTools(ctx, cfg, plan{answers: answersReads{leakCheckTag: leakCheckTag}}, rt, nil)
+	tools, stop, err := w.answersTools(ctx, cfg, plan{answers: answersReads{leakCheckTag: leakCheckTag}}, rt, nil, os.Environ())
 	if err != nil {
 		t.Fatalf("answersTools: %v", err)
 	}
@@ -298,7 +298,7 @@ func TestATmuxDaemonsGhToolResolvesTheMachinesCheckInTheDaemonsEnvironment(t *te
 		w := &workflowRuntime{log: slog.New(slog.NewTextHandler(&logs, nil))}
 		cfg := config.Config{StateDir: t.TempDir(), Answers: &config.Answers{}, LeakCheck: setting}
 		machine := filepath.Join(t.TempDir(), "public-leak-check.sh")
-		tools, stop, err := w.answersTools(context.Background(), cfg, plan{answers: answersReads{leakCheck: machine}}, nil, nil)
+		tools, stop, err := w.answersTools(context.Background(), cfg, plan{answers: answersReads{leakCheck: machine}}, nil, nil, os.Environ())
 		if err != nil {
 			t.Fatalf("answersTools: %v", err)
 		}
@@ -342,7 +342,7 @@ func TestTheAnswerLoopsGhToolRunsThePrivateNameRulesEveryLaunchCarries(t *testin
 			}
 			w := &workflowRuntime{log: quietLogger()}
 			machine := filepath.Join(t.TempDir(), "public-leak-check.sh")
-			tools, stop, err := w.answersTools(context.Background(), cfg, plan{secrets: secrets, answers: answersReads{leakCheck: machine}}, nil, nil)
+			tools, stop, err := w.answersTools(context.Background(), cfg, plan{secrets: secrets, answers: answersReads{leakCheck: machine}}, nil, nil, os.Environ())
 			if err != nil {
 				t.Fatalf("answersTools: %v", err)
 			}

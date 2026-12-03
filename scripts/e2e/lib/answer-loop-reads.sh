@@ -75,7 +75,6 @@ question_lines() {
 }
 # newest_question SESSION STATE: the id of the newest question of SESSION this boot logged in
 # STATE, empty for none.
-# packages/daemon/internal/answerloop/answerloop.go:744 at 0b0062c7.
 newest_question() {
   boot_log | jq -s -r --arg s "$1" --arg st "$2" \
     '[.[] | select(.msg == "answers: question" and .session == $s and .state == $st) | .question] | last // ""'
@@ -87,12 +86,9 @@ newest_question() {
 # every forward logs (Loop.forward's move, logState). A7 requires both, for the same question. The
 # later pass forwards it on one of two paths: it finds the claim running before any answer starts
 # (generate's Gate.Running), which logs the move alone, or the gate refuses the answer's start,
-# which logs `the agent's claim runs the conversation or is starting; …` before the move. Proof
-# run 46652348391's files pass took the first, which a read of that second line alone never saw. A
-# forward with no ended answer before it, and an ended answer whose question was answered rather
-# than forwarded, show nothing.
-# packages/daemon/internal/answerloop/question.go:110-111,222-225,321-324,949-951 and
-# answerloop.go:748-755 at 215461f5.
+# which logs `the agent's claim runs the conversation or is starting; …` before the move. The
+# move can appear without that line. A forward with no ended answer before it, and an ended
+# answer whose question was answered rather than forwarded, show nothing.
 answer_dropped() {
   local lines=${2:-}
   [ -n "$lines" ] || lines=$(boot_listing)
@@ -107,13 +103,11 @@ answer_dropped() {
 }
 # question_forwarded ROLE: this boot forwarded a question of ROLE's to its agent, which a resume
 # mid-answer does (A18).
-# packages/daemon/internal/answerloop/answerloop.go:744 at 0b0062c7.
 question_forwarded() {
   boot_log | jq -e -s --arg r "$1" 'any(.[]; .msg == "answers: question" and .state == "forwarded" and .role == $r)' >/dev/null
 }
 # fault_passed_on FAULT: this boot passed a question to the controller for a reason naming FAULT
 # (A12).
-# packages/daemon/internal/daemon/answers.go:508 at 0b0062c7.
 fault_passed_on() {
   boot_log | jq -e -s --arg f "$1" \
     'any(.[]; .msg == "answers: question passed to the controller" and .reason == $f)' >/dev/null
@@ -124,16 +118,15 @@ answered_fault_is() {
   jq -e --arg f "$2" --argjson c "$3" '.fault == $f and .calls == $c' <<<"${1:-null}" >/dev/null 2>&1
 }
 # tools_line_in LINES prints the last `answers: tools` line of LINES, a listing of the daemon's log
-# (boot_listing), the one line the daemon logs as it builds the answer loop (internal/daemon's
-# answersToolsLine): `tools`, the tools the loop offers, and under each tool it does not offer a
+# (boot_listing), the one line the daemon logs as it builds the answer loop
+# (AnswerStatus.AnswersToolsLine): `tools`, the tools the loop offers, and under each omitted tool a
 # key of that tool's name saying why. It prints nothing for a log that logged none, as a daemon
 # with `answers` removed logs none, and for a listing that is none. boot_tools_line is that line of
 # this boot's log, read now; A22's and A23's controls read the log once and hand it to the read.
-# packages/daemon/internal/daemon/tools.go:258-282 at 0b0062c7.
 tools_line_in() { jq -c '[.[]? | select(.msg == "answers: tools")] | last // empty' <<<"${1:-null}"; }
 boot_tools_line() { tools_line_in "$(boot_listing)"; }
 
-# packages/daemon/internal/daemon/answers.go:63,135 at 0b0062c7.
+# boot_engine_dir prints the Oh My Pi engine directory reported at boot, or nothing if it is off.
 boot_engine_dir() {
   boot_log | jq -sr '
     [.[] | select(.msg == "answers: Oh My Pi" or .msg == "answers: off")] | last
@@ -155,7 +148,7 @@ tools_line_absent() {
 }
 # check_tools_line OUTPUT prints the line `legion config check` printed naming the loop's tools, in
 # the words of the boot's line: `answers: tools [gh dispatch web_search]`, then `; <tool>: <why>`
-# for each tool the loop does not offer (daemon.AnswersToolsLine). Nothing for output holding none.
+# for each tool the loop does not offer (AnswerStatus.AnswersToolsLine). Nothing if no line matches.
 check_tools_line() { grep -m1 '^answers: tools \[' <<<"${1:-}" || true; }
 # check_tools_lists LINE TOOL: that line lists TOOL between its brackets.
 check_tools_lists() {
@@ -173,7 +166,6 @@ check_tools_absent() {
 }
 # decision_lines COMMENT: this boot's `decision passed on` lines for the person's reply COMMENT, as
 # an array of what each says.
-# packages/daemon/internal/daemon/answers.go:654 at 0b0062c7.
 decision_lines() {
   boot_log | jq -s -c --arg d "dispatch:$1" \
     '[.[] | select(.msg == "answers: decision passed on" and .decision == $d) | {decision, to, issue, role, session, asker, ref}]'
@@ -266,10 +258,7 @@ question_log_lines() {
 # passes, called as `TEST <element> ARG...`, and fails when none does. A check judges the lines of
 # the answer it reads (question_gh_lines, question_leak_refusals) and passes when one of them is
 # the line it needs: the model may make another call after that one, and another answer may log
-# its own after both. In a proof run the reviewer's answer read go.mod with
-# two good calls, then made a third gh call with no arguments, which the tool refused; the last gh
-# line of the role was that refusal, owner "" and exit -1, and A15 read the answer as made with
-# no read.
+# its own after both. A final refused call does not erase an earlier successful read.
 first_line_where() {
   local lines=$1 predicate=$2 line
   shift 2
@@ -284,7 +273,6 @@ first_line_where() {
 # answered_line QUESTION prints this boot's `answers: answered` line for QUESTION, and nothing
 # for a question this boot answered nothing of. A check asking one agent several questions reads
 # each one's own line this way, where the session's last line is whichever answer was logged last.
-# packages/daemon/internal/answer/answer.go:402 at 0b0062c7.
 answered_line() { question_log_lines "answers: answered" "$1" | jq -c 'last // empty'; }
 # answered_by LINE SESSION: the `answers: answered` LINE (answered_line) is the answer of SESSION's
 # agent, the session the loop answered in the name of (A21: a message to a failed role's topic,
@@ -304,13 +292,11 @@ gh_line_is() {
 }
 # question_gh_lines QUESTION prints this boot's `answers: gh` lines of QUESTION
 # (question_log_lines).
-# packages/daemon/internal/ghtool/ghtool.go:524 at 0b0062c7.
 question_gh_lines() { question_log_lines "answers: gh" "$1"; }
 # question_leak_refusals QUESTION prints this boot's lines of QUESTION where the shared leak
 # guard refused a gh call (question_log_lines): the loop writes one `answers: gh call refused by
 # the leak guard` line before it refuses the call, carrying the question, the seq, the issue, the
 # role, the repository and the reason (internal/ghtool's Run).
-# packages/daemon/internal/ghtool/ghtool.go:497 at 0b0062c7.
 question_leak_refusals() { question_log_lines "answers: gh call refused by the leak guard" "$1"; }
 # leak_refusal_is LINE ISSUE ROLE REPOSITORY REASON: the refusal LINE is a call of ROLE's on
 # ISSUE to REPOSITORY refused for REASON — the report the shared check printed itself, which the
@@ -326,7 +312,6 @@ leak_refusal_is() {
 # (question_log_lines): the dispatch tool's one line a call, naming the question and seq, the
 # session the call ran as, its command, its arguments as run, its exit (-1 where dispatch never
 # ran), whether it ran, and for a call the tool refused, the refusal (internal/dispatchtool's log).
-# packages/daemon/internal/dispatchtool/dispatchtool.go:242 at 0b0062c7.
 question_dispatch_lines() { question_log_lines "answers: dispatch" "$1"; }
 # dispatch_read_line_is LINE SESSION: the `answers: dispatch` LINE is a read of Dispatch — read,
 # doc-read or search — that ran as SESSION and exited 0 (A22: the agent read the comment written
@@ -354,7 +339,6 @@ lines_all_as() {
 # (question_log_lines): the web_search tool's one line a call, with its query, the searches it
 # made, what it cost (its tokens at the search model's price plus the per-search fee for each
 # search) and, for a failed or refused call, what the model read (`error`; internal/websearch).
-# packages/daemon/internal/websearch/websearch.go:408 at 0b0062c7.
 question_search_lines() { question_log_lines "answers: web_search" "$1"; }
 # search_fee_carried ANSWERED LINES FEE: the `answers: answered` line ANSWERED counts the searches
 # the question's `answers: web_search` LINES made, at least one, as its webSearches, and their cost
@@ -383,14 +367,12 @@ search_refused() {
 # workflow's `workflow: a review decides nothing: <reason>` line naming ISSUE (workflow's review,
 # RefusesRound). A review the review App submitted from a session that is not the reviewer's is
 # refused `the review App submitted it from a session that is not the reviewer's` (A19's control).
-# packages/daemon/internal/workflow/review.go:1042-1044 at 0b0062c7.
 review_refused() {
   boot_log | jq -e -s --arg i "$1" --arg m "workflow: a review decides nothing: $2" 'any(.[]; .msg == $m and .issue == $i)' >/dev/null
 }
 # phase_changed ISSUE FROM TO: this boot moved ISSUE from phase FROM to phase TO, the workflow's
 # `workflow: phase changed` line (workflow's engine), as an approval that ends a review round moves
 # its issue from reviewing to accepting (A19).
-# packages/daemon/internal/workflow/engine.go:3296 at 0b0062c7.
 phase_changed() {
   boot_log | jq -e -s --arg i "$1" --arg f "$2" --arg t "$3" \
     'any(.[]; .msg == "workflow: phase changed" and .issue == $i and .from == $f and .to == $t)' >/dev/null
@@ -795,7 +777,7 @@ question_suffix() { printf '(question %s of run %s, %s)' "$1" "$2" "$3"; }
 # MARKER occurs in REQUEST, counted by the whole suffix the rig asks it with (question_suffix) and
 # not by MARKER alone: a model's own reply can name the marker ("the same as for the earlier
 # questions, A10-1 included"), and a later request carries that reply in the conversation, so the
-# marker alone counts the question twice (proof run 44858316560, A10 under the postgres store).
+# marker alone counts the question twice.
 question_occurrences() { occurrences "$1" "$(question_suffix "$2" "$3" "$4")"; }
 
 # ---- the asker's inbox -------------------------------------------------------------------------------
@@ -895,8 +877,8 @@ no_reply_to() { [ -n "${1:-}" ] && [ "$(inbox_replies "$1" "${2:-}")" = 0 ]; }
 # replies_to EVENT... INBOX: the replies the asker received to the sends whose answers named EVENT...,
 # each event's replies counted once. The listener answers a sender's own repeat under one key with
 # its first copy's event (cmd/listener's answerHandedOff), so every send of one envelope can name
-# one event, and a sum over the sends would count that event's one reply once a send (proof run
-# 45136574601, A8: one reply read as 3). INBOX is the inbox as A8's row or its control read it once
+# one event, and a sum over the sends would count that event's one reply once per send.
+# INBOX is the inbox as A8's row or its control read it once
 # (inbox_listing), and is required: handed none, replies_to says why on stderr and fails
 # (inbox_listing_fault), where an event in its place would count no reply at all.
 replies_to() {
@@ -932,7 +914,6 @@ controller_notices() {
 # ---- the listener's log ------------------------------------------------------------------------------
 # listener_handoffs_to SESSION: how many hand-offs the listener published for SESSION's own
 # daemon, whatever the envelope ("listener handed a message to its legion daemon" naming it).
-# packages/envoy/cmd/listener/legion_handoff.go:193-195 at 0b0062c7.
 listener_handoffs_to() {
   jq -R -s --arg s "$1" \
     '[split("\n")[] | fromjson? | select(.msg == "listener handed a message to its legion daemon" and .session_id == $s)] | length' \
@@ -941,11 +922,35 @@ listener_handoffs_to() {
 # listener_stored_handoffs_to SESSION: how many of those hand-offs the stream stored as a new copy.
 # A hand-off under a key the stream already holds is logged too, with `duplicate: true`, and is
 # answered with the copy stored first; a line that names no `duplicate` counts as stored.
-# packages/envoy/cmd/listener/legion_handoff.go:193-195 at 0b0062c7.
 listener_stored_handoffs_to() {
   jq -R -s --arg s "$1" \
     '[split("\n")[] | fromjson? | select(.msg == "listener handed a message to its legion daemon" and .session_id == $s and (.duplicate // false) == false)] | length' \
     "$evidence/logs/listener.log"
+}
+
+# a8_own_wait_seconds ROOT reads the timings from the checkout that built the listener:
+# defaultUnplaceableRetryWindow is the delay requested for a waiting message, plus one
+# consumerAckWait, the redelivery timeout if JetStream did not receive that request.
+a8_own_wait_seconds() {
+  local listener=$1/packages/envoy/cmd/listener window retry
+  window=$(listener_const_seconds "$listener/unplaceable_delivery.go" defaultUnplaceableRetryWindow) || return 1
+  retry=$(listener_const_seconds "$listener/durable.go" consumerAckWait) || return 1
+  printf '%s\n' "$((window + retry))"
+}
+
+listener_const_seconds() {
+  local file=$1 name=$2 line
+  local pattern="^[[:space:]]*(const[[:space:]]+)?${name}[[:space:]]*=[[:space:]]*([1-9][0-9]*)[[:space:]]*\\*[[:space:]]*time\\.Second[[:space:]]*(//.*)?$"
+  if [ -r "$file" ]; then
+    while IFS= read -r line; do
+      if [[ $line =~ $pattern ]]; then
+        printf '%s\n' "${BASH_REMATCH[2]}"
+        return
+      fi
+    done <"$file"
+  fi
+  printf 'could not read %s as a positive number of seconds from %s\n' "$name" "$file" >&2
+  return 1
 }
 
 # ---- the listener's answers ----------------------------------------------------------------------------
@@ -1142,8 +1147,7 @@ carried_total() {
 # next question while those answers owe nothing, since then no step that returned reasoning had a
 # later step after it and clause (c) has nothing to judge. It prints nothing once some answer owed
 # a carry, whether or not the later request carried it, and nothing once the list is spent, which
-# is the leg's bound. In proof run 44461333495 no step of the four cache answers returned
-# reasoning at all (reasoning_tokens 0 in each), which is the case this read asks again for.
+# is the leg's bound. A cache answer with no reasoning is one case in which the leg asks again.
 a10_next_question() {
   local asked=$1 total next
   shift
@@ -1200,10 +1204,8 @@ call_organization() {
 # "<earlier> <later>", the indexes of the first answer whose organization an earlier answer's also
 # was and of the latest such earlier answer, and fails when no two answers share one. The later
 # answer reads the cache the earlier one wrote whatever was served between them, since a prompt cache
-# is kept per organization and not per call: in proof run 44095624771 six answers strictly
-# alternated two organizations and each read what its own organization's answer before it wrote
-# (A10-2r1 read the 3184 tokens A10-1 wrote). Answers naming no organization at all share one, a
-# route that sends no such header. The caller keeps every answer inside the cache's lifetime.
+# is kept per organization and not per call. Answers naming no organization at all share one,
+# a route that sends no such header. The caller keeps every answer inside the cache's lifetime.
 same_organization_pair() {
   local organizations=("$@") earlier later
   for ((later = 1; later < ${#organizations[@]}; later++)); do
@@ -1745,7 +1747,6 @@ tree_is_held_from() {
 }
 # passed_to_controller EVENT REASON: legion state lists a question passed on for REASON whose id or
 # reference names EVENT.
-# packages/daemon/internal/api/state.go:129,175-185 at 0b0062c7.
 passed_to_controller() {
   [ -n "$1" ] || return 1
   legion_cmd state --json | jq -e --arg q "$1" --arg r "$2" 'any(.questionsForController[]?; (((.id // "") + " " + (.ref // "")) | contains($q)) and .reason == $r)' >/dev/null
@@ -1822,11 +1823,9 @@ listing_fault() {
 # merge_base_commit ROOT REV prints "<merge base> <rev> <head>": the commit A13's base build is of,
 # the merge base of REV and ROOT's checkout, then REV and that checkout's head, each a full commit.
 # The head is the working copy's commit under jj and HEAD under git (CI's checkout). A13 asks
-# whether the branch answers as the commit it changed answers, so a base ahead of the branch must
-# not be built: in proof run 44095624771 the base was main's tip, a2b379d1, which carries #4281's
-# `requested_by.proven` and the branch does not, and the criterion read main's change as the
-# branch's. REV an ancestor of the head is its own merge base. It fails when REV or the head does
-# not resolve, or when the two share no history.
+# whether the branch answers as its base does. Building a later revision could attribute a change
+# in that revision to the branch. REV an ancestor of the head is its own merge base. It fails when
+# REV or the head does not resolve, or when the two share no history.
 merge_base_commit() {
   local root=$1 rev=$2 commit head base
   if command -v jj >/dev/null && jj -R "$root" root >/dev/null 2>&1; then

@@ -1944,6 +1944,7 @@ The proxy redacts credential headers.
 Treat the conversation and request evidence as run data.
 Every workflow row must pass.
 A6 reads the inbox of a separate controller stand-in for each store, so a daemon outbox row number can repeat across stores without losing a notice.
+A8 waits through the listener's default retry window plus one acknowledgement timeout before checking that the daemon sent the reply just once and did not treat it as another question.
 A10 reports each of its five legs in one row.
 A route refusal fails that leg.
 The rig asks the pre-change reviewer to reason through the release gates before it replies.
@@ -4528,7 +4529,7 @@ The script deletes the last cluster and its service containers on exit.
 ## answer-scope-host.sh
 
 ```sh
-gh workflow run e2e.yaml --ref legion/INFRA-7150 -f script=answer-scope-host.sh
+gh workflow run e2e.yaml --ref <branch> -f script=answer-scope-host.sh
 bash scripts/e2e/answer-scope-host.sh
 ANSWER_SCOPE_HOST_CONTROL=1 bash scripts/e2e/answer-scope-host.sh
 ANSWER_SCOPE_HOST_CONTROL=2 bash scripts/e2e/answer-scope-host.sh
