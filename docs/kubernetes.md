@@ -57,9 +57,10 @@ It carries:
   No build and no probe fetches Claude Code;
 
 - `@bopstack/pi-codegraph`, installed at `/opt/omp-plugins` from the committed lockfile at `packages/daemon/docker/omp-plugins` (its `package.json` is the pin;
-  the build resolves nothing from npm), the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
+  the build resolves nothing from npm) with the patch in that directory's `patches/`, which the frozen install applies, the one plugin linked into the OMP profile `legion` (`OMP_PROFILE=legion`;
   plugins resolve to `/home/legion/.omp/profiles/legion/plugins/node_modules`), backed by the CodeGraph CLI (`@colbymchenry/codegraph`, installed at `/opt/codegraph` from the committed lockfile at `packages/daemon/docker/codegraph`) at `/opt/codegraph/bin` (`PATH`)
   — the `codegraph` tool each role's prompt says when to query: the architects before the spec names what a change touches (`packages/daemon/internal/prompts/roles/architect.md`, `architect-root.md`), the planner, the implementer, the tester and the reviewer at their own step (`roles/core/planner.md`, `implementer.md`, `tester.md`, `reviewer.md`), with what a missing tool or an empty, stale or partial answer asks of them in `roles/core/common.md`, and the merger where the base changed code the change uses (`roles/merger.md`).
+  The patch changes the tool's text and nothing else: no line the tool gives a session, a task subagent's included, which gets no role prompt, tells it to run `init`, `index`, `sync` or `unlock` or to build, sync or repair the index, and each line that speaks of the index says that only the launcher's warm-up builds it ([Anatomy of a Sandbox pod](#anatomy-of-a-sandbox-pod) says why).
   A pod's agent has that tool because its launch loads profile plugins (dispatch://LEGION-629), which the capability report's `codegraph` row says ([The deployment's capability report](#the-deployments-capability-report));
 
 - OMP's native module, extracted at build into `/home/legion/.omp/natives/<version>-<digest prefix>/` (the version and the first 12 hexadecimal digits of the embedded addons' digest):
@@ -8143,6 +8144,7 @@ The roles' CodeGraph queries (`impact`, `callers`, `affected`, `explore`) answer
 before that, or when an answer is empty, a role reads the source itself, as its prompt says.
 Before its first query and before each `status`, a role checks the lease with `find <workspace>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, and while that prints the path it reads the source and makes no `codegraph` call: a `status` during a whole-repository `init` or `index` made that build fail with `database is locked` (measured on CodeGraph 1.6.4).
 A role runs no `init`, `index`, `sync` or `unlock` itself: only the warm-up builds the index, under its lease, so the lease check sees every build.
+The `codegraph` tool says the same to every session, a task subagent's included: the worker image's patch of `@bopstack/pi-codegraph` replaces each line of the tool, and of the CLI's advice that the tool passes on, that tells a session to build, sync or repair the index, keeps each fact of that advice, and keeps every action, and `packages/daemon/docker/omp-plugins/codegraph-text.test.ts`, which the image build runs, holds each such line of the pinned CLI.
 The init container never calls `codegraph`.
 
 Every pod runs:

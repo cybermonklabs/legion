@@ -1,7 +1,7 @@
 {
   "name": "legion-worker-omp-plugins",
   "private": true,
-  "description": "The Oh My Pi plugins the worker image links into its `legion` profile, installed from this directory's bun.lock with `bun install --frozen-lockfile` (worker.Dockerfile's plugin-deps stage). @bopstack/pi-codegraph is pinned to the version the devbox runs (omp/plugins/package.json); its peer dependencies, which Bun installs beside it, are pinned by the lockfile alone.",
+  "description": "The Oh My Pi plugins the worker image links into its `legion` profile, installed from this directory's bun.lock with `bun install --frozen-lockfile` (worker.Dockerfile's plugin-deps stage). @bopstack/pi-codegraph is pinned to the version the devbox runs (omp/plugins/package.json); its peer dependencies, which Bun installs beside it, are pinned by the lockfile alone. patches/ holds a patch of @bopstack/pi-codegraph that changes only the tool's text: it never tells a session to build, sync or repair the index. Only the launcher's warm-up builds and updates it. The frozen install applies the patch through patchedDependencies, and worker.Dockerfile's codegraph-text-check stage runs codegraph-text.test.ts to check the installed text. When raising the plugin version, make the patch again for the new version with `bun patch`; row A5 fails if the installed plugin lacks the patch.",
   "dependencies": {
     "@bopstack/pi-codegraph": "0.1.1"
   },
