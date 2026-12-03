@@ -1070,6 +1070,15 @@ func (e *Engine) leftItsPhase(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if at == phase.Admitted || phase.LeftBy(role, at) == "" {
 		return false, nil
 	}
+	// The retro and the merge are no step of the task: a role's row of one keeps the task with
+	// place 0 (record.PhaseRow.StepPlace), not a step's place from 1, so a completion of one the
+	// issue has left is of no step a role left. It is no left-phase report, and handoff refuses it
+	// as a phase the issue no longer stands in (NotCurrentPhase), recording nothing: the retro
+	// writes no handoff, and phase.Of reads a testing issue's implementer as implementing, which
+	// the row's place tells apart from the step a move left mid-run, whose row keeps its place.
+	if row.StepTask != "" && row.StepPlace == 0 {
+		return false, nil
+	}
 	// No role works a phase no step runs at, and a role that works one there, the step its stopped
 	// task stood at among them (record.WorkingRoles), has left no phase.
 	works, err := record.WorkingRoles(ctx, e.store, tx, issue, at)
