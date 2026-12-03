@@ -198,9 +198,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	previous := builds.startPrevious(t, nil)
 	statesAnswers := previousStatesAnswersOnAskNodes(t, ctx, builds)
 	t.Logf("the %s states a person's answer on the ask's node as it records it: %t", builds.previousName(), statesAnswers)
-	// A build from before the testhooks tag needs the switch to turn its hooks on.
-	// The shared launcher sets it on both sides. The current build ignores it.
-	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
+	current := builds.startCurrent(t, map[string]string{"DISPATCH_TEST_HOLD_DECISIONS_STEP": "1"})
 	issue, spec, ship := answeredThroughThePrevious(t, ctx, builds, "PRW", "The window before the catch-up", "An answered ask")
 
 	// The previous build's version of its answer: the opener the previous build's CLI reads.
