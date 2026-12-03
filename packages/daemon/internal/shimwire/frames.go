@@ -671,13 +671,11 @@ type LauncherStart struct {
 	// knows the agent's process by it (internal/launcher's sessionPeer). It is empty for a
 	// Claude Code launch, whose agent writes no session itself.
 	AgentExecutable string `json:"agentExecutable,omitempty"`
-	// GitHubCredential is what the role's gh files must hold before the child starts, set by a
-	// launch into a pod the daemon keeps, which writes the role's credential just before: the
-	// kubelet then projects the role's Secret anew within its sync period, and a child started
-	// before that would act as the App the files held. Absent for a launch that built its pod,
-	// whose Secret was written before the pod started, and from a daemon that writes no
-	// credential into a pod it keeps, as this release's daemon writes none; the child then starts
-	// at once.
+	// GitHubCredential is what the slot's gh files must hold before the child starts.
+	// For a kept pod, the daemon writes the slot's credential and sets this field only
+	// if the launcher's hello advertised CredentialWait. The kubelet then projects the
+	// slot's Secret anew within its sync period. A new pod's Secret was written before
+	// the pod started, so its start omits this field and the child starts without a wait.
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 }
 

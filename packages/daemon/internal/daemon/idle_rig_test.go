@@ -264,6 +264,7 @@ func newIdleWakeRigWith(t *testing.T, opts idleRigOptions, plans map[string]idle
 	rig.cfg.Runtime.Kubernetes.Kubeconfig = writeKubeconfig(t, rig.kube.url, "test")
 	rig.kube.onPodReady = rig.podReady
 	rig.kube.onPodGone = rig.pods.podGone
+	rig.kube.onSecret = rig.pods.project
 	rig.kube.run(t)
 	if opts.Tune != nil {
 		opts.Tune(rig)

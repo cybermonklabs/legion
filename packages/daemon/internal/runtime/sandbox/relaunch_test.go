@@ -1199,7 +1199,8 @@ func TestARelaunchIntoAKeptPodOnAnotherImageInstallsThePinnedPair(t *testing.T) 
 			if len(agent) > 2 && agent[0] == "/bin/sh" && agent[1] == "-c" {
 				script = agent[2]
 			}
-			_, installed := pluginRoots(pluginGenDir(roleStateHome(spec.Role), spec.Generation))
+			slot, _ := spec.Claim.Slot()
+			_, installed := pluginRoots(pluginGenDir(roleStateHome(slot), spec.Generation))
 			if tc.installs == nil {
 				if strings.Contains(script, "bun add") || slices.Contains(agent, installed) {
 					t.Fatalf("the start %q installs a plugin pair, want none", agent)
