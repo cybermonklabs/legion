@@ -21,12 +21,16 @@ import (
 // history was replaced under it is closed and reloaded. roomCatchUps is the follower that runs it,
 // on the lane room sync gives the document-change channels.
 
-// documentHead is a documentHeadChannel payload: the document (R), the head its change left (V)
-// and the process that made it (P).
+// documentHead is a documentHeadChannel payload: the document (R), the head its change left (V),
+// the process that made it (P) and the room generation it left (G), the document's room state
+// row as the announcing transaction wrote it (doc_room_state, announceDocumentHead). G is a
+// pointer because it is optional: the builds before this one announce no generation, and a
+// payload without one is one of theirs.
 type documentHead struct {
 	R string `json:"r"`
 	V int64  `json:"v"`
 	P string `json:"p"`
+	G *int64 `json:"g,omitempty"`
 }
 
 // remoteUpdateOrigin tags the Yjs transaction a catch-up applies to a room (catchUpRoom): rows

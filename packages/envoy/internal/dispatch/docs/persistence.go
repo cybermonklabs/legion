@@ -629,8 +629,10 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 // PruneAfter makes target the visible head. Its checkpoint is committed before
 // deleting newer updates so a crash cannot make them visible again. The checkpoint's transaction
 // is the write that changes the document's content - the head reads the checkpoint's ceiling from
-// its commit on (headVersion) - so it is the one that announces the change
-// (announceDocumentChange).
+// its commit on (headVersion) - so it is the one that raises the document's room generation and
+// announces the change, at target, the head it leaves (announceDocumentReplacement). The second
+// transaction replaces nothing that one did not: it writes no row and announces the one the
+// checkpoint's transaction wrote (announceRoomState), so a prune raises the generation once.
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)
@@ -654,7 +656,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		`, room, int64(target), rolledBack); err != nil {
 			return fmt.Errorf("checkpoint document prune: %w", err)
 		}
-		if err := announceDocumentChange(ctx, tx, room, p.processID); err != nil {
+		if err := announceDocumentReplacement(ctx, tx, room, int64(target), p.processID); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -674,8 +676,9 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 		}
 		// The prune lowered the head, which every process's room of the document has to hear:
 		// one resident across it stands past the head, with a history the store no longer has
-		// (historyReplaced), and is closed and reloaded.
-		if err := announceDocumentChange(ctx, tx, room, p.processID); err != nil {
+		// (historyReplaced), and is closed and reloaded. The room state row is the one the
+		// checkpoint's transaction left, at the generation it raised and at target.
+		if err := announceRoomState(ctx, tx, room, p.processID); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -736,7 +739,7 @@ func (p *PgVersioned) RebuildTx(ctx context.Context, tx pgx.Tx, room string, loa
 			insert into doc_updates (artifact_id, version, update, content_changed)
 			values ($1, $2, $3, true)
 		`, room, report.Head, seed)
-		queueAnnounceDocumentChange(b, room, p.processID)
+		queueAnnounceDocumentReplacement(b, room, report.Head, p.processID)
 		return nil
 	}); err != nil {
 		return RebuildReport{}, err
@@ -773,8 +776,9 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 	return report, nil
 }
 
-// Delete removes all persisted Yjs data for a document room, and announces the change in the same
-// transaction (announceDocumentChange).
+// Delete removes all persisted Yjs data for a document room, raises the document's room
+// generation and announces the change at the head it leaves, 0, in the same transaction
+// (announceDocumentReplacement).
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
 		tx, err := conn.Begin(ctx)
@@ -795,7 +799,7 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 				return fmt.Errorf("delete document data: %w", err)
 			}
 		}
-		if err := announceDocumentChange(ctx, tx, room, p.processID); err != nil {
+		if err := announceDocumentReplacement(ctx, tx, room, 0, p.processID); err != nil {
 			return err
 		}
 		if err := tx.Commit(ctx); err != nil {

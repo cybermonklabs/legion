@@ -827,9 +827,11 @@ func listenForDocumentChanges(t *testing.T, database *store.Store) <-chan docume
 	return heard
 }
 
-// requireAnnouncement waits for the head announcement of artifactID at head from sender, and then
-// its bare twin, in that order.
-func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head int64, sender, what string) {
+// requireAnnouncement waits for the head announcement of artifactID at head and generation from
+// sender, and then its bare twin, in that order. The generation is the one the announcing
+// transaction left on the document's room state row, and the payload must carry it: a payload
+// with no g is the build before this one's.
+func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, artifactID string, head, generation int64, sender, what string) {
 	t.Helper()
 	for _, want := range []string{documentHeadChannel, documentChangedChannel} {
 		select {
@@ -847,8 +849,12 @@ func requireAnnouncement(t *testing.T, heard <-chan documentHeadNotification, ar
 			if err := json.Unmarshal([]byte(got.payload), &announced); err != nil {
 				t.Fatalf("%s: decode the head announcement %q: %v", what, got.payload, err)
 			}
-			if announced != (documentHead{R: artifactID, V: head, P: sender}) {
-				t.Fatalf("%s: the head announcement is %+v, want %+v", what, announced, documentHead{R: artifactID, V: head, P: sender})
+			if announced.G == nil {
+				t.Fatalf("%s: the head announcement %+v carries no generation, want %d", what, announced, generation)
+			}
+			if announced.R != artifactID || announced.V != head || announced.P != sender || *announced.G != generation {
+				t.Fatalf("%s: the head announcement is {R:%s V:%d P:%s G:%d}, want {R:%s V:%d P:%s G:%d}",
+					what, announced.R, announced.V, announced.P, *announced.G, artifactID, head, sender, generation)
 			}
 		case <-time.After(roomWait(t)):
 			t.Fatalf("%s: no %s announcement within %v", what, want, roomWait(t))
@@ -899,7 +905,9 @@ func TestADurableAppendIsAnnouncedOnlyWhenItsTransactionCommits(t *testing.T) {
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatalf("commit the append: %v", err)
 		}
-		requireAnnouncement(t, heard, artifactID, int64(version), "process-under-test", "a committed append")
+		// An append replaces no history, so the row it writes keeps generation 0: the document
+		// had no room state row before its first append.
+		requireAnnouncement(t, heard, artifactID, int64(version), 0, "process-under-test", "a committed append")
 	}
 }
 
@@ -935,8 +943,65 @@ func TestAJoinedTransactionAnnouncesEachDocumentOnceWithItsLastVersion(t *testin
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	requireAnnouncement(t, heard, artifactID, last, service.ProcessID(), "the joined transaction's commit")
+	requireAnnouncement(t, heard, artifactID, last, 0, service.ProcessID(), "the joined transaction's commit")
 	requireNoAnnouncement(t, heard, "after the commit's one announcement")
+}
+
+// One transaction a caller joined can append to several documents - an accept writes a document
+// and the issue's own - and owes each of them one room state row write and one announcement at
+// its commit, whatever it appended: the row holds the last version it appended to that document,
+// at the generation the row held, since an append replaces no history (Ledger.announceAppends).
+func TestOneJoinedTransactionAnnouncesEachDocumentOnce(t *testing.T) {
+	t.Parallel()
+	service, firstID := newTestService(t)
+	service.settle = time.Hour
+	secondID := createIssueDocument(t, service.store, 2, "# Second")
+	for _, artifactID := range []string{firstID, secondID} {
+		seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	}
+	heard := listenForDocumentChanges(t, service.store)
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	agent := model.Actor{Kind: "session", ID: "agent-session"}
+	last := map[string]int64{}
+	for _, artifactID := range []string{firstID, secondID} {
+		for _, paragraph := range []string{"Agent's first.", "Agent's second."} {
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "insert", Markdown: paragraph, After: "Second."}}, agent, nil); err != nil {
+				t.Fatalf("apply %q to %s: %v", paragraph, artifactID, err)
+			}
+		}
+		write := joinedLiveWrite(joined, artifactID)
+		if write == nil || len(write.versions) != 2 {
+			t.Fatalf("the transaction did not append twice to %s, so nothing here is tested", artifactID)
+		}
+		last[artifactID] = int64(write.versions[1])
+	}
+	requireNoAnnouncement(t, heard, "before the commit")
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
+	// Each document is announced once, in the order the transaction appended to them, with the
+	// last version it appended to it and the generation its row holds.
+	requireAnnouncement(t, heard, firstID, last[firstID], 0, service.ProcessID(), "the first document's announcement")
+	requireAnnouncement(t, heard, secondID, last[secondID], 0, service.ProcessID(), "the second document's announcement")
+	requireNoAnnouncement(t, heard, "after the commit's one announcement per document")
+	for _, artifactID := range []string{firstID, secondID} {
+		var generation, head int64
+		if err := service.store.Pool.QueryRow(ctx, `
+			select generation, head from doc_room_state where artifact_id = $1
+		`, artifactID).Scan(&generation, &head); err != nil {
+			t.Fatalf("read the room state row of %s: %v", artifactID, err)
+		}
+		if generation != 0 || head != last[artifactID] {
+			t.Fatalf("the room state row of %s is (%d, %d), want (0, %d)", artifactID, generation, head, last[artifactID])
+		}
+	}
 }
 
 // A rebuild replaces a document's whole stored history in its own transaction (RebuildTx), and
@@ -957,8 +1022,9 @@ func TestARebuildAnnouncesTheDocumentsChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild the document: %v", err)
 	}
-	// The store under test is built outside New, so it announces with no sender.
-	requireAnnouncement(t, heard, artifactID, report.Head, "", "the rebuild")
+	// The store under test is built outside New, so it announces with no sender. The rebuild
+	// replaces the history, so it leaves the row at generation 1: there was none before it.
+	requireAnnouncement(t, heard, artifactID, report.Head, 1, "", "the rebuild")
 }
 
 // paragraphUpdate is one valid V1 update: an empty paragraph, which any document takes.

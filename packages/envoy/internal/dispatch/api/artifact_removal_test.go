@@ -211,11 +211,20 @@ func everyArtifactIDColumn(t *testing.T, database *store.Store) []artifactColumn
 // a document still has it (dispatch://INFRA-4018).
 var censusExempt = []artifactColumn{{table: "document_search_backfill", column: "artifact_id"}}
 
-// assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document.
-// It reads the catalogue twice - every foreign key to artifacts(id), and every uuid column whose
-// name ends in artifact_id but those censusExempt names - and then refs, where a row written from
-// the document holds its uuid in from_id under no key at all. An exempt column the catalogue no
-// longer holds fails the census, so the exemption cannot outlive the column it is for.
+// roomStateColumn is doc_room_state.artifact_id, the one column the census reads a row of rather
+// than refusing one: a removal keeps the document's room state row, with the generation and the
+// head it held, and marks it removed, so a process that missed the removal's notification reads
+// the removal from the row (dispatch://INFRA-7423). The census holds that row to being exactly
+// one and to reading removed with a removal time, rather than exempting the column, so a row a
+// writer leaves behind unmarked still fails it.
+var roomStateColumn = artifactColumn{table: "doc_room_state", column: "artifact_id"}
+
+// assertNoRowNamesTheDocument is the census: no row of the catalogue names the removed document,
+// but the one room state row the removal leaves (roomStateColumn). It reads the catalogue twice
+// - every foreign key to artifacts(id), and every uuid column whose name ends in artifact_id but
+// those censusExempt names - and then refs, where a row written from the document holds its uuid
+// in from_id under no key at all. An exempt column the catalogue no longer holds fails the
+// census, so the exemption cannot outlive the column it is for.
 func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -230,8 +239,16 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 			t.Fatalf("the census exempts %s, which is not one of the uuid artifact_id columns it read: %v", exempt, columns)
 		}
 	}
+	if !slices.Contains(columns, roomStateColumn) {
+		t.Fatalf("the census reads %s as the removal's one kept row, which is not one of the uuid artifact_id columns it read: %v",
+			roomStateColumn, columns)
+	}
 	for _, column := range slices.Concat(keys, columns) {
 		if slices.Contains(censusExempt, column) {
+			continue
+		}
+		if column == roomStateColumn {
+			assertOneRemovedRoomStateRow(t, database, artifactID)
 			continue
 		}
 		var held bool
@@ -250,6 +267,24 @@ func assertNoRowNamesTheDocument(t *testing.T, database *store.Store, artifactID
 	}
 	if cited {
 		t.Fatalf("refs still holds a row for the removed document %s", artifactID)
+	}
+}
+
+// assertOneRemovedRoomStateRow holds doc_room_state to the one row a removal leaves naming the
+// document: exactly one, reading removed, with a removal time. A removal of a document with no
+// row writes one, so there is always a row to read.
+func assertOneRemovedRoomStateRow(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	var rows, removed int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*)::int, count(*) filter (where removed and removed_at is not null)::int
+		from doc_room_state where artifact_id = $1
+	`, artifactID).Scan(&rows, &removed); err != nil {
+		t.Fatalf("read doc_room_state for the removed document: %v", err)
+	}
+	if rows != 1 || removed != 1 {
+		t.Fatalf("doc_room_state holds %d rows naming the removed document %s, %d of them removed with a removal time; want exactly one removed row",
+			rows, artifactID, removed)
 	}
 }
 

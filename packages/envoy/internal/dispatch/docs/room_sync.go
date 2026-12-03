@@ -39,8 +39,12 @@ import (
 
 // documentHeadChannel carries each stored change of a document to every envoy-dispatch process,
 // as JSON: {"r": artifact id, "v": the head the change left, "p": the sending process's id
-// (Service.ProcessID)} (announceDocumentHead). A process drops its own and catches its room of
-// that document up when the head is past what the room holds (roomCatchUps.headNotified).
+// (Service.ProcessID), "g": the room generation the change left} (announceDocumentHead). The
+// head and the generation are the document's room state row (doc_room_state) as the announcing
+// transaction left it. A process drops its own and catches its room of that document up when
+// the head is past what the room holds, or the generation past the one the room loaded
+// (roomCatchUps.headNotified). The builds before this one send no "g" and drop the one they
+// read (encoding/json), so a payload without it is one of theirs.
 const documentHeadChannel = "dispatch_doc_head"
 
 // documentChangedChannel carries the bare artifact id of a document whose stored history has just
@@ -441,79 +445,146 @@ func (s *roomSyncSender) close() {
 
 // announceDocumentHead is the select list that announces a document's stored change to every
 // envoy-dispatch process, given the SQL expressions of the document's id (text), the head the
-// change leaves (bigint) and the sending process's id (text): a documentHeadChannel notification
-// whose payload is {"r": room, "v": head, "p": process}, then the bare id on
-// documentChangedChannel, which is what the builds before documentHeadChannel read. Head first and
-// bare second, in one select list, so a listener hears the two one after the other (Postgres
-// delivers one transaction's notifications together, in the order they were sent): that is how
-// room sync tells the bare twin of its own process's announcement from an old build's bare
-// announcement (roomCatchUps.changed).
+// change leaves (bigint), the sending process's id (text) and the room generation the change
+// leaves (bigint): a documentHeadChannel notification whose payload is {"r": room, "v": head,
+// "p": process, "g": generation}, then the bare id on documentChangedChannel, which is what the
+// builds before documentHeadChannel read. Head first and bare second, in one select list, so a
+// listener hears the two one after the other (Postgres delivers one transaction's notifications
+// together, in the order they were sent): that is how room sync tells the bare twin of its own
+// process's announcement from an old build's bare announcement (roomCatchUps.changed).
+//
+// The head and the generation are the document's room state row (doc_room_state) as this
+// transaction leaves it, read from the write that leaves it in the same statement, so no
+// listener hears a head or a generation the row does not hold.
 //
 // The channels are named in the statement, not passed, so the statement reads as what it is.
-func announceDocumentHead(room, head, process string) string {
-	return `pg_notify('` + documentHeadChannel + `', json_build_object('r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `)::text), ` +
+func announceDocumentHead(room, head, process, generation string) string {
+	return `pg_notify('` + documentHeadChannel + `', json_build_object(` +
+		`'r', ` + room + `, 'v', ` + head + `, 'p', ` + process + `, 'g', ` + generation + `)::text), ` +
 		`pg_notify('` + documentChangedChannel + `', ` + room + `)`
 }
 
-// announceDocumentChangeStatement announces room ($2, as text) at the head its history stands at
-// now in the transaction ($1 is the same id as the uuid the rows are keyed by), for the sender $3.
-var announceDocumentChangeStatement = `select ` + announceDocumentHead(
-	"$2::text", "(select coalesce(max(version), 0) from doc_updates where artifact_id = $1)", "$3::text")
+// writeRoomStateWhat begins what every statement that writes a document's room state row is
+// reported as where the database refuses it, so one log query finds every such failure whichever
+// writer made it.
+const writeRoomStateWhat = "write the document's room state"
 
-// announceDocumentChange announces room's durable change inside tx, the transaction that made it,
-// which holds the document's advisory lock (lockDocumentRoom), with the head that transaction
-// leaves and processID, the sending process. It is a rebuild's, a prune's and a deletion's
-// announcement, one per transaction; an append folds the same announcement into its own insert
-// rather than spending a second statement on it under that lock (appendUpdateTxClass), and a
-// transaction a caller joined announces once at its commit (Ledger.announceAppends). A compaction
-// announces nothing: it changes neither the document's state nor its head.
+// announceDocumentReplacementStatement writes the room state row of the document $1 names (the
+// uuid the rows are keyed by) for a transaction that replaces its stored history - a prune's
+// checkpoint, a rebuild, a history delete - and announces the row it leaves: the generation one
+// above the one the row held, and $4 as the head, the version that history stands at once this
+// transaction has run. A document with no row yet gets one at generation 1, since a room that
+// loaded it with no row recorded generation 0 and must find itself replaced. $2 is the same id
+// as text, for the notification, and $3 the sending process.
 //
-// It goes through write, so a transaction whose writes are queued announces in its write phase,
-// after the writes it announces, and any other announces at once; a caller building that phase's
-// batch itself queues the statement on it (queueAnnounceDocumentChange). The head is read in the
-// statement, not handed to it, so it is the head the statements before it leave.
+// The write names its own columns alone, so the columns a later change adds to the row survive
+// it, and the announcement reads the head and the generation from that write's returning, in
+// this one statement.
+var announceDocumentReplacementStatement = `
+	with state as (
+		insert into doc_room_state (artifact_id, generation, head) values ($1, 1, $4::bigint)
+		on conflict (artifact_id) do update set generation = doc_room_state.generation + 1, head = excluded.head
+		returning generation, head
+	)
+	select ` + announceDocumentHead("$2::text", "state.head", "$3::text", "state.generation") + `
+	from state`
+
+// announceDocumentReplacement writes room's room state row inside tx, the transaction that
+// replaced its stored history and holds the document's advisory lock (lockDocumentRoom), and
+// announces the change there, with head, the version the history stands at once that transaction
+// has run, and processID, the sending process. It is a prune's checkpoint's, a rebuild's and a
+// deletion's write and announcement, one per transaction; an append folds both into its own
+// insert rather than spending a second statement on them under that lock (appendUpdateTxClass),
+// and a transaction a caller joined makes both once at its commit (Ledger.announceAppends). A
+// prune's second transaction replaces nothing its first did not, so it writes no row and
+// announces the one it reads (announceRoomState). A compaction and a snapshot write no row and
+// announce nothing: they change neither the document's state nor its head.
+//
+// It goes through write, so a transaction whose writes are queued writes and announces in its
+// write phase, after the writes it announces, and any other does both at once; a caller building
+// that phase's batch itself queues the statement on it (queueAnnounceDocumentReplacement). The
+// head is the one the caller is leaving, and the generation is read in the statement, not handed
+// to it, so it is the one the row holds.
 //
 // Inside that transaction for two reasons. Postgres delivers a notification only if the
 // transaction that sent it commits, so an append the gate refused (ErrRoomBehindHead), or one
-// whose commit failed, wakes nobody's catch-up: nothing announces a change the store does not
-// hold. And the lock orders the announcement with the history it announces - a listener that
-// hears this and reads the stored rows (catchUpRoom) reads a head at or past the version this
-// transaction wrote, never one before it.
+// whose commit failed, wakes nobody's catch-up and leaves the row as it was: nothing announces a
+// change the store does not hold, and no row records a generation no history took. And the lock
+// orders the announcement with the history it announces - a listener that hears this and reads
+// the stored rows (catchUpRoom) reads a head at or past the version this transaction wrote,
+// never one before it.
 //
-// It is a statement, not a trigger on doc_updates, and there is no queue table: a trigger or a
-// table would need a migration, and Dispatch's pre-deploy census refuses a migration touching a
-// table at or above 1 GiB, which doc_updates is. Nothing durable is wanted either. What a process
-// does with this - catch up the room it holds - is worth nothing once that process is gone, so
-// rows nobody would ever read back are the whole cost of a table.
-func announceDocumentChange(ctx context.Context, tx pgx.Tx, room, processID string) error {
+// The announcement is a statement, not a trigger on doc_updates, and there is no queue table: a
+// trigger or a table would need a migration, and Dispatch's pre-deploy census refuses a migration
+// touching a table at or above 1 GiB, which doc_updates is. Nothing durable is wanted of it
+// either. What a process does with it - catch up the room it holds - is worth nothing once that
+// process is gone, so rows nobody would ever read back are the whole cost of a table.
+func announceDocumentReplacement(ctx context.Context, tx pgx.Tx, room string, head int64, processID string) error {
 	return write(ctx, tx, func(b *store.WriteBatch) error {
-		queueAnnounceDocumentChange(b, room, processID)
+		queueAnnounceDocumentReplacement(b, room, head, processID)
 		return nil
 	})
 }
 
-// queueAnnounceDocumentChange puts announceDocumentChange's statement on b, the write phase's
-// batch of the transaction that made the change, after the writes it announces.
-func queueAnnounceDocumentChange(b *store.WriteBatch, room, processID string) {
-	b.Queue("announce the document's change", announceDocumentChangeStatement, room, room, processID)
+// queueAnnounceDocumentReplacement puts announceDocumentReplacement's statement on b, the write
+// phase's batch of the transaction that made the change, after the writes it announces.
+func queueAnnounceDocumentReplacement(b *store.WriteBatch, room string, head int64, processID string) {
+	b.Queue(writeRoomStateWhat+" and announce the replaced history",
+		announceDocumentReplacementStatement, room, room, processID, head)
 }
 
-// announceDocumentRemovedStatement announces the removal of the document $1 (text) on
-// documentRemovedChannel. The channel is named in the statement, not passed, so the statement
-// reads as what it is, as announceDocumentHead's does.
-const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedChannel + `', $1::text)`
+// announceRoomStateStatement announces the room state row of the document $1 names (the uuid the
+// rows are keyed by) as it stands, writing nothing: $2 is the same id as text, for the
+// notification, and $3 the sending process.
+var announceRoomStateStatement = `
+	select ` + announceDocumentHead("$2::text", "state.head", "$3::text", "state.generation") + `
+	from doc_room_state as state where state.artifact_id = $1`
+
+// announceRoomState announces room's room state row inside tx, writing none of it: the
+// announcement of a transaction that finishes a replacement an earlier transaction recorded and
+// so leaves the generation and the head that one wrote. A prune's second transaction is the one
+// caller (PruneAfter), and the row it reads is the one its first transaction committed.
+func announceRoomState(ctx context.Context, tx pgx.Tx, room, processID string) error {
+	return writeExec(ctx, tx, "announce the document's room state", announceRoomStateStatement, room, room, processID)
+}
+
+// announceDocumentRemovedStatement writes the room state row of the document the removal has
+// just deleted ($2, the uuid the rows are keyed by) and announces the removal of it ($1, the
+// same id as text) on documentRemovedChannel. The row keeps the generation and the head it held
+// and reads removed from now on, so a process that missed the notification reads the removal
+// from the row; a document with no row yet gets one at (0, 0). Keeping the pair costs nothing
+// and loses nothing: an artifact id is a uuid no document takes again, and a room of a removed
+// document is closed on this channel rather than by a generation.
+//
+// The same statement deletes every other removed row whose removal is more than a day old. The
+// rows are kept for the readers that missed the notification, which a day outlives, and the
+// removals are what reads them, so the cleanup runs where they do and needs no sweep. It names
+// no row of its own document, so no two of the statement's writes touch one row.
+//
+// The channel is named in the statement, not passed, so the statement reads as what it is, as
+// announceDocumentHead's are.
+const announceDocumentRemovedStatement = `
+	with state as (
+		insert into doc_room_state (artifact_id, removed, removed_at) values ($2, true, now())
+		on conflict (artifact_id) do update set removed = true, removed_at = now()
+	), stale as (
+		delete from doc_room_state
+		where removed and removed_at < now() - interval '1 day' and artifact_id <> $2
+	)
+	select pg_notify('` + documentRemovedChannel + `', $1::text)`
 
 // AnnounceDocumentRemoved tells every envoy-dispatch process to close its room of artifactID, the
-// document whose row tx has just deleted. The removal's transaction is package api's
-// (removeArtifact), so this is the seam it sends through: a package function taking that
-// transaction, as the other document work a removal or an upload runs inside its own transaction
-// is (MoveApprovalAsk, WriteAskResolution, RecordTaskProgress). It needs no room and no state of
-// this process, which is what the API interface's methods are for.
+// document whose row tx has just deleted, and records the removal on that document's room state
+// row. The removal's transaction is package api's (removeArtifact), so this is the seam it sends
+// through: a package function taking that transaction, as the other document work a removal or
+// an upload runs inside its own transaction is (MoveApprovalAsk, WriteAskResolution,
+// RecordTaskProgress). It needs no room and no state of this process, which is what the API
+// interface's methods are for.
 //
-// Inside that transaction, for the first of the two reasons announceDocumentChange gives:
+// Inside that transaction, for the first of the two reasons announceDocumentReplacement gives:
 // Postgres delivers a notification only if the transaction that sent it commits, so a removal a
-// test refused, or one whose commit failed, closes nobody's room - nothing announces the removal
-// of a document the store still holds.
+// test refused, or one whose commit failed, closes nobody's room and marks no row removed -
+// nothing announces the removal of a document the store still holds.
 //
 // The removing process hears its own announcement, and that is wanted rather than merely
 // tolerated: it needs no process id in the payload and no filter, and the removal evicts its own
@@ -521,8 +592,8 @@ const announceDocumentRemovedStatement = `select pg_notify('` + documentRemovedC
 // is owed. Whichever close runs second finds the name holding no room and closes nothing
 // (Service.documentRemoved).
 func AnnounceDocumentRemoved(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := tx.Exec(ctx, announceDocumentRemovedStatement, artifactID); err != nil {
-		return fmt.Errorf("announce the document's removal: %w", err)
+	if _, err := tx.Exec(ctx, announceDocumentRemovedStatement, artifactID, artifactID); err != nil {
+		return fmt.Errorf(writeRoomStateWhat+" and announce the document's removal: %w", err)
 	}
 	return nil
 }

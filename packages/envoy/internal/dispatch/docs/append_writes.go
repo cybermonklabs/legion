@@ -155,18 +155,21 @@ func (p *PgVersioned) markRunReplaced(room string, cursor *roomCursor, flush *Ro
 	}
 }
 
-// appendUpdatesStatement stores every update of one append transaction and announces the change,
-// in one statement: the insert of one doc_updates row per update, at consecutive versions from the
-// head the gate read, each with its own content class, is a data-modifying CTE, and so is the
-// document's name in doc_compaction_owed, the documents the compaction sweep reads
-// (compactionCandidates); the select they feed is announceDocumentHead, which sends both
-// notifications, documentHeadChannel's {r,v,p} naming the run's last version and
-// documentChangedChannel's bare id. One update or a room's whole batch, the transaction spends one
-// round trip under the document's advisory lock on its rows and its announcement, and sends each
-// notification once. Why the announcement belongs inside this transaction is
-// announceDocumentChange's doc comment, which carries a rebuild's, a prune's and a deletion's. The
-// room is passed twice because its two parameters are different types: pg_notify takes text ($1),
-// and doc_updates.artifact_id is a uuid ($2).
+// appendUpdatesStatement stores every update of one append transaction, writes the document's
+// room state row and announces the change, in one statement: the insert of one doc_updates row
+// per update, at consecutive versions from the head the gate read, each with its own content
+// class, is a data-modifying CTE, and so are the document's name in doc_compaction_owed, the
+// documents the compaction sweep reads (compactionCandidates), and the row's write, which leaves
+// the head the run's last version ($3) and the generation as it stands, since an append replaces
+// no history; the select they feed is announceDocumentHead, which sends both notifications,
+// documentHeadChannel's {r,v,p,g} naming the row the write leaves and documentChangedChannel's
+// bare id. One update or a room's whole batch, the transaction spends one round trip under the
+// document's advisory lock on its rows, its room state and its announcement, and sends each
+// notification once. Why the write and the announcement belong inside this transaction is
+// announceDocumentReplacement's doc comment, which carries a rebuild's, a prune's and a
+// deletion's. The row's write names its own columns alone, so the columns a later change adds to
+// it survive every append. The room is passed twice because its two parameters are different
+// types: pg_notify takes text ($1), and doc_updates.artifact_id is a uuid ($2).
 var appendUpdatesStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)
@@ -174,15 +177,21 @@ var appendUpdatesStatement = `
 		from unnest($4::bigint[], $5::bytea[], $6::boolean[]) as appended(version, update, content_changed)
 	), owed as (
 		insert into doc_compaction_owed (artifact_id) select $2::uuid where $7 on conflict do nothing
+	), state as (
+		insert into doc_room_state (artifact_id, head) values ($2::uuid, $3::bigint)
+		on conflict (artifact_id) do update set head = excluded.head
+		returning generation, head
 	)
-	select ` + announceDocumentHead("$1::text", "$3::bigint", "$8::text")
+	select ` + announceDocumentHead("$1::text", "state.head", "$8::text", "state.generation") + `
+	from state`
 
 // appendUpdatesJoinedStatement is appendUpdatesStatement inside a transaction a caller joined
-// (Service.Join), which announces once at its commit with the last version it appended
-// (Ledger.announceAppends) rather than once per append. It takes the document's id once, as the
-// uuid its rows carry: with no announcement it sends no notification, so it needs neither the
-// text spelling of the id nor the version and the process the notification names, and a
-// parameter it did not read would be one Postgres could find no type for.
+// (Service.Join), which writes each document's room state row and announces it once at its
+// commit, with the last version it appended (Ledger.announceAppends), rather than once per
+// append. It takes the document's id once, as the uuid its rows carry: with no row write and no
+// announcement it sends no notification, so it needs neither the text spelling of the id nor the
+// version and the process the notification names, and a parameter it did not read would be one
+// Postgres could find no type for.
 const appendUpdatesJoinedStatement = `
 	with appended as (
 		insert into doc_updates (artifact_id, version, update, content_changed)

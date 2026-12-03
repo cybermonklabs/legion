@@ -948,12 +948,19 @@ func (l *Ledger) deferAnnouncement(artifactID string, version persistence.Versio
 	l.announced = append(l.announced, ledgerAnnouncement{artifactID: artifactID, head: version})
 }
 
-// announceAppends announces, in the transaction about to commit, each document it appended to
-// with the last version it appended (announceDocumentHead): one statement for all of them, under
-// the advisory locks the appends took and the transaction still holds, so a listener that hears
-// it reads a head at or past that version, and hears nothing of a transaction that rolls back.
-// It is queued on the write phase's batch (commitWrites), the last statement after every append
-// it announces, so the transaction spends no round trip of its own on it.
+// announceAppends writes, in the transaction about to commit, the room state row of each
+// document it appended to, with the last version it appended as the head and the generation the
+// row holds (an append replaces no history), and announces each from that write
+// (announceDocumentHead): one statement for all of them, under the advisory locks the appends
+// took and the transaction still holds, so a listener that hears one reads a head at or past
+// that version, and hears nothing of a transaction that rolls back. It is queued on the write
+// phase's batch (commitWrites), the last statement after every append it announces, so the
+// transaction spends no round trip of its own on it.
+//
+// Each document is named once (deferAnnouncement), so the row write meets no document twice,
+// and it names its own columns alone, so the columns a later change adds to the row survive it.
+// The documents are written and announced in the order the transaction appended to them
+// (the ordinality the unnest carries).
 func (l *Ledger) announceAppends(ctx context.Context) error {
 	if len(l.announced) == 0 {
 		return nil
@@ -965,9 +972,18 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
-	return writeExec(ctx, l.writer, "announce the documents the transaction appended to", `
-		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
-		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
+	return writeExec(ctx, l.writer, writeRoomStateWhat+" of the documents the transaction appended to", `
+		with announced as (
+			select room, head, position
+			from unnest($1::text[], $2::bigint[]) with ordinality as appended(room, head, position)
+		), state as (
+			insert into doc_room_state (artifact_id, head)
+			select room::uuid, head from announced
+			on conflict (artifact_id) do update set head = excluded.head
+			returning artifact_id, generation, head
+		)
+		select `+announceDocumentHead("announced.room", "state.head", "$3::text", "state.generation")+`
+		from announced join state on state.artifact_id = announced.room::uuid
 		order by announced.position
 	`, rooms, heads, l.service.processID)
 }
