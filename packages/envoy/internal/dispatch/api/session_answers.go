@@ -72,7 +72,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	now := time.Now().UTC()
+	now := s.clock().Now().UTC()
 	cut, atCut := asof.CutFrom(r.Context())
 	if atCut {
 		now = cut.Time()
