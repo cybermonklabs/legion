@@ -262,6 +262,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	slot, _ := spec.Claim.Slot()
 	r.forget(spec.Claim)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
@@ -611,7 +612,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
 	// restarted daemon counts it too (Runtime.DispatchTokens).
 	carried := l.secrets[dispatchTokenKey] != ""
-	if err := r.recordAddresses(starting, s, spec.Role, spec.Generation, l.enrolls(r), carried); err != nil {
+	if err := r.recordAddresses(starting, s, launcherOf(slot), spec.Generation, l.enrolls(r), carried); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod
@@ -638,7 +639,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// until the start is answered. Only a launcher that advertised the wait gets a digest.
 	// Bound its wait by the time left before the termination grace.
 	if !replace {
-		slot, _ := spec.Claim.Slot()
 		unmark, err := r.markSlotLaunch(starting, slotKey{sandbox: pod.Name, slot: slot})
 		if err != nil {
 			return fail("wait out the refresh of its slot's github credential", err)

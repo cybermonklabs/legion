@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -93,6 +94,80 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	checkStart(spec.Generation)
 	if lines := linesHolding(logs.String(), waitLine); len(lines) != 1 {
 		t.Errorf("the unchanged credential caused a second wait log: %q", lines)
+	}
+}
+
+// A launch into a kept pod writes the review App's credential to the implementer slot when that
+// agent runs a tester step. A second start keeps the credential, and a first start still names
+// the digest if a refresh wrote the credential before it.
+func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Log = slog.New(slog.NewTextHandler(logs, nil))
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	}))
+	root := g.spawn(rootSpec(t))
+	if got := lastStart(t, g, rootToken).GitHubCredential; got != nil {
+		t.Fatalf("the start that built the pod named %+v, want no wait", got)
+	}
+	name := root.Sandbox.Name
+	spec := reroledSpec(t)
+	slot := roleSecretName(name, claim.RoleImplementer)
+	g.clearActions()
+	if loc := g.spawn(spec); loc.Sandbox.PodUID != root.Sandbox.PodUID {
+		t.Fatalf("the launch started in pod %s, want %s", loc.Sandbox.PodUID, root.Sandbox.PodUID)
+	}
+	const token = "ghs_review_current"
+	if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != token {
+		t.Fatalf("the implementer slot holds %q after launch, want %q", got, token)
+	}
+	if updates := secretUpdates(g.writes()); !slices.Equal(updates, []string{slot}) {
+		t.Fatalf("the launch updated %v, want only %s", updates, slot)
+	}
+	checkStart := func(tokenOfClaim claim.Token, generation uint64) {
+		t.Helper()
+		start := lastStart(t, g, tokenOfClaim)
+		got := start.GitHubCredential
+		if start.Generation != generation || got == nil || got.HostsFile != "sjawhar/hosts.yml" || got.TokenDigest != shimwire.GitHubTokenDigest(token) {
+			t.Fatalf("generation %d names %+v, want generation %d and the slot token's digest", start.Generation, got, generation)
+		}
+		if wait := time.Duration(got.WaitMs) * time.Millisecond; wait <= 0 || wait > g.r.startBound(g.sandbox(name)) {
+			t.Errorf("credential wait = %s, want a positive wait within the launch bound", wait)
+		}
+	}
+	waits := func() []string { return linesHolding(logs.String(), waitLine) }
+	checkStart(spec.Claim, spec.Generation)
+	if lines := waits(); len(lines) != 1 || !strings.Contains(lines[0], "slot=implementer") || !strings.Contains(lines[0], "app=review") {
+		t.Fatalf("wait lines = %q, want one naming the implementer slot and review App", lines)
+	}
+
+	g.clearActions()
+	spec.Generation++
+	g.spawn(spec)
+	if updates := secretUpdates(g.writes()); len(updates) != 0 {
+		t.Errorf("the unchanged credential caused Secret updates: %v", updates)
+	}
+	checkStart(spec.Claim, spec.Generation)
+	if lines := waits(); len(lines) != 1 {
+		t.Fatalf("the unchanged credential caused a second wait log: %q", lines)
+	}
+
+	refreshed := testSpec(t, "legion-legion-legion-208-planner", claim.RoleTester, testTree)
+	editSecret(g, roleSecretName(name, claim.RolePlanner), func(s *corev1.Secret) {
+		s.Data[GitHubHostsKey("sjawhar")] = []byte(ghconfig.Hosts("ghs_stale"))
+	})
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: refreshed.Claim, Project: testProject, Tree: testTree, Issue: testTree, Role: refreshed.Role})
+	g.store.mu.Unlock()
+	g.r.refreshGitHubCredentials(g.ctx)
+	if got := slotHostsToken(t, g, name, claim.RolePlanner); got != token {
+		t.Fatalf("the planner slot holds %q after the refresh, want %q", got, token)
+	}
+	g.spawn(refreshed)
+	checkStart(refreshed.Claim, refreshed.Generation)
+	if lines := waits(); len(lines) != 2 || !strings.Contains(lines[1], "slot=planner") || !strings.Contains(lines[1], "app=review") {
+		t.Fatalf("wait lines after the refresher's write = %q, want a second line naming the planner slot and review App", lines)
 	}
 }
 
