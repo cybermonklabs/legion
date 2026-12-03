@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // secretUpdates are the Secret updates among writes, by name.
@@ -56,6 +57,40 @@ func linesHolding(logged, text string) []string {
 		}
 	}
 	return held
+}
+
+// The implementer slot has a stored tester claim. Its bundle follows that claim both at
+// build and at refresh. With the same owner directories, the change of App causes no drift.
+func TestASlotsGhFilesFollowItsClaimsRole(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.GitHubBundles = appauth.BundlesOf(namedAppBundle("current"))
+	}))
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims,
+		supervise.Claim{Token: deploymentImplementer, Role: claim.RoleTester, Issue: testTree},
+		supervise.Claim{Token: otherToken, Role: claim.RoleReviewer, Issue: testTree})
+	g.store.mu.Unlock()
+	name := g.spawn(rootSpec(t)).Sandbox.Name
+	want := "ghs_review_current"
+	if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != want {
+		t.Fatalf("build put %q in the implementer slot, want the stored tester role's %q", got, want)
+	}
+	secret := roleSecretName(name, claim.RoleImplementer)
+	editSecret(g, secret, func(s *corev1.Secret) {
+		s.Data[GitHubHostsKey(string(s.Data[GitHubDefaultKey]))] = []byte(ghconfig.Hosts("ghs_stale"))
+	})
+	g.r.refreshGitHubCredentials(g.ctx)
+	for _, slot := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer, claim.RoleArchitect} {
+		if got := slotHostsToken(t, g, name, slot); got != want {
+			t.Errorf("refresh left %q in the %s slot, want %q", got, slot, want)
+		}
+	}
+	if pod := g.r.storedPod(name); pod == nil {
+		t.Fatalf("pod %s not in store", name)
+	} else if moved := g.r.driftedInPod(pod, claim.RoleImplementer); len(moved) != 0 {
+		t.Fatalf("the slot drifted after its App changed: %+v", moved)
+	}
 }
 
 // The refresher brings a live pod's role Secrets to the current render of each role's credential
@@ -165,29 +200,24 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 	logs := &lockedLog{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		credential := func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app, err := appauth.AppRoleFor(role, nil)
-			if err != nil {
-				return ghconfig.Bundle{}, err
+		credential := func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			if refuse.Load() {
+				app, err := appauth.AppRoleFor(role, nil)
+				if err != nil {
+					return ghconfig.Bundle{}, err
+				}
+				if app == appauth.Implement {
+					return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
+				}
 			}
-			if refuse.Load() && app == appauth.Implement {
-				return ghconfig.Bundle{}, errors.New("no installation token: GitHub is down")
-			}
-			owner := strings.ToLower(repo.Owner())
-			if owner == "" {
-				owner = "sjawhar"
-			}
-			return ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{
-				"acme": ghconfig.Render("ghs_"+string(app)+"_"+*lease.Load()+"_read", string(app), staticCredentialExpiry),
-				owner:  ghconfig.Render("ghs_"+string(app)+"_"+*lease.Load(), string(app), staticCredentialExpiry),
-			}}, nil
+			return namedAppBundle(*lease.Load())(ctx, role, repo)
 		}
 		o.GitHubBundles = appauth.BundlesOf(credential)
 		// The controller's bundle comes from the one function that answers by owner, over the same
 		// lease: its launch asks for no owner and its refresh for the one its Secret records.
 		// Once refuse holds, its bundle holds no directory for the owner the pod was fixed at.
 		o.ControllerCredential = func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error) {
-			bundle, err := credential(ctx, claim.RoleController, ghrepo.Repository{})
+			bundle, err := credential(ctx, claim.RoleController, ghrepo.MustParse("sjawhar/legion"))
 			if err != nil || defaultOwner == "" {
 				return bundle, err
 			}
@@ -1520,6 +1550,16 @@ func hostsTokens(t *testing.T, secret *corev1.Secret, dirs ...string) map[string
 		tokens[dir] = token
 	}
 	return tokens
+}
+
+func slotHostsToken(t *testing.T, g *rig, name string, slot claim.Role) string {
+	t.Helper()
+	secret := g.secret(roleSecretName(name, slot))
+	if secret == nil {
+		t.Fatalf("no Secret for slot %s of %s", slot, name)
+	}
+	dir := string(secret.Data[GitHubDefaultKey])
+	return hostsTokens(t, secret, dir)[dir]
 }
 
 // A pod a launch of this daemon made projects the pairs file, and its refresh writes the bundle as
