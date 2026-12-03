@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // seedLockWait bounds how long a step of the lock order test waits for the seed's backend to
@@ -285,7 +286,7 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(seedLockWait)
-	for {
+	return testwait.Until(t, what+" to queue behind a holder", func() (int, bool) {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting for any holder: %v", what, err)
@@ -300,14 +301,14 @@ func (f *seedLockFixture) waitForHolder(t *testing.T, holders []pgx.Tx, pid uint
 				t.Fatalf("inspect the locks %s waits on: %v", what, err)
 			}
 			if queued {
-				return index
+				return index, true
 			}
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s queued behind no holder within %s", what, seedLockWait)
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return -1, false
+	})
 }
 
 // requireUnblocked holds the batch to committing while holder holds held, without ever queueing
@@ -317,13 +318,13 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 	t.Helper()
 	ctx := context.Background()
 	deadline := time.Now().Add(seedLockWait)
-	for {
+	testwait.Until(t, "the batch to finish while another transaction holds "+held, func() (string, bool) {
 		select {
 		case err := <-done:
 			if err != nil {
 				t.Fatalf("the batch while another transaction holds %s: %v", held, err)
 			}
-			return
+			return "finished", true
 		default:
 		}
 		queued, err := storetest.QueuedBehind(ctx, holder, pid)
@@ -337,8 +338,8 @@ func (f *seedLockFixture) requireUnblocked(t *testing.T, holder pgx.Tx, pid uint
 		if time.Now().After(deadline) {
 			t.Fatalf("the batch did not finish within %s while another transaction holds %s", seedLockWait, held)
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return "still running", false
+	})
 }
 
 // requireWritten holds a batch to what it writes: each comment's row naming the comment's own

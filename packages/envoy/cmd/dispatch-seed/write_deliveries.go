@@ -309,7 +309,7 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				if err != nil {
 					return err
 				}
-				encoded, err := json.Marshal(payload)
+				encoded, err := payload.MarshalJSON()
 				if err != nil {
 					return fmt.Errorf("encode the %s event of delivery %d: %w", planned.eventType, planned.id, err)
 				}
@@ -318,9 +318,9 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 				for _, session := range planned.sessions {
 					destinations = append(destinations, contracts.LegacyAgentSubject(session))
 				}
-				issueKey, artifactID := r.ownerColumns(planned.owner)
+				owner := r.ownerColumns(planned.owner)
 				rows = append(rows, []any{
-					planned.id, issueKey, artifactID, nil, planned.seq, planned.eventType, seedActor,
+					planned.id, owner.issueKey, owner.artifactID, nil, planned.seq, planned.eventType, seedActor,
 					string(encoded), true, planned.at, planned.at, destinations,
 				})
 			}
@@ -335,12 +335,17 @@ func (r *seedRun) writeDeliveries(ctx context.Context) error {
 	return nil
 }
 
+// eventOwnerColumns holds the nullable owner columns of a delivery event row.
+type eventOwnerColumns struct {
+	issueKey, artifactID *string
+}
+
 // ownerColumns is the issue_key and the artifact_id an event of owner carries, one of them null.
-func (r *seedRun) ownerColumns(owner eventOwner) (issueKey, artifactID any) {
+func (r *seedRun) ownerColumns(owner eventOwner) eventOwnerColumns {
 	if owner.document >= 0 {
-		return nil, r.plan.documents[owner.document].ID
+		return eventOwnerColumns{artifactID: &r.plan.documents[owner.document].ID}
 	}
-	return r.plan.issues[owner.issue].Key, nil
+	return eventOwnerColumns{issueKey: &r.plan.issues[owner.issue].Key}
 }
 
 // ownerTopic is the topic the outbox publishes an event of owner under, its first destination
@@ -390,18 +395,42 @@ func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map
 	return lastSeqs, rows.Err()
 }
 
+// deliveryEventPayload holds one event payload, selected by the delivery's event type.
+type deliveryEventPayload struct {
+	comment *model.CommentEventPayload
+	message *model.MessageEventPayload
+	ask     *askTransitionPayload
+}
+
+// MarshalJSON writes the selected payload without a wrapper object.
+func (p deliveryEventPayload) MarshalJSON() ([]byte, error) {
+	switch {
+	case p.comment != nil:
+		return json.Marshal(p.comment)
+	case p.message != nil:
+		return json.Marshal(p.message)
+	case p.ask != nil:
+		return p.ask.MarshalJSON()
+	default:
+		return nil, fmt.Errorf("delivery event payload holds no event")
+	}
+}
+
 // deliveryPayload is the payload of planned's event, built as Dispatch's own writer of its type
 // builds it, from the item as the seeded rows hold it. The reference changes are empty on every
 // one, as on the asks' opening events (askOpenedPayload): they tell a live subscriber which
 // backlink counts to refresh, and a seeded run has no subscriber.
-func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (any, error) {
+func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (deliveryEventPayload, error) {
 	switch planned.eventType {
 	case "comment.created":
-		return commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
+		payload, err := commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
+		return deliveryEventPayload{comment: &payload}, err
 	case "message.created", "message.answered":
-		return messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
+		payload, err := messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
+		return deliveryEventPayload{message: &payload}, err
 	default:
-		return transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
+		payload, err := transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
+		return deliveryEventPayload{ask: &payload}, err
 	}
 }
 
@@ -527,6 +556,24 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 	return payload, nil
 }
 
+// askTransitionPayload holds either an answer or a decline event payload.
+type askTransitionPayload struct {
+	answered *model.AskAnsweredEventPayload
+	declined *model.AskEventPayload
+}
+
+// MarshalJSON writes the selected payload without a wrapper object.
+func (p askTransitionPayload) MarshalJSON() ([]byte, error) {
+	switch {
+	case p.answered != nil:
+		return json.Marshal(p.answered)
+	case p.declined != nil:
+		return json.Marshal(p.declined)
+	default:
+		return nil, fmt.Errorf("ask transition payload holds neither an answer nor a decline")
+	}
+}
+
 // transitionAsk answers or declines ask id as planned says, as the answer and the decline routes
 // do (api's answerTransition and declineAsk, over closeAskTx), and answers the event's payload.
 // It runs under the ask's owner lock, which its batch takes before any other statement
@@ -549,7 +596,7 @@ func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEve
 // as they were indexed. The payload is the ask as the transition left it, with the logins with a
 // Replies row on its thread read after the write (events.ThreadLogins): model.AskAnsweredEventPayload
 // for an answer, with no answer replaced, and model.AskEventPayload for a decline.
-func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (any, error) {
+func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) (askTransitionPayload, error) {
 	var project, slug, name *string
 	var primary *bool
 	ask, err := docs.ScanAsk(tx.QueryRow(ctx, `
@@ -559,17 +606,17 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		where a.id = $1
 	`, id), &project, &slug, &name, &primary)
 	if err != nil {
-		return nil, fmt.Errorf("read ask %s: %w", id, err)
+		return askTransitionPayload{}, fmt.Errorf("read ask %s: %w", id, err)
 	}
 	if ask.State != "open" {
-		return nil, fmt.Errorf("ask %s is %s, and a delivery answers or declines an open ask", id, ask.State)
+		return askTransitionPayload{}, fmt.Errorf("ask %s is %s, and a delivery answers or declines an open ask", id, ask.State)
 	}
 	if project != nil {
 		ask.AnchorArtifact = &model.AskAnchorArtifact{Project: *project, Slug: *slug, Name: *name, Primary: *primary}
 	}
 	opened, err := events.OpenedEventIDs(ctx, tx, []string{id})
 	if err != nil {
-		return nil, fmt.Errorf("read the opening event of ask %s: %w", id, err)
+		return askTransitionPayload{}, fmt.Errorf("read the opening event of ask %s: %w", id, err)
 	}
 	if openedID, held := opened[id]; held {
 		ask.OpenedEventID = &openedID
@@ -583,20 +630,20 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		answer := model.AskAnswer{User: seedAuthor.ID, Selected: selected, Text: &planned.words, At: planned.at}
 		encoded, err := json.Marshal(answer)
 		if err != nil {
-			return nil, fmt.Errorf("encode the answer of ask %s: %w", id, err)
+			return askTransitionPayload{}, fmt.Errorf("encode the answer of ask %s: %w", id, err)
 		}
 		if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, id, encoded); err != nil {
-			return nil, fmt.Errorf("answer ask %s: %w", id, err)
+			return askTransitionPayload{}, fmt.Errorf("answer ask %s: %w", id, err)
 		}
 		ask.State, ask.Answer = "answered", &answer
 		if err := indexAskParts(ctx, tx, ask, refs.AskPartsAt(ask)); err != nil {
-			return nil, err
+			return askTransitionPayload{}, err
 		}
 		payload := model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{})}
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
-			return nil, err
+			return askTransitionPayload{}, err
 		}
-		return payload, nil
+		return askTransitionPayload{answered: &payload}, nil
 	case "ask.resolved":
 		resolution := model.AskResolution{
 			Kind: model.AskResolutionDeclined, Reason: planned.words, DispatchWords: model.DeclineDispatchWords,
@@ -604,17 +651,17 @@ func transitionAsk(ctx context.Context, tx pgx.Tx, id string, planned delivery) 
 		}
 		encoded, err := json.Marshal(resolution)
 		if err != nil {
-			return nil, fmt.Errorf("encode the decline of ask %s: %w", id, err)
+			return askTransitionPayload{}, fmt.Errorf("encode the decline of ask %s: %w", id, err)
 		}
 		if _, err := tx.Exec(ctx, `update asks set state = 'resolved', resolution = $2 where id = $1`, id, encoded); err != nil {
-			return nil, fmt.Errorf("decline ask %s: %w", id, err)
+			return askTransitionPayload{}, fmt.Errorf("decline ask %s: %w", id, err)
 		}
 		ask.State, ask.Resolution = "resolved", &resolution
 		payload := model.NewAskEventPayload(ask, model.ReferenceChanges{})
 		if payload.ThreadLogins, err = events.ThreadLogins(ctx, tx, id); err != nil {
-			return nil, err
+			return askTransitionPayload{}, err
 		}
-		return payload, nil
+		return askTransitionPayload{declined: &payload}, nil
 	}
-	return nil, fmt.Errorf("delivery %d of ask %s has type %s, which closes no ask", planned.id, id, planned.eventType)
+	return askTransitionPayload{}, fmt.Errorf("delivery %d of ask %s has type %s, which closes no ask", planned.id, id, planned.eventType)
 }
