@@ -9,7 +9,7 @@
 # Placeholders the submitter fills before the dry run and the create, envsubst-style, each by its
 # name alone (envsubst '${OMP_SESSION_ID} ${OMP_SESSION_TITLE} ${LISTS_HARNESS_COMMIT}
 # ${LISTS_DISPATCH_COMMIT} ${LISTS_RUN} ${LISTS_IMAGE} ${LISTS_BUCKET} ${LISTS_CORPUS_DUMP_IN}
-# ${LISTS_CORPUS_DUMP_OUT}', or the bash lines the
+# ${LISTS_CORPUS_DUMP_OUT} ${LISTS_CORPUS_BOOT_SECONDS}', or the bash lines the
 # README gives, since the script below holds $-words of its own). The repository is public, so the
 # deployment's image and bucket are named at render, never here:
 #   ${OMP_SESSION_ID}        the submitting session's 36-character id, so a failed or OOM-killed pod
@@ -27,8 +27,11 @@
 #   ${LISTS_CORPUS_DUMP_IN}  empty, or the gs:// URL of a corpus dump an earlier run kept
 #                            (<bucket prefix>/<run>/corpus-dump): the run restores it in place of
 #                            cmd/dispatch-seed, and this run's build boots on it (lists-run.sh)
-#   ${LISTS_CORPUS_DUMP_OUT} empty, or 1: the run keeps the corpus cmd/dispatch-seed made, before
-#                            any boot on it, at <bucket prefix>/<run>/corpus-dump
+#   ${LISTS_CORPUS_DUMP_OUT} empty, or 1: the run keeps the corpus at <bucket prefix>/<run>/
+#                            corpus-dump, after the first boot of the build that seeded it, or
+#                            the corpus cmd/dispatch-seed made where the run fails before that
+#   ${LISTS_CORPUS_BOOT_SECONDS} how long the first boot on the corpus may take to report /healthz,
+#                            1 to 86400 seconds (lists-run.sh)
 # Create on the manager only after a server dry run prints kueue.x-k8s.io/multikueue in
 # spec.managedBy (SKILL.md §2). Never use apply. No token, Secret or credential is in this file:
 # the clone is of the public repository, and the bucket is reached with the namespace's own
@@ -54,16 +57,17 @@ spec:
   backoffLimit: 2                # a lost node starts the run again from nothing; two more tries bound the cost
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
-  # 12 h. Measured: cmd/dispatch-seed --scale 1 took 3 h 24 min at the base on this Job's 12 CPUs
-  # (Job infra-7293-lists-blgbp, 2026-12-03; cmd/dispatch/README.md, "A large test database",
-  # estimates 80 min), and the first boot on the corpus had not reported /healthz after 120 s, so
-  # it now waits up to LOADTEST_CORPUS_BOOT_SECONDS (3 h by default, common.sh). Estimated: loadgen
-  # seed 14 to 27 min and seed-refs about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the
-  # list seed, seed-finish's vacuum, the builds and the reset's copy of the template; the step's
-  # 5 min warm-up, 30 min window, grace and tables. The pod cannot resume, so the run is on the
-  # on-demand class with no runtimeClassName, which admits up to 24 h
-  # (cluster-grants jobLimits onDemandRuncMaxRunSeconds; references/sizing.md, "Which class").
-  activeDeadlineSeconds: 43200
+  # 24 h, the most the class admits. Measured: cmd/dispatch-seed --scale 1 took 3 h 24 min at the
+  # base on this Job's 12 CPUs (Job infra-7293-lists-blgbp, 2026-12-03; cmd/dispatch/README.md,
+  # "A large test database", estimates 80 min), and the base build's first boot on the corpus had
+  # not reported /healthz after 3 h (Job infra-7293-lists-zqt5p, 2026-12-03), so a run that seeds
+  # gives that boot up to LISTS_CORPUS_BOOT_SECONDS. Estimated: loadgen seed 14 to 27 min and
+  # seed-refs about 23 min on 2 vCPU (loadtest/README.md, "The seed"); the list seed, seed-finish's
+  # vacuum, the builds and the reset's copy of the template; the step's 5 min warm-up, 30 min
+  # window, grace and tables. The pod cannot resume, so the run is on the on-demand class with no
+  # runtimeClassName, which admits up to 24 h (cluster-grants jobLimits onDemandRuncMaxRunSeconds;
+  # references/sizing.md, "Which class").
+  activeDeadlineSeconds: 86400
   # A verdict (3: a route failed the read limits, which the base run's agents lists must) and a
   # harness failure lists-run.sh read from its tools' text (4) end the Job: neither changes on a
   # rerun. A reclaim, and any other exit, counts against backoffLimit (references/sizing.md,
@@ -98,7 +102,7 @@ spec:
         runAsGroup: 1000
         runAsNonRoot: true
         fsGroup: 1000
-      activeDeadlineSeconds: 43200   # equal to the Job's
+      activeDeadlineSeconds: 86400   # equal to the Job's
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: default   # on demand: a run that cannot resume and may pass 4 h (references/sizing.md, "Which class")
@@ -134,6 +138,8 @@ spec:
               value: "${LISTS_CORPUS_DUMP_IN}"
             - name: LISTS_CORPUS_DUMP_OUT
               value: "${LISTS_CORPUS_DUMP_OUT}"
+            - name: LISTS_CORPUS_BOOT_SECONDS
+              value: "${LISTS_CORPUS_BOOT_SECONDS}"
             - name: LISTS_CPUS             # the CPU limit: Dispatch's GOMAXPROCS
               valueFrom:
                 resourceFieldRef: {resource: limits.cpu}

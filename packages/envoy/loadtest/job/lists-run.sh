@@ -36,9 +36,14 @@
 #                             (LISTS_CORPUS_DUMP_OUT): the run restores it in place of
 #                             cmd/dispatch-seed, and this run's build migrates it and runs its
 #                             boot's fills over it (stack.sh seed, LOADTEST_CORPUS_DUMP_IN)
-#   LISTS_CORPUS_DUMP_OUT     empty, or 1: the run keeps the corpus cmd/dispatch-seed made,
-#                             before any boot on it, at LISTS_BUCKET/LISTS_RUN/corpus-dump with
-#                             its record corpus-dump.json beside it (LOADTEST_CORPUS_DUMP_OUT)
+#   LISTS_CORPUS_DUMP_OUT     empty, or 1: the run keeps the corpus at LISTS_BUCKET/LISTS_RUN/
+#                             corpus-dump with its record corpus-dump.json beside it
+#                             (LOADTEST_CORPUS_DUMP_OUT): the corpus after the first boot of the
+#                             build that seeded it, or, where the run fails before that boot
+#                             reported /healthz, the corpus cmd/dispatch-seed made (fail, below)
+#   LISTS_CORPUS_BOOT_SECONDS default 10800: how long the first boot on the corpus may take to
+#                             report /healthz (LOADTEST_CORPUS_BOOT_SECONDS, at most 86400); the
+#                             base build's boot on the ten-times corpus took more than 3 h
 #
 # It exits 0 when every route met the read limits, 3 when the run completed and at least one route
 # failed them (the report says which: at the base, the agents lists are c-limits' negative control
@@ -93,6 +98,10 @@ dump_out=${LISTS_CORPUS_DUMP_OUT:-}
   fail "LISTS_CORPUS_DUMP_IN='$dump_in' is not the gs:// URL of a kept corpus dump"
 [[ -z $dump_out || $dump_out == 1 ]] || fail "LISTS_CORPUS_DUMP_OUT='$dump_out' is neither empty nor 1"
 [[ -z $dump_in || -z $dump_out ]] || fail "LISTS_CORPUS_DUMP_IN restores a corpus and LISTS_CORPUS_DUMP_OUT keeps a new one; set one"
+boot_seconds=${LISTS_CORPUS_BOOT_SECONDS:-10800}
+[[ $boot_seconds =~ ^[1-9][0-9]{0,4}$ ]] && ((boot_seconds <= 86400)) ||
+  fail "LISTS_CORPUS_BOOT_SECONDS='$boot_seconds' is not a whole number of seconds from 1 to 86400"
+export LOADTEST_CORPUS_BOOT_SECONDS=$boot_seconds
 repo=${LISTS_REPO:-https://github.com/cybermonklabs/legion.git}
 work=${LISTS_WORK:-/scratch}
 bucket=$LISTS_BUCKET/$LISTS_RUN

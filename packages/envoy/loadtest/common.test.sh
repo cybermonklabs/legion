@@ -555,7 +555,9 @@ step stop-dispatch"
     fail "(u) LOADTEST_CORPUS_BOOT_SECONDS=86401 was not refused before the corpus: rc=$rc $out $(<"$dir/calls")"
     return
   fi
-  # LOADTEST_CORPUS_DUMP_OUT keeps the corpus cmd/dispatch-seed made, before any boot on it;
+  # LOADTEST_CORPUS_DUMP_OUT keeps the corpus cmd/dispatch-seed made before any boot on it, then,
+  # once the first boot reports /healthz, the corpus after that boot in its place, with Dispatch
+  # stopped for the dump and started again for the seed's own writes;
   # LOADTEST_CORPUS_DUMP_IN restores such a dump in place of the first boot and cmd/dispatch-seed,
   # and the boot after it is the corpus's boot. Both at once, or either without the corpus, is
   # refused before any step.
@@ -565,13 +567,16 @@ step stop-dispatch
 go cwd=$tree GOWORK=off GOTOOLCHAIN=local run ./cmd/dispatch-seed --database-url postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable --scale 1 --no-migrate
 step dump-corpus /scratch/corpus-dump
 step start-dispatch 10800
+step stop-dispatch
+step dump-corpus /scratch/corpus-dump after-boot
+step start-dispatch
 step seed
 step seed-refs
 step seed-lists
 step seed-finish
 step stop-dispatch"
   if ((rc != 0)) || [[ $(<"$dir/calls") != "$want" ]]; then
-    fail "(u) LOADTEST_CORPUS_DUMP_OUT did not dump the corpus between cmd/dispatch-seed and the boot on it: $(<"$dir/calls")"
+    fail "(u) LOADTEST_CORPUS_DUMP_OUT did not dump the corpus before the boot on it and again after that boot: $(<"$dir/calls")"
     return
   fi
   seed_order dispatch-seed LOADTEST_CORPUS_DUMP_IN=/scratch/corpus-dump
@@ -613,7 +618,7 @@ step stop-dispatch"
     return
   fi
   out=""
-  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, keeps it with LOADTEST_CORPUS_DUMP_OUT or restores one with LOADTEST_CORPUS_DUMP_IN in place of both, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs, seed-lists and seed-finish, in that order\n'
+  printf 'PASS: seed --corpus dispatch-seed starts Dispatch, runs cmd/dispatch-seed --scale 1 --no-migrate from the build'"'"'s tree, keeps it with LOADTEST_CORPUS_DUMP_OUT before the first boot and again after it, or restores one with LOADTEST_CORPUS_DUMP_IN in place of both, starts Dispatch again with the corpus boot wait (LOADTEST_CORPUS_BOOT_SECONDS, refused out of bounds before the corpus), then seed, seed-refs, seed-lists and seed-finish, in that order\n'
 }
 
 # ports_for ROOT [NAME=VALUE...]: ROOT's ports, "KEY PORT" a line, from common.sh, in a shell that

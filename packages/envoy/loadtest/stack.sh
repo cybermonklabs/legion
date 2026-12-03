@@ -419,11 +419,14 @@ server_cpus_check() {
 }
 
 # wait_for WHAT SECONDS NAME LOG CMD...: poll CMD every 0.5 s until it succeeds; fail with LOG's tail
-# when NAME's process dies or the time runs out.
+# when NAME's process dies or the time runs out. A wait that runs past half an hour (the first boot
+# on the ten-times corpus runs for hours) says so every half hour, with LOG's newest line and the
+# longest-running statement Postgres is serving on the seed's database, so a Job's log shows what
+# the wait is spent on while it runs.
 wait_for() {
   local what=$1 seconds=$2 name=$3 log=$4
   shift 4
-  local deadline=$((SECONDS + seconds))
+  local began=$SECONDS deadline=$((SECONDS + seconds)) said=$SECONDS
   until "$@" >/dev/null 2>&1; do
     if ! running "$name"; then
       tail -n 40 -- "$log" >&2 || true
@@ -433,8 +436,21 @@ wait_for() {
       tail -n 40 -- "$log" >&2 || true
       die "timed out after ${seconds}s waiting for $what; log: $log"
     fi
+    if ((SECONDS - said >= 1800)); then
+      said=$SECONDS
+      note "still waiting for $what after $(((SECONDS - began) / 60)) min of $((seconds / 60)); $log's newest line: $(tail -n 1 -- "$log" 2>/dev/null | cut -c1-300)"
+      note "the longest-running statement on the seed's database: $(wait_statement)"
+    fi
     sleep 0.5
   done
+}
+
+# wait_statement: the statement that has run longest on the seed's database, with how long, or why
+# none could be read.
+wait_statement() {
+  sql postgres "select coalesce((select round(extract(epoch from now() - query_start)) || ' s: ' || left(regexp_replace(query, '\s+', ' ', 'g'), 300)
+    from pg_stat_activity where datname = 'dispatch' and state = 'active' and pid <> pg_backend_pid()
+    order by query_start limit 1), 'none')" 2>&1 | head -n 1
 }
 
 stop_one() {
@@ -1048,15 +1064,32 @@ seed_step() {
       ;;
     stop-dispatch) stop_one dispatch ;;
     dump-corpus)
-      # The database cmd/dispatch-seed filled, before any server's boot on it, as a directory
-      # dump (pg_dump -Fd, one job a CPU) at $2, and beside it $2.json: the Dispatch build whose
-      # tree made it and the highest migration it holds, which restore-corpus records.
-      [ ! -e "$2" ] || die "the corpus dump $2 exists; name a path that does not"
-      note "dumping the corpus to $2 ($(nproc) jobs)"
-      "$PGBIN/pg_dump" -Fd -j "$(nproc)" -f "$2" -d "$(seed_database_url)" ||
-        die "pg_dump of the corpus to $2 failed"
+      # The database cmd/dispatch-seed filled as a directory dump (pg_dump -Fd, one job a CPU) at
+      # $2, and beside it $2.json: the Dispatch build whose tree made it, the highest migration it
+      # holds and whether the dump is after that build's first boot (after_first_boot), which
+      # restore-corpus records. Without a third word it is the corpus before any boot, and $2 must
+      # not exist; with after-boot it replaces the dump at $2 with the corpus after the first boot,
+      # whose one-time passes that run before the server listens (the session-title fill and the
+      # decisions step's first phase among them) are then settled, as production's database holds
+      # them. That dump is made beside the first and takes its place only once whole, so a dump
+      # that fails leaves the first in place.
+      local after=false target=$2
+      if [ "${3:-}" = after-boot ]; then
+        after=true target=$2.booted
+      elif [ -n "${3:-}" ]; then
+        die "dump-corpus takes a path and, after the first boot, the word after-boot, not '$3'"
+      fi
+      [ ! -e "$target" ] || die "the corpus dump $target exists; name a path that does not"
+      note "dumping the corpus to $2 ($(nproc) jobs, after the first boot: $after)"
+      "$PGBIN/pg_dump" -Fd -j "$(nproc)" -f "$target" -d "$(seed_database_url)" ||
+        die "pg_dump of the corpus to $target failed"
       jq -n --slurpfile b "$BIN/envoy-dispatch.json" --argjson migration "$(sql dispatch 'select max(version) from schema_migrations')" \
-        '{dispatch_commit: $b[0].dispatch_commit, migration: $migration}' >"$2.json"
+        --argjson after "$after" '{dispatch_commit: $b[0].dispatch_commit, migration: $migration, after_first_boot: $after}' >"$target.json"
+      if [ "$target" != "$2" ]; then
+        rm -rf -- "$2" "$2.json"
+        mv -- "$target" "$2"
+        mv -- "$target.json" "$2.json"
+      fi
       note "corpus dump $2: $(du -sh -- "$2" | cut -f1), $(jq -c . "$2.json")"
       ;;
     restore-corpus)

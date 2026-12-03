@@ -1022,14 +1022,24 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
 The corpus can be kept and used again, since `cmd/dispatch-seed` takes hours and the corpus is the
 same at any commit that does not change `cmd/dispatch-seed`: with `LOADTEST_CORPUS_DUMP_OUT=<path>`,
 the database step 2 filled is dumped there (`pg_dump -Fd`, one job a CPU) before step 3's boot, with
-`<path>.json` beside it naming the Dispatch commit whose tree made it and its highest migration;
-with `LOADTEST_CORPUS_DUMP_IN=<path>`, such a dump is restored into the new database
+`<path>.json` beside it naming the Dispatch commit whose tree made it, its highest migration and
+`after_first_boot: false`; once step 3's boot reports `/healthz`, Dispatch stops, the dump is made
+again in its place with `after_first_boot: true`, and Dispatch starts again for step 4. The kept
+dump is then the corpus with that build's one-time passes that run before the server listens
+settled (the session-title fill and the decisions step's first phase among them), as production's
+database holds them: the base build's first boot on this corpus had not reported `/healthz` after
+3 hours, its decisions step's first phase still running when it was stopped. A run that fails
+before the second dump keeps the dump before the boot.
+With `LOADTEST_CORPUS_DUMP_IN=<path>`, such a dump is restored into the new database
 (`pg_restore -j`, log `$LOADTEST_ROOT/logs/corpus-restore.log`) in place of steps 1 and 2, and
 step 3's boot migrates it to the selected build's schema and runs that build's boot passes and
 fills over it, as a deploy onto a database of that size does. Either is refused without
 `--corpus dispatch-seed`, and the two together. `seed.meta.json`'s `corpus_dump_in` is the
 restored dump's record (null for a corpus this seed made), and the seed's log says how long the
 first boot on the corpus took (`the first boot on the corpus reported /healthz ok after N s`).
+A wait of the stack that runs past half an hour, as that boot's does, says every half hour how long
+it has waited, the newest line of its log and the statement that has run longest on the seed's
+database.
 
 `stack.sh seed` asks the loadgen at `$BIN` for `seed-lists -h` and the build record for its
 tree before it drops anything, so a loadgen or a build that cannot finish the corpus seed is
@@ -3358,10 +3368,11 @@ never in an issue pod: `job/lists-job.yaml` runs `job/lists-run.sh`, which
    commit beside it (`LOADTEST_DISPATCH_COMMIT`), each commit alone;
 2. runs `stack.sh setup` with `LOADTEST_PG_BINDIR=/usr/lib/postgresql/18/bin` and Dispatch's
    `GOMAXPROCS` at the container's CPU limit, `start`, and `seed --corpus dispatch-seed`, which
-   keeps the corpus at `$LISTS_BUCKET/<run>/corpus-dump` when `LISTS_CORPUS_DUMP_OUT=1`, or
-   restores the kept dump `LISTS_CORPUS_DUMP_IN` names in place of `cmd/dispatch-seed` (The
-   ten-times corpus and the list seed, above); the report names the corpus and how long the first
-   boot on it took;
+   keeps the corpus after its first boot at `$LISTS_BUCKET/<run>/corpus-dump` when
+   `LISTS_CORPUS_DUMP_OUT=1`, or restores the kept dump `LISTS_CORPUS_DUMP_IN` names in place of
+   `cmd/dispatch-seed`, giving that first boot up to `LISTS_CORPUS_BOOT_SECONDS` (The ten-times
+   corpus and the list seed, above); the report names the corpus and how long the first boot on
+   it took;
 3. starts `loadgen roster-front -pad 22890` on the stack's Postgres port plus 2000, checks that it
    answers 22,890 sessions, and points Dispatch's `ENVOY_URL` at it;
 4. runs `run-step.sh lists --probe` with the INFRA-7293 mix at 297.4 requests a second, 1,000
@@ -3385,8 +3396,9 @@ keeps the seed's hours for a later run's `LISTS_CORPUS_DUMP_IN`.
 The manifest is agent-infra's `build-warm` template: namespace `builds`, the on-demand class and no
 `runtimeClassName` (Postgres and Dispatch timed without gVisor), CPU request equal to its limit
 with `theorem.dev/cpu-qos: "guaranteed"`, a 150 GiB build-scratch claim at `/scratch`, and a
-12-hour deadline (43200 s) on the on-demand class, past the 4 hours the Spot class gives a pod that
-cannot resume; its header gives each size's source. It holds nine placeholders, which these lines
+24-hour deadline (86400 s), the most the on-demand class admits and past the 4 hours the Spot
+class gives a pod that cannot resume; its header gives each size's source. It holds ten
+placeholders, which these lines
 fill, for the base run (the harness at the branch's pushed head, Dispatch at the base) and, with
 the head's commit in both, for a head run. The image and the bucket are the deployment's,
 named at render and never in the repository, which is public:
@@ -3396,12 +3408,14 @@ cd packages/envoy/loadtest/job
 head=<the pushed head, 40 hex> dispatch=5273c550e7a7d3c1280d9857ee3099dc906ab573 run=base-1
 image=<the worker image the issue pod runs, by digest> bucket=gs://<build bucket>/out/infra-7293
 dump_in= dump_out=  # empty, or one of them set as lists-job.yaml's header says
+boot=10800  # LISTS_CORPUS_BOOT_SECONDS: up to 86400 for a run that seeds the corpus
 id=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-$PI_SESSION_ID}} title='INFRA-7293 c-limits'
 t=$(<lists-job.yaml)
 t=${t//'${OMP_SESSION_ID}'/"$id"}; t=${t//'${OMP_SESSION_TITLE}'/"${title//"'"/"''"}"}
 t=${t//'${LISTS_HARNESS_COMMIT}'/"$head"}; t=${t//'${LISTS_DISPATCH_COMMIT}'/"$dispatch"}; t=${t//'${LISTS_RUN}'/"$run"}
 t=${t//'${LISTS_IMAGE}'/"$image"}; t=${t//'${LISTS_BUCKET}'/"$bucket"}
 t=${t//'${LISTS_CORPUS_DUMP_IN}'/"$dump_in"}; t=${t//'${LISTS_CORPUS_DUMP_OUT}'/"$dump_out"}
+t=${t//'${LISTS_CORPUS_BOOT_SECONDS}'/"$boot"}
 printf '%s\n' "$t" >"$TMPDIR/lists-$run.yaml"
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/lists-$run.yaml" -o jsonpath='{.spec.managedBy}'
 KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/lists-$run.yaml"

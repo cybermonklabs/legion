@@ -1113,11 +1113,15 @@ run_dispatch_seed() {
 #
 # The corpus can come from a dump instead (README.md, "The ten-times corpus and the list seed"):
 # with LOADTEST_CORPUS_DUMP_OUT, the database cmd/dispatch-seed filled is dumped there before
-# Dispatch's first boot on it (seed_step dump-corpus); with LOADTEST_CORPUS_DUMP_IN, such a dump
-# is restored into the new database (seed_step restore-corpus) in place of the first boot and
-# cmd/dispatch-seed, so the selected build's boot migrates a corpus an older build made and runs
-# its fills over it, as a deploy onto production's database does. Each is refused without the
-# corpus, and the two together.
+# Dispatch's first boot on it (seed_step dump-corpus), and once that boot reports /healthz,
+# Dispatch stops, the dump is made again over the first (seed_step dump-corpus PATH after-boot),
+# and Dispatch starts again: the kept dump is then the corpus with the build's one-time boot passes
+# settled, as production's database holds them, and a failure before that keeps the corpus before
+# the boot (job/lists-run.sh's fail). With LOADTEST_CORPUS_DUMP_IN, such a dump is restored into
+# the new database (seed_step restore-corpus) in place of the first boot and cmd/dispatch-seed, so
+# the selected build's boot migrates a corpus an older build made and runs its own fills over it,
+# as a deploy onto production's database does. Each is refused without the corpus, and the two
+# together.
 seed_writes() {
   local corpus=$1 tree boot dump_in=${LOADTEST_CORPUS_DUMP_IN:-} dump_out=${LOADTEST_CORPUS_DUMP_OUT:-}
   if [ "$corpus" != dispatch-seed ] && [ -n "$dump_in$dump_out" ]; then
@@ -1141,6 +1145,11 @@ seed_writes() {
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     [ -z "$dump_out" ] || seed_step dump-corpus "$dump_out"
     corpus_boot "$boot"
+    if [ -n "$dump_out" ]; then
+      seed_step stop-dispatch
+      seed_step dump-corpus "$dump_out" after-boot
+      seed_step start-dispatch
+    fi
   fi
   seed_step seed
   seed_step seed-refs
