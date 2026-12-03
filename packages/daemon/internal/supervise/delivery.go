@@ -302,6 +302,15 @@ type Delivery struct {
 	RoundNamed bool
 }
 
+// BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
+// non-empty, or the issue's own branch (claim.IssueBranch) when d is nil or d.Branch is empty.
+func (d *Delivery) BranchOf(issue string) string {
+	if d != nil && d.Branch != "" {
+		return d.Branch
+	}
+	return claim.IssueBranch(issue)
+}
+
 // StillWorked says whether a claim in state will still work this task as the task of generation's
 // run in phase p: it is that run's task for that phase, and either not yet confirmed (sent once the
 // claim is ready, a task a death took back included) or confirmed in the turn the claim is working.
@@ -2500,12 +2509,9 @@ func abandonedTask(c Claim, branch string, last bool) string {
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
 	}
-	if branch == "" {
-		branch = claim.IssueBranch(c.Issue)
-	}
 	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
-		branch, c.Issue, handoffWords())
+		(&Delivery{Branch: branch}).BranchOf(c.Issue), c.Issue, handoffWords())
 	sentence := fmt.Sprintf("The session this claim ran before this one, %q, was abandoned where it stood: %q. "+
 		"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
 		"gone, and only what it pushed and committed survives. Before you repeat any of that work, %s, and "+
